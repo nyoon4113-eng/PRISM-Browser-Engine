@@ -17,12 +17,13 @@
 
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
+use crate::hasher::{Fx, Map};
 use crate::props::Prop;
 use crate::sheet::{Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{Beam, Kind, Priority, Route, Router};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, RwLock};
@@ -68,7 +69,7 @@ struct State {
     /// Style records by number. The style column holds these numbers.
     records: Vec<Arc<ComputedStyle>>,
     /// Record numbers by the hash of their style.
-    numbers: HashMap<u64, u32>,
+    numbers: Map<u64, u32>,
     /// Per node: the Bloom filter of names on it and its ancestors, which
     /// its children match against.
     filters: Vec<Bloom>,
@@ -118,7 +119,7 @@ impl Styler {
                 cascade: Cascade::default(),
                 env,
                 records: Vec::new(),
-                numbers: HashMap::new(),
+                numbers: Map::default(),
                 filters: Vec::new(),
                 outer: Vec::new(),
                 kids: Vec::new(),
@@ -249,7 +250,7 @@ impl Styler {
     /// A seed marked `true` has its whole subtree restyled.
     fn run_levels(&mut self, dom: &mut Dom, seeds: Vec<(NodeId, bool)>) -> Report {
         let mut report = Report::default();
-        let mut by_depth: BTreeMap<usize, HashMap<NodeId, bool>> = BTreeMap::new();
+        let mut by_depth: BTreeMap<usize, Map<NodeId, bool>> = BTreeMap::new();
         for (node, force) in seeds {
             let depth = std::iter::successors(dom.parent(node), |&p| dom.parent(p)).count();
             *by_depth.entry(depth).or_default().entry(node).or_default() |= force;
@@ -258,7 +259,7 @@ impl Styler {
         while let Some((depth, todo)) = by_depth.pop_first() {
             let mut level: Vec<(NodeId, bool)> = todo.into_iter().collect();
             level.sort_unstable();
-            let forced: HashMap<NodeId, bool> = level.iter().copied().collect();
+            let forced: Map<NodeId, bool> = level.iter().copied().collect();
             self.write().level = level.iter().map(|l| l.0).collect();
             let len = level.len() as u32;
             let beam = Beam::new(0, Priority::Now, 0..len);
@@ -274,7 +275,7 @@ impl Styler {
             let results =
                 std::mem::take(&mut *self.shared.out.lock().expect("a style worker panicked"));
             let mut st = self.write();
-            let mut next: HashMap<NodeId, bool> = HashMap::new();
+            let mut next: Map<NodeId, bool> = Map::default();
             for done in results {
                 let reach = st.apply(&done, &mut report);
                 let force = forced[&done.node] || reach == Reach::All;
@@ -507,7 +508,7 @@ fn filter_of(filters: &[Bloom], el: NodeId, dom: &Dom) -> Bloom {
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = Fx::default();
     value.hash(&mut h);
     h.finish()
 }

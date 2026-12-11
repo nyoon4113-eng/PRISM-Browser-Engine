@@ -21,12 +21,12 @@
 //! none of these. Most rules on a page are never even looked at.
 
 use crate::bloom::{self, Bloom};
+use crate::hasher::{Map, Set};
 use crate::props::COUNT;
 use crate::selector::Selector;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
 use prism_dom::{Dom, NodeId, NodeKind};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 struct Entry {
@@ -44,18 +44,18 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Cascade {
     entries: Vec<Entry>,
-    by_id: HashMap<Box<str>, Vec<u32>>,
-    by_class: HashMap<Box<str>, Vec<u32>>,
-    by_tag: HashMap<Box<str>, Vec<u32>>,
+    by_id: Map<Box<str>, Vec<u32>>,
+    by_class: Map<Box<str>, Vec<u32>>,
+    by_tag: Map<Box<str>, Vec<u32>>,
     other: Vec<u32>,
     /// For each name (id, class, attribute) that some rule tests on an
     /// ancestor, or on an earlier sibling: those rules. Changing such a
     /// name on an element can change the style of elements below it, or
     /// after it.
-    below_rules: HashMap<u32, Vec<u32>>,
-    after_rules: HashMap<u32, Vec<u32>>,
+    below_rules: Map<u32, Vec<u32>>,
+    after_rules: Map<u32, Vec<u32>>,
     /// Every name any rule tests, on any element.
-    tested_names: HashSet<u32>,
+    tested_names: Set<u32>,
     /// Whether some rule depends on where elements sit among siblings.
     pub structural: bool,
 }
