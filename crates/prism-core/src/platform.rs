@@ -60,11 +60,14 @@ mod imp {
             .collect()
     }
 
-    /// Keeps the calling thread on one core.
-    pub fn pin(cpu_set: u32) {
-        // SAFETY: the pseudo handle always means this thread, and `cpu_set`
-        // is one id that outlives the call.
-        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), &cpu_set, 1) };
+    /// Keeps the calling thread on these cores. Windows picks among them,
+    /// so a lane is never stuck behind one busy core.
+    pub fn pin(cpu_sets: &[u32]) {
+        // SAFETY: the pseudo handle always means this thread, and the
+        // pointer and count describe a live slice for the whole call.
+        unsafe {
+            SetThreadSelectedCpuSets(GetCurrentThread(), cpu_sets.as_ptr(), cpu_sets.len() as u32)
+        };
     }
 
     /// Turns EcoQoS on or off for the calling thread. With EcoQoS on,
@@ -95,7 +98,7 @@ mod imp {
         Vec::new()
     }
 
-    pub fn pin(_cpu_set: u32) {}
+    pub fn pin(_cpu_sets: &[u32]) {}
 
     pub fn set_eco(_on: bool) {}
 }

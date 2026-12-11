@@ -237,8 +237,16 @@ impl Shared {
     /// The loop each worker thread runs.
     fn work(&self, me: usize) {
         let core = self.lanes[me].core;
-        if let Some(id) = core.cpu_set {
-            platform::pin(id);
+        // Pin to every core of this lane's class, not just its own, so one
+        // busy core can't starve the lane.
+        let sets: Vec<u32> = self
+            .lanes
+            .iter()
+            .filter(|l| l.core.class == core.class)
+            .filter_map(|l| l.core.cpu_set)
+            .collect();
+        if !sets.is_empty() {
+            platform::pin(&sets);
         }
         let rule = &LANE_RULES[core.class as usize];
         let mut eco = false;

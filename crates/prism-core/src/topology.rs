@@ -29,7 +29,8 @@ pub struct Core {
     pub class: CoreClass,
     /// The logical processor number Windows shows in Task Manager.
     pub index: u32,
-    /// The Windows CPU set id the worker is pinned to, if known.
+    /// The Windows CPU set id of this core, if known. Workers are pinned to
+    /// all the CPU sets of their class.
     pub cpu_set: Option<u32>,
 }
 
