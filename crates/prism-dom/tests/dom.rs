@@ -135,6 +135,7 @@ fn tree(html: &str) -> String {
 #[test]
 fn adds_the_elements_pages_leave_out() {
     assert_eq!(tree("Hello"), "html(head body('Hello'))");
+    assert_eq!(tree(""), "html(head body)");
     assert_eq!(
         tree("<title>T</title><p>x"),
         "html(head(title('T')) body(p('x')))"
@@ -159,6 +160,19 @@ fn closes_tags_the_page_left_open() {
         tree("<h1>a<h2>b</h2><select><option>1<option>2</select>"),
         "html(head body(h1('a') h2('b') select(option('1') option('2'))))"
     );
+}
+
+#[test]
+fn end_tags_stop_at_special_elements() {
+    assert_eq!(
+        tree("<span><button>x</span><i>y"),
+        "html(head body(span(button('x' i('y')))))"
+    );
+}
+
+#[test]
+fn text_right_after_text_joins_it() {
+    assert_eq!(tree("a<1b"), "html(head body('a<1b'))");
 }
 
 #[test]

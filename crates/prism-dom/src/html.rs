@@ -21,7 +21,7 @@
 //! scripts yet, so `<noscript>` holds markup, as in a browser with
 //! JavaScript off.
 
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, NodeId, NodeKind};
 use std::borrow::Cow;
 
 /// Elements that never have children.
@@ -81,6 +81,20 @@ const TABLE_SCOPE: [&str; 3] = ["html", "table", "template"];
 const ITEM_STOPS: [&str; 20] = [
     "applet", "body", "button", "caption", "dl", "html", "marquee", "menu", "object", "ol",
     "select", "table", "tbody", "td", "template", "tfoot", "th", "thead", "tr", "ul",
+];
+
+/// Elements an unknown end tag won't look past: `</span>` inside a
+/// `<button>` can't close a `<span>` outside it.
+#[rustfmt::skip]
+const SPECIAL: [&str; 83] = [
+    "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote",
+    "body", "br", "button", "caption", "center", "col", "colgroup", "dd", "details", "dir", "div",
+    "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+    "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img",
+    "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav",
+    "noembed", "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre", "script",
+    "search", "section", "select", "source", "style", "summary", "table", "tbody", "td",
+    "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
 ];
 
 /// Named character references, the ones pages use most.
@@ -146,6 +160,8 @@ pub(crate) fn load(html: &str) -> Dom {
             rest = &rest[1..];
         }
     }
+    // Even an empty page has a head and a body.
+    b.ensure_body();
     b.dom.shrink();
     b.dom
 }
@@ -337,8 +353,17 @@ impl Builder {
         if self.body.is_some() {
             self.reconstruct();
         }
-        let node = self.dom.create_text(&decode(text));
-        self.dom.link(self.current(), node, None);
+        // Text right after text joins it, so a page never has two in a row.
+        let current = self.current();
+        match self.dom.last_child(current) {
+            Some(last) if self.dom.kind(last) == NodeKind::Text => {
+                self.dom.extend_text(last, &decode(text));
+            }
+            _ => {
+                let node = self.dom.create_text(&decode(text));
+                self.dom.link(current, node, None);
+            }
+        }
     }
 
     /// Opens a start tag's element and returns it.
@@ -478,8 +503,22 @@ impl Builder {
             _ if TABLE_PARTS.contains(&tag) => {
                 self.close(tag, &TABLE_SCOPE);
             }
-            _ => {
+            _ if SPECIAL.contains(&tag) => {
                 self.close(tag, &SCOPE);
+            }
+            _ => self.end_other(tag),
+        }
+    }
+
+    /// Closes the nearest open `tag`, unless a special element is nearer.
+    fn end_other(&mut self, tag: &str) {
+        for i in (1..self.open.len()).rev() {
+            let name = self.dom.name(self.open[i]);
+            if name == tag {
+                return self.pop_to(i);
+            }
+            if SPECIAL.contains(&name) {
+                return;
             }
         }
     }

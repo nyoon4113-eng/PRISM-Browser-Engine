@@ -308,6 +308,12 @@ impl Dom {
         &self.attr_list[start as usize..(start + len) as usize]
     }
 
+    /// Adds `more` to the end of a text node, untracked, while loading.
+    pub(crate) fn extend_text(&mut self, node: NodeId, more: &str) {
+        let text = format!("{}{more}", self.name(node));
+        self.name[node.index()] = self.words.add(&text);
+    }
+
     pub(crate) fn put_attr(&mut self, node: NodeId, name: &str, value: &str) {
         assert_eq!(
             self.kind(node),
