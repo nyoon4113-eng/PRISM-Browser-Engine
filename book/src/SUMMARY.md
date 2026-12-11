@@ -1,0 +1,34 @@
+# Summary
+
+[Introduction](introduction.md)
+
+# The idea
+
+- [What PRISM is](what-prism-is.md)
+- [Why I'm building PRISM](why-prism.md)
+- [Who PRISM helps](who-prism-helps.md)
+- [Open source under MPL-2.0](open-source-under-mpl-2-0.md)
+- [Goals](goals.md)
+- [Targets](targets.md)
+
+# How PRISM works
+
+- [The Beam Router and Calibrate](the-beam-router-and-calibrate.md)
+- [The Tiny DOM and memory](the-tiny-dom-and-memory.md)
+- [The rendering pipeline and layered layout](the-rendering-pipeline-and-layered-layout.md)
+- [PRISM JS, the light engine](prism-js-the-light-engine.md)
+  - [PRISM JS design: split the beam](prism-js-design.md)
+- [Refraction, the WebAssembly fast lane](refraction-the-webassembly-fast-lane.md)
+- [Speed and memory features](speed-and-memory-features.md)
+- [Security and video DRM](security-and-video-drm.md)
+
+# The plan
+
+- [Build roadmap](build-roadmap.md)
+- [Risks and honest expectations](risks-and-honest-expectations.md)
+
+---
+
+[Appendix A: Engine core design](appendix-engine-core.md)
+[Appendix B: Build plan](appendix-build-plan.md)
+[Sources](sources.md)
