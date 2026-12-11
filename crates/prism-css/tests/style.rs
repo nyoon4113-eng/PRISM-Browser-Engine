@@ -198,6 +198,7 @@ const MATCHING: &str = r#"
   ol li:last-child { color: rgb(16, 0, 0) }
   b:not(.skip) { color: rgb(17, 0, 0) }
   dl dd:nth-child(2n) { color: rgb(18, 0, 0) }
+  .w > div > span ~ em { color: rgb(19, 0, 0) }
   i::before, i:hover { color: rgb(99, 0, 0) }
   q:unknown, q { color: rgb(98, 0, 0) }
 </style>
@@ -219,6 +220,8 @@ const MATCHING: &str = r#"
 <ol><li id=t15>a</li><li id=mid>b</li><li id=t16>c</li></ol>
 <b id=t17>b</b><b id=no17 class=skip>b</b>
 <dl><dt>t</dt><dd id=t18>d</dd><dd id=no18>d</dd></dl>
+<div class=w><div><span>s</span><em id=t19>e</em></div></div>
+<div><div><span>s</span><em id=no19>e</em></div></div>
 <i id=never>i</i>
 <q id=dropped>q</q>
 "#;
@@ -227,7 +230,7 @@ const MATCHING: &str = r#"
 fn selectors_match_right_to_left() {
     let (dom, styler) = page(MATCHING);
     let red = |n: u8| format!("rgb({n}, 0, 0)");
-    for n in 1..=18 {
+    for n in 1..=19 {
         if n == 3 {
             continue;
         }
@@ -244,6 +247,8 @@ fn selectors_match_right_to_left() {
     assert_eq!(get(&dom, &styler, "mid", "color"), "rgb(0, 0, 0)");
     assert_eq!(get(&dom, &styler, "no17", "color"), "rgb(0, 0, 0)");
     assert_eq!(get(&dom, &styler, "no18", "color"), "rgb(0, 0, 0)");
+    // `ul > li ~ p` needs `ul` above, though it is reached past a sibling.
+    assert_eq!(get(&dom, &styler, "no19", "color"), "rgb(0, 0, 0)");
     // Pseudo-elements and states never match; a list with an unknown
     // pseudo-class is dropped whole.
     assert_eq!(get(&dom, &styler, "never", "color"), "rgb(0, 0, 0)");

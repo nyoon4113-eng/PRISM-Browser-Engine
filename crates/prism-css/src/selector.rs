@@ -182,15 +182,15 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     })
 }
 
-/// Names that ancestors must have: those in compounds reached from the
-/// element through child and descendant steps only. At most four.
+/// Names that ancestors must have: those in compounds reached through a
+/// child or descendant step. In `ul > li ~ p` that is `ul`, since it is
+/// the parent of the `li` and so of the `p` too. At most four.
 fn ancestor_hashes(compounds: &[Compound], combinators: &[Combinator]) -> Vec<u32> {
     let mut hashes = Vec::new();
     for (compound, combinator) in compounds[1..].iter().zip(combinators) {
-        if matches!(combinator, Combinator::Next | Combinator::Later) {
-            break;
+        if matches!(combinator, Combinator::Child | Combinator::Descendant) {
+            compound.names(|h| hashes.push(h));
         }
-        compound.names(|h| hashes.push(h));
     }
     hashes.truncate(4);
     hashes
