@@ -595,4 +595,13 @@ fn editing_a_style_element_restyles_the_page() {
     dom.set_text(text, "p { width: 2px }");
     styler.restyle(&mut dom);
     assert_eq!(get(&dom, &styler, "p", "width"), "2px");
+    dom.take_changes();
+
+    // A class on the `<style>` element leaves its sheet as it was.
+    dom.set_attr(by_id(&dom, "css"), "class", "x");
+    assert_eq!(styler.restyle(&mut dom).styled, 1);
+    // A sheet for print only takes its rules away.
+    dom.set_attr(by_id(&dom, "css"), "media", "print");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "p", "width"), "auto");
 }

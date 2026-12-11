@@ -79,6 +79,8 @@ struct State {
     kids: Vec<u64>,
     /// The elements of the level being styled.
     level: Vec<NodeId>,
+    /// A hash of the page's `<style>` sheets, to see whether they changed.
+    sheets: u64,
 }
 
 /// A recently styled element whose style a look-alike sibling may reuse.
@@ -121,6 +123,7 @@ impl Styler {
                 outer: Vec::new(),
                 kids: Vec::new(),
                 level: Vec::new(),
+                sheets: 0,
             }),
             out: Mutex::default(),
         });
@@ -138,8 +141,12 @@ impl Styler {
 
     /// Reads the page's `<style>` elements and styles every element.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
-        let sheets = author_sheets(dom, self.read().env.viewport.0);
-        self.style_with(dom, sheets)
+        let width = self.read().env.viewport.0;
+        let texts = sheet_texts(dom, width);
+        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let report = self.style_with(dom, sheets);
+        self.write().sheets = hash_of(&texts);
+        report
     }
 
     /// Styles every element with these author sheets instead of the page's
@@ -173,8 +180,14 @@ impl Styler {
                 stale.push(n);
             }
         });
+        // A new sheet means new rules for every element. An edit that
+        // leaves the sheets as they were (like a class on `<style>`) does not.
         if sheet_changed {
-            return self.style_page(dom);
+            let st = self.read();
+            if hash_of(&sheet_texts(dom, st.env.viewport.0)) != st.sheets {
+                drop(st);
+                return self.style_page(dom);
+            }
         }
         let seeds = {
             let mut st = self.write();
@@ -493,9 +506,9 @@ fn filter_of(filters: &[Bloom], el: NodeId, dom: &Dom) -> Bloom {
     filter
 }
 
-fn hash_of(style: &ComputedStyle) -> u64 {
+fn hash_of(value: &impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    style.hash(&mut h);
+    value.hash(&mut h);
     h.finish()
 }
 
@@ -517,9 +530,9 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         .filter(move |&c| dom.kind(c) == NodeKind::Element)
 }
 
-/// The page's `<style>` sheets, in page order. Sheets for other media
-/// (like `media="print"`) and of other types are left out.
-fn author_sheets(dom: &Dom, width: f32) -> Vec<Sheet> {
+/// The text of the page's `<style>` sheets, in page order. Sheets for
+/// other media (like `media="print"`) and of other types are left out.
+fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
         .filter(|&n| {
@@ -530,9 +543,6 @@ fn author_sheets(dom: &Dom, width: f32) -> Vec<Sheet> {
             dom.attr(n, "media")
                 .is_none_or(|m| crate::sheet::media_holds(m, width))
         })
-        .map(|n| {
-            let text: String = dom.children(n).map(|c| dom.name(c)).collect();
-            Sheet::parse(&text, width)
-        })
+        .map(|n| dom.children(n).map(|c| dom.name(c)).collect())
         .collect()
 }
