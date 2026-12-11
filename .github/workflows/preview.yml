@@ -26,7 +26,7 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          $p = Start-Process target/release/prism-visualizer.exe -PassThru
+          $p = Start-Process target/release/prism-visualizer.exe -PassThru -RedirectStandardError err.txt
           Start-Sleep 10
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -34,7 +34,7 @@ jobs:
           $g = [System.Drawing.Graphics]::FromImage($bmp)
           $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("$PWD/shot-windows.png")
-          "exited: $($p.HasExited) code: $($p.ExitCode)"
+          "exited: $($p.HasExited) code: $($p.ExitCode)"; Get-Content err.txt -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:

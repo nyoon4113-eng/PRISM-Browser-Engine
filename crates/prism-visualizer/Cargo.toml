@@ -10,3 +10,8 @@ authors.workspace = true
 prism-core = { path = "../prism-core" }
 # Draws with wgpu (DirectX 12 on Windows, Vulkan or OpenGL on Linux).
 eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+
+# eframe leaves wgpu's DirectX 12 backend off; turn it on so Windows
+# machines without a Vulkan driver can still draw.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
