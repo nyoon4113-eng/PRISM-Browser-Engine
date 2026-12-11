@@ -5,7 +5,7 @@
 //! Words stored once: every string of a page lives in one buffer.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 
 /// Strings up to this long are shared: tag names, class names and short
 /// repeated text. Longer ones, like paragraphs, are rarely repeated, so
@@ -23,8 +23,29 @@ pub struct Words {
     /// Where each atom's bytes sit in `buf`: start and length.
     spans: Vec<(u32, u32)>,
     /// Hash of a shared word to its atom.
-    shared: HashMap<u64, Atom>,
+    shared: HashMap<u64, Atom, BuildHasherDefault<Prehashed>>,
     hasher: RandomState,
+}
+
+/// The keys of `shared` are already hashes of the words, made with a
+/// random key, so the map uses them as they are instead of hashing again.
+#[derive(Debug, Default)]
+struct Prehashed(u64);
+
+impl Hasher for Prehashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
 }
 
 impl Words {
