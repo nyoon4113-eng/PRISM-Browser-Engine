@@ -263,6 +263,32 @@ fn background_work_starts_on_e_cores_and_visible_work_on_p_cores() {
     );
 }
 
+/// Splits a job on four P-cores and returns how many beams it became.
+fn beams_on_four_lanes(items: u32) -> usize {
+    let (k, log) = kind(1000.0, false, Duration::ZERO); // 1 µs per item
+    let four = Topology::with_classes(&[P, P, P, P]);
+    let mut router = Router::with(vec![k], Policy::default(), &four);
+    router.submit(Beam::new(0, Now, 0..items));
+    let events = ran(&mut router);
+    assert_eq!(sorted(&log), (0..items).collect::<Vec<_>>());
+    events.len()
+}
+
+#[test]
+fn small_jobs_still_use_every_lane() {
+    assert_eq!(beams_on_four_lanes(120), 4, "120 µs: one beam per lane");
+    assert_eq!(beams_on_four_lanes(30), 1, "30 µs: too small to share");
+}
+
+#[test]
+fn few_beams_round_up_to_fill_every_lane() {
+    assert_eq!(
+        beams_on_four_lanes(900),
+        8,
+        "5 beams would leave 3 lanes idle"
+    );
+}
+
 #[test]
 fn idle_lanes_steal_from_a_busy_lane() {
     // Visible beams all start on the only P-core; the E-cores must steal them.

@@ -79,6 +79,8 @@ pub struct Router {
     delayed: Vec<Beam>,
     routes: [u64; 5],
     next_job: u32,
+    /// How many CPU lanes share split work.
+    cpu_lanes: u32,
 }
 
 impl Router {
@@ -96,6 +98,7 @@ impl Router {
             priority: Priority::Junk,
         };
         Self {
+            cpu_lanes: (topology.cores.len() as u32).max(1),
             merging: kinds.iter().map(|_| empty()).collect(),
             pool: Pool::new(topology, cost.clone(), trace.clone()),
             kinds,
@@ -217,9 +220,24 @@ impl Router {
     }
 
     /// Cuts a job into beams of about `beam_ns` each and queues them.
+    ///
+    /// A small job still gets one beam per lane while each beam stays above
+    /// `merge_below_ns`, so a short burst uses every core. With fewer than
+    /// two beams per lane, and at least one each, the count is rounded up to a multiple of the lanes,
+    /// so no lane is left running the last beam alone.
     fn split(&mut self, beam: Beam, route: Route) {
         let cost = self.cost.predict(beam.kind, beam.len);
-        let wanted = (cost / self.policy.beam_ns).ceil() as u32;
+        let lanes = if route == Route::Gpu {
+            1
+        } else {
+            self.cpu_lanes
+        };
+        let by_size = (cost / self.policy.beam_ns).ceil() as u32;
+        let by_lanes = lanes.min((cost / self.policy.merge_below_ns) as u32);
+        let mut wanted = by_size.max(by_lanes);
+        if (lanes..2 * lanes).contains(&wanted) {
+            wanted = wanted.next_multiple_of(lanes);
+        }
         let size = beam
             .len
             .div_ceil(wanted.clamp(1, self.policy.max_split.min(beam.len)));
