@@ -16,6 +16,7 @@
 - [The Beam Router and Calibrate](the-beam-router-and-calibrate.md)
 - [The Tiny DOM and memory](the-tiny-dom-and-memory.md)
 - [The rendering pipeline and layered layout](the-rendering-pipeline-and-layered-layout.md)
+  - [Style: from CSS to every element's look](style.md)
 - [PRISM JS, the light engine](prism-js-the-light-engine.md)
   - [PRISM JS design: split the beam](prism-js-design.md)
 - [Refraction, the WebAssembly fast lane](refraction-the-webassembly-fast-lane.md)
