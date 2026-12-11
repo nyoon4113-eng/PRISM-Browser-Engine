@@ -204,7 +204,7 @@ impl App {
             let x = plot.left() + tick as f32 * step / ms * plot.width();
             painter.line_segment(
                 [pos2(x, plot.top()), pos2(x, bottom)],
-                Stroke::new(1.0, GRID),
+                Stroke::new(1.0_f32, GRID),
             );
             let label = format!("{:.1} ms", tick as f32 * step);
             painter.text(
