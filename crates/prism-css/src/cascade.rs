@@ -117,22 +117,20 @@ impl Cascade {
         });
     }
 
-    /// The winning value of every property for `el`, or `None` where no
-    /// rule sets it. `inline` holds its `style=""` declarations.
+    /// The rules that match `el`, in cascade order (later ones win).
     ///
     /// `tested` gets the result of every selector tried that looks at
     /// siblings or children. A look-alike sibling can share `el`'s style
     /// only if those selectors give it the same results (see [`retest`]).
     ///
     /// [`retest`]: Cascade::retest
-    pub fn declared<'a>(
-        &'a self,
+    pub fn matched(
+        &self,
         el: NodeId,
         dom: &Dom,
         ancestors: &Bloom,
-        inline: &'a [Decl],
         tested: &mut Vec<(u32, bool)>,
-    ) -> [Option<&'a Value>; COUNT] {
+    ) -> Vec<u32> {
         let mut found: Vec<u32> = Vec::new();
         let mut look = |list: Option<&Vec<u32>>| {
             for &n in list.into_iter().flatten() {
@@ -160,7 +158,15 @@ impl Cascade {
         look(self.by_tag.get(dom.name(el)));
         look(Some(&self.other));
         found.sort_unstable_by_key(|&n| self.entries[n as usize].key);
+        found
+    }
 
+    /// The winning value of every property, or `None` where no rule sets
+    /// it, given the rules that match (from [`matched`]) and the element's
+    /// `style=""` declarations.
+    ///
+    /// [`matched`]: Cascade::matched
+    pub fn values<'a>(&'a self, matched: &[u32], inline: &'a [Decl]) -> [Option<&'a Value>; COUNT] {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u8; COUNT];
         let mut put = |decl: &'a Decl, level: u8| {
@@ -170,7 +176,7 @@ impl Cascade {
                 values[p] = Some(&decl.value);
             }
         };
-        for &n in &found {
+        for &n in matched {
             let e = &self.entries[n as usize];
             for decl in e.decls.iter() {
                 put(decl, level(e.author, false, decl.important));

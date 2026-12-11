@@ -424,6 +424,28 @@ fn look_alike_siblings_share_one_record() {
 }
 
 #[test]
+fn cousins_reuse_a_style_only_when_it_fits() {
+    let html = r#"<style>
+        .big { font-size: 20px }
+        .k { color: red; margin-top: 1em }
+    </style>
+    <div><p class=k id=a>a</p></div>
+    <div><p class=k id=b>b</p></div>
+    <div><p class=k id=c style="color: blue">c</p></div>
+    <div><p class=k id=d>d</p></div>
+    <div class=big><p class=k id=e>e</p></div>"#;
+    let (dom, styler) = page(html);
+    assert_eq!(dom.style(by_id(&dom, "a")), dom.style(by_id(&dom, "b")));
+    assert_eq!(dom.style(by_id(&dom, "a")), dom.style(by_id(&dom, "d")));
+    // A style attribute is the element's own.
+    assert_eq!(get(&dom, &styler, "c", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "d", "color"), "rgb(255, 0, 0)");
+    // The same rules under a different parent give a different style.
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "16px");
+    assert_eq!(get(&dom, &styler, "e", "margin-top"), "20px");
+}
+
+#[test]
 fn beams_give_the_same_styles_as_one_thread() {
     let rows: String = (0..400)
         .map(|i| format!("<div class=r{}><p>row <b>{i}</b></p></div>", i % 7))

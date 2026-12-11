@@ -19,11 +19,12 @@ use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
 use crate::hasher::{Fx, Map};
 use crate::props::Prop;
-use crate::sheet::{Declarations, Sheet};
+use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{Beam, Kind, Priority, Route, Router};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, RwLock};
@@ -92,6 +93,11 @@ struct Candidate {
     /// The results of the selectors it tried that look at siblings.
     tested: Vec<(u32, bool)>,
 }
+
+/// Styles a worker has computed, by parent record and matched rules.
+/// Cousins (children of look-alike parents) that match the same rules
+/// get the same style, so they skip computing it.
+type Cache = Map<(u32, Vec<u32>), (Arc<ComputedStyle>, u64)>;
 
 /// One worker result.
 struct Styled {
@@ -322,6 +328,7 @@ impl Shared {
         let st = self.state.read().expect("the styler panicked");
         let mut out = Vec::with_capacity(items.len());
         let mut recent: Vec<Candidate> = Vec::new();
+        let mut cache = Cache::default();
         for &el in &st.level[items.start as usize..items.end as usize] {
             let (filter, outer) = st.names(el);
             if let Some(c) = recent.iter().find(|c| st.can_share(c, el)) {
@@ -335,8 +342,7 @@ impl Shared {
                 });
                 continue;
             }
-            let (style, tested) = st.style_one(el);
-            let hash = hash_of(&style);
+            let (style, hash, tested) = st.style_one(el, &mut cache);
             if recent.len() == SHARE_CANDIDATES {
                 recent.remove(0);
             }
@@ -390,23 +396,47 @@ impl State {
                 .retest(&c.tested, el, dom, &self.filters[parent.index()])
     }
 
-    /// Matches and computes one element's style. Also gives the results
-    /// of the selectors tried that look at siblings or children.
-    fn style_one(&self, el: NodeId) -> (Arc<ComputedStyle>, Vec<(u32, bool)>) {
+    /// Matches and computes one element's style. Also gives its hash and
+    /// the results of the selectors tried that look at siblings or
+    /// children.
+    fn style_one(
+        &self,
+        el: NodeId,
+        cache: &mut Cache,
+    ) -> (Arc<ComputedStyle>, u64, Vec<(u32, bool)>) {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
-        let parent_style =
-            &self.records[dom.style(parent).expect("parents are styled first") as usize];
-        let inline = dom.attr(el, "style").map(Declarations::parse);
-        let inline = inline.as_ref().map_or(&[][..], |d| &d.0);
+        let parent_n = dom.style(parent).expect("parents are styled first");
+        let root = dom.kind(parent) == NodeKind::Document;
         let mut tested = Vec::new();
         let ancestors = &self.filters[parent.index()];
-        let declared = self
-            .cascade
-            .declared(el, dom, ancestors, inline, &mut tested);
-        let root = dom.kind(parent) == NodeKind::Document;
-        let style = ComputedStyle::compute(&declared, parent_style, root, &self.env);
-        (Arc::new(style), tested)
+        let matched = self.cascade.matched(el, dom, ancestors, &mut tested);
+        let compute = |matched: &[u32], inline: &[Decl]| {
+            let declared = self.cascade.values(matched, inline);
+            let parent_style = &self.records[parent_n as usize];
+            let style = Arc::new(ComputedStyle::compute(
+                &declared,
+                parent_style,
+                root,
+                &self.env,
+            ));
+            let hash = hash_of(&style);
+            (style, hash)
+        };
+        let (style, hash) = match dom.attr(el, "style") {
+            Some(text) => compute(&matched, &Declarations::parse(text).0),
+            // The cache does not tell the root from other elements, and
+            // there is only one root anyway.
+            None if root => compute(&matched, &[]),
+            None => match cache.entry((parent_n, matched)) {
+                Entry::Occupied(e) => e.get().clone(),
+                Entry::Vacant(e) => {
+                    let done = compute(&e.key().1, &[]);
+                    e.insert(done).clone()
+                }
+            },
+        };
+        (style, hash, tested)
     }
 
     /// The Bloom filter `el`'s children use, and its outer names.
