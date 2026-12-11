@@ -47,6 +47,21 @@ jobs:
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
 
+  stylo:
+    # Side by side with Stylo, Firefox's style engine, on the same article.
+    # Linux only: it is a measurement, not a gate.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Save a Wikipedia article
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Style it with prism-css and with Stylo
+        working-directory: bench/stylo-compare
+        run: cargo run --release
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+
   exe:
     runs-on: windows-latest
     steps:

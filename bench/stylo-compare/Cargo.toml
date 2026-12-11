@@ -1,0 +1,22 @@
+# Compares prism-css with Stylo, the style engine of Firefox and Servo, on
+# the same page. It is its own workspace, so the PRISM crates never depend
+# on Stylo. CI runs it on Linux: see .github/workflows/ci.yml.
+[package]
+name = "stylo-compare"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+prism-css = { path = "../../crates/prism-css" }
+prism-dom = { path = "../../crates/prism-dom" }
+# Blitz puts Stylo on a DOM of its own. Pinned so the numbers stay comparable.
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95", default-features = false }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95" }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95" }
+
+[profile.release]
+debug = false
