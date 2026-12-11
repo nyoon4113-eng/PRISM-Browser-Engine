@@ -120,10 +120,84 @@ fn loads_html() {
     );
     assert_eq!(
         body(&dom),
-        "html(body[class=main](p[id=x][hidden=]('Hi ' b('there') br 'you') \
+        "html(head body[class=main](p[id=x][hidden=]('Hi ' b('there') br 'you') \
          img[src=a.png][alt=a/] script('if (a < b) {}') p('caps')))"
     );
     assert!(dom.take_changes().is_empty());
+}
+
+/// The tree a page loads as. Every expected tree below is the one Servo's
+/// html5ever builds for the same page.
+fn tree(html: &str) -> String {
+    body(&Dom::from_html(html))
+}
+
+#[test]
+fn adds_the_elements_pages_leave_out() {
+    assert_eq!(tree("Hello"), "html(head body('Hello'))");
+    assert_eq!(
+        tree("<title>T</title><p>x"),
+        "html(head(title('T')) body(p('x')))"
+    );
+    assert_eq!(
+        tree("<table><tr><td>a<td>b<tr><td>c</table>"),
+        "html(head body(table(tbody(tr(td('a') td('b')) tr(td('c'))))))"
+    );
+}
+
+#[test]
+fn closes_tags_the_page_left_open() {
+    assert_eq!(
+        tree("<p>One<p>Two<div>Three</div>"),
+        "html(head body(p('One') p('Two') div('Three')))"
+    );
+    assert_eq!(
+        tree("<ul><li>x<li>y</ul><dl><dt>t<dd>d<dt>t2</dl>"),
+        "html(head body(ul(li('x') li('y')) dl(dt('t') dd('d') dt('t2'))))"
+    );
+    assert_eq!(
+        tree("<h1>a<h2>b</h2><select><option>1<option>2</select>"),
+        "html(head body(h1('a') h2('b') select(option('1') option('2'))))"
+    );
+}
+
+#[test]
+fn tables_close_paragraphs_except_on_old_pages() {
+    assert_eq!(
+        tree("<!DOCTYPE html><p>x<table></table>"),
+        "html(head body(p('x') table))"
+    );
+    assert_eq!(tree("<p>x<table></table>"), "html(head body(p('x' table)))");
+}
+
+#[test]
+fn untangles_formatting_like_browsers() {
+    assert_eq!(
+        tree("<b>1<i>2</b>3</i>"),
+        "html(head body(b('1' i('2')) i('3')))"
+    );
+    assert_eq!(tree("<p><b>x<p>y"), "html(head body(p(b('x')) p(b('y'))))");
+    assert_eq!(
+        tree("<a href=1>x<a href=2>y"),
+        "html(head body(a[href=1]('x') a[href=2]('y')))"
+    );
+    assert_eq!(
+        tree("<table><tr><td><b>x</td><td>y</table>"),
+        "html(head body(table(tbody(tr(td(b('x')) td('y'))))))"
+    );
+    // At most three alike stay in effect.
+    assert_eq!(
+        tree("<div><font><font><font><font>x</div>y"),
+        "html(head body(div(font(font(font(font('x'))))) font(font(font('y')))))"
+    );
+}
+
+#[test]
+fn decodes_character_references() {
+    assert_eq!(
+        tree("<p title=\"a&amp;b\">&lt;&copy;&#65;&#x42;&bogus;&"),
+        "html(head body(p[title=a&b]('<©AB&bogus;&')))"
+    );
 }
 
 #[test]
