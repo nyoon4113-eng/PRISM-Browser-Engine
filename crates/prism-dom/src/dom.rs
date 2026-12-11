@@ -86,6 +86,10 @@ pub struct Dom {
     attrs: Vec<(u32, u32)>,
     /// Attribute name and value pairs, each element's in one run.
     attr_list: Vec<(Atom, Atom)>,
+    /// The style column: the number of each node's computed style record.
+    /// Many nodes can share one record; the records themselves are kept by
+    /// the style stage (`prism-css`).
+    style: Vec<u32>,
     /// Change flags per node: [`STYLE`], [`LAYOUT`], [`PAINT`], [`BELOW`].
     dirty: Vec<u8>,
     /// Nodes with their own change flags, in the order they first changed.
@@ -110,6 +114,7 @@ impl Dom {
             name: Vec::new(),
             attrs: Vec::new(),
             attr_list: Vec::new(),
+            style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
         };
@@ -197,6 +202,19 @@ impl Dom {
         self.attr_run(node)
             .iter()
             .map(|&(name, value)| (self.words.get(name), self.words.get(value)))
+    }
+
+    /// The number of the node's style record, once the style stage has
+    /// worked it out.
+    pub fn style(&self, node: NodeId) -> Option<u32> {
+        let id = self.style[node.index()];
+        (id != NONE).then_some(id)
+    }
+
+    /// Sets the node's style record. This is the style stage writing its
+    /// result, not an edit, so it is not tracked.
+    pub fn set_style(&mut self, node: NodeId, style: u32) {
+        self.style[node.index()] = style;
     }
 
     // Building. A new node is not part of the page, and not tracked,
@@ -299,6 +317,7 @@ impl Dom {
         self.links.push(UNLINKED);
         self.name.push(self.words.add(name));
         self.attrs.push((self.attr_list.len() as u32, 0));
+        self.style.push(NONE);
         self.dirty.push(0);
         node
     }
@@ -408,6 +427,7 @@ impl Dom {
         self.name.shrink_to_fit();
         self.attrs.shrink_to_fit();
         self.attr_list.shrink_to_fit();
+        self.style.shrink_to_fit();
         self.dirty.shrink_to_fit();
     }
 }
