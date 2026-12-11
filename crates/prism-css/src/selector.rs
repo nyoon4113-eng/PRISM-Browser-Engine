@@ -448,6 +448,12 @@ impl Compound {
     }
 
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
+        self.names_match(el, dom) && self.pseudos.iter().all(|p| p.matches(el, dom))
+    }
+
+    /// Whether `el` has the tag, id, classes and attributes the compound
+    /// needs (leaving out its pseudo-classes).
+    pub fn names_match(&self, el: NodeId, dom: &Dom) -> bool {
         if let Some(tag) = &self.tag
             && dom.name(el) != &**tag
         {
@@ -466,7 +472,6 @@ impl Compound {
             }
         }
         self.attrs.iter().all(|a| a.matches(el, dom))
-            && self.pseudos.iter().all(|p| p.matches(el, dom))
     }
 }
 
@@ -552,14 +557,24 @@ impl Selector {
             || self.compounds.iter().any(Compound::structural)
     }
 
-    /// Calls `f(hash, sibling)` for the attribute names of every compound
-    /// other than the element itself; `sibling` says whether that compound
-    /// is a sibling (or an ancestor's sibling) rather than an ancestor.
-    pub fn outer_names(&self, mut f: impl FnMut(u32, bool)) {
-        let mut sibling = false;
+    /// Calls `f(hash, below, after)` for the attribute names that the
+    /// selector tests on elements other than the element itself. `below`
+    /// says that the element may be below the one with the name, `after`
+    /// that it may be after it (or below an element after it).
+    pub fn outer_names(&self, f: &mut dyn FnMut(u32, bool, bool)) {
+        let (mut below, mut after) = (false, false);
         for (compound, combinator) in self.compounds[1..].iter().zip(&self.combinators) {
-            sibling |= matches!(combinator, Combinator::Next | Combinator::Later);
-            compound.attr_names(&mut |h| f(h, sibling));
+            match combinator {
+                Combinator::Next | Combinator::Later => after = true,
+                _ => below = true,
+            }
+            compound.attr_names(&mut |h| f(h, below, after));
+        }
+        // `p:not(.a p)` tests ancestors too.
+        for pseudo in &self.compounds[0].pseudos {
+            if let Pseudo::Not(list) = pseudo {
+                list.iter().for_each(|s| s.outer_names(f));
+            }
         }
     }
 

@@ -25,7 +25,7 @@ use crate::props::COUNT;
 use crate::selector::Selector;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
-use prism_dom::{Dom, NodeId};
+use prism_dom::{Dom, NodeId, NodeKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -48,11 +48,12 @@ pub(crate) struct Cascade {
     by_class: HashMap<Box<str>, Vec<u32>>,
     by_tag: HashMap<Box<str>, Vec<u32>>,
     other: Vec<u32>,
-    /// Names (ids, classes, attributes) that some rule tests on an
-    /// ancestor, or on an earlier sibling. Changing one of these on an
-    /// element can change the style of elements below it or after it.
-    ancestor_names: HashSet<u32>,
-    sibling_names: HashSet<u32>,
+    /// For each name (id, class, attribute) that some rule tests on an
+    /// ancestor, or on an earlier sibling: those rules. Changing such a
+    /// name on an element can change the style of elements below it, or
+    /// after it.
+    below_rules: HashMap<u32, Vec<u32>>,
+    after_rules: HashMap<u32, Vec<u32>>,
     /// Every name any rule tests, on any element.
     tested_names: HashSet<u32>,
     /// Whether some rule depends on where elements sit among siblings.
@@ -88,12 +89,16 @@ impl Cascade {
             _ => &mut self.other,
         };
         bucket.push(n);
-        selector.outer_names(|h, sibling| {
-            match sibling {
-                true => &mut self.sibling_names,
-                false => &mut self.ancestor_names,
+        selector.outer_names(&mut |h, below, after| {
+            for (reaches, map) in [
+                (below, &mut self.below_rules),
+                (after, &mut self.after_rules),
+            ] {
+                let rules = map.entry(h).or_default();
+                if reaches && rules.last() != Some(&n) {
+                    rules.push(n);
+                }
             }
-            .insert(h);
         });
         for compound in &selector.compounds {
             compound.attr_names(&mut |h| {
@@ -194,22 +199,16 @@ impl Cascade {
             || self.tested_names.contains(&bloom::hash(bloom::ATTR, name))
     }
 
-    /// Two short fingerprints of `el`'s names (with attribute values):
-    /// one of the names rules test on ancestors, one of the names they
-    /// test on earlier siblings. If a fingerprint stays the same after an
-    /// edit, no element below `el` (or after it) can match differently.
-    pub fn outer_names(&self, el: NodeId, dom: &Dom) -> [u64; 2] {
-        let mut prints = [0u64; 2];
+    /// The names of `el` (with attribute values) that rules test on
+    /// ancestors or earlier siblings, as sorted prints. [`reached`] takes
+    /// two of these to find what an edit can change.
+    ///
+    /// [`reached`]: Cascade::reached
+    pub fn outer_names(&self, el: NodeId, dom: &Dom) -> Box<[u64]> {
+        let mut prints = Vec::new();
         let mut add = |h: u32, value: &str| {
-            let print = (u64::from(h) << 32 | u64::from(bloom::hash(bloom::ATTR, value)))
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            for (sum, names) in prints
-                .iter_mut()
-                .zip([&self.ancestor_names, &self.sibling_names])
-            {
-                if names.contains(&h) {
-                    *sum = sum.wrapping_add(print);
-                }
+            if self.below_rules.contains_key(&h) || self.after_rules.contains_key(&h) {
+                prints.push(u64::from(h) << 32 | u64::from(bloom::hash(bloom::ATTR, value)));
             }
         };
         for (name, value) in dom.attrs(el) {
@@ -222,7 +221,57 @@ impl Cascade {
                 _ => {}
             }
         }
-        prints
+        prints.sort_unstable();
+        prints.dedup();
+        prints.into()
+    }
+
+    /// The elements that may match differently after `el`'s outer names
+    /// went from `old` to `new` (see [`outer_names`]). For each rule that
+    /// tests a changed name on an ancestor or a sibling, these are the
+    /// elements below `el` (or after it, and below those) that have the
+    /// names the rule's last part needs. This is how Firefox's Stylo
+    /// keeps a class edit on `<body>` from restyling the whole page.
+    ///
+    /// [`outer_names`]: Cascade::outer_names
+    pub fn reached(&self, el: NodeId, dom: &Dom, old: &[u64], new: &[u64]) -> Vec<NodeId> {
+        let gone = old.iter().filter(|p| new.binary_search(p).is_err());
+        let came = new.iter().filter(|p| old.binary_search(p).is_err());
+        let mut below = Vec::new();
+        let mut after = Vec::new();
+        for h in gone.chain(came).map(|p| (p >> 32) as u32) {
+            below.extend(self.below_rules.get(&h).into_iter().flatten());
+            after.extend(self.after_rules.get(&h).into_iter().flatten());
+        }
+        let fits = |rules: &mut Vec<u32>, n: NodeId| {
+            dom.kind(n) == NodeKind::Element
+                && rules
+                    .iter()
+                    .any(|&r| self.entries[r as usize].selector.compounds[0].names_match(n, dom))
+        };
+        let mut found = Vec::new();
+        for (rules, roots) in [
+            (&mut below, vec![el]),
+            (
+                &mut after,
+                std::iter::successors(dom.next_sibling(el), |&s| dom.next_sibling(s)).collect(),
+            ),
+        ] {
+            rules.sort_unstable();
+            rules.dedup();
+            if rules.is_empty() {
+                continue;
+            }
+            for root in roots {
+                let subtree = std::iter::once(root).filter(|&r| r != el);
+                found.extend(
+                    subtree
+                        .chain(dom.descendants(root))
+                        .filter(|&n| fits(rules, n)),
+                );
+            }
+        }
+        found
     }
 }
 

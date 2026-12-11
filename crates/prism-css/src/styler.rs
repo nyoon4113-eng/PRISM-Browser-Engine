@@ -73,7 +73,7 @@ struct State {
     /// its children match against.
     filters: Vec<Bloom>,
     /// Per node: its [`Cascade::outer_names`] when it was last styled.
-    outer: Vec<[u64; 2]>,
+    outer: Vec<Box<[u64]>>,
     /// Per node: a fingerprint of its element children, to see whether
     /// they changed since it was last styled.
     kids: Vec<u64>,
@@ -98,7 +98,7 @@ struct Styled {
     hash: u64,
     /// The Bloom filter its children will use.
     filter: Bloom,
-    outer: [u64; 2],
+    outer: Box<[u64]>,
     shared: bool,
 }
 
@@ -188,20 +188,15 @@ impl Styler {
                 if dom.kind(n) != NodeKind::Element {
                     continue;
                 }
-                let [below, after] = st.cascade.outer_names(n, dom);
-                let [was_below, was_after] = st.outer[n.index()];
                 let parent_stale = dom.parent(n).is_some_and(|p| dom.dirty(p) & STYLE != 0);
                 let moved = dom.style(n).is_none() || parent_stale;
-                seeds.push((n, moved || below != was_below));
-                if after != was_after {
-                    let later =
-                        std::iter::successors(dom.next_sibling(n), |&s| dom.next_sibling(s));
-                    seeds.extend(
-                        later
-                            .filter(|&s| dom.kind(s) == NodeKind::Element)
-                            .map(|s| (s, true)),
-                    );
+                seeds.push((n, moved));
+                let names = st.cascade.outer_names(n, dom);
+                let reached = st.cascade.reached(n, dom, &st.outer[n.index()], &names);
+                if names != st.outer[n.index()] {
+                    st.refresh_filters(n, dom);
                 }
+                seeds.extend(reached.into_iter().map(|el| (el, false)));
                 // Rules like `:first-child` need the children again only
                 // if the list of children changed.
                 if st.cascade.structural && kids_print(dom, n) != st.kids[n.index()] {
@@ -356,7 +351,7 @@ impl Shared {
 impl State {
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
-        self.outer.resize(nodes, [0; 2]);
+        self.outer.resize(nodes, Box::default());
         self.kids.resize(nodes, 0);
     }
 
@@ -401,18 +396,23 @@ impl State {
     }
 
     /// The Bloom filter `el`'s children use, and its outer names.
-    fn names(&self, el: NodeId) -> (Bloom, [u64; 2]) {
-        let dom = &self.dom;
-        let parent = dom.parent(el).expect("styled elements are in the page");
-        let mut filter = self.filters[parent.index()];
-        filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
-        if let Some(id) = dom.attr(el, "id") {
-            filter.insert(bloom::hash(bloom::ID, id));
+    fn names(&self, el: NodeId) -> (Bloom, Box<[u64]>) {
+        let filter = filter_of(&self.filters, el, &self.dom);
+        (filter, self.cascade.outer_names(el, &self.dom))
+    }
+
+    /// After an edit to `el`'s tag, id or classes, brings the Bloom
+    /// filters below it up to date, so restyled elements down there see
+    /// the new names.
+    fn refresh_filters(&mut self, el: NodeId, dom: &Dom) {
+        if filter_of(&self.filters, el, dom) == self.filters[el.index()] {
+            return;
         }
-        for class in dom.attr(el, "class").unwrap_or("").split_ascii_whitespace() {
-            filter.insert(bloom::hash(bloom::CLASS, class));
+        for n in std::iter::once(el).chain(dom.descendants(el)) {
+            if dom.kind(n) == NodeKind::Element {
+                self.filters[n.index()] = filter_of(&self.filters, n, dom);
+            }
         }
-        (filter, self.cascade.outer_names(el, dom))
     }
 
     /// Gives a style its record number, reusing the number of an equal one.
@@ -446,7 +446,7 @@ impl State {
             child = self.dom.next_sibling(c);
         }
         self.filters[el.index()] = done.filter;
-        self.outer[el.index()] = done.outer;
+        self.outer[el.index()] = done.outer.clone();
         self.kids[el.index()] = kids;
         report.styled += 1;
         report.shared += usize::from(done.shared);
@@ -477,6 +477,20 @@ impl State {
             _ => Reach::None,
         }
     }
+}
+
+/// The Bloom filter of `el` and its ancestors' names, from its parent's.
+fn filter_of(filters: &[Bloom], el: NodeId, dom: &Dom) -> Bloom {
+    let parent = dom.parent(el).expect("styled elements are in the page");
+    let mut filter = filters[parent.index()];
+    filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
+    if let Some(id) = dom.attr(el, "id") {
+        filter.insert(bloom::hash(bloom::ID, id));
+    }
+    for class in dom.attr(el, "class").unwrap_or("").split_ascii_whitespace() {
+        filter.insert(bloom::hash(bloom::CLASS, class));
+    }
+    filter
 }
 
 fn hash_of(style: &ComputedStyle) -> u64 {

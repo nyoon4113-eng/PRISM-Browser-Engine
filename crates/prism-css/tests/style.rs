@@ -499,6 +499,61 @@ fn restyle_touches_only_what_changed() {
 }
 
 #[test]
+fn class_edits_on_outer_elements_reach_only_matching_elements() {
+    let html = r#"<style>
+        .night em { color: white }
+        .open ~ section i { color: red }
+        .x .a ~ .b { width: 3px }
+        p:not(.quiet p) { margin-top: 2px }
+      </style>
+      <body id=body><div id=d class=a><p id=p1><em id=e1>e</em> <span>s</span></p>
+      <p id=p2><span>t</span></p></div><div id=d2 class=b></div>
+      <section id=s><i id=i1>i</i><span>u</span></section></body>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+
+    // `.night` is tested on ancestors of `em`: only the body and the em.
+    dom.set_attr(by_id(&dom, "body"), "class", "night");
+    let r = styler.restyle(&mut dom);
+    assert_eq!((r.styled, r.changed), (2, 1), "{r:?}");
+    assert_eq!(get(&dom, &styler, "e1", "color"), "rgb(255, 255, 255)");
+    dom.take_changes();
+
+    // `.open` is tested on earlier siblings: the div and the i after it.
+    dom.set_attr(by_id(&dom, "d"), "class", "a open");
+    let r = styler.restyle(&mut dom);
+    assert_eq!((r.styled, r.changed), (2, 1), "{r:?}");
+    assert_eq!(get(&dom, &styler, "i1", "color"), "rgb(255, 0, 0)");
+    dom.take_changes();
+
+    // `.x` sits before a sibling step, but `.b` is below the body.
+    dom.set_attr(by_id(&dom, "body"), "class", "night x");
+    let r = styler.restyle(&mut dom);
+    assert_eq!((r.styled, r.changed), (2, 1), "{r:?}");
+    assert_eq!(get(&dom, &styler, "d2", "width"), "3px");
+    dom.take_changes();
+
+    // `:not(.quiet p)` tests ancestors too: the div and both p.
+    dom.set_attr(by_id(&dom, "d"), "class", "a open quiet");
+    let r = styler.restyle(&mut dom);
+    assert_eq!((r.styled, r.changed), (3, 2), "{r:?}");
+    assert_eq!(get(&dom, &styler, "p2", "margin-top"), "16px");
+
+    // The restyled page matches a page styled from scratch.
+    let mut fresh = Styler::new(false);
+    let mut copy = Dom::from_html(html);
+    copy.set_attr(by_id(&copy, "body"), "class", "night x");
+    copy.set_attr(by_id(&copy, "d"), "class", "a open quiet");
+    fresh.style_page(&mut copy);
+    let all = |dom: &Dom| dom.descendants(Dom::ROOT).collect::<Vec<_>>();
+    for (n, m) in all(&dom).into_iter().zip(all(&copy)) {
+        assert_eq!(styler.style_of(&dom, n), fresh.style_of(&copy, m));
+    }
+}
+
+#[test]
 fn restyle_handles_new_and_moved_elements() {
     let mut dom = Dom::from_html(
         "<style>.box em { color: red } li:last-child { width: 5px }</style>\
