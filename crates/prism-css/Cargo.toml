@@ -1,0 +1,21 @@
+[package]
+name = "prism-css"
+description = "PRISM's style stage: reads CSS and works out every element's style."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Splits CSS text into tokens. Everything after that is PRISM's own code.
+cssparser = "0.36"
+prism-core = { path = "../prism-core" }
+prism-dom = { path = "../prism-dom" }
+
+[[bench]]
+name = "style"
+harness = false
+
+[[bench]]
+name = "wpt"
+harness = false

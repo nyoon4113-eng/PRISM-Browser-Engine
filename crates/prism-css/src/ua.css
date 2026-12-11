@@ -1,0 +1,70 @@
+/* PRISM's user-agent style sheet: the defaults every page starts from.
+   A short version of the one in the HTML standard, for the properties
+   PRISM knows so far. */
+
+html, address, blockquote, body, center, dialog, div, figure, figcaption,
+footer, form, header, hr, legend, listing, main, p, plaintext, pre, search,
+xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd,
+dl, dt, menu, ol, ul, fieldset, details, summary, optgroup, frameset, frame {
+  display: block;
+}
+
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param,
+rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
+  display: none;
+}
+
+li { display: list-item; }
+table { display: table; box-sizing: border-box; }
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; }
+tbody { display: table-row-group; }
+tfoot { display: table-footer-group; }
+tr { display: table-row; }
+td, th { display: table-cell; padding: 1px; }
+th { font-weight: bold; }
+
+body { margin: 8px; }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, menu, dir, ol, ul {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+dd { margin-left: 40px; }
+menu, dir, ol, ul { padding-left: 40px; }
+ol ol, ol ul, ul ol, ul ul, menu ul, ul menu { margin-top: 0; margin-bottom: 0; }
+
+h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; }
+h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; }
+h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; }
+h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; }
+h1, h2, h3, h4, h5, h6 { font-weight: bold; }
+b, strong { font-weight: bolder; }
+
+i, cite, em, var, dfn, address { font-style: italic; }
+pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; }
+pre, listing, xmp, plaintext { white-space: pre; }
+small { font-size: smaller; }
+big { font-size: larger; }
+center { text-align: center; }
+nobr { white-space: nowrap; }
+a:link { color: #0000ee; }
+
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin: 0.5em auto;
+  overflow: hidden;
+}
+
+fieldset {
+  margin-left: 2px;
+  margin-right: 2px;
+  border: 2px groove;
+  padding: 0.35em 0.75em 0.625em;
+}

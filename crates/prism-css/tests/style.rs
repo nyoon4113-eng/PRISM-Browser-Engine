@@ -1,0 +1,532 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Tests for the style stage: the property table, values, selectors,
+//! the cascade, inheritance, style sharing and restyling.
+
+use prism_css::{COUNT, Declarations, Prop, Styler};
+use prism_dom::{Dom, NodeId, NodeKind};
+
+fn page(html: &str) -> (Dom, Styler) {
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    (dom, styler)
+}
+
+fn by_id(dom: &Dom, id: &str) -> NodeId {
+    dom.descendants(Dom::ROOT)
+        .find(|&n| dom.kind(n) == NodeKind::Element && dom.attr(n, "id") == Some(id))
+        .unwrap_or_else(|| panic!("no #{id}"))
+}
+
+/// A computed value of the element with this id, as CSS text.
+fn get(dom: &Dom, styler: &Styler, id: &str, prop: &str) -> String {
+    let style = styler.style_of(dom, by_id(dom, id)).expect("styled");
+    style.value(prop).expect("known property")
+}
+
+/// A declared value read back, like `element.style.getPropertyValue`.
+fn declared(css: &str, prop: &str) -> String {
+    Declarations::parse(css).value(prop)
+}
+
+#[test]
+fn the_table_has_one_row_per_longhand() {
+    assert_eq!(Prop::ALL.len(), COUNT);
+    for prop in Prop::ALL {
+        assert_eq!(Prop::from_name(prop.name()), Some(prop));
+    }
+    assert_eq!(Prop::from_name("COLOR"), Some(Prop::Color));
+    assert!(Prop::Color.inherited() && Prop::FontSize.inherited());
+    assert!(!Prop::MarginTop.inherited() && !Prop::Display.inherited());
+    // Shorthands are not longhands.
+    assert_eq!(Prop::from_name("margin"), None);
+    assert_eq!(Prop::from_name("float"), None);
+}
+
+#[test]
+fn initial_values_come_from_the_table() {
+    let (dom, styler) = page("<p id=p>hi</p>");
+    let cases = [
+        ("position", "static"),
+        ("width", "auto"),
+        ("max-width", "none"),
+        ("margin-left", "0px"),
+        ("border-top-style", "none"),
+        ("border-top-width", "0px"),
+        ("border-top-color", "rgb(0, 0, 0)"),
+        ("box-sizing", "content-box"),
+        ("background-color", "rgba(0, 0, 0, 0)"),
+        ("font-family", "serif"),
+        ("font-weight", "400"),
+        ("line-height", "normal"),
+        ("text-align", "start"),
+        ("overflow-x", "visible"),
+    ];
+    for (prop, want) in cases {
+        assert_eq!(get(&dom, &styler, "p", prop), want, "{prop}");
+    }
+}
+
+#[test]
+fn values_are_read_and_written_back() {
+    let cases = [
+        ("width: 10px", "width", "10px"),
+        ("width: 50%", "width", "50%"),
+        ("width: 0", "width", "0px"),
+        ("width: -1px", "width", ""),
+        ("width: 10", "width", ""),
+        ("margin-top: -1.5em", "margin-top", "-1.5em"),
+        ("min-width: max-content", "min-width", "max-content"),
+        ("width: calc(10px + 2em)", "width", "calc(2em + 10px)"),
+        ("width: calc(10px + 2)", "width", ""),
+        ("color: #f00", "color", "rgb(255, 0, 0)"),
+        ("color: rgba(0, 0, 0, .5)", "color", "rgba(0, 0, 0, 0.5)"),
+        (
+            "color: rgb(0 128 0 / 25%)",
+            "color",
+            "rgba(0, 128, 0, 0.25)",
+        ),
+        ("color: hsl(120, 100%, 25%)", "color", "rgb(0, 128, 0)"),
+        ("color: teal", "color", "teal"),
+        ("color: currentcolor", "color", "currentcolor"),
+        ("color: nonsense", "color", ""),
+        ("font-weight: bold", "font-weight", "bold"),
+        ("font-weight: 1001", "font-weight", ""),
+        ("font-size: larger", "font-size", "larger"),
+        ("line-height: 1.5", "line-height", "1.5"),
+        ("line-height: -1", "line-height", ""),
+        ("display: inline-block", "display", "inline-block"),
+        ("display: blocky", "display", ""),
+        (
+            "font-family: 'Times New Roman', serif",
+            "font-family",
+            "Times New Roman, serif",
+        ),
+        (
+            "font-family: '1st', 'serif'",
+            "font-family",
+            "\"1st\", \"serif\"",
+        ),
+        ("font-family: cursive serif", "font-family", ""),
+        ("display: inline flow-root", "display", "inline-block"),
+        ("display: list-item inline", "display", "inline list-item"),
+        ("display: flex block", "display", "flex"),
+        ("display: table list-item", "display", ""),
+        ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
+        ("color: rgb(10%, 20, 30%)", "color", ""),
+        (
+            "color: color(display-p3 100% 0.5 none / 50%)",
+            "color",
+            "color(display-p3 1 0.5 none / 0.5)",
+        ),
+        ("color: lab(120 -20 30)", "color", "lab(100 -20 30)"),
+        ("color: oklch(50% 0.2 1turn)", "color", "oklch(0.5 0.2 360)"),
+        ("color: Canvas", "color", "canvas"),
+        ("font-style: oblique 10grad", "font-style", "oblique 10grad"),
+        ("font-style: oblique 0deg", "font-style", "normal"),
+        ("font-style: oblique 91deg", "font-style", ""),
+        (
+            "font-family: Open   Sans, sans-serif",
+            "font-family",
+            "Open Sans, sans-serif",
+        ),
+        ("font-family: serif, inherit", "font-family", ""),
+        ("color: inherit", "color", "inherit"),
+        ("margin-top: unset", "margin-top", "unset"),
+    ];
+    for (css, prop, want) in cases {
+        assert_eq!(declared(css, prop), want, "{css}");
+    }
+}
+
+#[test]
+fn shorthands_split_and_join() {
+    assert_eq!(declared("margin: 1px 2px", "margin-left"), "2px");
+    assert_eq!(declared("margin: 1px 2px", "margin"), "1px 2px");
+    assert_eq!(declared("margin: 1px 2px 1px 2px", "margin"), "1px 2px");
+    assert_eq!(declared("margin: 1px 2px 3px", "margin-left"), "2px");
+    assert_eq!(
+        declared("padding: 1px 2px 3px 4px", "padding"),
+        "1px 2px 3px 4px"
+    );
+    assert_eq!(declared("padding: 1px 2px 3px 4px 5px", "padding"), "");
+    assert_eq!(declared("overflow: hidden scroll", "overflow-y"), "scroll");
+    assert_eq!(declared("overflow: hidden", "overflow"), "hidden");
+    assert_eq!(
+        declared("border: 1px solid red", "border-left-style"),
+        "solid"
+    );
+    assert_eq!(declared("border: 1px solid red", "border"), "1px solid red");
+    assert_eq!(declared("border-top: red 2px", "border-top"), "2px red");
+    assert_eq!(declared("border-top: red 2px", "border-top-style"), "none");
+    assert_eq!(declared("border-top: red blue", "border-top"), "");
+    assert_eq!(declared("border: 1px; border-top-width: 2px", "border"), "");
+    assert_eq!(declared("margin: inherit", "margin-top"), "inherit");
+    assert_eq!(declared("margin: inherit", "margin"), "inherit");
+}
+
+#[test]
+fn important_and_bad_declarations() {
+    let d = Declarations::parse("color: red !important; width: ; bogus: 1; height: 5px");
+    assert_eq!(d.value("color"), "red");
+    assert_eq!(d.value("width"), "");
+    assert_eq!(d.value("height"), "5px");
+}
+
+/// Each element's color says which rule matched it.
+const MATCHING: &str = r#"
+<style>
+  * { color: black }
+  span { color: rgb(1, 0, 0) }
+  .c { color: rgb(2, 0, 0) }
+  #i { color: rgb(3, 0, 0) }
+  [data-x] { color: rgb(4, 0, 0) }
+  [data-y="b"] { color: rgb(5, 0, 0) }
+  [data-z~="two"] { color: rgb(6, 0, 0) }
+  [lang|=en] { color: rgb(7, 0, 0) }
+  [href^="https"] { color: rgb(8, 0, 0) }
+  [href$=".pdf"] { color: rgb(9, 0, 0) }
+  [title*=mid] { color: rgb(10, 0, 0) }
+  section em { color: rgb(11, 0, 0) }
+  ul > li { color: rgb(12, 0, 0) }
+  h2 + p { color: rgb(13, 0, 0) }
+  h3 ~ p { color: rgb(14, 0, 0) }
+  ol li:first-child { color: rgb(15, 0, 0) }
+  ol li:last-child { color: rgb(16, 0, 0) }
+  b:not(.skip) { color: rgb(17, 0, 0) }
+  dl dd:nth-child(2n) { color: rgb(18, 0, 0) }
+  i::before, i:hover { color: rgb(99, 0, 0) }
+  q:unknown, q { color: rgb(98, 0, 0) }
+</style>
+<span id=t1>t</span>
+<p id=t2 class="a c">c</p>
+<p id=i>i</p>
+<p id=t4 data-x>x</p>
+<p id=t5 data-y=b>y</p>
+<p id=t6 data-z="one two">z</p>
+<p id=t7 lang=en-US>l</p>
+<a id=t8 href="https://x">h</a>
+<a id=t9 href="/f.pdf">h</a>
+<p id=t10 title="a mid b">m</p>
+<section><div><em id=t11>e</em></div></section>
+<ul><li id=t12>li</li></ul>
+<div><ul><li><ol><li id=nested>n</li></ol></li></ul></div>
+<h2>h</h2><p id=t13>after h2</p><p id=not13>later</p>
+<h3>h</h3><div></div><p id=t14>later</p>
+<ol><li id=t15>a</li><li id=mid>b</li><li id=t16>c</li></ol>
+<b id=t17>b</b><b id=no17 class=skip>b</b>
+<dl><dt>t</dt><dd id=t18>d</dd><dd id=no18>d</dd></dl>
+<i id=never>i</i>
+<q id=dropped>q</q>
+"#;
+
+#[test]
+fn selectors_match_right_to_left() {
+    let (dom, styler) = page(MATCHING);
+    let red = |n: u8| format!("rgb({n}, 0, 0)");
+    for n in 1..=18 {
+        if n == 3 {
+            continue;
+        }
+        assert_eq!(
+            get(&dom, &styler, &format!("t{n}"), "color"),
+            red(n),
+            "t{n}"
+        );
+    }
+    assert_eq!(get(&dom, &styler, "i", "color"), red(3));
+    // `ol li:first-child` also matches the li inside `ul li ol`.
+    assert_eq!(get(&dom, &styler, "nested", "color"), red(16));
+    assert_eq!(get(&dom, &styler, "not13", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "mid", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "no17", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "no18", "color"), "rgb(0, 0, 0)");
+    // Pseudo-elements and states never match; a list with an unknown
+    // pseudo-class is dropped whole.
+    assert_eq!(get(&dom, &styler, "never", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "dropped", "color"), "rgb(0, 0, 0)");
+}
+
+#[test]
+fn more_specific_selectors_win() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { width: 1px }
+          .b.c { width: 2px }
+          p.b { width: 3px }
+          p { width: 4px }
+          .b { height: 1px }
+          .c { height: 2px }
+          p:not(#z) { min-width: 1px }
+          .b.c { min-width: 2px }
+        </style>
+        <p id=a class="b c">a</p><p id=bc class="b c">b</p><p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "a", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "bc", "width"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "width"), "4px");
+    // Equal specificity: the later rule wins.
+    assert_eq!(get(&dom, &styler, "bc", "height"), "2px");
+    // `:not(#z)` counts as an id.
+    assert_eq!(get(&dom, &styler, "bc", "min-width"), "1px");
+}
+
+#[test]
+fn cascade_order() {
+    let (dom, styler) = page(
+        r#"<style>
+          div { width: 1px; height: 1px !important; min-width: 1px !important }
+          #x { width: 2px }
+          body { margin-top: 3px }
+          ul { padding-left: 7px }
+        </style>
+        <div id=x style="width: 9px; height: 9px; min-width: 9px !important"></div>
+        <ul id=u></ul>"#,
+    );
+    // style="" beats every author rule, however specific.
+    assert_eq!(get(&dom, &styler, "x", "width"), "9px");
+    // Author !important beats normal style="".
+    assert_eq!(get(&dom, &styler, "x", "height"), "1px");
+    // style="" !important beats author !important.
+    assert_eq!(get(&dom, &styler, "x", "min-width"), "9px");
+    // Author rules beat the user-agent sheet (which gives ul 40px).
+    assert_eq!(get(&dom, &styler, "u", "padding-left"), "7px");
+}
+
+#[test]
+fn the_user_agent_sheet_applies() {
+    let (dom, styler) = page(
+        "<h1 id=h>h</h1><p id=p>p</p><span id=s>s</span><ul><li id=l>l</li></ul>\
+         <pre id=pre>x</pre><b id=b>b</b><script id=js></script>",
+    );
+    assert_eq!(get(&dom, &styler, "h", "display"), "block");
+    assert_eq!(get(&dom, &styler, "h", "font-size"), "32px");
+    assert_eq!(get(&dom, &styler, "h", "margin-top"), "21.44px");
+    assert_eq!(get(&dom, &styler, "h", "font-weight"), "700");
+    assert_eq!(get(&dom, &styler, "p", "margin-bottom"), "16px");
+    assert_eq!(get(&dom, &styler, "s", "display"), "inline");
+    assert_eq!(get(&dom, &styler, "l", "display"), "list-item");
+    assert_eq!(get(&dom, &styler, "pre", "white-space"), "pre");
+    assert_eq!(get(&dom, &styler, "pre", "font-family"), "monospace");
+    assert_eq!(get(&dom, &styler, "b", "font-weight"), "700");
+    assert_eq!(get(&dom, &styler, "js", "display"), "none");
+    let body = dom
+        .descendants(Dom::ROOT)
+        .find(|&n| dom.name(n) == "body")
+        .unwrap();
+    let body = styler.style_of(&dom, body).unwrap();
+    assert_eq!(body.value("margin").unwrap(), "8px");
+}
+
+#[test]
+fn values_inherit_and_compute() {
+    let (dom, styler) = page(
+        r#"<style>
+          #outer { color: green; font-size: 20px; border: 2px solid; margin-left: 10px; line-height: 150% }
+          #mid { font-size: 1.5em; margin-left: inherit; border-color: initial }
+          #inner { font-size: 50%; width: 2em; color: initial; height: 10rem }
+          #none { border: 7px none red }
+          #thin { border: 0.5px solid; width: calc(10% + 1em) }
+          #abs { position: absolute; display: inline }
+          #fix { position: fixed; display: inline list-item; text-align: match-parent }
+          #odd { width: calc(10px - 2em); font-weight: calc(2000); font-style: oblique 10grad; line-height: 2 }
+        </style>
+        <div id=outer><div id=mid><span id=inner>x</span><p id=thin>t</p></div></div>
+        <p id=none>n</p><span id=abs>a</span><b id=fix>f</b><i id=odd>o</i>"#,
+    );
+    assert_eq!(get(&dom, &styler, "mid", "color"), "rgb(0, 128, 0)");
+    assert_eq!(get(&dom, &styler, "mid", "font-size"), "30px");
+    // Line heights inherit as computed pixels, not percentages.
+    assert_eq!(get(&dom, &styler, "mid", "line-height"), "30px");
+    // Borders are not inherited; `inherit` asks for the parent's value.
+    assert_eq!(get(&dom, &styler, "mid", "border-top-style"), "none");
+    assert_eq!(get(&dom, &styler, "mid", "margin-left"), "10px");
+    assert_eq!(get(&dom, &styler, "inner", "font-size"), "15px");
+    assert_eq!(get(&dom, &styler, "inner", "width"), "30px");
+    assert_eq!(get(&dom, &styler, "inner", "height"), "160px");
+    assert_eq!(get(&dom, &styler, "inner", "color"), "rgb(0, 0, 0)");
+    // A border with style none has no width.
+    assert_eq!(get(&dom, &styler, "none", "border-left-width"), "0px");
+    assert_eq!(
+        get(&dom, &styler, "none", "border-left-color"),
+        "rgb(255, 0, 0)"
+    );
+    assert_eq!(get(&dom, &styler, "thin", "border-top-width"), "1px");
+    assert_eq!(get(&dom, &styler, "thin", "width"), "calc(10% + 30px)");
+    // Boxes taken out of the flow become blocks.
+    assert_eq!(get(&dom, &styler, "abs", "display"), "block");
+    assert_eq!(get(&dom, &styler, "fix", "display"), "list-item");
+    // `match-parent` turns the parent's `start` into a side.
+    assert_eq!(get(&dom, &styler, "fix", "text-align"), "left");
+    // A calc() below zero stops at zero where negative values are not allowed.
+    assert_eq!(get(&dom, &styler, "odd", "width"), "0px");
+    assert_eq!(get(&dom, &styler, "odd", "font-weight"), "1000");
+    assert_eq!(get(&dom, &styler, "odd", "font-style"), "oblique 9deg");
+    // Like browsers, a line height that is a number reads back as pixels.
+    assert_eq!(get(&dom, &styler, "odd", "line-height"), "32px");
+}
+
+#[test]
+fn media_and_style_elements() {
+    let (dom, styler) = page(
+        r#"<style media=print> p { width: 1px } </style>
+        <style>
+          @media print { p { height: 1px } }
+          @media screen and (min-width: 800px) { p { min-width: 2px } }
+          @media (max-width: 100px) { p { max-width: 3px } }
+          @import "other.css";
+          @font-face { font-family: x }
+          p { margin-top: 4px }
+        </style>
+        <p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "p", "width"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "min-width"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "max-width"), "none");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "4px");
+}
+
+#[test]
+fn look_alike_siblings_share_one_record() {
+    let items = "<li class=item>x</li>".repeat(20);
+    let html = format!(
+        "<style>.item {{ color: red }} li:first-child {{ color: blue }}</style><ul>{items}</ul>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    let report = styler.style_page(&mut dom);
+    assert!(report.shared >= 15, "{report:?}");
+    let li: Vec<NodeId> = dom
+        .descendants(Dom::ROOT)
+        .filter(|&n| dom.name(n) == "li")
+        .collect();
+    let color = |n: NodeId| styler.style_of(&dom, n).unwrap().value("color").unwrap();
+    // Sharing never hides a rule that depends on siblings.
+    assert_eq!(color(li[0]), "rgb(0, 0, 255)");
+    assert_eq!(color(li[1]), "rgb(255, 0, 0)");
+    assert_eq!(color(li[19]), "rgb(255, 0, 0)");
+    assert_eq!(dom.style(li[1]), dom.style(li[19]));
+    // Text nodes take their element's record.
+    let text = dom.first_child(li[5]).unwrap();
+    assert_eq!(dom.style(text), dom.style(li[5]));
+}
+
+#[test]
+fn beams_give_the_same_styles_as_one_thread() {
+    let rows: String = (0..400)
+        .map(|i| format!("<div class=r{}><p>row <b>{i}</b></p></div>", i % 7))
+        .collect();
+    let html = format!(
+        "<style>.r3 p {{ color: red }} div > p {{ margin: 2px }} b {{ font-size: 2em }}</style>{rows}"
+    );
+    let mut one = Dom::from_html(&html);
+    let mut many = Dom::from_html(&html);
+    let (mut s1, mut s2) = (Styler::new(false), Styler::new(true));
+    let a = s1.style_page(&mut one);
+    let b = s2.style_page(&mut many);
+    assert_eq!(a.styled, b.styled);
+    for n in one.descendants(Dom::ROOT) {
+        let (x, y) = (s1.style_of(&one, n), s2.style_of(&many, n));
+        assert_eq!(x, y, "node {n:?}");
+    }
+}
+
+#[test]
+fn restyle_touches_only_what_changed() {
+    let html = r#"<style>
+        .big { font-size: 30px }
+        .wide { width: 100px }
+        .hot { color: red }
+        .hot > b { color: blue }
+      </style>
+      <div id=a><p id=p1>one <b id=b1>bold</b></p><p id=p2>two</p></div>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+
+    // Nothing changed: nothing restyled.
+    assert_eq!(styler.restyle(&mut dom).styled, 0);
+
+    // A not-inherited change: only that element.
+    dom.set_attr(by_id(&dom, "p1"), "class", "wide");
+    let r = styler.restyle(&mut dom);
+    assert_eq!((r.styled, r.changed), (1, 1), "{r:?}");
+    assert_eq!(get(&dom, &styler, "p1", "width"), "100px");
+    dom.take_changes();
+
+    // An inherited change: the element and the children it reaches.
+    dom.set_attr(by_id(&dom, "p2"), "class", "big");
+    let r = styler.restyle(&mut dom);
+    assert_eq!(r.styled, 1, "p2 has only text inside: {r:?}");
+    dom.set_attr(by_id(&dom, "a"), "class", "big");
+    let r = styler.restyle(&mut dom);
+    assert_eq!(r.styled, 4, "div, both p and the b: {r:?}");
+    assert_eq!(get(&dom, &styler, "b1", "font-size"), "30px");
+    dom.take_changes();
+
+    // A class some rule tests on ancestors restyles the subtree, even
+    // where nothing inherited changes.
+    dom.set_attr(by_id(&dom, "p1"), "class", "hot");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "b1", "color"), "rgb(0, 0, 255)");
+    dom.take_changes();
+
+    // The restyled page matches a page styled from scratch.
+    let mut fresh = Styler::new(false);
+    let mut copy = Dom::from_html(html);
+    copy.set_attr(by_id(&copy, "p1"), "class", "hot");
+    copy.set_attr(by_id(&copy, "p2"), "class", "big");
+    copy.set_attr(by_id(&copy, "a"), "class", "big");
+    fresh.style_page(&mut copy);
+    for id in ["a", "p1", "p2", "b1"] {
+        assert_eq!(
+            styler.style_of(&dom, by_id(&dom, id)),
+            fresh.style_of(&copy, by_id(&copy, id)),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn restyle_handles_new_and_moved_elements() {
+    let mut dom = Dom::from_html(
+        "<style>.box em { color: red } li:last-child { width: 5px }</style>\
+         <div id=box class=box></div><ul id=u><li id=l1>a</li></ul><span id=s><em id=e>e</em></span>",
+    );
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+    // Move the span (and its em) into the box.
+    let span = by_id(&dom, "s");
+    dom.append(by_id(&dom, "box"), span);
+    // Add a list item after the first.
+    let li = dom.create_element("li");
+    let text = dom.create_text("b");
+    dom.append(li, text);
+    dom.append(by_id(&dom, "u"), li);
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "e", "color"), "rgb(255, 0, 0)");
+    assert_eq!(get(&dom, &styler, "l1", "width"), "auto");
+    assert_eq!(
+        styler.style_of(&dom, li).unwrap().value("width").unwrap(),
+        "5px"
+    );
+    assert!(dom.style(text).is_some());
+}
+
+#[test]
+fn editing_a_style_element_restyles_the_page() {
+    let mut dom = Dom::from_html("<style id=css>p { width: 1px }</style><p id=p>p</p>");
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+    let text = dom.first_child(by_id(&dom, "css")).unwrap();
+    dom.set_text(text, "p { width: 2px }");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "p", "width"), "2px");
+}

@@ -1,0 +1,278 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Style sheets: rules, declarations, and `@media`.
+//!
+//! A sheet is a list of rules like `p.note { color: red }`. Each rule has
+//! selectors (before the `{`) and declarations (inside it). Anything PRISM
+//! cannot read is skipped, one rule or one declaration at a time, the way
+//! CSS asks: a typo spoils only the part it is in.
+
+use crate::props::{Name, Prop, lookup};
+use crate::selector::{Selector, parse_list, top_level};
+use crate::shorthand;
+use crate::tokens::{Tok, tokenize};
+use crate::values::{Input, Value, Wide, block_len};
+use std::sync::Arc;
+
+/// One declaration, after shorthands are split: a longhand and its value.
+#[derive(Debug, Clone)]
+pub(crate) struct Decl {
+    pub prop: Prop,
+    pub value: Value,
+    pub important: bool,
+}
+
+pub(crate) struct Rule {
+    pub selectors: Vec<Selector>,
+    pub decls: Arc<[Decl]>,
+}
+
+/// A style sheet, read and ready to match.
+pub struct Sheet {
+    pub(crate) rules: Vec<Rule>,
+}
+
+impl Sheet {
+    /// Reads `css`. Rules inside `@media` blocks are kept only if the
+    /// media query holds for a window `width` pixels wide.
+    pub fn parse(css: &str, width: f32) -> Sheet {
+        let mut rules = Vec::new();
+        read_rules(&tokenize(css), width, &mut rules);
+        Sheet { rules }
+    }
+
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+fn read_rules(toks: &[Tok], width: f32, out: &mut Vec<Rule>) {
+    let mut rest = toks;
+    while let Some(first) = rest.first() {
+        if matches!(first, Tok::Space | Tok::Bad) {
+            rest = &rest[1..];
+            continue;
+        }
+        // The prelude ends at a block, or at `;` for an at-rule.
+        let at_rule = matches!(first, Tok::AtKeyword(_));
+        let end = top_level(rest, |t| {
+            matches!(t, Tok::Open('{')) || (at_rule && matches!(t, Tok::Semicolon))
+        });
+        let (body, next) = match rest.get(end) {
+            Some(Tok::Open('{')) => {
+                let len = block_len(&rest[end + 1..]);
+                (&rest[end + 1..end + 1 + len], end + len + 2)
+            }
+            _ => (&[][..], end + 1),
+        };
+        match first {
+            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
+                if media_matches(&rest[1..end], width) {
+                    read_rules(body, width, out);
+                }
+            }
+            Tok::AtKeyword(_) => {}
+            _ if end == rest.len() => {} // A selector with no block.
+            _ => {
+                if let Some(selectors) = parse_list(&rest[..end]) {
+                    out.push(Rule {
+                        selectors,
+                        decls: declarations(body).into(),
+                    });
+                }
+            }
+        }
+        rest = &rest[next.min(rest.len())..];
+    }
+}
+
+/// Reads declarations like `color: red; margin: 0 !important`.
+pub(crate) fn declarations(toks: &[Tok]) -> Vec<Decl> {
+    let mut out = Vec::new();
+    let mut rest = toks;
+    while !rest.is_empty() {
+        let end = top_level(rest, |t| matches!(t, Tok::Semicolon));
+        declaration(&rest[..end], &mut out);
+        rest = rest.get(end + 1..).unwrap_or(&[]);
+    }
+    out
+}
+
+fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
+    let mut input = Input::new(toks);
+    let (Some(Tok::Ident(name)), Some(Tok::Colon)) = (input.next(), input.next()) else {
+        return;
+    };
+    let Some(name) = lookup(&name.to_ascii_lowercase()) else {
+        return;
+    };
+    let (toks, important) = strip_important(input.rest());
+    let mut value = Input::new(toks);
+    let wide = value
+        .attempt(|v| {
+            let w = v.try_keyword(&["inherit", "initial", "unset"])?;
+            v.at_end().then_some(w)
+        })
+        .map(|w| Value::Wide([Wide::Inherit, Wide::Initial, Wide::Unset][w as usize]));
+    let decl = |prop, value| Decl {
+        prop,
+        value,
+        important,
+    };
+    match (name, wide) {
+        (Name::Long(prop), Some(w)) => out.push(decl(prop, w)),
+        (Name::Short(sh), Some(w)) => out.extend(sh.longhands.iter().map(|&p| decl(p, w.clone()))),
+        (Name::Long(prop), None) => {
+            if let Some(v) = prop.info().ty.parse(&mut value).filter(|_| value.at_end()) {
+                out.push(decl(prop, v));
+            }
+        }
+        (Name::Short(sh), None) => {
+            if let Some(values) = shorthand::expand(sh, &mut value) {
+                out.extend(
+                    sh.longhands
+                        .iter()
+                        .copied()
+                        .zip(values)
+                        .map(|(p, v)| decl(p, v)),
+                );
+            }
+        }
+    }
+}
+
+/// Takes `!important` off the end of a value, if it is there.
+fn strip_important(toks: &[Tok]) -> (&[Tok], bool) {
+    let mut solid = toks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, t)| **t != Tok::Space);
+    match (solid.next(), solid.next()) {
+        (Some((_, Tok::Ident(word))), Some((bang, Tok::Delim('!'))))
+            if word.eq_ignore_ascii_case("important") =>
+        {
+            (&toks[..bang], true)
+        }
+        _ => (toks, false),
+    }
+}
+
+/// Whether a media query list like `screen and (min-width: 600px), print`
+/// holds. PRISM is always a screen; widths are compared with the window,
+/// and other features are taken not to hold.
+fn media_matches(toks: &[Tok], width: f32) -> bool {
+    if toks.iter().all(|t| *t == Tok::Space) {
+        return true;
+    }
+    let mut rest = toks;
+    loop {
+        let end = top_level(rest, |t| matches!(t, Tok::Comma));
+        if media_query(&rest[..end], width) {
+            return true;
+        }
+        match rest.get(end + 1..) {
+            Some(more) => rest = more,
+            None => return false,
+        }
+    }
+}
+
+/// Whether a `media=""` attribute's query list holds.
+pub(crate) fn media_holds(text: &str, width: f32) -> bool {
+    media_matches(&tokenize(text), width)
+}
+
+/// One query: `[not | only] type [and (feature)]...`, or features alone.
+fn media_query(toks: &[Tok], width: f32) -> bool {
+    let mut input = Input::new(toks);
+    let not = input.try_keyword(&["not"]).is_some();
+    input.try_keyword(&["only"]);
+    let mut holds = true;
+    let mut need_and = false;
+    if let Some(Tok::Ident(_)) = input.peek() {
+        holds = input.try_keyword(&["screen", "all"]).is_some();
+        if !holds {
+            input.next(); // Another media type, like `print`.
+        }
+        need_and = true;
+    }
+    while !input.at_end() {
+        if need_and && input.try_keyword(&["and"]).is_none() {
+            return false;
+        }
+        need_and = true;
+        let Some(Tok::Open('(')) = input.next() else {
+            return false;
+        };
+        holds &= feature(input.block(), width);
+    }
+    holds != not
+}
+
+/// One `(name: value)` test. Only widths are known.
+fn feature(mut input: Input, width: f32) -> bool {
+    let Some(i) = input.try_keyword(&["min-width", "max-width", "width"]) else {
+        return false;
+    };
+    let px = match (input.next(), input.next()) {
+        (Some(Tok::Colon), Some(Tok::Dimension { value, unit })) => match &**unit {
+            u if u.eq_ignore_ascii_case("px") => *value,
+            u if u.eq_ignore_ascii_case("em") || u.eq_ignore_ascii_case("rem") => value * 16.0,
+            _ => return false,
+        },
+        (Some(Tok::Colon), Some(Tok::Number { value, .. })) if *value == 0.0 => 0.0,
+        _ => return false,
+    };
+    input.at_end()
+        && match i {
+            0 => width >= px,
+            1 => width <= px,
+            _ => width == px,
+        }
+}
+
+/// The declarations of a `style=""` attribute or a CSSOM-like block,
+/// with a way to read them back as text.
+pub struct Declarations(pub(crate) Vec<Decl>);
+
+impl Declarations {
+    pub fn parse(text: &str) -> Declarations {
+        Declarations(declarations(&tokenize(text)))
+    }
+
+    /// A property's value as CSS text, like `getPropertyValue` in a
+    /// browser: empty if it is not set, or if a shorthand cannot say it.
+    pub fn value(&self, name: &str) -> String {
+        let last = |prop: Prop| self.0.iter().rev().find(|d| d.prop == prop);
+        match lookup(&name.to_ascii_lowercase()) {
+            None => String::new(),
+            Some(Name::Long(prop)) => {
+                last(prop).map_or(String::new(), |d| prop.info().ty.to_css(&d.value))
+            }
+            Some(Name::Short(sh)) => {
+                let Some(values) = sh
+                    .longhands
+                    .iter()
+                    .map(|&p| last(p).map(|d| &d.value))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return String::new();
+                };
+                let wide = values
+                    .iter()
+                    .filter(|v| matches!(v, Value::Wide(_)))
+                    .count();
+                match wide {
+                    0 => shorthand::serialize(sh, &values, false).unwrap_or_default(),
+                    n if n == values.len() && values.iter().all(|v| *v == values[0]) => {
+                        sh.longhands[0].info().ty.to_css(values[0])
+                    }
+                    _ => String::new(),
+                }
+            }
+        }
+    }
+}

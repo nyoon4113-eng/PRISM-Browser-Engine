@@ -1,0 +1,76 @@
+# Every CSS property PRISM understands, one per row.
+#
+# Longhands:  name | inherited (yes or no) | initial value | value type
+# Shorthands: name | shorthand             | how it splits | longhands it sets
+#
+# The build script (build.rs) turns this table into Rust code, so adding a
+# property is one new row. Rows are worked out in this order, so font-size
+# and color come first: em units and currentcolor in later rows need them.
+#
+# Value types (see src/values.rs):
+#   keywords a b c            one of the listed words
+#   length [min0] [percent] [words...]
+#                             a length; min0 refuses negative ones, percent
+#                             allows percentages, and any other words are
+#                             keywords the property also takes (like auto)
+#   line-width                a border width: a length, thin, medium or thick
+#   display a b c             like keywords, but also the two- and three-word
+#                             forms (`inline flow-root`); a+b is the value `a b`
+#   color, font-family, font-size, font-style, font-weight, line-height
+
+font-size           | yes | medium       | font-size
+color               | yes | black        | color
+display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none
+position            | no  | static       | keywords static relative absolute fixed sticky
+width               | no  | auto         | length min0 percent auto min-content max-content fit-content
+height              | no  | auto         | length min0 percent auto min-content max-content fit-content
+min-width           | no  | auto         | length min0 percent auto min-content max-content fit-content
+min-height          | no  | auto         | length min0 percent auto min-content max-content fit-content
+max-width           | no  | none         | length min0 percent none min-content max-content fit-content
+max-height          | no  | none         | length min0 percent none min-content max-content fit-content
+margin-top          | no  | 0            | length percent auto
+margin-right        | no  | 0            | length percent auto
+margin-bottom       | no  | 0            | length percent auto
+margin-left         | no  | 0            | length percent auto
+padding-top         | no  | 0            | length min0 percent
+padding-right       | no  | 0            | length min0 percent
+padding-bottom      | no  | 0            | length min0 percent
+padding-left        | no  | 0            | length min0 percent
+border-top-style    | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-right-style  | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-bottom-style | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-left-style   | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-top-width    | no  | medium       | line-width
+border-right-width  | no  | medium       | line-width
+border-bottom-width | no  | medium       | line-width
+border-left-width   | no  | medium       | line-width
+border-top-color    | no  | currentcolor | color
+border-right-color  | no  | currentcolor | color
+border-bottom-color | no  | currentcolor | color
+border-left-color   | no  | currentcolor | color
+box-sizing          | no  | content-box  | keywords content-box border-box
+background-color    | no  | transparent  | color
+font-family         | yes | serif        | font-family
+font-weight         | yes | normal       | font-weight
+font-style          | yes | normal       | font-style
+line-height         | yes | normal       | line-height
+text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
+white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
+visibility          | yes | visible      | keywords visible hidden collapse
+overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
+overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
+
+# Shorthands. box4 takes one to four values (top, right, bottom, left);
+# pair takes one or two; side takes a width, a style and a color in any
+# order; border is side for all four sides at once.
+margin              | shorthand | box4   | margin-top margin-right margin-bottom margin-left
+padding             | shorthand | box4   | padding-top padding-right padding-bottom padding-left
+border-width        | shorthand | box4   | border-top-width border-right-width border-bottom-width border-left-width
+border-style        | shorthand | box4   | border-top-style border-right-style border-bottom-style border-left-style
+border-color        | shorthand | box4   | border-top-color border-right-color border-bottom-color border-left-color
+border-top          | shorthand | side   | border-top-width border-top-style border-top-color
+border-right        | shorthand | side   | border-right-width border-right-style border-right-color
+border-bottom       | shorthand | side   | border-bottom-width border-bottom-style border-bottom-color
+border-left         | shorthand | side   | border-left-width border-left-style border-left-color
+border              | shorthand | border | border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color
+overflow            | shorthand | pair   | overflow-x overflow-y
