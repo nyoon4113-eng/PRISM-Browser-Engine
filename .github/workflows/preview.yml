@@ -49,3 +49,6 @@ jobs:
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
 
+      - name: Count prism-css lines
+        if: runner.os == 'Linux'
+        run: cargo install tokei --locked -q && tokei crates/prism-css
