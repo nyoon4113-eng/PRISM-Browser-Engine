@@ -32,7 +32,7 @@ jobs:
       - name: Measure the Tiny DOM's memory on that article
         run: cargo bench -p prism-dom --bench memory
         env:
-          PRISM_PAGE: page.html
+          PRISM_PAGE: ${{ github.workspace }}/page.html
 
   exe:
     runs-on: windows-latest
