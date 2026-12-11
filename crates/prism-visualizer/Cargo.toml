@@ -8,4 +8,5 @@ authors.workspace = true
 
 [dependencies]
 prism-core = { path = "../prism-core" }
-eframe = "0.31"
+# Draws with wgpu (DirectX 12 on Windows, Vulkan or OpenGL on Linux).
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }

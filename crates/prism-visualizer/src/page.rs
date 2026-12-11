@@ -107,7 +107,9 @@ pub fn start(controls: Arc<Controls>) -> Feed {
 }
 
 fn run(mut router: Router, controls: &Controls, last: &Mutex<Frame>) {
-    for frame in 0u32.. {
+    let mut frame = 0u32;
+    loop {
+        frame = frame.wrapping_add(1);
         let start = Instant::now();
         while controls.paused.load(Relaxed) {
             std::thread::sleep(FRAME);
@@ -115,7 +117,7 @@ fn run(mut router: Router, controls: &Controls, last: &Mutex<Frame>) {
         let start_ns = router.epoch().elapsed().as_nanos() as u64;
         let load = f64::from(controls.load.load(Relaxed)) / 100.0;
         for &(kind, priority, items, flags, every, copies) in &PAGE {
-            if frame % every != 0 {
+            if !frame.is_multiple_of(every) {
                 continue;
             }
             let items = ((f64::from(items) * load) as u32).max(1);
@@ -125,7 +127,7 @@ fn run(mut router: Router, controls: &Controls, last: &Mutex<Frame>) {
                 );
             }
         }
-        if controls.scroll.swap(false, Relaxed) || frame % SCROLL_EVERY == 0 {
+        if controls.scroll.swap(false, Relaxed) || frame.is_multiple_of(SCROLL_EVERY) {
             router.release_delayed();
         }
         router.wait();

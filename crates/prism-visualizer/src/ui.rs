@@ -167,7 +167,7 @@ impl App {
                 pos2(area.left(), plot.top() + i as f32 * row_h),
                 vec2(area.width(), row_h),
             );
-            if i % 2 == 0 {
+            if i.is_multiple_of(2) {
                 painter.rect_filled(row, 0.0, ROW);
             }
             let y = row.center().y;
@@ -196,7 +196,7 @@ impl App {
         }
         // A tick every 1, 2 or 5 units, as few as keep eight or fewer on screen.
         let ms = span as f32 / 1e6;
-        let step = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+        let step = [0.1_f32, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
             .into_iter()
             .find(|s| ms / s <= 8.0)
             .unwrap_or(100.0);
