@@ -193,8 +193,13 @@ impl Dom {
     }
 
     pub fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
-        let name = self.words.find(name)?;
-        let value = self.attr_run(node).iter().find(|a| a.0 == name)?.1;
+        // A node has few attributes, so comparing names is quicker than
+        // looking the name up among the page's words.
+        let value = self
+            .attr_run(node)
+            .iter()
+            .find(|a| self.words.get(a.0) == name)?
+            .1;
         Some(self.words.get(value))
     }
 
