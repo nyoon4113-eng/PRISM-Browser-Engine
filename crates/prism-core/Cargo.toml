@@ -1,0 +1,7 @@
+[package]
+name = "prism-core"
+description = "PRISM's engine core: the Beam Router."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
