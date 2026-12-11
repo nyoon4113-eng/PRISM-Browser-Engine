@@ -1,0 +1,38 @@
+# The Beam Router and Calibrate
+
+The Beam Router is PRISM's brain: every piece of work in the engine passes through it, and it decides where that work runs, or whether it runs at all.
+
+**What a beam is.** A beam is one small job, such as styling 200 elements or drawing one square of the screen. Each beam carries a label saying what stage it belongs to, how urgent it is, which other beams must finish first, and how long it is expected to take.
+
+**How the router decides.** For every beam, it asks five questions in order, cheapest answer first:
+
+![Beam Router · five choices, cheapest first](images/fig-04.png)
+
+*Beam Router · five choices, cheapest first*
+
+The order matters. Skipping costs nothing, so it is checked first. Splitting a job that is too small wastes more time on coordination than it saves, so tiny beams are merged. Only real, worthwhile work reaches a core or the GPU.
+
+**How I will build it**
+
+1. **One thread per core.** A work-stealing pool: when a core runs out of work, it takes waiting beams from a busier core, so no core sits idle.
+2. **Four queues by urgency:** visible now, visible soon, background, junk. Visible work always goes first.
+3. **Windows-aware.** Work you are waiting for runs on fast P-cores; background work is marked with Windows' EcoQoS setting so Windows places it on power-saving E-cores.
+4. **Learns costs.** Each beam kind starts with a guessed cost; real run times correct the guess, so routing improves with use.
+
+**What I will use:** Rust, the `crossbeam` library for the work-stealing queues, and Windows' thread priority and power APIs. **Size:** about 1,500 lines. **Done when** styling 10,000 test elements runs faster as beams than on one thread, and tiny jobs are merged instead of split.
+
+### Calibrate: PRISM tunes itself to your laptop
+
+Every laptop is different, so fixed settings that are fast on one machine are slow on another. Calibrate measures the laptop PRISM runs on and adjusts the router to match it.
+
+![Calibrate loop · runs while plugged in and idle](images/fig-05.png)
+
+*Calibrate loop · runs while plugged in and idle*
+
+1. **Waits** until the laptop is plugged in and idle, and stops the moment you touch the mouse or keyboard.
+2. **Runs** a fixed set of saved test pages. No internet and no browsing history are used.
+3. **Times** every kind of beam on P-cores, E-cores and the GPU.
+4. **Adjusts** split sizes, merge sizes, the point where the GPU beats the CPU, and how much memory guessing may use.
+5. **Keeps only real gains:** if the new settings are not faster, they are rolled back. Settings live in one small local file.
+
+**What I will use:** the router's cost model, Windows' power and idle-time APIs, and the Beam Visualizer to show before and after. **Size:** about 800 lines, built at the end of Stage 2.

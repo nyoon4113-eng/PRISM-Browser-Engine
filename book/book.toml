@@ -1,0 +1,10 @@
+[book]
+title = "The PRISM Book"
+description = "How PRISM, an open-source educational browser engine in Rust, works and how it is built."
+authors = ["Nathan Yoon"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/nyoon4113-eng/PRISM-Browser-Engine"
+edit-url-template = "https://github.com/nyoon4113-eng/PRISM-Browser-Engine/edit/main/book/{path}"

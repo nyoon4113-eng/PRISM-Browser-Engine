@@ -25,6 +25,10 @@ The web needs more than one or two engines. PRISM is an independent engine: no a
 - **Teachers:** real-world browser examples, diagrams and classroom projects.
 - **Developers:** an easy-to-read codebase, beginner-friendly issues and room to experiment.
 
+## The PRISM Book
+
+The full design, with diagrams, is in **The PRISM Book**: https://nyoon4113-eng.github.io/PRISM-Browser-Engine/ (source in [`book/`](book/)).
+
 ## Build
 
 ```
