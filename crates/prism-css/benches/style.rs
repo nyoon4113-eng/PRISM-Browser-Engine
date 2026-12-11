@@ -100,7 +100,7 @@ fn main() {
     let edited: Vec<NodeId> = dom
         .descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element)
-        .step_by(97)
+        .step_by((elements / 20).max(1))
         .take(20)
         .collect();
     for &node in &edited {
@@ -124,7 +124,7 @@ fn main() {
     let at: Vec<NodeId> = fresh
         .descendants(Dom::ROOT)
         .filter(|&n| fresh.kind(n) == NodeKind::Element)
-        .step_by(97)
+        .step_by((elements / 20).max(1))
         .take(20)
         .collect();
     for &node in &at {

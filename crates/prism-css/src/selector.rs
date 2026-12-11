@@ -426,10 +426,14 @@ impl Compound {
             f(bloom::hash(bloom::ATTR, &attr.name));
         }
         for pseudo in &self.pseudos {
-            if let Pseudo::Not(list) = pseudo {
-                for s in list {
-                    s.compounds.iter().for_each(|c| c.attr_names(f));
+            match pseudo {
+                Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
+                Pseudo::Not(list) => {
+                    for s in list {
+                        s.compounds.iter().for_each(|c| c.attr_names(f));
+                    }
                 }
+                _ => {}
             }
         }
     }

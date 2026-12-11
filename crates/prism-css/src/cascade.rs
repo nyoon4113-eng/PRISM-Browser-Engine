@@ -40,10 +40,6 @@ struct Entry {
     key: u64,
 }
 
-/// Bit flags for [`Cascade::outer_flags`].
-pub(crate) const ANCESTOR: u8 = 1;
-pub(crate) const SIBLING: u8 = 2;
-
 /// Every rule of every sheet, sorted into buckets.
 #[derive(Default)]
 pub(crate) struct Cascade {
@@ -57,6 +53,8 @@ pub(crate) struct Cascade {
     /// element can change the style of elements below it or after it.
     ancestor_names: HashSet<u32>,
     sibling_names: HashSet<u32>,
+    /// Every name any rule tests, on any element.
+    tested_names: HashSet<u32>,
     /// Whether some rule depends on where elements sit among siblings.
     pub structural: bool,
 }
@@ -97,6 +95,11 @@ impl Cascade {
             }
             .insert(h);
         });
+        for compound in &selector.compounds {
+            compound.attr_names(&mut |h| {
+                self.tested_names.insert(h);
+            });
+        }
         let structural = selector.structural();
         self.structural |= structural;
         let key = u64::from(selector.specificity) << 32 | order;
@@ -184,25 +187,42 @@ impl Cascade {
         })
     }
 
-    /// Whether `el`'s names are ones that rules test on ancestors
-    /// ([`ANCESTOR`]) or on earlier siblings ([`SIBLING`]).
-    pub fn outer_flags(&self, el: NodeId, dom: &Dom) -> u8 {
-        let mut flags = 0;
-        let mut test = |h: u32| {
-            flags |= ANCESTOR * u8::from(self.ancestor_names.contains(&h));
-            flags |= SIBLING * u8::from(self.sibling_names.contains(&h));
+    /// Whether some rule tests the attribute `name`. Elements that differ
+    /// only in attributes no rule tests always get the same style.
+    pub fn tests_attr(&self, name: &str) -> bool {
+        matches!(name, "id" | "class" | "style")
+            || self.tested_names.contains(&bloom::hash(bloom::ATTR, name))
+    }
+
+    /// Two short fingerprints of `el`'s names (with attribute values):
+    /// one of the names rules test on ancestors, one of the names they
+    /// test on earlier siblings. If a fingerprint stays the same after an
+    /// edit, no element below `el` (or after it) can match differently.
+    pub fn outer_names(&self, el: NodeId, dom: &Dom) -> [u64; 2] {
+        let mut prints = [0u64; 2];
+        let mut add = |h: u32, value: &str| {
+            let print = (u64::from(h) << 32 | u64::from(bloom::hash(bloom::ATTR, value)))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            for (sum, names) in prints
+                .iter_mut()
+                .zip([&self.ancestor_names, &self.sibling_names])
+            {
+                if names.contains(&h) {
+                    *sum = sum.wrapping_add(print);
+                }
+            }
         };
         for (name, value) in dom.attrs(el) {
-            test(bloom::hash(bloom::ATTR, name));
+            add(bloom::hash(bloom::ATTR, name), value);
             match name {
-                "id" => test(bloom::hash(bloom::ID, value)),
+                "id" => add(bloom::hash(bloom::ID, value), ""),
                 "class" => value
                     .split_ascii_whitespace()
-                    .for_each(|c| test(bloom::hash(bloom::CLASS, c))),
+                    .for_each(|c| add(bloom::hash(bloom::CLASS, c), "")),
                 _ => {}
             }
         }
-        flags
+        prints
     }
 }
 

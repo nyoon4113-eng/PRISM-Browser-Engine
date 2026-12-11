@@ -392,7 +392,10 @@ fn media_and_style_elements() {
 
 #[test]
 fn look_alike_siblings_share_one_record() {
-    let items = "<li class=item>x</li>".repeat(20);
+    // Titles differ, but no rule tests them, so they do not stop sharing.
+    let items: String = (0..20)
+        .map(|i| format!("<li class=item title=t{i}>x</li>"))
+        .collect();
     let html = format!(
         "<style>.item {{ color: red }} li:first-child {{ color: blue }}</style><ul>{items}</ul>"
     );
@@ -442,6 +445,7 @@ fn restyle_touches_only_what_changed() {
         .wide { width: 100px }
         .hot { color: red }
         .hot > b { color: blue }
+        b:first-child { margin-top: 1px }
       </style>
       <div id=a><p id=p1>one <b id=b1>bold</b></p><p id=p2>two</p></div>"#;
     let mut dom = Dom::from_html(html);
@@ -452,7 +456,9 @@ fn restyle_touches_only_what_changed() {
     // Nothing changed: nothing restyled.
     assert_eq!(styler.restyle(&mut dom).styled, 0);
 
-    // A not-inherited change: only that element.
+    // A not-inherited change: only that element. Its child is left alone
+    // too: `:first-child` rules need children again only when the list of
+    // children changes.
     dom.set_attr(by_id(&dom, "p1"), "class", "wide");
     let r = styler.restyle(&mut dom);
     assert_eq!((r.styled, r.changed), (1, 1), "{r:?}");
@@ -517,6 +523,11 @@ fn restyle_handles_new_and_moved_elements() {
         "5px"
     );
     assert!(dom.style(text).is_some());
+    // Take it out again: the first item is the last one once more.
+    dom.take_changes();
+    dom.remove(li);
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "l1", "width"), "5px");
 }
 
 #[test]
