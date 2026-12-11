@@ -1,0 +1,411 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The Tiny DOM's tables, edits and change tracking.
+
+use crate::words::{Atom, Words};
+
+/// "No node", in the link columns.
+const NONE: u32 = u32::MAX;
+
+/// Change flag: the node's style must be worked out again.
+pub const STYLE: u8 = 1;
+/// Change flag: the node's box must be sized and placed again.
+pub const LAYOUT: u8 = 2;
+/// Change flag: the node's pixels must be drawn again.
+pub const PAINT: u8 = 4;
+/// Change flag: something inside this node changed.
+pub const BELOW: u8 = 8;
+
+/// The kinds of edit, and what each makes stale on the node it touches.
+#[derive(Clone, Copy)]
+enum Edit {
+    /// Children added, removed or moved; also set on the moved node.
+    Tree,
+    /// An attribute set: class, id or style may now match other rules.
+    Attr,
+    /// Text replaced: same style, new size and pixels.
+    Text,
+}
+
+const STALE: [u8; 3] = [
+    STYLE | LAYOUT | PAINT,
+    STYLE | LAYOUT | PAINT,
+    LAYOUT | PAINT,
+];
+
+/// A node: its row number in every table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Document,
+    Element,
+    Text,
+}
+
+/// One row of the tree column: 20 bytes, all row numbers.
+#[derive(Debug, Clone, Copy)]
+struct Links {
+    parent: u32,
+    first: u32,
+    last: u32,
+    prev: u32,
+    next: u32,
+}
+
+const UNLINKED: Links = Links {
+    parent: NONE,
+    first: NONE,
+    last: NONE,
+    prev: NONE,
+    next: NONE,
+};
+
+/// A page, stored as tables with one row per node.
+///
+/// Rows are never reused: a removed node keeps its row until the page is
+/// dropped, and dropping the `Dom` frees the whole page at once.
+#[derive(Debug)]
+pub struct Dom {
+    words: Words,
+    kind: Vec<NodeKind>,
+    links: Vec<Links>,
+    /// An element's tag name, a text node's text, or `#document`.
+    name: Vec<Atom>,
+    /// An element's attributes: where its run starts in `attr_list`, and
+    /// how many there are.
+    attrs: Vec<(u32, u32)>,
+    /// Attribute name and value pairs, each element's in one run.
+    attr_list: Vec<(Atom, Atom)>,
+    /// Change flags per node: [`STYLE`], [`LAYOUT`], [`PAINT`], [`BELOW`].
+    dirty: Vec<u8>,
+    /// Nodes with their own change flags, in the order they first changed.
+    changed: Vec<NodeId>,
+}
+
+impl Default for Dom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Dom {
+    /// The document node every page starts with.
+    pub const ROOT: NodeId = NodeId(0);
+
+    pub fn new() -> Self {
+        let mut dom = Self {
+            words: Words::default(),
+            kind: Vec::new(),
+            links: Vec::new(),
+            name: Vec::new(),
+            attrs: Vec::new(),
+            attr_list: Vec::new(),
+            dirty: Vec::new(),
+            changed: Vec::new(),
+        };
+        dom.add(NodeKind::Document, "#document");
+        dom
+    }
+
+    /// Reads an HTML page. See the `html` module for what it understands.
+    pub fn from_html(html: &str) -> Self {
+        crate::html::load(html)
+    }
+
+    // Reading.
+
+    /// Every node ever made, including removed ones.
+    pub fn node_count(&self) -> usize {
+        self.kind.len()
+    }
+
+    pub fn words(&self) -> &Words {
+        &self.words
+    }
+
+    pub fn kind(&self, node: NodeId) -> NodeKind {
+        self.kind[node.index()]
+    }
+
+    /// An element's tag name, a text node's text, or `#document`.
+    pub fn name(&self, node: NodeId) -> &str {
+        self.words.get(self.name[node.index()])
+    }
+
+    pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+        some(self.links[node.index()].parent)
+    }
+
+    pub fn first_child(&self, node: NodeId) -> Option<NodeId> {
+        some(self.links[node.index()].first)
+    }
+
+    pub fn last_child(&self, node: NodeId) -> Option<NodeId> {
+        some(self.links[node.index()].last)
+    }
+
+    pub fn prev_sibling(&self, node: NodeId) -> Option<NodeId> {
+        some(self.links[node.index()].prev)
+    }
+
+    pub fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
+        some(self.links[node.index()].next)
+    }
+
+    pub fn children(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.first_child(node), |&c| self.next_sibling(c))
+    }
+
+    /// Every node inside `node`, in document order.
+    pub fn descendants(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut next = self.first_child(node);
+        std::iter::from_fn(move || {
+            let at = next?;
+            next = self.first_child(at).or_else(|| {
+                let mut up = at;
+                loop {
+                    if up == node {
+                        return None;
+                    }
+                    if let Some(sibling) = self.next_sibling(up) {
+                        return Some(sibling);
+                    }
+                    up = self.parent(up)?;
+                }
+            });
+            Some(at)
+        })
+    }
+
+    pub fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
+        let name = self.words.find(name)?;
+        let value = self.attr_run(node).iter().find(|a| a.0 == name)?.1;
+        Some(self.words.get(value))
+    }
+
+    pub fn attrs(&self, node: NodeId) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.attr_run(node)
+            .iter()
+            .map(|&(name, value)| (self.words.get(name), self.words.get(value)))
+    }
+
+    // Building. A new node is not part of the page, and not tracked,
+    // until it is inserted.
+
+    pub fn create_element(&mut self, tag: &str) -> NodeId {
+        self.add(NodeKind::Element, tag)
+    }
+
+    pub fn create_text(&mut self, text: &str) -> NodeId {
+        self.add(NodeKind::Text, text)
+    }
+
+    // Editing. Every edit is tracked.
+
+    /// Puts `child` into `parent` before `before`, or last. A child that is
+    /// already in the page is moved.
+    pub fn insert(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
+        if let Some(old) = self.parent(child) {
+            self.unlink(child);
+            self.mark(old, Edit::Tree);
+        }
+        self.link(parent, child, before);
+        self.mark(parent, Edit::Tree);
+        self.mark(child, Edit::Tree);
+    }
+
+    pub fn append(&mut self, parent: NodeId, child: NodeId) {
+        self.insert(parent, child, None);
+    }
+
+    /// Takes `node`, with everything inside it, out of the page.
+    pub fn remove(&mut self, node: NodeId) {
+        if let Some(parent) = self.parent(node) {
+            self.unlink(node);
+            self.mark(parent, Edit::Tree);
+        }
+    }
+
+    pub fn set_attr(&mut self, node: NodeId, name: &str, value: &str) {
+        self.put_attr(node, name, value);
+        self.mark(node, Edit::Attr);
+    }
+
+    pub fn set_text(&mut self, node: NodeId, text: &str) {
+        assert_eq!(
+            self.kind(node),
+            NodeKind::Text,
+            "set_text needs a text node"
+        );
+        self.name[node.index()] = self.words.add(text);
+        self.mark(node, Edit::Text);
+    }
+
+    // Change tracking.
+
+    /// The node's change flags.
+    pub fn dirty(&self, node: NodeId) -> u8 {
+        self.dirty[node.index()]
+    }
+
+    /// Calls `f` on every node in the page whose flags include `flag`, in
+    /// document order. Only parts of the tree marked [`BELOW`] are visited,
+    /// so an unchanged page costs one look at the root.
+    pub fn for_each_stale(&self, flag: u8, mut f: impl FnMut(NodeId)) {
+        let mut todo = vec![Self::ROOT];
+        while let Some(node) = todo.pop() {
+            let dirty = self.dirty(node);
+            if dirty & flag != 0 {
+                f(node);
+            }
+            if dirty & BELOW != 0 {
+                let at = todo.len();
+                todo.extend(self.children(node));
+                todo[at..].reverse();
+            }
+        }
+    }
+
+    /// Returns the nodes changed since the last call, in the order they
+    /// first changed, and clears every flag.
+    pub fn take_changes(&mut self) -> Vec<NodeId> {
+        let changed = std::mem::take(&mut self.changed);
+        for &node in &changed {
+            self.dirty[node.index()] = 0;
+            let mut up = self.links[node.index()].parent;
+            while up != NONE && self.dirty[up as usize] & BELOW != 0 {
+                self.dirty[up as usize] &= !BELOW;
+                up = self.links[up as usize].parent;
+            }
+        }
+        changed
+    }
+
+    // Internals, also used by the HTML loader, which builds without tracking.
+
+    fn add(&mut self, kind: NodeKind, name: &str) -> NodeId {
+        let node = NodeId(self.kind.len() as u32);
+        self.kind.push(kind);
+        self.links.push(UNLINKED);
+        self.name.push(self.words.add(name));
+        self.attrs.push((self.attr_list.len() as u32, 0));
+        self.dirty.push(0);
+        node
+    }
+
+    fn attr_run(&self, node: NodeId) -> &[(Atom, Atom)] {
+        let (start, len) = self.attrs[node.index()];
+        &self.attr_list[start as usize..(start + len) as usize]
+    }
+
+    pub(crate) fn put_attr(&mut self, node: NodeId, name: &str, value: &str) {
+        assert_eq!(
+            self.kind(node),
+            NodeKind::Element,
+            "only elements have attributes"
+        );
+        let (name, value) = (self.words.add(name), self.words.add(value));
+        let (start, len) = self.attrs[node.index()];
+        let run = start as usize..(start + len) as usize;
+        if let Some(pair) = self.attr_list[run.clone()].iter_mut().find(|a| a.0 == name) {
+            pair.1 = value;
+            return;
+        }
+        // Grow the run in place if it is last; otherwise move it to the end.
+        // The old slots stay unused until the page is dropped.
+        if run.end != self.attr_list.len() {
+            self.attrs[node.index()].0 = self.attr_list.len() as u32;
+            self.attr_list.extend_from_within(run);
+        }
+        self.attr_list.push((name, value));
+        self.attrs[node.index()].1 += 1;
+    }
+
+    pub(crate) fn link(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
+        assert!(
+            self.parent(child).is_none(),
+            "the child is still in the page"
+        );
+        assert!(
+            std::iter::successors(Some(parent), |&p| self.parent(p)).all(|p| p != child),
+            "a node cannot go inside itself"
+        );
+        let next = before.map_or(NONE, |b| b.0);
+        let prev = match before {
+            None => self.links[parent.index()].last,
+            Some(b) => {
+                assert_eq!(
+                    self.parent(b),
+                    Some(parent),
+                    "`before` must be a child of `parent`"
+                );
+                self.links[b.index()].prev
+            }
+        };
+        let row = &mut self.links[child.index()];
+        (row.parent, row.prev, row.next) = (parent.0, prev, next);
+        match some(prev) {
+            None => self.links[parent.index()].first = child.0,
+            Some(p) => self.links[p.index()].next = child.0,
+        }
+        match some(next) {
+            None => self.links[parent.index()].last = child.0,
+            Some(n) => self.links[n.index()].prev = child.0,
+        }
+    }
+
+    fn unlink(&mut self, child: NodeId) {
+        let Links {
+            parent, prev, next, ..
+        } = self.links[child.index()];
+        match some(prev) {
+            None => self.links[parent as usize].first = next,
+            Some(p) => self.links[p.index()].next = next,
+        }
+        match some(next) {
+            None => self.links[parent as usize].last = prev,
+            Some(n) => self.links[n.index()].prev = prev,
+        }
+        let row = &mut self.links[child.index()];
+        (row.parent, row.prev, row.next) = (NONE, NONE, NONE);
+    }
+
+    fn mark(&mut self, node: NodeId, edit: Edit) {
+        let dirty = &mut self.dirty[node.index()];
+        if *dirty & !BELOW == 0 {
+            self.changed.push(node);
+        }
+        *dirty |= STALE[edit as usize];
+        // Flag ancestors up to the first one that is flagged already.
+        let mut up = self.links[node.index()].parent;
+        while up != NONE && self.dirty[up as usize] & BELOW == 0 {
+            self.dirty[up as usize] |= BELOW;
+            up = self.links[up as usize].parent;
+        }
+    }
+
+    /// Frees spare room in every table once a page is loaded.
+    pub(crate) fn shrink(&mut self) {
+        self.words.shrink();
+        self.kind.shrink_to_fit();
+        self.links.shrink_to_fit();
+        self.name.shrink_to_fit();
+        self.attrs.shrink_to_fit();
+        self.attr_list.shrink_to_fit();
+        self.dirty.shrink_to_fit();
+    }
+}
+
+fn some(row: u32) -> Option<NodeId> {
+    (row != NONE).then_some(NodeId(row))
+}

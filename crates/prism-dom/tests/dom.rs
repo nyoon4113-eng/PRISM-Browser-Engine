@@ -1,0 +1,231 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use prism_dom::{BELOW, Dom, LAYOUT, NodeId, NodeKind, PAINT, STYLE};
+
+const ALL: u8 = STYLE | LAYOUT | PAINT;
+
+/// The page as text, `name[attr=value](children)`, to compare trees briefly.
+fn show(dom: &Dom, node: NodeId) -> String {
+    let attrs: String = dom.attrs(node).map(|(n, v)| format!("[{n}={v}]")).collect();
+    let children: Vec<String> = dom.children(node).map(|c| show(dom, c)).collect();
+    let name = match dom.kind(node) {
+        NodeKind::Text => format!("'{}'", dom.name(node)),
+        _ => dom.name(node).to_owned(),
+    };
+    if children.is_empty() {
+        format!("{name}{attrs}")
+    } else {
+        format!("{name}{attrs}({})", children.join(" "))
+    }
+}
+
+fn body(dom: &Dom) -> String {
+    show(dom, dom.first_child(Dom::ROOT).expect("a first element"))
+}
+
+/// A list with three items, and no changes recorded.
+fn list() -> (Dom, NodeId, [NodeId; 3]) {
+    let mut dom = Dom::new();
+    let ul = dom.create_element("ul");
+    dom.append(Dom::ROOT, ul);
+    let items = ["a", "b", "c"].map(|t| {
+        let li = dom.create_element("li");
+        let text = dom.create_text(t);
+        dom.append(li, text);
+        dom.append(ul, li);
+        li
+    });
+    dom.take_changes();
+    (dom, ul, items)
+}
+
+#[test]
+fn builds_and_walks_the_tree() {
+    let (dom, ul, [a, b, c]) = list();
+    assert_eq!(body(&dom), "ul(li('a') li('b') li('c'))");
+    assert_eq!(dom.parent(b), Some(ul));
+    assert_eq!(
+        (dom.first_child(ul), dom.last_child(ul)),
+        (Some(a), Some(c))
+    );
+    assert_eq!(
+        (dom.prev_sibling(b), dom.next_sibling(b)),
+        (Some(a), Some(c))
+    );
+    let order: Vec<String> = dom
+        .descendants(Dom::ROOT)
+        .map(|n| dom.name(n).to_owned())
+        .collect();
+    assert_eq!(order, ["ul", "li", "a", "li", "b", "li", "c"]);
+    assert_eq!(dom.descendants(c).count(), 1);
+}
+
+#[test]
+fn inserts_moves_and_removes() {
+    let (mut dom, ul, [a, b, c]) = list();
+    let d = dom.create_element("hr");
+    dom.insert(ul, d, Some(a));
+    dom.insert(ul, c, Some(b));
+    dom.remove(a);
+    assert_eq!(body(&dom), "ul(hr li('c') li('b'))");
+    assert_eq!(dom.parent(a), None);
+    assert_eq!(dom.last_child(ul), Some(b));
+    // A removed node keeps its own children and can come back.
+    dom.append(ul, a);
+    assert_eq!(body(&dom), "ul(hr li('c') li('b') li('a'))");
+}
+
+#[test]
+#[should_panic(expected = "inside itself")]
+fn a_node_cannot_go_inside_itself() {
+    let (mut dom, ul, [a, ..]) = list();
+    dom.append(a, ul);
+}
+
+#[test]
+fn sets_and_replaces_attributes() {
+    let (mut dom, ul, [a, b, _]) = list();
+    dom.set_attr(a, "class", "one");
+    dom.set_attr(b, "class", "two");
+    // `a`'s run is no longer last, so adding to it moves it to the end.
+    dom.set_attr(a, "id", "first");
+    dom.set_attr(a, "class", "uno");
+    assert_eq!(dom.attr(a, "class"), Some("uno"));
+    assert_eq!(dom.attr(a, "id"), Some("first"));
+    assert_eq!(dom.attr(b, "class"), Some("two"));
+    assert_eq!(dom.attr(ul, "class"), None);
+    assert_eq!(dom.attr(a, "title"), None);
+    assert_eq!(
+        dom.attrs(a).collect::<Vec<_>>(),
+        [("class", "uno"), ("id", "first")]
+    );
+}
+
+#[test]
+fn words_are_stored_once() {
+    let (dom, ..) = list();
+    // #document, ul, li, and the three texts.
+    assert_eq!(dom.words().len(), 6);
+}
+
+#[test]
+fn loads_html() {
+    let mut dom = Dom::from_html(
+        "<!DOCTYPE html><!-- note --><html><body class=main>\
+         <p id='x' hidden>Hi <b>there</b><br>you</p>\
+         <img src=\"a.png\" alt=a/><script>if (a < b) {}</script>\
+         </i><P>caps</p ></body></html>",
+    );
+    assert_eq!(
+        body(&dom),
+        "html(body[class=main](p[id=x][hidden=]('Hi ' b('there') br 'you') \
+         img[src=a.png][alt=a/] script('if (a < b) {}') p('caps')))"
+    );
+    assert!(dom.take_changes().is_empty());
+}
+
+#[test]
+fn loads_broken_html_without_panicking() {
+    for html in [
+        "<",
+        "<a",
+        "<a href=",
+        "<a href='x",
+        "</",
+        "<!--",
+        "<script>x",
+        "a<1b",
+        "<p><p></div>",
+    ] {
+        let dom = Dom::from_html(html);
+        assert!(dom.node_count() >= 1, "{html}");
+    }
+}
+
+#[test]
+fn an_edit_marks_what_it_makes_stale() {
+    let (mut dom, ul, [a, b, _]) = list();
+    let text = dom.first_child(b).expect("text");
+    dom.set_text(text, "bee");
+    assert_eq!(dom.dirty(text), LAYOUT | PAINT);
+    assert_eq!(dom.dirty(b), BELOW);
+    assert_eq!(dom.dirty(ul), BELOW);
+    assert_eq!(dom.dirty(Dom::ROOT), BELOW);
+    assert_eq!(dom.dirty(a), 0);
+
+    dom.set_attr(a, "class", "x");
+    assert_eq!(dom.dirty(a), ALL);
+    assert_eq!(dom.take_changes(), [text, a]);
+    for n in std::iter::once(Dom::ROOT).chain(dom.descendants(Dom::ROOT)) {
+        assert_eq!(dom.dirty(n), 0);
+    }
+}
+
+#[test]
+fn tree_edits_mark_both_parents_and_the_moved_node() {
+    let (mut dom, ul, [a, b, c]) = list();
+    let ol = dom.create_element("ol");
+    dom.append(Dom::ROOT, ol);
+    dom.take_changes();
+    dom.append(ol, b);
+    assert_eq!(
+        (dom.dirty(ul), dom.dirty(ol), dom.dirty(b)),
+        (ALL, ALL | BELOW, ALL)
+    );
+    assert_eq!((dom.dirty(a), dom.dirty(c)), (0, 0));
+    assert_eq!(dom.take_changes(), [ul, ol, b]);
+    dom.remove(c);
+    assert_eq!(dom.take_changes(), [ul]);
+}
+
+#[test]
+fn a_pass_visits_only_what_changed() {
+    let (mut dom, _, [a, _, c]) = list();
+    let mut seen = Vec::new();
+    dom.for_each_stale(STYLE, |n| seen.push(n));
+    assert!(seen.is_empty());
+
+    let text = dom.first_child(c).expect("text");
+    dom.set_text(text, "sea");
+    dom.set_attr(a, "class", "x");
+    dom.for_each_stale(STYLE, |n| seen.push(n));
+    assert_eq!(seen, [a]);
+    seen.clear();
+    dom.for_each_stale(LAYOUT, |n| seen.push(n));
+    assert_eq!(seen, [a, text]);
+}
+
+#[test]
+fn changes_inside_a_removed_node_are_cleared_too() {
+    let (mut dom, ul, [a, ..]) = list();
+    let text = dom.first_child(a).expect("text");
+    dom.set_text(text, "ay");
+    dom.remove(a);
+    assert_eq!(dom.take_changes(), [text, ul]);
+    assert_eq!(
+        (dom.dirty(a), dom.dirty(text), dom.dirty(Dom::ROOT)),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn many_beams_can_read_one_page() {
+    let dom = Dom::from_html(&"<p>one <a>two</a></p>".repeat(1000));
+    let nodes: Vec<NodeId> = dom.descendants(Dom::ROOT).collect();
+    // Each thread reads the shared page and writes only its own count.
+    let mut counts = [0usize; 4];
+    std::thread::scope(|s| {
+        for (part, count) in nodes.chunks(nodes.len().div_ceil(4)).zip(&mut counts) {
+            let dom = &dom;
+            s.spawn(move || {
+                *count = part
+                    .iter()
+                    .filter(|&&n| dom.kind(n) == NodeKind::Text)
+                    .count()
+            });
+        }
+    });
+    assert_eq!(counts.iter().sum::<usize>(), 2000);
+}
