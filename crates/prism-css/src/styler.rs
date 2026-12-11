@@ -329,6 +329,7 @@ impl Shared {
         let mut out = Vec::with_capacity(items.len());
         let mut recent: Vec<Candidate> = Vec::new();
         let mut cache = Cache::default();
+        let mut tested = Vec::new();
         for &el in &st.level[items.start as usize..items.end as usize] {
             let (filter, outer) = st.names(el);
             if let Some(c) = recent.iter().find(|c| st.can_share(c, el)) {
@@ -342,7 +343,7 @@ impl Shared {
                 });
                 continue;
             }
-            let (style, hash, tested) = st.style_one(el, &mut cache);
+            let (style, hash) = st.style_one(el, &mut cache, &mut tested);
             if recent.len() == SHARE_CANDIDATES {
                 recent.remove(0);
             }
@@ -350,7 +351,7 @@ impl Shared {
                 node: el,
                 style: style.clone(),
                 hash,
-                tested,
+                tested: tested.clone(),
             });
             out.push(Styled {
                 node: el,
@@ -396,21 +397,23 @@ impl State {
                 .retest(&c.tested, el, dom, &self.filters[parent.index()])
     }
 
-    /// Matches and computes one element's style. Also gives its hash and
-    /// the results of the selectors tried that look at siblings or
-    /// children.
+    /// Matches and computes one element's style, and gives its hash.
+    /// Puts the results of the selectors tried that look at siblings or
+    /// children in `tested`, which it clears first (one list is reused,
+    /// so it does not grow anew for every element).
     fn style_one(
         &self,
         el: NodeId,
         cache: &mut Cache,
-    ) -> (Arc<ComputedStyle>, u64, Vec<(u32, bool)>) {
+        tested: &mut Vec<(u32, bool)>,
+    ) -> (Arc<ComputedStyle>, u64) {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let parent_n = dom.style(parent).expect("parents are styled first");
         let root = dom.kind(parent) == NodeKind::Document;
-        let mut tested = Vec::new();
+        tested.clear();
         let ancestors = &self.filters[parent.index()];
-        let matched = self.cascade.matched(el, dom, ancestors, &mut tested);
+        let matched = self.cascade.matched(el, dom, ancestors, tested);
         let compute = |matched: &[u32], inline: &[Decl]| {
             let declared = self.cascade.values(matched, inline);
             let parent_style = &self.records[parent_n as usize];
@@ -436,7 +439,7 @@ impl State {
                 }
             },
         };
-        (style, hash, tested)
+        (style, hash)
     }
 
     /// The Bloom filter `el`'s children use, and its outer names.
