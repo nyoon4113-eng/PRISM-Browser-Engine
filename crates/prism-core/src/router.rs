@@ -11,6 +11,7 @@ use crate::topology::{Core, Topology};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Instant;
 
 /// How many trace events wait for a reader before new ones are dropped.
 const TRACE_CAPACITY: usize = 1 << 16;
@@ -180,9 +181,9 @@ impl Router {
         self.cost.clone()
     }
 
-    /// Nanoseconds since the router was made: the clock events use.
-    pub fn now_ns(&self) -> u64 {
-        self.pool.now_ns()
+    /// When the router was made: event times count from here.
+    pub fn epoch(&self) -> Instant {
+        self.pool.epoch()
     }
 
     /// The stream of [`Event`]s, one per beam. Can be taken once.
@@ -199,7 +200,7 @@ impl Router {
     fn note(&mut self, beam: &Beam, route: Route) {
         let (job, kind, priority, items, parts) =
             (self.job(), beam.kind, beam.priority, beam.len, 1);
-        let start_ns = self.now_ns();
+        let start_ns = self.pool.now_ns();
         let event = Event {
             job,
             kind,

@@ -1,0 +1,11 @@
+[package]
+name = "prism-visualizer"
+description = "Watch PRISM's beams split and route across your cores, live."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+prism-core = { path = "../prism-core" }
+eframe = "0.31"

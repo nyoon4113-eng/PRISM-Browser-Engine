@@ -1,0 +1,76 @@
+# Temporary: checks Stage 1 on every push to the stage-1 branch, with
+# screenshots. Removed before the pull request is ready for review.
+name: Preview
+
+on:
+  push:
+    branches: [stage-1]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo bench -p prism-core --bench spread
+      - run: cargo build --release -p prism-visualizer
+      - name: Screenshot
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process target/release/prism-visualizer.exe -PassThru
+          Start-Sleep 10
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD/shot-windows.png")
+          "exited: $($p.HasExited) code: $($p.ExitCode)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview-windows
+          path: |
+            shot-windows.png
+            Cargo.lock
+            target/release/prism-visualizer.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick libxkbcommon-x11-0 libgl1-mesa-dri
+      - run: cargo build --release -p prism-visualizer
+      - name: Screenshot
+        continue-on-error: true
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          DISPLAY=:99 target/release/prism-visualizer > app.log 2>&1 &
+          sleep 12
+          DISPLAY=:99 import -window root shot-linux-1.png
+          sleep 3
+          DISPLAY=:99 import -window root shot-linux-2.png
+          cat app.log
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tokei
+      - run: tokei crates | tee tokei.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview-linux
+          path: |
+            shot-linux-*.png
+            tokei.txt
+            app.log

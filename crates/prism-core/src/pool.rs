@@ -183,6 +183,10 @@ impl Pool {
         &self.cores
     }
 
+    pub fn epoch(&self) -> Instant {
+        self.shared.epoch
+    }
+
     pub fn now_ns(&self) -> u64 {
         self.shared.epoch.elapsed().as_nanos() as u64
     }
