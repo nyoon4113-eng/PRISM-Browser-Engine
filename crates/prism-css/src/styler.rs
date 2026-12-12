@@ -11,6 +11,11 @@
 //! one job for prism-core's Beam Router, which splits it into beams across
 //! the cores.
 //!
+//! Waiting for every level costs time, so when the whole page is styled,
+//! only the top of the page goes level by level. The subtrees below it
+//! are small enough to hand out whole: they all go out as one last job,
+//! and each beam styles its subtrees from top to bottom, with no waiting.
+//!
 //! Workers only read. They put their results in a list, and the main
 //! thread writes them into the page between levels, so no two threads
 //! ever write the same thing.
@@ -21,12 +26,13 @@ use crate::hasher::{Fx, Map};
 use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
-use prism_core::{Beam, Kind, Priority, Route, Router};
+use prism_core::{Beam, Core, CoreClass, Kind, Priority, Route, Router};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// PRISM's built-in style sheet: `display: block` for `div` and so on.
@@ -34,6 +40,16 @@ const UA_SHEET: &str = include_str!("ua.css");
 
 /// How many recent elements each beam remembers for style sharing.
 const SHARE_CANDIDATES: usize = 8;
+
+/// The router's two kinds of job: one level's elements, and whole
+/// subtrees.
+const LEVEL: u16 = 0;
+const SUBTREES: u16 = 1;
+
+/// With beams, a subtree is handed out whole once it holds at most
+/// 1/`SUBTREE_SHARE` of a lane's part of the page. Smaller pieces keep
+/// the lanes evenly busy; bigger ones mean fewer levels to wait for.
+const SUBTREE_SHARE: usize = 8;
 
 /// What a styling pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +75,7 @@ pub struct Styler {
 /// What the workers can see.
 struct Shared {
     state: RwLock<State>,
+    /// What the workers of one job hand back.
     out: Mutex<Vec<Styled>>,
 }
 
@@ -67,8 +84,9 @@ struct State {
     dom: Dom,
     cascade: Cascade,
     env: Env,
-    /// Style records by number. The style column holds these numbers.
-    records: Vec<Arc<ComputedStyle>>,
+    /// Style records by number, with their hashes. The style column holds
+    /// these numbers.
+    records: Vec<(Arc<ComputedStyle>, u64)>,
     /// Record numbers by the hash of their style.
     numbers: Map<u64, u32>,
     /// Per node: the Bloom filter of names on it and its ancestors, which
@@ -81,6 +99,11 @@ struct State {
     kids: Vec<u64>,
     /// The elements of the level being styled.
     level: Vec<NodeId>,
+    /// Elements of the level whose whole subtree is styled in one go.
+    subtrees: Vec<NodeId>,
+    /// This pass's number, unique in the process. A lane's cache is only
+    /// good for the pass that filled it.
+    pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
 }
@@ -94,10 +117,38 @@ struct Candidate {
     tested: Vec<(u32, bool)>,
 }
 
-/// Styles a worker has computed, by parent record and matched rules.
-/// Cousins (children of look-alike parents) that match the same rules
-/// get the same style, so they skip computing it.
-type Cache = Map<(u32, Vec<u32>), (Arc<ComputedStyle>, u64)>;
+/// Computed styles, by a hash of the parent style and the matched rules.
+/// Cousins (children of look-alike parents) that match the same rules get
+/// the same style, so they skip computing it. Each lane keeps its own for
+/// one pass, across all the jobs it runs: no locks, and no copying. An old
+/// pass's cache stays until the lane's next pass, which drops it.
+type Cache = Map<u64, Cached>;
+
+thread_local! {
+    /// This thread's cache, and the pass it belongs to.
+    static LANE_CACHE: RefCell<(u64, Cache)> = RefCell::default();
+}
+
+/// Numbers passes, so a lane can tell its cache is from an old one.
+static PASSES: AtomicU64 = AtomicU64::new(1);
+
+struct Cached {
+    /// The parent style and matched rules, to check that a hit is real.
+    parent: Arc<ComputedStyle>,
+    matched: Vec<u32>,
+    style: Arc<ComputedStyle>,
+    hash: u64,
+}
+
+/// What one beam keeps while it styles.
+#[derive(Default)]
+struct Worker {
+    out: Vec<Styled>,
+    recent: Vec<Candidate>,
+    cache: Cache,
+    /// Reused for each element's results of sibling rules.
+    tested: Vec<(u32, bool)>,
+}
 
 /// One worker result.
 struct Styled {
@@ -130,18 +181,29 @@ impl Styler {
                 outer: Vec::new(),
                 kids: Vec::new(),
                 level: Vec::new(),
+                subtrees: Vec::new(),
+                pass: 0,
                 sheets: 0,
             }),
             out: Mutex::default(),
         });
         let router = beams.then(|| {
-            let worker = shared.clone();
-            Router::new(vec![Kind {
-                name: "style",
-                guess_ns: 2_000.0,
-                gpu: false,
-                run: Arc::new(move |items| worker.run(items)),
-            }])
+            let (levels, subtrees) = (shared.clone(), shared.clone());
+            Router::new(vec![
+                // In the order of LEVEL and SUBTREES.
+                Kind {
+                    name: "style",
+                    guess_ns: 2_000.0,
+                    gpu: false,
+                    run: Arc::new(move |items| levels.run(items, false)),
+                },
+                Kind {
+                    name: "style subtrees",
+                    guess_ns: 20_000.0,
+                    gpu: false,
+                    run: Arc::new(move |items| subtrees.run(items, true)),
+                },
+            ])
         });
         Styler { shared, router }
     }
@@ -171,7 +233,21 @@ impl Styler {
             st.filters[0] = Bloom::default();
             elements(dom, Dom::ROOT).map(|el| (el, true)).collect()
         };
-        self.run_levels(dom, seeds)
+        let lanes = self.router.as_ref().map_or(1, |r| {
+            let cpu = |c: &&Core| c.class != CoreClass::Gpu;
+            r.lanes().iter().filter(cpu).count().max(1)
+        });
+        let sizes = subtree_sizes(dom);
+        let budget = match lanes {
+            1 => u32::MAX,
+            n => (sizes[Dom::ROOT.index()] / (n * SUBTREE_SHARE) as u32).max(1),
+        };
+        let whole = move |el: NodeId, dom: &Dom| {
+            dom.parent(el)
+                .is_some_and(|p| dom.kind(p) != NodeKind::Document)
+                && sizes[el.index()] <= budget
+        };
+        self.run_levels(dom, seeds, &whole)
     }
 
     /// Restyles only what changed since the page's change flags were last
@@ -225,17 +301,17 @@ impl Styler {
             }
             seeds
         };
-        self.run_levels(dom, seeds)
+        self.run_levels(dom, seeds, &|_, _| false)
     }
 
     /// The computed style of a node, once it has been styled.
     pub fn style_of(&self, dom: &Dom, node: NodeId) -> Option<Arc<ComputedStyle>> {
-        Some(self.read().records[dom.style(node)? as usize].clone())
+        Some(self.read().records[dom.style(node)? as usize].0.clone())
     }
 
     /// The style record with this number, as stored in the style column.
     pub fn record(&self, number: u32) -> Arc<ComputedStyle> {
-        self.read().records[number as usize].clone()
+        self.read().records[number as usize].0.clone()
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
@@ -253,43 +329,51 @@ impl Styler {
     }
 
     /// Styles `seeds` level by level, and whatever their changes reach.
-    /// A seed marked `true` has its whole subtree restyled.
-    fn run_levels(&mut self, dom: &mut Dom, seeds: Vec<(NodeId, bool)>) -> Report {
+    /// A seed marked `true` has its whole subtree restyled; if `whole`
+    /// says so, in one go, after the levels.
+    fn run_levels(
+        &mut self,
+        dom: &mut Dom,
+        seeds: Vec<(NodeId, bool)>,
+        whole: &dyn Fn(NodeId, &Dom) -> bool,
+    ) -> Report {
         let mut report = Report::default();
         let mut by_depth: BTreeMap<usize, Map<NodeId, bool>> = BTreeMap::new();
         for (node, force) in seeds {
             let depth = std::iter::successors(dom.parent(node), |&p| dom.parent(p)).count();
             *by_depth.entry(depth).or_default().entry(node).or_default() |= force;
         }
-        std::mem::swap(&mut self.write().dom, dom);
+        {
+            let mut st = self.write();
+            st.pass = PASSES.fetch_add(1, Ordering::Relaxed);
+            std::mem::swap(&mut st.dom, dom);
+        }
+        // Subtrees to style whole, once all the levels above them are done.
+        let mut subtrees = Vec::new();
         while let Some((depth, todo)) = by_depth.pop_first() {
             let mut level: Vec<(NodeId, bool)> = todo.into_iter().collect();
             level.sort_unstable();
             let forced: Map<NodeId, bool> = level.iter().copied().collect();
-            self.write().level = level.iter().map(|l| l.0).collect();
-            let len = level.len() as u32;
-            let beam = Beam::new(0, Priority::Now, 0..len);
-            match &mut self.router {
-                // A level too small to be worth another core (the router
-                // would merge it) runs right here.
-                Some(router) if router.decide(&beam) != Route::Merge => {
-                    router.submit(beam);
-                    router.wait();
-                }
-                _ => self.shared.run(0..len),
+            {
+                let mut st = self.write();
+                let (whole, single): (Vec<NodeId>, Vec<NodeId>) = level
+                    .iter()
+                    .map(|l| l.0)
+                    .partition(|&n| forced[&n] && whole(n, &st.dom));
+                subtrees.extend(whole);
+                st.level = single;
             }
-            let results =
-                std::mem::take(&mut *self.shared.out.lock().expect("a style worker panicked"));
+            let styled = self.run_job(LEVEL);
             let mut st = self.write();
             let mut next: Map<NodeId, bool> = Map::default();
-            for done in results {
+            for done in styled {
                 let reach = st.apply(&done, &mut report);
                 let force = forced[&done.node] || reach == Reach::All;
                 for child in elements(&st.dom, done.node) {
                     let borrows = || {
                         st.dom
                             .style(child)
-                            .is_some_and(|n| st.records[n as usize].borrows_parent)
+                            .is_some_and(|n| st.records[n as usize].0.borrows_parent)
                     };
                     if force || reach == Reach::Children || (reach == Reach::Borrowers && borrows())
                     {
@@ -304,10 +388,38 @@ impl Styler {
                 }
             }
         }
+        if !subtrees.is_empty() {
+            self.write().subtrees = subtrees;
+            let styled = self.run_job(SUBTREES);
+            let mut st = self.write();
+            for done in styled {
+                st.apply(&done, &mut report);
+            }
+        }
         let mut st = self.write();
         std::mem::swap(&mut st.dom, dom);
         report.records = st.records.len();
         report
+    }
+
+    /// Styles the level's elements, or with [`SUBTREES`] its subtrees, on
+    /// the router's beams, and gives the results.
+    fn run_job(&mut self, kind: u16) -> Vec<Styled> {
+        let len = {
+            let st = self.read();
+            [&st.level, &st.subtrees][kind as usize].len() as u32
+        };
+        let beam = Beam::new(kind, Priority::Now, 0..len);
+        match &mut self.router {
+            Some(router) if router.decide(&beam) != Route::Merge => {
+                router.submit(beam);
+                router.wait();
+            }
+            // Work too small to be worth another core (the router would
+            // merge it) runs right here.
+            _ => self.shared.run(0..len, kind == SUBTREES),
+        }
+        std::mem::take(&mut *self.shared.out.lock().expect("a style worker panicked"))
     }
 }
 
@@ -323,49 +435,94 @@ enum Reach {
 }
 
 impl Shared {
-    /// A worker's job: style the level's elements in `items`.
-    fn run(&self, items: Range<u32>) {
+    /// A worker's job: style the level's elements in `items`, or with
+    /// `whole`, the whole subtrees of the level's `subtrees` in `items`.
+    fn run(&self, items: Range<u32>, whole: bool) {
         let st = self.state.read().expect("the styler panicked");
-        let mut out = Vec::with_capacity(items.len());
-        let mut recent: Vec<Candidate> = Vec::new();
-        let mut cache = Cache::default();
-        let mut tested = Vec::new();
-        for &el in &st.level[items.start as usize..items.end as usize] {
-            let (filter, outer) = st.names(el);
-            if let Some(c) = recent.iter().find(|c| st.can_share(c, el)) {
-                out.push(Styled {
-                    node: el,
-                    style: c.style.clone(),
-                    hash: c.hash,
-                    filter,
-                    outer,
-                    shared: true,
-                });
-                continue;
+        let list = if whole { &st.subtrees } else { &st.level };
+        let mut w = Worker::default();
+        LANE_CACHE.with_borrow_mut(|(pass, cache)| {
+            if *pass == st.pass {
+                w.cache = std::mem::take(cache);
             }
-            let (style, hash) = st.style_one(el, &mut cache, &mut tested);
-            if recent.len() == SHARE_CANDIDATES {
-                recent.remove(0);
+        });
+        for &el in &list[items.start as usize..items.end as usize] {
+            let parent = st.dom.parent(el).expect("styled elements are in the page");
+            let n = st.dom.style(parent).expect("parents are styled first");
+            let (style, hash) = &st.records[n as usize];
+            w.style(&st, el, (style, *hash), &st.filters[parent.index()]);
+            if whole {
+                w.style_below(&st, w.out.len() - 1);
             }
-            recent.push(Candidate {
-                node: el,
-                style: style.clone(),
-                hash,
-                tested: tested.clone(),
-            });
-            out.push(Styled {
-                node: el,
-                style,
-                hash,
-                filter,
-                outer,
-                shared: false,
-            });
         }
         self.out
             .lock()
             .expect("a style worker panicked")
-            .extend(out);
+            .extend(w.out);
+        LANE_CACHE.set((st.pass, w.cache));
+    }
+}
+
+impl Worker {
+    /// Styles `el`, given its parent's style (with its hash) and Bloom
+    /// filter.
+    fn style(
+        &mut self,
+        st: &State,
+        el: NodeId,
+        parent: (&Arc<ComputedStyle>, u64),
+        ancestors: &Bloom,
+    ) {
+        let filter = filter_of(ancestors, el, &st.dom);
+        let outer = st.cascade.outer_names(el, &st.dom);
+        let (style, hash, shared) =
+            match self.recent.iter().find(|c| st.can_share(c, el, ancestors)) {
+                Some(c) => (c.style.clone(), c.hash, true),
+                None => {
+                    let (style, hash) =
+                        st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                    if self.recent.len() == SHARE_CANDIDATES {
+                        self.recent.remove(0);
+                    }
+                    self.recent.push(Candidate {
+                        node: el,
+                        style: style.clone(),
+                        hash,
+                        tested: self.tested.clone(),
+                    });
+                    (style, hash, false)
+                }
+            };
+        self.out.push(Styled {
+            node: el,
+            style,
+            hash,
+            filter,
+            outer,
+            shared,
+        });
+    }
+
+    /// Styles everything below the element of result `top`, parents
+    /// before children.
+    fn style_below(&mut self, st: &State, top: usize) {
+        // Siblings share styles only with each other, so each family
+        // starts a fresh list; the caller's list is kept for later.
+        let recent = std::mem::take(&mut self.recent);
+        let mut todo = vec![top];
+        while let Some(i) = todo.pop() {
+            let (node, style, hash, filter) = {
+                let done = &self.out[i];
+                (done.node, done.style.clone(), done.hash, done.filter)
+            };
+            self.recent.clear();
+            let first = self.out.len();
+            for child in elements(&st.dom, node) {
+                self.style(st, child, (&style, hash), &filter);
+            }
+            todo.extend(first..self.out.len());
+        }
+        self.recent = recent;
     }
 }
 
@@ -382,7 +539,7 @@ impl State {
     /// attribute selectors). Then every rule matches both the same way,
     /// except rules that look at siblings or children, so those few are
     /// tried again on `el`.
-    fn can_share(&self, c: &Candidate, el: NodeId) -> bool {
+    fn can_share(&self, c: &Candidate, el: NodeId, ancestors: &Bloom) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let tested = |n: NodeId| {
@@ -392,9 +549,7 @@ impl State {
         dom.parent(c.node) == Some(parent)
             && dom.name(c.node) == dom.name(el)
             && tested(c.node).eq(tested(el))
-            && self
-                .cascade
-                .retest(&c.tested, el, dom, &self.filters[parent.index()])
+            && self.cascade.retest(&c.tested, el, dom, ancestors)
     }
 
     /// Matches and computes one element's style, and gives its hash.
@@ -404,19 +559,18 @@ impl State {
     fn style_one(
         &self,
         el: NodeId,
+        (parent_style, parent_hash): (&Arc<ComputedStyle>, u64),
+        ancestors: &Bloom,
         cache: &mut Cache,
         tested: &mut Vec<(u32, bool)>,
     ) -> (Arc<ComputedStyle>, u64) {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
-        let parent_n = dom.style(parent).expect("parents are styled first");
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
-        let ancestors = &self.filters[parent.index()];
         let matched = self.cascade.matched(el, dom, ancestors, tested);
         let compute = |matched: &[u32], inline: &[Decl]| {
             let declared = self.cascade.values(matched, inline);
-            let parent_style = &self.records[parent_n as usize];
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
                 parent_style,
@@ -431,33 +585,42 @@ impl State {
             // The cache does not tell the root from other elements, and
             // there is only one root anyway.
             None if root => compute(&matched, &[]),
-            None => match cache.entry((parent_n, matched)) {
-                Entry::Occupied(e) => e.get().clone(),
-                Entry::Vacant(e) => {
-                    let done = compute(&e.key().1, &[]);
-                    e.insert(done).clone()
+            None => {
+                let key = hash_of(&(parent_hash, &matched));
+                let hit = |c: &&Cached| equal(&c.parent, parent_style) && c.matched == matched;
+                match cache.get(&key).filter(hit) {
+                    Some(c) => (c.style.clone(), c.hash),
+                    None => {
+                        let (style, hash) = compute(&matched, &[]);
+                        // On the rare clash of two keys, the first stays.
+                        cache.entry(key).or_insert_with(|| Cached {
+                            parent: parent_style.clone(),
+                            matched,
+                            style: style.clone(),
+                            hash,
+                        });
+                        (style, hash)
+                    }
                 }
-            },
+            }
         };
         (style, hash)
-    }
-
-    /// The Bloom filter `el`'s children use, and its outer names.
-    fn names(&self, el: NodeId) -> (Bloom, Box<[u64]>) {
-        let filter = filter_of(&self.filters, el, &self.dom);
-        (filter, self.cascade.outer_names(el, &self.dom))
     }
 
     /// After an edit to `el`'s tag, id or classes, brings the Bloom
     /// filters below it up to date, so restyled elements down there see
     /// the new names.
     fn refresh_filters(&mut self, el: NodeId, dom: &Dom) {
-        if filter_of(&self.filters, el, dom) == self.filters[el.index()] {
+        let refreshed = |filters: &[Bloom], n: NodeId| {
+            let parent = dom.parent(n).expect("styled elements are in the page");
+            filter_of(&filters[parent.index()], n, dom)
+        };
+        if refreshed(&self.filters, el) == self.filters[el.index()] {
             return;
         }
         for n in std::iter::once(el).chain(dom.descendants(el)) {
             if dom.kind(n) == NodeKind::Element {
-                self.filters[n.index()] = filter_of(&self.filters, n, dom);
+                self.filters[n.index()] = refreshed(&self.filters, n);
             }
         }
     }
@@ -465,13 +628,13 @@ impl State {
     /// Gives a style its record number, reusing the number of an equal one.
     fn number(&mut self, style: &Arc<ComputedStyle>, hash: u64) -> u32 {
         if let Some(&n) = self.numbers.get(&hash) {
-            let known = &self.records[n as usize];
-            if Arc::ptr_eq(known, style) || known == style {
+            let known = &self.records[n as usize].0;
+            if equal(known, style) {
                 return n;
             }
         }
         let n = self.records.len() as u32;
-        self.records.push(style.clone());
+        self.records.push((style.clone(), hash));
         self.numbers.entry(hash).or_insert(n);
         n
     }
@@ -511,7 +674,7 @@ impl State {
         let old = match old {
             None => return Reach::All,
             Some(old) if old == n => return Reach::None,
-            Some(old) => &self.records[old as usize],
+            Some(old) => &self.records[old as usize].0,
         };
         let differs = |inherited: bool| {
             Prop::ALL
@@ -527,9 +690,8 @@ impl State {
 }
 
 /// The Bloom filter of `el` and its ancestors' names, from its parent's.
-fn filter_of(filters: &[Bloom], el: NodeId, dom: &Dom) -> Bloom {
-    let parent = dom.parent(el).expect("styled elements are in the page");
-    let mut filter = filters[parent.index()];
+fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom) -> Bloom {
+    let mut filter = *parent;
     filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
     if let Some(id) = dom.attr(el, "id") {
         filter.insert(bloom::hash(bloom::ID, id));
@@ -538,6 +700,25 @@ fn filter_of(filters: &[Bloom], el: NodeId, dom: &Dom) -> Bloom {
         filter.insert(bloom::hash(bloom::CLASS, class));
     }
     filter
+}
+
+/// Whether two styles are the same, checking the pointers first.
+fn equal(a: &Arc<ComputedStyle>, b: &Arc<ComputedStyle>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
+/// How many elements each node's subtree holds, the node included, by
+/// node index.
+fn subtree_sizes(dom: &Dom) -> Vec<u32> {
+    let mut sizes = vec![0; dom.node_count()];
+    let order: Vec<NodeId> = dom.descendants(Dom::ROOT).collect();
+    for &n in order.iter().rev() {
+        sizes[n.index()] += u32::from(dom.kind(n) == NodeKind::Element);
+        if let Some(p) = dom.parent(n) {
+            sizes[p.index()] += sizes[n.index()];
+        }
+    }
+    sizes
 }
 
 fn hash_of(value: &impl Hash) -> u64 {

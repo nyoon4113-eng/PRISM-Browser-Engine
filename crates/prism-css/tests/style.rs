@@ -466,6 +466,17 @@ fn beams_give_the_same_styles_as_one_thread() {
 }
 
 #[test]
+fn cached_styles_never_carry_over_to_a_new_pass() {
+    // Both pages match the same rules under the same parents, so only the
+    // sheets differ. The second must not reuse the first one's styles.
+    let html = |color| format!("<style>p {{ color: {color} }}</style><div><p id=a>a</p></div>");
+    let (red, styler) = page(&html("red"));
+    assert_eq!(get(&red, &styler, "a", "color"), "rgb(255, 0, 0)");
+    let (blue, styler) = page(&html("blue"));
+    assert_eq!(get(&blue, &styler, "a", "color"), "rgb(0, 0, 255)");
+}
+
+#[test]
 fn restyle_touches_only_what_changed() {
     let html = r#"<style>
         .big { font-size: 30px }
