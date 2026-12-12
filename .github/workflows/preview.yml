@@ -1,0 +1,73 @@
+name: Preview
+
+on:
+  push:
+    branches: [beams-preview]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux first, then Windows: both must pass.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - name: Benchmark the router's spread across cores
+        run: cargo bench -p prism-core --bench spread
+      - name: Save a Wikipedia article for the memory benchmark
+        shell: bash
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Measure the Tiny DOM's memory on that article
+        run: cargo bench -p prism-dom --bench memory
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Style that article, on one thread and with beams
+        run: cargo bench -p prism-css --bench style
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Fetch the Web Platform Tests for CSS parsing
+        shell: bash
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
+          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*'
+      - name: Run them for every property PRISM supports
+        run: cargo bench -p prism-css --bench wpt
+        env:
+          PRISM_WPT: ${{ github.workspace }}/wpt
+
+  stylo:
+    # Side by side with Stylo, Firefox's style engine, on the same article.
+    # Linux only: it is a measurement, not a gate.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Save a Wikipedia article
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Style it with prism-css and with Stylo
+        working-directory: bench/stylo-compare
+        run: cargo run --release
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prism-visualizer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-visualizer
+          path: target/release/prism-visualizer.exe
