@@ -18,9 +18,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use Priority::*;
+
+/// How long a thread out of work waits for more before it sleeps.
+const LINGER: Duration = Duration::from_micros(300);
 
 /// How each class of lane picks work.
 struct LaneRule {
@@ -261,6 +264,9 @@ impl Shared {
                 self.run(me, task, stolen);
                 continue;
             }
+            if self.linger(|| self.has_work(me, rule)) {
+                continue;
+            }
             let guard = lock(&self.sleep);
             if self.stop.load(Acquire) {
                 return;
@@ -269,6 +275,21 @@ impl Shared {
                 drop(self.wake.wait(guard));
             }
         }
+    }
+
+    /// Stays awake for a moment until `ready` holds, giving the core to
+    /// other threads meanwhile. Says whether it held. Jobs often come in
+    /// quick runs (like the levels of a page), and a sleeping thread takes
+    /// far longer to wake, above all in a virtual machine.
+    fn linger(&self, ready: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + LINGER;
+        while Instant::now() < until && !self.stop.load(Acquire) {
+            if ready() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        ready()
     }
 
     /// Lanes this lane may steal from, nearest first.
