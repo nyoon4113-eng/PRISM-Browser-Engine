@@ -16,8 +16,9 @@ use std::time::Instant;
 /// How many trace events wait for a reader before new ones are dropped.
 const TRACE_CAPACITY: usize = 1 << 16;
 
-/// The sizes the router aims for. Calibrate (Stage 2) will tune these.
-#[derive(Debug, Clone, Copy)]
+/// The sizes the router aims for. Calibrate tunes them for each computer
+/// and keeps them in a small file; see [`Policy::saved`].
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Policy {
     /// The cost one beam should have. Bigger jobs are split to this size.
     pub beam_ns: f64,
@@ -28,6 +29,12 @@ pub struct Policy {
     pub gpu_min_items: u32,
     /// The most beams one job is split into.
     pub max_split: u32,
+    /// Stages that hand out whole subtrees (style, layout) cut the tree
+    /// into pieces of at most 1/`subtree_share` of a lane's part of it.
+    pub subtree_share: u32,
+    /// They hand those pieces out in about this many groups per lane, so
+    /// a lane that finishes early takes another group.
+    pub groups_per_lane: u32,
 }
 
 impl Default for Policy {
@@ -37,6 +44,8 @@ impl Default for Policy {
             merge_below_ns: 20_000.0,
             gpu_min_items: 4096,
             max_split: 1024,
+            subtree_share: 8,
+            groups_per_lane: 4,
         }
     }
 }
@@ -84,9 +93,10 @@ pub struct Router {
 }
 
 impl Router {
-    /// A router for these kinds of work on this computer's cores.
+    /// A router for these kinds of work on this computer's cores, with
+    /// the settings Calibrate saved for it, if any.
     pub fn new(kinds: Vec<Kind>) -> Self {
-        Self::with(kinds, Policy::default(), &Topology::detect())
+        Self::with(kinds, Policy::saved(), &Topology::detect())
     }
 
     pub fn with(kinds: Vec<Kind>, policy: Policy, topology: &Topology) -> Self {
@@ -174,6 +184,10 @@ impl Router {
     /// The lanes beams run on: one per core, then the GPU lane.
     pub fn lanes(&self) -> &[Core] {
         self.pool.cores()
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
     }
 
     pub fn kinds(&self) -> &[Kind] {

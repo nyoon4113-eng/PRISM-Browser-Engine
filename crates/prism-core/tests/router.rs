@@ -89,6 +89,8 @@ const WHOLE: Policy = Policy {
     merge_below_ns: 0.0,
     gpu_min_items: 4096,
     max_split: 1,
+    subtree_share: 8,
+    groups_per_lane: 4,
 };
 
 fn sorted(log: &Log) -> Vec<u32> {

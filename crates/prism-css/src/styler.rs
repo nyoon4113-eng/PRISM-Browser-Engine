@@ -25,7 +25,9 @@ use crate::cascade::Cascade;
 use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
-use prism_core::{Beam, Core, CoreClass, Kind, Priority, Route, Router, balanced_groups};
+use prism_core::{
+    Beam, Core, CoreClass, Kind, Policy, Priority, Route, Router, Topology, balanced_groups,
+};
 use prism_core::{Fx, Map};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::cell::RefCell;
@@ -45,15 +47,6 @@ const SHARE_CANDIDATES: usize = 8;
 /// subtrees.
 const LEVEL: u16 = 0;
 const SUBTREES: u16 = 1;
-
-/// With beams, a subtree is handed out whole once it holds at most
-/// 1/`SUBTREE_SHARE` of a lane's part of the page. Smaller pieces keep
-/// the lanes evenly busy; bigger ones mean fewer levels to wait for.
-const SUBTREE_SHARE: usize = 8;
-
-/// Whole subtrees are handed out in about this many groups of about equal
-/// size per lane, so a lane that finishes early takes another group.
-const GROUPS_PER_LANE: usize = 4;
 
 /// What a styling pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -178,8 +171,17 @@ struct Styled {
 
 impl Styler {
     /// A styler. With `beams`, each level is split into beams by a
-    /// prism-core Router; without, everything runs on the calling thread.
+    /// prism-core Router with the router settings saved for this
+    /// computer; without, everything runs on the calling thread.
     pub fn new(beams: bool) -> Styler {
+        Styler::with_policy(beams.then(Policy::saved))
+    }
+
+    /// A styler whose router uses `policy`; `None` runs on the calling
+    /// thread. With beams, a subtree is handed out whole once it holds at
+    /// most 1/`subtree_share` of a lane's part of the page: smaller pieces
+    /// keep the lanes evenly busy, bigger ones mean fewer levels.
+    pub fn with_policy(policy: Option<Policy>) -> Styler {
         let env = Env {
             root_font_size: 16.0,
             viewport: (1280.0, 800.0),
@@ -204,9 +206,9 @@ impl Styler {
             }),
             out: Mutex::default(),
         });
-        let router = beams.then(|| {
+        let router = policy.map(|policy| {
             let (levels, subtrees) = (shared.clone(), shared.clone());
-            Router::new(vec![
+            let kinds = vec![
                 // In the order of LEVEL and SUBTREES.
                 Kind {
                     name: "style",
@@ -220,9 +222,15 @@ impl Styler {
                     gpu: false,
                     run: Arc::new(move |items| subtrees.run(items, true)),
                 },
-            ])
+            ];
+            Router::with(kinds, policy, &Topology::detect())
         });
         Styler { shared, router }
+    }
+
+    /// The router, when styling runs as beams.
+    pub fn router_mut(&mut self) -> Option<&mut Router> {
+        self.router.as_mut()
     }
 
     /// Reads the page's `<style>` elements and styles every element.
@@ -263,9 +271,12 @@ impl Styler {
             r.lanes().iter().filter(cpu).count().max(1)
         });
         let sizes = subtree_sizes(dom);
-        let budget = match lanes {
-            1 => u32::MAX,
-            n => (sizes[Dom::ROOT.index()] / (n * SUBTREE_SHARE) as u32).max(1),
+        let budget = match &self.router {
+            Some(r) if lanes > 1 => {
+                let share = lanes as u32 * r.policy().subtree_share.max(1);
+                (sizes[Dom::ROOT.index()] / share).max(1)
+            }
+            _ => u32::MAX,
         };
         let whole = move |el: NodeId, dom: &Dom| {
             let size = sizes[el.index()];
@@ -419,8 +430,10 @@ impl Styler {
             }
         }
         if !subtrees.is_empty() {
-            let lanes = self.router.as_ref().map_or(1, |r| r.lanes().len());
-            let groups = balanced_groups(subtrees.iter().map(|s| s.1), lanes * GROUPS_PER_LANE);
+            let count = self.router.as_ref().map_or(1, |r| {
+                r.lanes().len() * r.policy().groups_per_lane.max(1) as usize
+            });
+            let groups = balanced_groups(subtrees.iter().map(|s| s.1), count);
             {
                 let mut st = self.write();
                 st.subtrees = subtrees.into_iter().map(|s| s.0).collect();

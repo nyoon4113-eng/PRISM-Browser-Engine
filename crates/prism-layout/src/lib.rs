@@ -39,7 +39,9 @@ pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
 pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
-use prism_core::{Beam, Core, CoreClass, Kind as JobKind, Priority, Router, balanced_groups};
+use prism_core::{
+    Beam, Core, CoreClass, Kind as JobKind, Policy, Priority, Router, Topology, balanced_groups,
+};
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId};
 use std::ops::Range;
@@ -90,14 +92,6 @@ pub struct Report {
 /// them out.
 const MEASURE: u16 = 0;
 const FLOW: u16 = 1;
-
-/// With beams, a subtree goes out whole once it holds at most
-/// 1/`SUBTREE_SHARE` of a lane's part of the page, as in styling.
-const SUBTREE_SHARE: usize = 8;
-
-/// Subtrees are handed out in about this many groups per lane, so a lane
-/// that finishes early can take another group from a busy one.
-const GROUPS_PER_LANE: usize = 4;
 
 /// Lays out pages, on one thread or on beams.
 pub struct Layout {
@@ -174,16 +168,24 @@ impl Layout {
     /// A layout engine. With `beams`, subtrees are laid out across cores
     /// by a prism-core Router; without, everything runs on the calling
     /// thread. Text is measured with the [`Fixed`] shaper until
-    /// [`Layout::set_shaper`].
+    /// [`Layout::set_shaper`]. The router uses the settings saved for
+    /// this computer.
     pub fn new(beams: bool) -> Layout {
+        Layout::with_policy(beams.then(Policy::saved))
+    }
+
+    /// A layout engine whose router uses `policy`; `None` runs on the
+    /// calling thread. A subtree goes out whole once it holds at most
+    /// 1/`subtree_share` of a lane's part of the page, as in styling.
+    pub fn with_policy(policy: Option<Policy>) -> Layout {
         let shared = Arc::new(Shared {
             state: RwLock::default(),
             done: Mutex::default(),
             stray: Mutex::default(),
         });
-        let router = beams.then(|| {
+        let router = policy.map(|policy| {
             let (measure, flow) = (shared.clone(), shared.clone());
-            Router::new(vec![
+            let kinds = vec![
                 // In the order of MEASURE and FLOW.
                 JobKind {
                     name: "layout measure",
@@ -197,13 +199,19 @@ impl Layout {
                     gpu: false,
                     run: Arc::new(move |items| flow.run(items, FLOW)),
                 },
-            ])
+            ];
+            Router::with(kinds, policy, &Topology::detect())
         });
         Layout {
             shared,
             router,
             shaper: Arc::new(Fixed),
         }
+    }
+
+    /// The router, when layout runs as beams.
+    pub fn router_mut(&mut self) -> Option<&mut Router> {
+        self.router.as_mut()
     }
 
     /// Measures and shapes text with `shaper` from the next pass on.
@@ -305,7 +313,11 @@ impl Layout {
             shaper: st.shaper.as_deref().expect("a shaper is set"),
             viewport: st.page.viewport,
         };
-        let budget = (boxes.len() / (lanes * SUBTREE_SHARE)).max(1) as u32;
+        let share = self
+            .router
+            .as_ref()
+            .map_or(1, |r| r.policy().subtree_share.max(1));
+        let budget = (boxes.len() / (lanes * share as usize)).max(1) as u32;
         let (mut top, mut subtrees, mut kids) = (vec![0u32], Vec::new(), Vec::new());
         let mut i = 0;
         while i < top.len() {
@@ -331,7 +343,7 @@ impl Layout {
         let Some(router) = &mut self.router else {
             return;
         };
-        let count = router.lanes().len().max(1) * GROUPS_PER_LANE;
+        let count = router.lanes().len().max(1) * router.policy().groups_per_lane.max(1) as usize;
         let groups = balanced_groups(subtrees.iter().map(|(_, r)| r.end - r.start), count);
         let beam = Beam::new(kind, Priority::Now, 0..groups.len() as u32);
         {
