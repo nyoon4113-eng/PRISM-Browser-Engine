@@ -7,7 +7,8 @@
 //! For every longhand it writes a [`Prop`] name, a row of facts (name,
 //! inherited, initial value, value type), a getter on `ComputedStyle` and,
 //! for keyword values, numbered constants. Shorthands get a row saying
-//! which longhands they set. The code lands in `properties.rs` in Cargo's
+//! which longhands they set, and other names for a property (aliases)
+//! lead to it. The code lands in `properties.rs` in Cargo's
 //! output folder and is pulled in by `src/props.rs`.
 
 use std::fmt::Write;
@@ -22,12 +23,16 @@ struct Long<'a> {
 fn main() {
     println!("cargo::rerun-if-changed=properties.txt");
     let table = std::fs::read_to_string("properties.txt").expect("read properties.txt");
-    let (mut longs, mut shorts) = (Vec::new(), Vec::new());
+    let (mut longs, mut shorts, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
     for line in table.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+        if let [name, "alias", target] = cols[..] {
+            aliases.push((name, target));
+            continue;
+        }
         let [name, second, third, fourth] = cols[..] else {
             panic!("a row needs four columns: {line}");
         };
@@ -134,6 +139,9 @@ fn main() {
     }
     for (i, (name, ..)) in shorts.iter().enumerate() {
         writeln!(out, "        {name:?} => Name::Short(&SHORTHANDS[{i}]),").unwrap();
+    }
+    for (name, target) in &aliases {
+        writeln!(out, "        {name:?} => return lookup({target:?}),").unwrap();
     }
     out += "        _ => return None,\n    })\n}\n\n";
 
