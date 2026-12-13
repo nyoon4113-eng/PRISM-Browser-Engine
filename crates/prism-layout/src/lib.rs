@@ -156,7 +156,14 @@ impl Shared {
             done.push((first, mine));
         }
         drop(st);
-        prism_core::phase(if kind == MEASURE { "layout measure task" } else { "layout flow task" }, t);
+        prism_core::phase(
+            if kind == MEASURE {
+                "layout measure task"
+            } else {
+                "layout flow task"
+            },
+            t,
+        );
         self.done
             .lock()
             .expect("a layout worker panicked")

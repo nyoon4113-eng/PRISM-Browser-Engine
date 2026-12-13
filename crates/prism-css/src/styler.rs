@@ -513,7 +513,14 @@ impl Shared {
             .expect("a style worker panicked")
             .extend(w.out);
         LANE_CACHE.set((st.pass, w.cache));
-        prism_core::phase(if whole { "style subtree task" } else { "style level task" }, t);
+        prism_core::phase(
+            if whole {
+                "style subtree task"
+            } else {
+                "style level task"
+            },
+            t,
+        );
     }
 }
 
