@@ -8,6 +8,7 @@ use crate::atlas::{Atlas, LAYER};
 use crate::compose::{Compose, Layer, Quad};
 use crate::draw::Painter;
 use crate::gpu::{Error, Gpu};
+use crate::platform;
 use prism_paint::{DisplayList, TILE, Tiles};
 use prism_text::FontDb;
 use std::sync::Arc;
@@ -71,7 +72,7 @@ impl Renderer {
         let vello = vello::Renderer::new(
             device,
             RendererOptions {
-                use_cpu: std::env::var("PRISM_VELLO_CPU").is_ok(),
+                use_cpu: platform::vello_on_cpu(gpu.is_software()),
                 antialiasing_support: AaSupport::area_only(),
                 num_init_threads: None,
                 pipeline_cache: None,
@@ -213,14 +214,10 @@ impl Renderer {
             ]),
             false => Vec::new(),
         };
-        eprintln!("TRACE tiles {}", painted.len());
         let mut drawing = painted.clone();
         drawing.extend(&ahead);
         self.draw_tiles(gpu, &drawing);
-        eprintln!("TRACE drew tiles");
         self.draw_overlay(gpu);
-        gpu.wait();
-        eprintln!("TRACE overlay");
 
         let quads: Vec<Quad> = shown
             .iter()
@@ -263,8 +260,6 @@ impl Renderer {
             self.list.background,
             &layers,
         );
-        gpu.wait();
-        eprintln!("TRACE composed");
         Drawn {
             painted: painted.len(),
             ahead: ahead.len(),
@@ -303,7 +298,6 @@ impl Renderer {
                 );
                 self.scene.pop_layer();
             }
-            eprintln!("TRACE scene");
             let n = batch.len() as u32;
             let [r, g, b, a] = self.list.background;
             let rendered = self.vello.render_to_texture(
@@ -322,8 +316,6 @@ impl Renderer {
                 eprintln!("prism-gpu: drawing tiles failed: {e}");
                 return;
             }
-            gpu.wait();
-            eprintln!("TRACE rendered");
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             for (i, slot) in slots.into_iter().enumerate() {
                 let [x, y, z] = self.atlas.origin(slot);
@@ -353,8 +345,6 @@ impl Renderer {
                 );
             }
             gpu.queue.submit([encoder.finish()]);
-            gpu.wait();
-            eprintln!("TRACE copied");
         }
     }
 

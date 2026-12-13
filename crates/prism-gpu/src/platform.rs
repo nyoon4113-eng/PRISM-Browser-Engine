@@ -18,3 +18,16 @@ pub fn backends() -> Backends {
 pub fn backends() -> Backends {
     Backends::PRIMARY
 }
+
+/// Whether vello should run its first stages, which sort the scene into
+/// tiles, on the processor. WARP crashes running them as compute shaders,
+/// so on Windows they run on the processor when there is no graphics card.
+#[cfg(windows)]
+pub fn vello_on_cpu(software: bool) -> bool {
+    software
+}
+
+#[cfg(not(windows))]
+pub fn vello_on_cpu(_: bool) -> bool {
+    false
+}
