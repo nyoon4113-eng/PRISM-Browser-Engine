@@ -208,11 +208,22 @@ fn data(v: &View, b: u32) -> TableData {
 /// Step 2: shares the width among the columns and sizes the cells.
 pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let s = cx.style(b);
-    let out = v.get(b);
-    let cw = out.content_w();
     let mut d = data(v, b);
     let [sx, _] = spacing(cx, b);
     let n = d.col_min.len();
+    // A table is never narrower than its columns need.
+    let need = if s.fixed_table && s.width != Size::Auto {
+        let set = fixed_widths(cx, &d, 0.0, v.get(b).content_w());
+        set.iter().sum::<f32>() + if n > 0 { sx * (n + 1) as f32 } else { 0.0 }
+    } else {
+        v.get(b).min
+    };
+    if v.get(b).content_w() < need {
+        let bp = v.get(b).bp()[0];
+        v.set(b).w = need + bp;
+    }
+    let out = v.get(b);
+    let cw = out.content_w();
     let avail = (cw - if n > 0 { sx * (n + 1) as f32 } else { 0.0 }).max(0.0);
     let sum_min: f32 = d.col_min.iter().sum();
     let sum_max: f32 = d.col_max.iter().sum();
