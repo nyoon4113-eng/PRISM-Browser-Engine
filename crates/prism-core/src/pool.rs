@@ -62,6 +62,11 @@ const HOME: [CoreClass; 4] = [
     CoreClass::Efficiency,
 ];
 
+pub(crate) enum Ranges {
+    Single(Range<u32>),
+    Batch(Vec<Range<u32>>),
+}
+
 /// A beam ready to run: one range, or several merged tiny ones.
 pub(crate) struct Task {
     pub job: u32,
@@ -70,7 +75,7 @@ pub(crate) struct Task {
     pub route: Route,
     /// How many beams the job became (split) or how many were merged.
     pub parts: u16,
-    pub ranges: Vec<Range<u32>>,
+    pub ranges: Ranges,
     pub run: Handler,
 }
 
@@ -118,6 +123,7 @@ struct Shared {
     next: AtomicUsize,
     /// Beams queued or running.
     pending: AtomicUsize,
+    failures: AtomicUsize,
     stop: AtomicBool,
     sleep: Mutex<()>,
     wake: Condvar,
@@ -140,7 +146,20 @@ impl Pool {
             index: 0,
             cpu_set: None,
         };
-        let cores: Vec<Core> = topology.cores.iter().copied().chain([gpu]).collect();
+        // The pool owns its GPU lane. Always provide at least one CPU worker.
+        let mut cores: Vec<Core> = topology
+            .cores
+            .iter()
+            .copied()
+            .filter(|core| core.class != CoreClass::Gpu)
+            .collect();
+        if cores.is_empty() {
+            cores.push(Core {
+                class: CoreClass::Performance,
+                ..gpu
+            });
+        }
+        cores.push(gpu);
         let mut by_class = [vec![], vec![], vec![]];
         for (i, core) in cores.iter().enumerate() {
             by_class[core.class as usize].push(i);
@@ -157,6 +176,7 @@ impl Pool {
             cpu,
             next: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
+            failures: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             sleep: Mutex::new(()),
             wake: Condvar::new(),
@@ -210,6 +230,10 @@ impl Pool {
         }
         let _sleeping = lock(&s.sleep);
         s.wake.notify_all();
+    }
+
+    pub fn failures(&self) -> usize {
+        self.shared.failures.load(Acquire)
     }
 
     /// Blocks until every queued beam has run.
@@ -301,10 +325,20 @@ impl Shared {
 
     /// Takes the back half of `victim`'s queue `p`: runs one, keeps the rest.
     fn steal(&self, victim: &Lane, me: usize, p: Priority) -> Option<Task> {
+        // A hint only: has_work rechecks before sleeping.
+        if victim.queued.load(Relaxed) == 0 {
+            return None;
+        }
         let mut queue = lock(&victim.queues[p as usize]);
-        let half = queue.len().div_ceil(2);
+        // Bound transfer work under the source lock, even on large bursts.
+        let half = queue.len().div_ceil(2).min(32);
         if half == 0 {
             return None;
+        }
+        if half == 1 {
+            let task = queue.pop_back();
+            victim.queued.fetch_sub(1, AcqRel);
+            return task;
         }
         let keep = queue.len() - half;
         let mut taken = queue.split_off(keep);
@@ -318,25 +352,39 @@ impl Shared {
     }
 
     fn run(&self, me: usize, task: Task, stolen: bool) {
+        let ranges = match &task.ranges {
+            Ranges::Single(range) => std::slice::from_ref(range),
+            Ranges::Batch(batch) => batch.as_slice(),
+        };
         let start = Instant::now();
-        for range in &task.ranges {
-            (task.run)(range.clone());
+        let mut failed = false;
+        for range in ranges {
+            // Isolate each invocation so later merged ranges still run.
+            let invoke = || (task.run)(range.clone());
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke)).is_err() {
+                self.failures.fetch_add(1, Relaxed);
+                failed = true;
+            }
         }
         let dur_ns = start.elapsed().as_nanos() as u64;
-        let items = task.ranges.iter().map(|r| r.end - r.start).sum();
-        self.cost.learn(task.kind, items, dur_ns);
-        let _ = self.trace.try_send(Event {
-            job: task.job,
-            kind: task.kind,
-            priority: task.priority,
-            route: task.route,
-            lane: me as u16,
-            stolen,
-            parts: task.parts,
-            items,
-            start_ns: start.duration_since(self.epoch).as_nanos() as u64,
-            dur_ns,
-        });
+        if !failed {
+            let items = ranges
+                .iter()
+                .fold(0u32, |n, r| n.saturating_add(r.end - r.start));
+            self.cost.learn(task.kind, items, dur_ns);
+            let _ = self.trace.try_send(Event {
+                job: task.job,
+                kind: task.kind,
+                priority: task.priority,
+                route: task.route,
+                lane: me as u16,
+                stolen,
+                parts: task.parts,
+                items,
+                start_ns: start.duration_since(self.epoch).as_nanos() as u64,
+                dur_ns,
+            });
+        }
         if self.pending.fetch_sub(1, AcqRel) == 1 {
             let _sleeping = lock(&self.sleep);
             self.idle.notify_all();

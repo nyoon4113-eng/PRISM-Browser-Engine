@@ -265,9 +265,14 @@ fn background_work_starts_on_e_cores_and_visible_work_on_p_cores() {
 
 /// Splits a job on four P-cores and returns how many beams it became.
 fn beams_on_four_lanes(items: u32) -> usize {
+    beams_on(&[P, P, P, P], items)
+}
+
+/// Splits a job on cores of these classes and returns how many beams it became.
+fn beams_on(classes: &[CoreClass], items: u32) -> usize {
     let (k, log) = kind(1000.0, false, Duration::ZERO); // 1 µs per item
-    let four = Topology::with_classes(&[P, P, P, P]);
-    let mut router = Router::with(vec![k], Policy::default(), &four);
+    let topology = Topology::with_classes(classes);
+    let mut router = Router::with(vec![k], Policy::default(), &topology);
     router.submit(Beam::new(0, Now, 0..items));
     let events = ran(&mut router);
     assert_eq!(sorted(&log), (0..items).collect::<Vec<_>>());
@@ -278,6 +283,16 @@ fn beams_on_four_lanes(items: u32) -> usize {
 fn small_jobs_still_use_every_lane() {
     assert_eq!(beams_on_four_lanes(120), 4, "120 µs: one beam per lane");
     assert_eq!(beams_on_four_lanes(30), 1, "30 µs: too small to share");
+}
+
+#[test]
+fn only_cpu_lanes_share_split_work() {
+    let gpu = CoreClass::Gpu;
+    assert_eq!(
+        beams_on(&[P, P, P, P, gpu], 120),
+        4,
+        "the GPU is not a CPU lane"
+    );
 }
 
 #[test]
@@ -317,4 +332,79 @@ fn the_cost_model_learns_from_runs() {
         router.wait();
     }
     assert!(router.cost_model().per_item(0) < 1000.0);
+}
+
+#[test]
+fn panic_does_not_strand_merged_ranges_or_waiters() {
+    let (mut k, log) = kind(1.0, false, Duration::ZERO);
+    let record = k.run.clone();
+    k.run = Arc::new(move |items| {
+        assert_ne!(items.start, 0);
+        record(items);
+    });
+    let mut router = Router::new(vec![k]);
+    for i in 0..2 {
+        router.submit(Beam::new(0, Now, i..i + 1));
+    }
+    router.wait();
+    assert_eq!(router.failed_ranges(), 1);
+    assert_eq!(sorted(&log), vec![1]);
+}
+
+#[test]
+fn discarding_offscreen_work_preserves_visible_work() {
+    let (k, log) = kind(1.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    router.submit(Beam::new(0, Now, 0..1));
+    router.submit(Beam::new(0, Soon, 1..100).with(OFFSCREEN));
+    assert_eq!(router.discard_delayed(), 1);
+    assert_eq!(router.release_delayed(), 0);
+    router.wait();
+    assert_eq!(sorted(&log), vec![0]);
+}
+
+#[test]
+fn zero_cost_batches_are_bounded_and_lossless() {
+    let (k, log) = kind(0.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    for i in 0..3000 {
+        router.submit(Beam::new(0, Now, i..i + 1));
+    }
+    let events = ran(&mut router);
+    assert!(events.iter().all(|e| e.parts <= 1024));
+    assert_eq!(sorted(&log), (0..3000).collect::<Vec<_>>());
+}
+
+#[test]
+fn missing_cpu_and_zero_split_limit_keep_the_job_whole() {
+    for classes in [&[][..], &[CoreClass::Gpu][..]] {
+        let (k, log) = kind(500.0, false, Duration::ZERO);
+        let policy = Policy {
+            max_split: 0,
+            ..WHOLE
+        };
+        let mut router = Router::with(vec![k], policy, &Topology::with_classes(classes));
+        router.submit(Beam::new(0, Now, 10..50));
+        router.wait();
+        assert_eq!(router.lanes().len(), 2);
+        assert_eq!(sorted(&log), (10..50).collect::<Vec<_>>());
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn merging_keeps_each_priority_and_range() {
+    let (k, log) = kind(1.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    router.submit(Beam::new(0, Background, 0..3));
+    router.submit(Beam::new(0, Now, 3..5));
+    let events = ran(&mut router);
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.priority == Background && e.items == 3)
+    );
+    assert!(events.iter().any(|e| e.priority == Now && e.items == 2));
+    assert_eq!(sorted(&log), (0..5).collect::<Vec<_>>());
 }
