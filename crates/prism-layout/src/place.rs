@@ -7,7 +7,7 @@
 //! their containing blocks (CSS 2.1 10.3.7 and 10.6.4).
 
 use crate::grid::self_align;
-use crate::layout::{Cx, Fit, View, layout_tree, set_width};
+use crate::layout::{Cx, Extra, Fit, View, layout_tree, set_width};
 use crate::style::{Align, Lp, Position, Size};
 use crate::tree::{ABS, Kind, NONE, positioned};
 use prism_css::kw;
@@ -69,6 +69,13 @@ fn containing_block(cx: &Cx, v: &View, b: u32) -> (u32, [f32; 4]) {
     let o = v.get(up);
     let x = o.page[0] + o.border[3];
     let y = o.page[1] + o.border[0];
+    // A grid's absolute child sits in the area its lines name.
+    if let Some(Extra::Grid(g)) = o.extra.as_deref()
+        && up == d.parent
+        && let Some((_, [ax, ay, aw, ah])) = g.abs.iter().find(|a| a.0 == b)
+    {
+        return (up, [x + ax, y + ay, *aw, *ah]);
+    }
     let w = (o.w - o.border[1] - o.border[3]).max(0.0);
     let h = (o.h - o.border[0] - o.border[2]).max(0.0);
     (up, [x, y, w, h])
@@ -94,6 +101,14 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     let pr = rel[cx.boxes.get(b).parent as usize];
     let static_x = so.page[0] - sr[0] + pr[0] + o.static_pos[0];
     let static_y = so.page[1] - sr[1] + pr[1] + so.shift + o.static_pos[1];
+    // In a grid area, the static position is the area's corner.
+    let parent = cx.boxes.get(b).parent;
+    let area = cb == parent && cx.kind(parent) == Kind::Grid;
+    let (static_x, static_y) = match area {
+        true => (cbx, cby),
+        false => (static_x, static_y),
+    };
+    let area_len = |axis: usize| area.then_some([cbw, cbh][axis]);
     let [left, right, top, bottom] = [
         inset(s.inset[3], cbw),
         inset(s.inset[1], cbw),
@@ -134,7 +149,7 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
         }
         (Some(l), None) => l + ml,
         (None, Some(r)) => cbw - r - mr - w,
-        (None, None) => static_x - cbx + ml + static_shift(cx, v, b, 0, ml + w + mr),
+        (None, None) => static_x - cbx + ml + static_shift(cx, v, b, 0, ml + w + mr, area_len(0)),
     };
     // Height, if the insets decide it.
     let mut fixed_h = f32::NAN;
@@ -175,7 +190,7 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
         }
         (Some(t), None) => t + mt,
         (None, Some(bt)) => cbh - bt - mb - h,
-        (None, None) => static_y - cby + mt + static_shift(cx, v, b, 1, mt + h + mb),
+        (None, None) => static_y - cby + mt + static_shift(cx, v, b, 1, mt + h + mb, area_len(1)),
     };
     let cbo = v.get(cb);
     let (bx, by) = if cb == 0 {
@@ -194,8 +209,9 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
 
 /// How far an absolute child of a flex or grid container moves from its
 /// static position's corner along `axis`, to sit where the container's
-/// alignment would put it as its only item; `size` is its margin box.
-fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32) -> f32 {
+/// alignment would put it as its only item; `size` is its margin box, and
+/// `area` the length of its grid area when that is its containing block.
+fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32, area: Option<f32>) -> f32 {
     let p = cx.boxes.get(b).parent;
     let (ps, cs, po) = (cx.style(p), cx.style(b), v.get(p));
     let (factor, room) = match cx.kind(p) {
@@ -225,7 +241,7 @@ fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32) -> f32 {
                 po.w - po.border[1] - po.border[3],
                 po.h - po.border[0] - po.border[2],
             ];
-            (factor, padding_box[axis])
+            (factor, area.unwrap_or(padding_box[axis]))
         }
         _ => return 0.0,
     };

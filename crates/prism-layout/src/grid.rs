@@ -209,22 +209,28 @@ fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
     (((avail - fixed + gap) / one).floor() as usize).max(1)
 }
 
+/// The line a placement names, if it names one rather than a span or
+/// `auto`.
+fn line(t: &Template, l: Option<&Line>) -> Option<i32> {
+    let l = l?;
+    if l.span {
+        return None;
+    }
+    match (&l.name, l.number) {
+        (Some(name), n) => Some(t.named(name, if n == 0 { 1 } else { n })),
+        (None, 0) => None,
+        (None, n) if n > 0 => Some(n - 1),
+        (None, n) => Some(t.defs.len() as i32 + 1 + n),
+    }
+}
+
+fn span(l: Option<&Line>) -> Option<i32> {
+    l.filter(|l| l.span).map(|l| l.number.max(1))
+}
+
 /// Where an item goes along one axis: a line, a span, or nothing yet.
 fn resolve(t: &Template, start: Option<&Line>, end: Option<&Line>) -> (Option<i32>, i32) {
-    let line = |l: Option<&Line>| -> Option<i32> {
-        let l = l?;
-        if l.span {
-            return None;
-        }
-        match (&l.name, l.number) {
-            (Some(name), n) => Some(t.named(name, if n == 0 { 1 } else { n })),
-            (None, 0) => None,
-            (None, n) if n > 0 => Some(n - 1),
-            (None, n) => Some(t.defs.len() as i32 + 1 + n),
-        }
-    };
-    let span = |l: Option<&Line>| l.filter(|l| l.span).map(|l| l.number.max(1));
-    match (line(start), line(end)) {
+    match (line(t, start), line(t, end)) {
         (Some(s), Some(e)) if e < s => (Some(e), s - e),
         (Some(s), Some(e)) => (Some(s), (e - s).max(1)),
         (Some(s), None) => (Some(s), span(end).unwrap_or(1)),
@@ -240,6 +246,18 @@ fn grid_line(g: &Option<Arc<Grid>>) -> Option<&Line> {
     match g.as_deref() {
         Some(Grid::Line(l)) => Some(l),
         _ => None,
+    }
+}
+
+/// The lines an absolute child's area runs between along one axis;
+/// `None` is the container's padding edge.
+fn abs_lines(t: &Template, start: Option<&Line>, end: Option<&Line>) -> [Option<i32>; 2] {
+    match (line(t, start), line(t, end)) {
+        (Some(s), Some(e)) if e < s => [Some(e), Some(s)],
+        (Some(s), Some(e)) => [Some(s), Some(e.max(s + 1))],
+        (Some(s), None) => [Some(s), span(end).map(|n| s + n)],
+        (None, Some(e)) => [span(start).map(|n| e - n), Some(e)],
+        (None, None) => [None, None],
     }
 }
 
@@ -262,6 +280,12 @@ pub struct GridData {
     pub col_at: Vec<[f32; 2]>,
     pub row_at: Vec<[f32; 2]>,
     row_defs: Vec<Def>,
+    /// The lines around each absolute child's area: first row, last row,
+    /// first column, last column (`None` for the padding edge).
+    abs_lines: Vec<(u32, [Option<i32>; 4])>,
+    /// Each absolute child's area, its containing block: x, y, width and
+    /// height from the padding box.
+    pub abs: Vec<(u32, [f32; 4])>,
 }
 
 fn gap(g: Option<Lp>, base: f32) -> f32 {
@@ -270,7 +294,7 @@ fn gap(g: Option<Lp>, base: f32) -> f32 {
 
 /// Places the items of grid `b`, given the sizes that decide auto
 /// repeats.
-fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>) {
+fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
     let s = cx.style(b);
     let cols_t = Template::new(
         s.grid_columns.as_ref(),
@@ -455,7 +479,46 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>) {
     let col_defs = (0..cols as i32)
         .map(|i| cols_t.def(i - col_shift))
         .collect();
-    (areas, row_defs, col_defs)
+    // Absolute children take no part in placement, and lines outside the
+    // grid count as its padding edges.
+    let inside = |l: Option<i32>, shift: i32, n: u32| {
+        l.map(|l| l + shift).filter(|&l| l >= 0 && l <= n as i32)
+    };
+    let abs = cx
+        .boxes
+        .children(b)
+        .filter(|&c| cx.has(c, ABS))
+        .map(|c| {
+            let l = &cx.style(c).grid_lines;
+            let [r0, r1] = abs_lines(&rows_t, grid_line(&l[0]), grid_line(&l[1]));
+            let [c0, c1] = abs_lines(&cols_t, grid_line(&l[2]), grid_line(&l[3]));
+            let r = |l| inside(l, row_shift, rows);
+            let c_ = |l| inside(l, col_shift, cols);
+            (c, [r(r0), r(r1), c_(c0), c_(c1)])
+        })
+        .collect();
+    (areas, row_defs, col_defs, abs)
+}
+
+type Abs = Vec<(u32, [Option<i32>; 4])>;
+
+/// Where line `l` is along an axis whose tracks are `at`, from the
+/// padding box, as the start or `end` of an area. `None` is the padding
+/// box's own edge; `padding` is the padding before the content box and
+/// `size` the padding box's length.
+fn line_at(at: &[[f32; 2]], l: Option<i32>, end: bool, padding: f32, size: f32) -> f32 {
+    let Some(l) = l else {
+        return if end { size } else { 0.0 };
+    };
+    let l = l as usize;
+    padding
+        + match (end, at.get(l), l.checked_sub(1).and_then(|p| at.get(p))) {
+            (true, _, Some(t)) => t[1],
+            (false, Some(t), _) => t[0],
+            (_, None, Some(t)) => t[1],
+            (_, Some(t), None) => t[0],
+            (_, None, None) => 0.0,
+        }
 }
 
 /// What an item asks of the tracks it spans: where, and its min-content
@@ -746,7 +809,7 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
 /// widest.
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let s = cx.style(b);
-    let (areas, _, cols) = place(cx, b, f32::NAN, f32::NAN);
+    let (areas, _, cols, _) = place(cx, b, f32::NAN, f32::NAN);
     let asks: Vec<Ask> = areas
         .iter()
         .map(|a| Ask {
@@ -783,7 +846,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
-    let (areas, row_defs, col_defs) = place(cx, b, cbw, cbh);
+    let (areas, row_defs, col_defs, abs_lines) = place(cx, b, cbw, cbh);
     let g = gap(s.column_gap, cbw);
     let asks: Vec<Ask> = areas
         .iter()
@@ -823,6 +886,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         col_at,
         row_at: Vec::new(),
         row_defs,
+        abs_lines,
+        abs: Vec::new(),
     };
     v.set(b).extra = Some(Arc::new(Extra::Grid(data)));
 }
@@ -856,9 +921,23 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     } else {
         Room::Definite(cbh)
     };
-    let sizes = size_tracks(&d.row_defs, &asks, room, g, stretches(s.align_content));
+    let stretch = stretches(s.align_content);
+    let mut sizes = size_tracks(&d.row_defs, &asks, room, g, stretch);
+    let mut g = g;
     let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
-    let free = if cbh.is_nan() { 0.0 } else { cbh - used };
+    let h = used_height(cx, v, b, used);
+    let mut free = if cbh.is_nan() { 0.0 } else { cbh - used };
+    // With an unknown height, percentage rows and gaps count as auto and
+    // 0 to find the height, then take their share of it.
+    let pct = |br: Br| matches!(br, Br::Fixed(lp) if lp.has_pct());
+    let pct_rows = d.row_defs.iter().any(|t| pct(t.min) || pct(t.max));
+    if cbh.is_nan() && (pct_rows || s.row_gap.is_some_and(|g| g.has_pct())) {
+        let content = h - out.bp()[1];
+        g = gap(s.row_gap, content);
+        sizes = size_tracks(&d.row_defs, &asks, Room::Definite(content), g, stretch);
+        let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
+        free = content - used;
+    }
     d.row_at = positions(&sizes, g, free, s.align_content);
     let mut baseline = f32::NAN;
     for a in &d.areas {
@@ -909,6 +988,22 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         w.y = y;
         w.lp = b;
     }
+    let pad = v.get(b).padding;
+    let padding_box = [
+        out.w - out.border[1] - out.border[3],
+        h - out.border[0] - out.border[2],
+    ];
+    d.abs = d
+        .abs_lines
+        .iter()
+        .map(|&(c, [r0, r1, c0, c1])| {
+            let x0 = line_at(&d.col_at, c0, false, pad[3], padding_box[0]);
+            let x1 = line_at(&d.col_at, c1, true, pad[3], padding_box[0]);
+            let y0 = line_at(&d.row_at, r0, false, pad[0], padding_box[1]);
+            let y1 = line_at(&d.row_at, r1, true, pad[0], padding_box[1]);
+            (c, [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)])
+        })
+        .collect();
     for c in cx.boxes.children(b) {
         if cx.has(c, ABS) {
             // An absolute child starts from the padding box's corner.
@@ -918,7 +1013,6 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             o.lp = b;
         }
     }
-    let h = used_height(cx, v, b, used);
     let o = v.set(b);
     o.h = h;
     o.baseline = baseline;
