@@ -89,6 +89,11 @@ struct State {
     records: Vec<(Arc<ComputedStyle>, u64)>,
     /// Record numbers by the hash of their style.
     numbers: Map<u64, u32>,
+    /// Record numbers of the styles numbered this pass, by address. Most
+    /// elements get a style object that others got too (from the cache or
+    /// a sibling), so most need no comparison with the records. Each style
+    /// is held, so its address is not reused while it is here.
+    seen: Map<usize, (Arc<ComputedStyle>, u32)>,
     /// Per node: the Bloom filter of names on it and its ancestors, which
     /// its children match against.
     filters: Vec<Bloom>,
@@ -177,6 +182,7 @@ impl Styler {
                 env,
                 records: Vec::new(),
                 numbers: Map::default(),
+                seen: Map::default(),
                 filters: Vec::new(),
                 outer: Vec::new(),
                 kids: Vec::new(),
@@ -397,6 +403,7 @@ impl Styler {
             }
         }
         let mut st = self.write();
+        st.seen.clear();
         std::mem::swap(&mut st.dom, dom);
         report.records = st.records.len();
         report
@@ -627,15 +634,20 @@ impl State {
 
     /// Gives a style its record number, reusing the number of an equal one.
     fn number(&mut self, style: &Arc<ComputedStyle>, hash: u64) -> u32 {
-        if let Some(&n) = self.numbers.get(&hash) {
-            let known = &self.records[n as usize].0;
-            if equal(known, style) {
-                return n;
-            }
+        let at = Arc::as_ptr(style) as usize;
+        if let Some(&(_, n)) = self.seen.get(&at) {
+            return n;
         }
-        let n = self.records.len() as u32;
-        self.records.push((style.clone(), hash));
-        self.numbers.entry(hash).or_insert(n);
+        let n = match self.numbers.get(&hash) {
+            Some(&n) if equal(&self.records[n as usize].0, style) => n,
+            _ => {
+                let n = self.records.len() as u32;
+                self.records.push((style.clone(), hash));
+                self.numbers.entry(hash).or_insert(n);
+                n
+            }
+        };
+        self.seen.insert(at, (style.clone(), n));
         n
     }
 
