@@ -9,20 +9,31 @@ permissions:
 
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [debug, release]
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: GPU tests alone, one at a time
+      - name: Scrolling test alone, three times
+        if: matrix.build == 'debug'
         continue-on-error: true
-        run: cargo test -p prism-gpu --test gpu -- --test-threads=1 --nocapture
-      - name: GPU tests built with the whole workspace, one at a time
-        continue-on-error: true
-        run: cargo test --workspace --test gpu -- --test-threads=1 --nocapture
-      - name: wgpu features in each build
-        shell: bash
+        shell: pwsh
         run: |
-          cargo tree -p prism-gpu -e features -i wgpu | head -30
-          echo ----
-          cargo tree --workspace -e features -i wgpu | head -40
+          $env:RUST_BACKTRACE = "1"
+          foreach ($i in 1..3) {
+            cargo test -p prism-gpu --test gpu scrolling -- --nocapture
+            "exit 0x{0:X}" -f $LASTEXITCODE
+          }
+      - name: All GPU tests, one at a time, three times
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $flag = if ("${{ matrix.build }}" -eq "release") { "--release" } else { "" }
+          foreach ($i in 1..3) {
+            cargo test $flag -p prism-gpu --test gpu -- --test-threads=1 --nocapture
+            "exit 0x{0:X}" -f $LASTEXITCODE
+          }
