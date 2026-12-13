@@ -1,0 +1,210 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What layout needs from text: fonts, measuring and shaping, and where
+//! lines may break. The real thing is prism-text, which implements
+//! [`Shaper`]; [`Fixed`] here is a stand-in with fixed-size glyphs, like
+//! the Ahem font the web platform tests use.
+
+use prism_css::Family;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// A font as a style asks for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Font {
+    pub families: Arc<[Family]>,
+    /// In pixels.
+    pub size: f32,
+    /// 100 to 900; 400 is normal, 700 bold.
+    pub weight: f32,
+    pub italic: bool,
+}
+
+/// How tall a font's letters are, in pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Metrics {
+    /// From the baseline up to the top of the tallest letters.
+    pub ascent: f32,
+    /// From the baseline down (positive).
+    pub descent: f32,
+    /// Extra space the font asks for between lines.
+    pub line_gap: f32,
+    /// The height of a lowercase x.
+    pub x_height: f32,
+}
+
+impl Metrics {
+    /// The height of a line in this font when `line-height` is `normal`.
+    pub fn normal_line(&self) -> f32 {
+        self.ascent + self.descent + self.line_gap
+    }
+}
+
+/// A stretch of a paragraph in one style.
+#[derive(Debug, Clone)]
+pub struct Run {
+    /// Byte range in the paragraph's text.
+    pub range: Range<usize>,
+    pub font: Font,
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
+    /// `word-break: break-all`: a line may break between any letters.
+    pub break_all: bool,
+    /// `word-break: keep-all`: no breaks inside words, even in Korean.
+    pub keep_all: bool,
+}
+
+/// Whether a line may break after a piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Break {
+    No,
+    Allowed,
+    /// A newline in preserved text.
+    Mandatory,
+}
+
+/// One glyph, placed along the line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Glyph {
+    /// The glyph's number in its font.
+    pub id: u32,
+    /// Which of the shaper's fonts draws it (see [`Shaped::fonts`]).
+    pub font: u16,
+    pub advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+    /// Byte offset in the paragraph text of the letters it draws.
+    pub cluster: u32,
+}
+
+/// A piece of shaped text between two places a line may break.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    /// Byte range in the paragraph text.
+    pub range: Range<usize>,
+    /// Which run it is part of; a piece never crosses runs.
+    pub run: u32,
+    /// Its glyphs, in [`Shaped::glyphs`], in visual order.
+    pub glyphs: Range<u32>,
+    pub width: f32,
+    /// How much of `width` is spaces at its end, which hang past the end
+    /// of a line instead of taking room.
+    pub space: f32,
+    /// Whether a line may break after it.
+    pub brk: Break,
+    /// Its bidi level: even is left to right, odd right to left.
+    pub level: u8,
+}
+
+/// A shaped paragraph.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shaped {
+    pub pieces: Vec<Piece>,
+    pub glyphs: Vec<Glyph>,
+    /// The real fonts the glyphs use, by whatever key the shaper keeps for
+    /// them (paint asks the shaper to draw them).
+    pub fonts: Vec<u32>,
+}
+
+/// Turns text into glyphs and says where lines may break.
+pub trait Shaper: Send + Sync {
+    /// Shapes a paragraph: `text` in `runs`, which cover it in order.
+    /// `rtl` is the paragraph's base direction. Pieces come in logical
+    /// (text) order.
+    fn shape(&self, text: &str, runs: &[Run], rtl: bool) -> Shaped;
+
+    /// The metrics of the first font of `font`'s families that exists.
+    fn metrics(&self, font: &Font) -> Metrics;
+}
+
+/// A shaper where every letter is a square `size` wide, with ascent 0.8
+/// and descent 0.2 of the size, like the Ahem test font. Lines break after
+/// spaces, and newlines in the text are forced breaks.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fixed;
+
+impl Shaper for Fixed {
+    fn shape(&self, text: &str, runs: &[Run], rtl: bool) -> Shaped {
+        let mut out = Shaped {
+            fonts: vec![0],
+            ..Shaped::default()
+        };
+        for (r, run) in runs.iter().enumerate() {
+            let size = run.font.size;
+            let mut start = run.range.start;
+            let mut glyphs_from = out.glyphs.len() as u32;
+            let mut width = 0.0;
+            let mut space = 0.0;
+            let mut chars = text[run.range.clone()].char_indices().peekable();
+            while let Some((i, ch)) = chars.next() {
+                let at = run.range.start + i;
+                let end = at + ch.len_utf8();
+                let (mut advance, is_space) = match ch {
+                    '\n' => (0.0, true),
+                    ' ' | '\t' => (size, true),
+                    // Zero-width space, soft hyphen and other invisible letters.
+                    '\u{200b}' | '\u{ad}' | '\u{200c}' | '\u{200d}' => (0.0, false),
+                    _ => (size, false),
+                };
+                if advance > 0.0 {
+                    advance += run.letter_spacing;
+                }
+                if ch == ' ' {
+                    advance += run.word_spacing;
+                }
+                out.glyphs.push(Glyph {
+                    id: ch as u32,
+                    advance,
+                    cluster: at as u32,
+                    ..Glyph::default()
+                });
+                width += advance;
+                space = if is_space { space + advance } else { 0.0 };
+                let next = chars.peek().map(|&(_, c)| c);
+                let brk = match (ch, next) {
+                    ('\n', _) => Break::Mandatory,
+                    (' ' | '\t' | '\u{200b}', Some(n)) if n != ' ' && n != '\t' && n != '\n' => {
+                        Break::Allowed
+                    }
+                    (_, Some(n)) if run.break_all && !n.is_whitespace() && ch != ' ' => {
+                        Break::Allowed
+                    }
+                    (_, None) => {
+                        if ch == ' ' || ch == '\t' || ch == '\u{200b}' {
+                            Break::Allowed
+                        } else {
+                            Break::No
+                        }
+                    }
+                    _ => continue,
+                };
+                let glyphs_to = out.glyphs.len() as u32;
+                out.pieces.push(Piece {
+                    range: start..end,
+                    run: r as u32,
+                    glyphs: glyphs_from..glyphs_to,
+                    width,
+                    space,
+                    brk,
+                    level: u8::from(rtl),
+                });
+                start = end;
+                glyphs_from = glyphs_to;
+                width = 0.0;
+                space = 0.0;
+            }
+        }
+        out
+    }
+
+    fn metrics(&self, font: &Font) -> Metrics {
+        Metrics {
+            ascent: font.size * 0.8,
+            descent: font.size * 0.2,
+            line_gap: 0.0,
+            x_height: font.size * 0.8,
+        }
+    }
+}

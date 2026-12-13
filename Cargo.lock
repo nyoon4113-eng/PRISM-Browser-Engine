@@ -2455,6 +2455,15 @@ name = "prism-dom"
 version = "0.0.1"
 
 [[package]]
+name = "prism-layout"
+version = "0.0.1"
+dependencies = [
+ "prism-core",
+ "prism-css",
+ "prism-dom",
+]
+
+[[package]]
 name = "prism-visualizer"
 version = "0.0.1"
 dependencies = [

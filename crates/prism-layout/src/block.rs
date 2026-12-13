@@ -1,0 +1,361 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Block layout: boxes stacked top to bottom, with their margins
+//! collapsing, and floats pushed to the sides.
+//!
+//! Floats are the one part of block layout that is not local: a float
+//! shortens the lines of every block beside it, down the page, until it
+//! ends. So the level-by-level passes lay blocks out as if there were no
+//! floats, and the root of each formatting context that has floats then
+//! walks its flow in order, placing the floats and laying out again only
+//! the blocks that have floats inside or beside them.
+
+use crate::inline;
+use crate::layout::{
+    Collapse, Cx, Fit, View, contribution, definite_height, relayout, set_width, used_height,
+};
+use crate::style::{LEFT, RIGHT, Size};
+use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
+
+/// The floats of one block formatting context, as margin boxes in the
+/// coordinates of its root's content box.
+#[derive(Debug, Default, Clone)]
+pub struct Floats {
+    list: Vec<Placed>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Placed {
+    side: u8,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+}
+
+impl Floats {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The room left between `l` and `r` by the floats beside the band
+    /// from `y0` to `y1`.
+    pub fn band(&self, y0: f32, y1: f32, l: f32, r: f32) -> (f32, f32) {
+        let (mut l, mut r) = (l, r);
+        for f in &self.list {
+            let beside = f.y0 < y1.max(y0 + 0.01) && f.y1 > y0;
+            if !beside {
+                continue;
+            }
+            if f.side == LEFT {
+                l = l.max(f.x1);
+            } else {
+                r = r.min(f.x0);
+            }
+        }
+        (l, r)
+    }
+
+    /// The first float bottom below `y`, where the room may grow.
+    pub fn next_y(&self, y: f32) -> Option<f32> {
+        self.list
+            .iter()
+            .map(|f| f.y1)
+            .filter(|&b| b > y)
+            .min_by(f32::total_cmp)
+    }
+
+    /// The bottom of the floats on `sides`.
+    pub fn clear(&self, sides: u8) -> f32 {
+        self.list
+            .iter()
+            .filter(|f| f.side & sides != 0)
+            .map(|f| f.y1)
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.clear(LEFT | RIGHT)
+    }
+
+    /// Whether any float reaches into the box from `l` to `r`, `y0` to `y1`.
+    pub fn touches(&self, y0: f32, y1: f32, l: f32, r: f32) -> bool {
+        self.list
+            .iter()
+            .any(|f| f.y0 < y1 && f.y1 > y0 && f.x0 < r && f.x1 > l)
+    }
+
+    /// Places a float with a margin box `w` by `h` as high as it can go,
+    /// at or below `y`, between `l` and `r`. Gives its margin box's
+    /// top-left corner.
+    pub fn place(&mut self, side: u8, w: f32, h: f32, y: f32, l: f32, r: f32) -> (f32, f32) {
+        // A float is never higher than an earlier one, and never beside an
+        // earlier float of its side that cleared... CSS 2 9.5.1.
+        let mut y = self.list.iter().map(|f| f.y0).fold(y, f32::max);
+        loop {
+            let (bl, br) = self.band(y, y + h, l, r);
+            if br - bl >= w - 0.01 || (bl <= l && br >= r) {
+                let x = if side == LEFT { bl } else { br - w };
+                self.list.push(Placed {
+                    side,
+                    x0: x,
+                    x1: x + w,
+                    y0: y,
+                    y1: y + h,
+                });
+                return (x, y);
+            }
+            match self.next_y(y) {
+                Some(next) => y = next,
+                None => {
+                    let x = if side == LEFT { l } else { r - w };
+                    self.list.push(Placed {
+                        side,
+                        x0: x,
+                        x1: x + w,
+                        y0: y,
+                        y1: y + h,
+                    });
+                    return (x, y);
+                }
+            }
+        }
+    }
+}
+
+/// Step 1 for a block whose children are blocks: as wide as its widest
+/// child can be.
+pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
+    let mut kids = Vec::new();
+    cx.kids(b, false, &mut kids);
+    let (mut min, mut max) = (0.0f32, 0.0f32);
+    // Floats side by side add up.
+    let mut floats = 0.0f32;
+    for c in kids {
+        let (cmin, cmax) = (contribution(cx, v, c, false), contribution(cx, v, c, true));
+        min = min.max(cmin);
+        if cx.has(c, FLOAT) {
+            floats += cmax;
+            max = max.max(floats);
+        } else {
+            floats = 0.0;
+            max = max.max(cmax);
+        }
+    }
+    (min, max)
+}
+
+/// Step 2: blocks fill the width; floats and tables shrink to fit it.
+pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
+    let out = v.get(b);
+    let cbw = out.content_w();
+    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let mut kids = Vec::new();
+    cx.kids(b, false, &mut kids);
+    for c in kids {
+        let fit = if cx.has(c, FLOAT) || cx.kind(c) == Kind::Table {
+            Fit::Shrink(cbw)
+        } else {
+            Fit::Fill
+        };
+        set_width(cx, v, c, cbw, cbh, fit);
+    }
+}
+
+/// Step 3: stacks the children and works out the height. The root of a
+/// formatting context with floats lays its flow out again with them.
+pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f32)>) {
+    match floats {
+        Some(fl) => stack(cx, v, b, Some(fl)),
+        None if cx.has(b, FLOATS) => {
+            let out = v.get(b);
+            let (x, y) = (-out.content_x(), -out.content_y());
+            let mut fl = Floats::default();
+            stack(cx, v, b, Some((&mut fl, x, y)));
+        }
+        None => stack(cx, v, b, None),
+    }
+}
+
+/// Lays out `b`'s children in order and sets its height. With floats,
+/// `bx` and `by` say where `b`'s border box is in the formatting context.
+fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) {
+    if cx.has(b, IFC) {
+        inline::finish(cx, v, b, floats);
+        return;
+    }
+    let s = cx.style(b);
+    let out = v.get(b);
+    let (cx0, cy0) = (out.content_x(), out.content_y());
+    let cw = out.content_w();
+    let bfc = cx.has(b, BFC) || b == 0;
+    let own_mt = Collapse::of(out.margin[0]);
+    let own_mb = Collapse::of(out.margin[2]);
+    let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
+    let top_collapses = !bfc && out.padding[0] == 0.0 && out.border[0] == 0.0;
+    let bottom_collapses = !bfc && out.padding[2] == 0.0 && out.border[2] == 0.0 && auto_height;
+    let mut mt = own_mt;
+    let mut cursor = 0.0f32;
+    let mut pending = Collapse::default();
+    let mut first = true;
+    let (mut baseline, mut last_baseline) = (f32::NAN, f32::NAN);
+    let mut float_bottom = 0.0f32;
+    let kids: Vec<u32> = cx.boxes.children(b).collect();
+    for c in kids {
+        let d = cx.boxes.get(c);
+        if matches!(d.kind, Kind::Marker | Kind::Text | Kind::Break) {
+            continue;
+        }
+        let here = if first && top_collapses {
+            0.0
+        } else {
+            cursor + pending.value()
+        };
+        if d.has(ABS) {
+            let o = v.set(c);
+            o.static_pos = [cx0, cy0 + here];
+            o.lp = b;
+            continue;
+        }
+        if d.has(FLOAT) {
+            let co = v.get(c).clone();
+            let (x, y) = match floats.as_mut() {
+                Some((fl, bx, by)) => {
+                    let l = *bx + cx0;
+                    let (fx, fy) = fl.place(
+                        d.style.float,
+                        co.outer_w(),
+                        co.outer_h(),
+                        *by + cy0 + here,
+                        l,
+                        l + cw,
+                    );
+                    (fx - *bx + co.margin[3], fy - *by + co.margin[0])
+                }
+                None if d.style.float == LEFT => (cx0 + co.margin[3], cy0 + here + co.margin[0]),
+                None => (cx0 + cw - co.w - co.margin[1], cy0 + here + co.margin[0]),
+            };
+            float_bottom = float_bottom.max(y - cy0 + co.h + co.margin[2]);
+            let o = v.set(c);
+            o.x = x;
+            o.y = y;
+            o.lp = b;
+            continue;
+        }
+        let co = v.get(c).clone();
+        if co.through && d.style.clear == 0 {
+            pending = pending.join(co.mt).join(co.mb);
+            let (x, y) = (cx0 + co.margin[3], cy0 + cursor + pending.value());
+            let o = v.set(c);
+            o.x = x;
+            o.y = y;
+            o.lp = b;
+            // An empty box can still hold floats.
+            if let Some((fl, bx, by)) = floats.as_mut()
+                && cx.has(c, FLOATY)
+            {
+                let (bx, by) = (*bx + x, *by + y);
+                stack(cx, v, c, Some((fl, bx, by)));
+            }
+            continue;
+        }
+        let m = pending.join(co.mt);
+        let mut y = if first && top_collapses {
+            mt = mt.join(m);
+            0.0
+        } else {
+            cursor + m.value()
+        };
+        let mut x = cx0 + co.margin[3];
+        if let Some((fl, bx, by)) = floats.as_mut() {
+            let (bx, by) = (*bx, *by);
+            if d.style.clear != 0 {
+                let clear = fl.clear(d.style.clear) - by - cy0;
+                if y < clear {
+                    y = clear;
+                }
+            }
+            let top = by + cy0 + y;
+            let (l, r) = (bx + cx0, bx + cx0 + cw);
+            if d.has(BFC) && !fl.is_empty() {
+                // A box that starts a formatting context stays clear of
+                // floats: beside them if it fits, else below.
+                let fill = cx.style(c).width == Size::Auto && d.kind != Kind::Table;
+                let mut top = top;
+                loop {
+                    let (bl, br) = fl.band(top, top + v.get(c).h, l, r);
+                    let room = br - bl;
+                    let co = v.get(c);
+                    if fill && (bl > l || br < r) {
+                        let w = (room - co.margin[1] - co.margin[3]).max(0.0);
+                        relayout(cx, v, c, w, v.get(c).fixed_h);
+                    }
+                    let co = v.get(c);
+                    if co.outer_w() <= room + 0.01 || fl.next_y(top).is_none() {
+                        x = bl - bx + co.margin[3];
+                        break;
+                    }
+                    top = fl.next_y(top).unwrap_or(top);
+                }
+                y = top - by - cy0;
+            } else if cx.has(c, FLOATY) || fl.touches(top, top + co.h, l, r) {
+                let o = v.set(c);
+                o.x = x;
+                o.y = cy0 + y;
+                stack(cx, v, c, Some((fl, bx + x, by + cy0 + y)));
+            }
+        }
+        let co = v.get(c).clone();
+        if baseline.is_nan() && !co.baseline.is_nan() {
+            baseline = cy0 + y + co.baseline;
+        }
+        if !co.last_baseline.is_nan() {
+            last_baseline = cy0 + y + co.last_baseline;
+        }
+        let o = v.set(c);
+        o.x = x;
+        o.y = cy0 + y;
+        o.lp = b;
+        cursor = y + co.h;
+        pending = co.mb;
+        first = false;
+    }
+    let out = v.get(b);
+    let mut through = false;
+    let mut mb = own_mb;
+    let empty_box = out.padding[0] + out.padding[2] + out.border[0] + out.border[2] == 0.0;
+    let min_zero =
+        matches!(s.min_height, Size::Auto) || s.min_height == Size::Lp(crate::style::Lp::ZERO);
+    let mut content = if first && !bfc && empty_box && auto_height && min_zero {
+        through = true;
+        mt = mt.join(pending).join(own_mb);
+        mb = mt;
+        0.0
+    } else if first && top_collapses {
+        mt = mt.join(pending);
+        0.0
+    } else if bottom_collapses {
+        mb = pending.join(own_mb);
+        cursor
+    } else {
+        cursor + pending.value()
+    };
+    if bfc {
+        content = content.max(float_bottom);
+        if let Some((fl, _, by)) = floats.as_ref()
+            && cx.has(b, FLOATS)
+        {
+            content = content.max(fl.bottom() - by - cy0);
+        }
+    }
+    let h = used_height(cx, v, b, content);
+    let o = v.set(b);
+    o.h = h;
+    o.mt = mt;
+    o.mb = mb;
+    o.through = through && h == 0.0;
+    o.baseline = baseline;
+    o.last_baseline = last_baseline;
+}
