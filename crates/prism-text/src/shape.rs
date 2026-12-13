@@ -8,8 +8,10 @@ use crate::fonts::{Face, FontDb};
 use prism_core::{Fx, Map};
 use prism_layout::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
 use rustybuzz::{BufferFlags, Direction, UnicodeBuffer};
+use std::cell::RefCell;
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
@@ -47,7 +49,7 @@ impl TextShaper {
     /// one again instead of shaping it.
     pub fn words(&self) -> (usize, usize) {
         let kept = self.words.shards.iter().map(|s| lock(s).len()).sum();
-        let reused = self.words.reused.load(std::sync::atomic::Ordering::Relaxed);
+        let reused = self.words.reused.load(Ordering::Relaxed);
         (kept, reused)
     }
 }
@@ -63,8 +65,9 @@ struct WordGlyph {
     cluster: u32,
 }
 
-/// A word's text and the face and ligature setting it was shaped with.
-type WordKey = (u32, bool, Box<str>);
+/// A word's face (4 bytes), ligature setting (1 byte) and text, as one
+/// key, so a lookup needs no new string.
+type WordKey = Box<[u8]>;
 
 /// Words shaped before. Most words on a page come back many times ("the",
 /// "of", "browser"), so each is shaped once and its glyphs are copied
@@ -72,17 +75,42 @@ type WordKey = (u32, bool, Box<str>);
 /// is a run of letters up to and including the spaces after it, shaped
 /// without the text around it; like Blink, that gives up kerning between
 /// a letter and a space. Only left-to-right text is cut into words.
-#[derive(Default)]
+///
+/// Every thread also keeps its own copies of the words it used, so cores
+/// shaping at the same time touch nothing shared once they have seen a
+/// word: no lock, and no count of owners bouncing between cores.
 struct Words {
+    /// Which `Words` a thread's copies belong to.
+    id: u64,
     shards: [Mutex<Map<WordKey, Arc<[WordGlyph]>>>; 16],
-    reused: std::sync::atomic::AtomicUsize,
+    reused: AtomicUsize,
 }
 
 /// Longer runs of letters (Chinese, Japanese and Thai have no spaces) are
 /// shaped whole each time.
 const LONGEST_WORD: usize = 48;
-/// A shard holding this many words starts again empty.
+/// A shard, or a thread's own copies, holding this many words starts
+/// again empty.
 const WORDS_PER_SHARD: usize = 4096;
+
+/// Numbers each [`Words`].
+static WORDS_MADE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// This thread's copies of words, for the `Words` with the id, and a
+    /// key to reuse for lookups.
+    static NEAR: RefCell<(u64, Map<WordKey, Vec<WordGlyph>>, Vec<u8>)> = RefCell::default();
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Words {
+            id: WORDS_MADE.fetch_add(1, Ordering::Relaxed),
+            shards: Default::default(),
+            reused: AtomicUsize::new(0),
+        }
+    }
+}
 
 impl std::fmt::Debug for Words {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,24 +123,46 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Words {
-    /// The glyphs of `word` in face `key`, shaped now if it is new.
-    fn get(&self, face: &Face, key: u32, ligatures: bool, word: &str) -> Arc<[WordGlyph]> {
-        let k = (key, ligatures, Box::<str>::from(word));
-        let hash = BuildHasherDefault::<Fx>::default().hash_one(&k);
-        let shard = &self.shards[(hash >> 60) as usize];
-        if let Some(found) = lock(shard).get(&k) {
-            self.reused
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return found.clone();
-        }
-        let glyphs: Arc<[WordGlyph]> =
-            shape_range(face, word, 0..word.len(), false, ligatures).into();
-        let mut shard = lock(shard);
-        if shard.len() >= WORDS_PER_SHARD {
-            shard.clear();
-        }
-        shard.insert(k, glyphs.clone());
-        glyphs
+    /// Hands `use_glyphs` the glyphs of `word` in face `key`, shaped now
+    /// if no thread has shaped it yet. Says whether it was shaped before.
+    fn with(
+        &self,
+        face: &Face,
+        key: u32,
+        ligatures: bool,
+        word: &str,
+        use_glyphs: impl FnOnce(&[WordGlyph]),
+    ) -> bool {
+        NEAR.with_borrow_mut(|(id, near, k)| {
+            if *id != self.id || near.len() >= WORDS_PER_SHARD {
+                (*id, *near) = (self.id, Map::default());
+            }
+            k.clear();
+            k.extend_from_slice(&key.to_le_bytes());
+            k.push(u8::from(ligatures));
+            k.extend_from_slice(word.as_bytes());
+            if let Some(glyphs) = near.get(&k[..]) {
+                use_glyphs(glyphs);
+                return true;
+            }
+            let hash = BuildHasherDefault::<Fx>::default().hash_one(&k[..]);
+            let shard = &self.shards[(hash >> 60) as usize];
+            let found = lock(shard).get(&k[..]).cloned();
+            let seen = found.is_some();
+            let glyphs = found.unwrap_or_else(|| {
+                let glyphs: Arc<[WordGlyph]> =
+                    shape_range(face, word, 0..word.len(), false, ligatures).into();
+                let mut shard = lock(shard);
+                if shard.len() >= WORDS_PER_SHARD {
+                    shard.clear();
+                }
+                shard.insert(k[..].into(), glyphs.clone());
+                glyphs
+            });
+            use_glyphs(&glyphs);
+            near.insert(k[..].into(), glyphs.to_vec());
+            seen
+        })
     }
 }
 
@@ -434,14 +484,19 @@ fn shape_seg(
     if rtl {
         add(&shape_range(face, text, start..end, true, ligatures), start);
     } else {
+        let mut reused = 0;
         for (i, word) in split_words(&text[start..end]) {
             let at = start + i;
             if word.len() <= LONGEST_WORD {
-                add(&words.get(face, seg.face, ligatures, word), at);
+                let glyphs = |g: &[WordGlyph]| add(g, at);
+                reused += usize::from(words.with(face, seg.face, ligatures, word, glyphs));
             } else {
                 let glyphs = shape_range(face, text, at..at + word.len(), false, ligatures);
                 add(&glyphs, at);
             }
+        }
+        if reused > 0 {
+            words.reused.fetch_add(reused, Ordering::Relaxed);
         }
     }
 
