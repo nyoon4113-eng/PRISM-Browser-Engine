@@ -48,6 +48,10 @@ jobs:
         run: cargo bench -p prism-text --bench text
         env:
           PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Calibrate the router on the built-in test pages
+        run: cargo run --release -p prism-calibrate -- --now
+        env:
+          PRISM_SETTINGS: ${{ runner.temp }}/router.txt
       - name: Paint that article and scroll it, counting tiles painted
         run: cargo bench -p prism-paint --bench paint
         env:
@@ -120,7 +124,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p prism-visualizer -p prism-viewer
+      - run: cargo build --release -p prism-visualizer -p prism-viewer -p prism-calibrate
       - uses: actions/upload-artifact@v4
         with:
           name: prism-visualizer
@@ -130,3 +134,8 @@ jobs:
         with:
           name: prism-viewer
           path: target/release/prism-viewer.exe
+      - name: Keep the program that tunes the router to a laptop
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-calibrate
+          path: target/release/prism-calibrate.exe
