@@ -25,7 +25,7 @@ use crate::cascade::Cascade;
 use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
-use prism_core::{Beam, Core, CoreClass, Kind, Priority, Route, Router};
+use prism_core::{Beam, Core, CoreClass, Kind, Priority, Route, Router, balanced_groups};
 use prism_core::{Fx, Map};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::cell::RefCell;
@@ -50,6 +50,10 @@ const SUBTREES: u16 = 1;
 /// 1/`SUBTREE_SHARE` of a lane's part of the page. Smaller pieces keep
 /// the lanes evenly busy; bigger ones mean fewer levels to wait for.
 const SUBTREE_SHARE: usize = 8;
+
+/// Whole subtrees are handed out in about this many groups of about equal
+/// size per lane, so a lane that finishes early takes another group.
+const GROUPS_PER_LANE: usize = 4;
 
 /// What a styling pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +108,10 @@ struct State {
     kids: Vec<u64>,
     /// The elements of the level being styled.
     level: Vec<NodeId>,
-    /// Elements of the level whose whole subtree is styled in one go.
+    /// Elements whose whole subtree is styled in one go.
     subtrees: Vec<NodeId>,
+    /// Runs of `subtrees` of about equal size, one per item of the job.
+    groups: Vec<Range<u32>>,
     /// This pass's number, unique in the process. A lane's cache is only
     /// good for the pass that filled it.
     pass: u64,
@@ -188,6 +194,7 @@ impl Styler {
                 kids: Vec::new(),
                 level: Vec::new(),
                 subtrees: Vec::new(),
+                groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
             }),
@@ -205,7 +212,7 @@ impl Styler {
                 },
                 Kind {
                     name: "style subtrees",
-                    guess_ns: 20_000.0,
+                    guess_ns: 100_000.0,
                     gpu: false,
                     run: Arc::new(move |items| subtrees.run(items, true)),
                 },
@@ -249,9 +256,11 @@ impl Styler {
             n => (sizes[Dom::ROOT.index()] / (n * SUBTREE_SHARE) as u32).max(1),
         };
         let whole = move |el: NodeId, dom: &Dom| {
-            dom.parent(el)
-                .is_some_and(|p| dom.kind(p) != NodeKind::Document)
-                && sizes[el.index()] <= budget
+            let size = sizes[el.index()];
+            let under_root = dom
+                .parent(el)
+                .is_some_and(|p| dom.kind(p) != NodeKind::Document);
+            (under_root && size <= budget).then_some(size)
         };
         self.run_levels(dom, seeds, &whole)
     }
@@ -307,7 +316,7 @@ impl Styler {
             }
             seeds
         };
-        self.run_levels(dom, seeds, &|_, _| false)
+        self.run_levels(dom, seeds, &|_, _| None)
     }
 
     /// The computed style of a node, once it has been styled.
@@ -336,12 +345,12 @@ impl Styler {
 
     /// Styles `seeds` level by level, and whatever their changes reach.
     /// A seed marked `true` has its whole subtree restyled; if `whole`
-    /// says so, in one go, after the levels.
+    /// gives its size, in one go, after the levels.
     fn run_levels(
         &mut self,
         dom: &mut Dom,
         seeds: Vec<(NodeId, bool)>,
-        whole: &dyn Fn(NodeId, &Dom) -> bool,
+        whole: &dyn Fn(NodeId, &Dom) -> Option<u32>,
     ) -> Report {
         let mut report = Report::default();
         let mut by_depth: BTreeMap<usize, Map<NodeId, bool>> = BTreeMap::new();
@@ -362,11 +371,13 @@ impl Styler {
             let forced: Map<NodeId, bool> = level.iter().copied().collect();
             {
                 let mut st = self.write();
-                let (whole, single): (Vec<NodeId>, Vec<NodeId>) = level
-                    .iter()
-                    .map(|l| l.0)
-                    .partition(|&n| forced[&n] && whole(n, &st.dom));
-                subtrees.extend(whole);
+                let mut single = Vec::new();
+                for &(n, _) in &level {
+                    match whole(n, &st.dom).filter(|_| forced[&n]) {
+                        Some(size) => subtrees.push((n, size)),
+                        None => single.push(n),
+                    }
+                }
                 st.level = single;
             }
             let styled = self.run_job(LEVEL);
@@ -395,7 +406,13 @@ impl Styler {
             }
         }
         if !subtrees.is_empty() {
-            self.write().subtrees = subtrees;
+            let lanes = self.router.as_ref().map_or(1, |r| r.lanes().len());
+            let groups = balanced_groups(subtrees.iter().map(|s| s.1), lanes * GROUPS_PER_LANE);
+            {
+                let mut st = self.write();
+                st.subtrees = subtrees.into_iter().map(|s| s.0).collect();
+                st.groups = groups;
+            }
             let styled = self.run_job(SUBTREES);
             let mut st = self.write();
             for done in styled {
@@ -414,7 +431,11 @@ impl Styler {
     fn run_job(&mut self, kind: u16) -> Vec<Styled> {
         let len = {
             let st = self.read();
-            [&st.level, &st.subtrees][kind as usize].len() as u32
+            if kind == SUBTREES {
+                st.groups.len() as u32
+            } else {
+                st.level.len() as u32
+            }
         };
         let beam = Beam::new(kind, Priority::Now, 0..len);
         match &mut self.router {
@@ -443,17 +464,23 @@ enum Reach {
 
 impl Shared {
     /// A worker's job: style the level's elements in `items`, or with
-    /// `whole`, the whole subtrees of the level's `subtrees` in `items`.
+    /// `whole`, the whole subtrees of the groups in `items`.
     fn run(&self, items: Range<u32>, whole: bool) {
         let st = self.state.read().expect("the styler panicked");
-        let list = if whole { &st.subtrees } else { &st.level };
+        let list = if whole {
+            let groups = &st.groups[items.start as usize..items.end as usize];
+            let (start, end) = (groups[0].start, groups[groups.len() - 1].end);
+            &st.subtrees[start as usize..end as usize]
+        } else {
+            &st.level[items.start as usize..items.end as usize]
+        };
         let mut w = Worker::default();
         LANE_CACHE.with_borrow_mut(|(pass, cache)| {
             if *pass == st.pass {
                 w.cache = std::mem::take(cache);
             }
         });
-        for &el in &list[items.start as usize..items.end as usize] {
+        for &el in list {
             let parent = st.dom.parent(el).expect("styled elements are in the page");
             let n = st.dom.style(parent).expect("parents are styled first");
             let (style, hash) = &st.records[n as usize];

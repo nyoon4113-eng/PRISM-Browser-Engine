@@ -290,3 +290,50 @@ impl Router {
         }]);
     }
 }
+
+/// Cuts a list of jobs of known sizes into about `count` runs of about the
+/// same total size, keeping their order: how whole subtrees are handed out,
+/// so each beam gets a fair share however uneven the subtrees are.
+pub fn balanced_groups(
+    sizes: impl IntoIterator<Item = u32> + Clone,
+    count: usize,
+) -> Vec<Range<u32>> {
+    let total: u64 = sizes.clone().into_iter().map(u64::from).sum();
+    let target = total.div_ceil(count.max(1) as u64).max(1);
+    let mut groups = Vec::new();
+    let (mut start, mut size, mut len) = (0u32, 0u64, 0u32);
+    for s in sizes {
+        size += u64::from(s);
+        len += 1;
+        if size >= target {
+            groups.push(start..len);
+            (start, size) = (len, 0);
+        }
+    }
+    if start < len {
+        groups.push(start..len);
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::balanced_groups;
+
+    #[test]
+    fn groups_cover_every_job_in_order_and_even_out_sizes() {
+        let sizes = [50, 1, 1, 1, 1, 30, 10, 10, 10, 1, 1, 1, 1, 1, 1, 1];
+        let groups = balanced_groups(sizes, 4);
+        assert_eq!(groups.first().map(|g| g.start), Some(0));
+        assert_eq!(groups.last().map(|g| g.end), Some(sizes.len() as u32));
+        assert!(groups.windows(2).all(|w| w[0].end == w[1].start));
+        // The big job sits alone; the small ones share.
+        assert_eq!(groups[0], 0..1);
+        assert!(groups.len() <= 5);
+    }
+
+    #[test]
+    fn no_jobs_no_groups() {
+        assert!(balanced_groups([], 4).is_empty());
+    }
+}

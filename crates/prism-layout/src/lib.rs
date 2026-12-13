@@ -39,7 +39,7 @@ pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
 pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
-use prism_core::{Beam, Core, CoreClass, Kind as JobKind, Priority, Router};
+use prism_core::{Beam, Core, CoreClass, Kind as JobKind, Priority, Router, balanced_groups};
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId};
 use std::ops::Range;
@@ -331,21 +331,8 @@ impl Layout {
         let Some(router) = &mut self.router else {
             return;
         };
-        let lanes = router.lanes().len().max(1);
-        let total: u32 = subtrees.iter().map(|s| s.1).sum();
-        let target = total.div_ceil((lanes * GROUPS_PER_LANE) as u32).max(1);
-        let mut groups = Vec::new();
-        let (mut start, mut size) = (0u32, 0u32);
-        for (i, s) in subtrees.iter().enumerate() {
-            size += s.1;
-            if size >= target {
-                groups.push(start..i as u32 + 1);
-                (start, size) = (i as u32 + 1, 0);
-            }
-        }
-        if start < subtrees.len() as u32 {
-            groups.push(start..subtrees.len() as u32);
-        }
+        let count = router.lanes().len().max(1) * GROUPS_PER_LANE;
+        let groups = balanced_groups(subtrees.iter().map(|s| s.1), count);
         let beam = Beam::new(kind, Priority::Now, 0..groups.len() as u32);
         {
             let mut st = self.shared.state.write().expect("a layout worker panicked");

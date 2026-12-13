@@ -23,5 +23,5 @@ pub use beam::{Beam, CACHED, Handler, Kind, OFFSCREEN, Priority, Route};
 pub use cost::CostModel;
 pub use hash::{Fx, Map, Set};
 pub use pool::{Event, NO_LANE};
-pub use router::{Policy, Router};
+pub use router::{Policy, Router, balanced_groups};
 pub use topology::{Core, CoreClass, Topology};
