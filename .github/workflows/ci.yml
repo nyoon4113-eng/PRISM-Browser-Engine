@@ -48,6 +48,10 @@ jobs:
         run: cargo bench -p prism-text --bench text
         env:
           PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Paint that article and scroll it, counting tiles painted
+        run: cargo bench -p prism-paint --bench paint
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
       - name: Fetch the Web Platform Tests for CSS parsing and layout
         shell: bash
         run: |
