@@ -25,3 +25,7 @@ prism-layout = { path = "../prism-layout" }
 [[bench]]
 name = "scroll"
 harness = false
+
+[[bench]]
+name = "chrome"
+harness = false
