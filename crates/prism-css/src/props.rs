@@ -38,6 +38,9 @@ pub(crate) enum Split {
     Flex,
     /// A start and an end with a `/` between them, like `grid-row`.
     Slash,
+    /// `font`: a style and a weight in either order, a size, maybe `/` and
+    /// a line height, then the family.
+    Font,
 }
 
 pub(crate) struct Shorthand {

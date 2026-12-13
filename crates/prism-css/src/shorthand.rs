@@ -42,6 +42,7 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             side.iter().flat_map(|v| [v, v, v, v]).cloned().collect()
         }
         Split::Flex => flex(sh, input)?,
+        Split::Font => font(sh, input)?,
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -114,6 +115,36 @@ fn flex(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     Some(vec![grow, shrink.unwrap_or(Value::Number(1.0)), basis])
 }
 
+/// Reads `font`: a style and a weight in either order (`normal` can stand
+/// for either), a size, maybe `/` and a line height, and the family.
+/// What it leaves out goes back to its initial value.
+fn font(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let [style, weight, size, line_height, family] = sh.longhands else {
+        return None;
+    };
+    let mut values: Vec<Value> = sh.longhands.iter().map(|p| p.initial().clone()).collect();
+    let mut set = [false; 2];
+    for _ in 0..2 {
+        if input.try_keyword(&["normal"]).is_some() {
+            continue;
+        }
+        let read = [style, weight].iter().enumerate().find_map(|(i, prop)| {
+            let v = (!set[i]).then(|| prop.info().ty.parse(input)).flatten()?;
+            Some((i, v))
+        });
+        let Some((i, v)) = read else { break };
+        set[i] = true;
+        values[i] = v;
+    }
+    values[2] = size.info().ty.parse(input)?;
+    if let Some(Tok::Delim('/')) = input.peek() {
+        input.next();
+        values[3] = line_height.info().ty.parse(input)?;
+    }
+    values[4] = family.info().ty.parse(input)?;
+    Some(values)
+}
+
 /// The end a `grid-row` without a `/` gets: the same name if the start is
 /// only a name, or else `auto`.
 fn end_for(start: &Value) -> Value {
@@ -165,6 +196,18 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             }
         }
         Split::Flex => (0..3).map(text).collect::<Vec<_>>().join(" "),
+        Split::Font => {
+            let mut parts: Vec<String> = (0..2)
+                .filter(|&i| values[i] != sh.longhands[i].initial())
+                .map(text)
+                .collect();
+            parts.push(match values[3] == sh.longhands[3].initial() {
+                true => text(2),
+                false => format!("{}/{}", text(2), text(3)),
+            });
+            parts.push(text(4));
+            parts.join(" ")
+        }
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {

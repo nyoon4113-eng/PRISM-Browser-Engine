@@ -42,3 +42,17 @@ pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Report, Styler};
 pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};
+
+use prism_dom::{Dom, NodeId, NodeKind};
+
+/// Every element in `dom` that matches the selector list `selectors`, in
+/// page order, like `querySelectorAll`. A list that does not parse
+/// matches nothing.
+pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
+    let Some(list) = selector::parse_list(&tokens::tokenize(selectors)) else {
+        return Vec::new();
+    };
+    dom.descendants(Dom::ROOT)
+        .filter(|&n| dom.kind(n) == NodeKind::Element && list.iter().any(|s| s.matches(n, dom)))
+        .collect()
+}

@@ -166,6 +166,13 @@ fn shorthands_split_and_join() {
     assert_eq!(declared("border: 1px; border-top-width: 2px", "border"), "");
     assert_eq!(declared("margin: inherit", "margin-top"), "inherit");
     assert_eq!(declared("margin: inherit", "margin"), "inherit");
+    assert_eq!(declared("font: 10px/1 Ahem", "line-height"), "1");
+    assert_eq!(declared("font: 10px/1 Ahem", "font-weight"), "normal");
+    assert_eq!(
+        declared("font: bold italic 12px serif", "font"),
+        "italic bold 12px serif"
+    );
+    assert_eq!(declared("font: 12px", "font"), "");
 }
 
 #[test]

@@ -146,4 +146,5 @@ flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
 grid-column         | shorthand | slash  | grid-column-start grid-column-end
+font                | shorthand | font   | font-style font-weight font-size line-height font-family
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color

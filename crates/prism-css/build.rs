@@ -95,6 +95,7 @@ fn main() {
             "pair" | "slash" => 2,
             "side" | "flex" => 3,
             "border" => 12,
+            "font" => 5,
             "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };
