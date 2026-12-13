@@ -14,16 +14,22 @@ jobs:
         run: git diff Cargo.lock
       - name: Show the APIs
         run: |
+          set +e
           S=$(ls -d ~/.cargo/registry/src/*/)
-          V=$S/vello-0.5.1/src
-          sed -n 170,240p $V/lib.rs; sed -n 350,530p $V/lib.rs
-          sed -n 80,130p $V/scene.rs; sed -n 185,300p $V/scene.rs
-          P=$(ls -d $S/peniko-0.4*/src); cat $P/lib.rs | grep -v "^//"
-          ls $S | grep -i resource; R=$(ls -d $S/linebender_resource_handle-*/src); grep -n "pub " $R/*.rs | head -40
-          W=$S/wgpu-types-24.0.0/src/lib.rs
-          grep -n "pub struct InstanceDescriptor" -A30 $W; grep -n "pub struct RequestAdapterOptions" -A25 $W; grep -n "pub struct DeviceDescriptor" -A30 $W
-          grep -n "pub struct SurfaceConfiguration" -A40 $W | head -45
-          A=$S/wgpu-24.0.5/src/api; sed -n 245,300p $A/instance.rs; sed -n 55,75p $A/adapter.rs
-          grep -rn "pub fn poll\b\|pub fn poll(" -A3 $A/device.rs; grep -n "pub enum Maintain" -A10 $S/wgpu-types-24.0.0/src/lib.rs
-          grep -n "pub fn with_dashes\|pub fn new\|pub fn with_caps" $S/kurbo-0.11.3/src/stroke.rs
-          C=$(ls -d $S/color-0.3*/src); grep -n "pub const fn from_rgba8\|pub fn from_rgba8\|pub const TRANSPARENT\|pub const WHITE" -r $C | head
+          ls $S | grep -E "wgpu|kurbo|color|peniko|vello|skrifa"
+          W=$(ls -d $S/wgpu-types-24*/src | head -1)
+          for t in InstanceDescriptor RequestAdapterOptions DeviceDescriptor SurfaceConfiguration TextureDescriptor SamplerDescriptor; do grep -rn "pub struct $t\b" -A30 $W | head -34; done
+          grep -rn "pub enum Maintain\b" -A10 $W
+          grep -rn "pub enum PresentMode" -A3 $W | head -5
+          grep -rn "impl.*Default for Limits" -A3 $W | head
+          A=$(ls -d $S/wgpu-24*/src/api | head -1)
+          grep -n "pub fn \|pub async fn " $A/instance.rs $A/adapter.rs $A/device.rs $A/surface.rs $A/queue.rs | head -80
+          grep -rn "pub fn create_surface\b" -A8 $A/instance.rs
+          grep -rn "pub enum SurfaceTarget\|impl.*From.*SurfaceTarget\|pub fn get_current_texture" -A4 $A | head -30
+          K=$(ls -d $S/kurbo-0.11*/src | head -1); grep -n "pub fn \|pub const fn " $K/stroke.rs | head -30
+          C=$(ls -d $S/color-0.3*/src | head -1); grep -rn "fn from_rgba8\|pub const TRANSPARENT\|pub const WHITE" $C | head
+          V=$(ls -d $S/vello-0.5*/src | head -1); grep -n "pub struct RendererOptions" -A30 $V/lib.rs; grep -n "pub fn render_to_texture\|pub fn new" -A6 $V/lib.rs | head -30
+          grep -rn "pub struct RenderParams" -A16 $V/lib.rs
+          grep -n "pub fn draw_glyphs\|pub fn normalized_coords\|pub fn hint\|pub fn font_size\|pub fn transform\|pub fn glyph_transform\|pub fn brush\|pub fn draw\b\|pub fn draw(" $V/scene.rs
+          grep -rn "pub fn push_layer\|pub fn fill\b\|pub fn fill(\|pub fn stroke(\|pub fn reset\|pub fn append" -A8 $V/scene.rs | head -70
+          true
