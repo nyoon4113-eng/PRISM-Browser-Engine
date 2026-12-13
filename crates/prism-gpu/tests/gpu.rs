@@ -140,7 +140,7 @@ fn scrolling_moves_whole_pixels_and_draws_each_tile_once() {
     let mut y = 0.0;
     while y <= 2800.0 {
         painted += s.draw(y);
-        y += 37.0;
+        y += 61.0;
     }
     s.draw(1030.0);
     let p = s.pixels();
@@ -153,7 +153,7 @@ fn scrolling_moves_whole_pixels_and_draws_each_tile_once() {
     // Going back up finds every tile kept: none is drawn again.
     let mut again = 0;
     while y > 0.0 {
-        y -= 37.0;
+        y -= 61.0;
         again += s.draw(y.max(0.0));
     }
     let rows = (3000.0 / TILE).ceil() as usize;

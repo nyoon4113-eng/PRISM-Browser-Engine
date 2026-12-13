@@ -74,7 +74,8 @@ impl Renderer {
             RendererOptions {
                 use_cpu: platform::vello_on_cpu(gpu.is_software()),
                 antialiasing_support: AaSupport::area_only(),
-                num_init_threads: None,
+                // Its shaders compile on all the processor's cores at once.
+                num_init_threads: std::thread::available_parallelism().ok(),
                 pipeline_cache: None,
             },
         )
