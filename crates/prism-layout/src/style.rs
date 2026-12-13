@@ -65,6 +65,8 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// Fills the containing block, margins included.
+    Stretch,
     /// `flex-basis: content`.
     Content,
 }
@@ -90,7 +92,12 @@ impl Size {
     }
 }
 
-const SIZE_WORDS: [Size; 3] = [Size::MinContent, Size::MaxContent, Size::FitContent];
+const SIZE_WORDS: [Size; 4] = [
+    Size::MinContent,
+    Size::MaxContent,
+    Size::FitContent,
+    Size::Stretch,
+];
 const BASIS_WORDS: [Size; 4] = [
     Size::Content,
     Size::MinContent,

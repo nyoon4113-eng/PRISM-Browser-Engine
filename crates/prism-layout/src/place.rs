@@ -161,7 +161,7 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     if let (true, Some(t), Some(bt)) = (auto_h, top, bottom) {
         let bp = o.bp()[1];
         let content = (cbh - t - bt - mt - mb - bp).max(0.0);
-        fixed_h = crate::layout::clamp_height(cx, v, b, content) + bp;
+        fixed_h = crate::layout::clamp_height(cx, v, b, content, f32::NAN) + bp;
     }
     {
         let out = v.set(b);

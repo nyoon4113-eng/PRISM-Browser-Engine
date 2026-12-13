@@ -501,6 +501,7 @@ fn content_width(
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
+        Size::Stretch if !cbw.is_nan() => Some((cbw - margin[1] - margin[3] - bp).max(0.0)),
         _ => None,
     };
     let w = match width {
@@ -527,6 +528,7 @@ pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(out.max.min(out.min.max(cbw - bp))),
+        Size::Stretch if !cbw.is_nan() => Some(cbw - out.margin[1] - out.margin[3] - bp),
         _ => None,
     };
     let mut w = w;
@@ -547,17 +549,23 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
     }
     let bp = out.bp()[1];
     let h = definite_height(cx, v, b).unwrap_or(content);
-    clamp_height(cx, v, b, h) + bp
+    clamp_height(cx, v, b, h, content) + bp
 }
 
-/// Applies `min-height` and `max-height` to content height `h`.
-pub fn clamp_height(cx: &Cx, v: &View, b: u32, h: f32) -> f32 {
+/// Applies `min-height` and `max-height` to content height `h`, where
+/// `content` is the height of what is inside (NaN if not known yet).
+pub fn clamp_height(cx: &Cx, v: &View, b: u32, h: f32, content: f32) -> f32 {
     let s = cx.style(b);
     let out = v.get(b);
     let bp = out.bp()[1];
-    let limit = |size: Size| {
-        size.definite(out.avail_h)
-            .map(|x| if s.border_box { x - bp } else { x })
+    let limit = |size: Size| match size {
+        Size::MinContent | Size::MaxContent | Size::FitContent if !content.is_nan() => {
+            Some(content)
+        }
+        Size::Stretch => stretch_height(out, bp),
+        size => size
+            .definite(out.avail_h)
+            .map(|x| if s.border_box { x - bp } else { x }),
     };
     let mut h = h;
     if let Some(max) = limit(s.max_height) {
@@ -567,6 +575,13 @@ pub fn clamp_height(cx: &Cx, v: &View, b: u32, h: f32) -> f32 {
         h = h.max(min);
     }
     h.max(0.0)
+}
+
+/// The content height that fills the available height, margins
+/// included, if that height is known.
+fn stretch_height(out: &Out, bp: f32) -> Option<f32> {
+    let h = out.avail_h - out.margin[0] - out.margin[2] - bp;
+    (!h.is_nan()).then(|| h.max(0.0))
 }
 
 /// `b`'s content height, if it is known before its content is laid out.
@@ -580,9 +595,12 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     if b == 0 {
         return Some(cx.viewport[1]);
     }
+    if s.height == Size::Stretch {
+        return stretch_height(out, bp).map(|h| clamp_height(cx, v, b, h, f32::NAN));
+    }
     let h = s.height.definite(out.avail_h)?;
     let h = if s.border_box { h - bp } else { h };
-    Some(clamp_height(cx, v, b, h))
+    Some(clamp_height(cx, v, b, h, f32::NAN))
 }
 
 /// The content-box size of a replaced box from its natural size, its

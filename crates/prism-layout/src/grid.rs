@@ -963,7 +963,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
         if stretches(al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
             let h = (area_h - o.margin[0] - o.margin[2] - o.bp()[1]).max(0.0);
-            let h = clamp_height(cx, v, c, h) + o.bp()[1];
+            let h = clamp_height(cx, v, c, h, (o.h - o.bp()[1]).max(0.0)) + o.bp()[1];
             if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {
                 relayout(cx, v, c, o.w, h);
             }

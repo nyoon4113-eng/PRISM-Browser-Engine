@@ -125,26 +125,33 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
     } else {
         (s.width, s.min_width, s.max_width)
     };
-    let specified = size.definite(main).map(border_box);
+    // The room left in the container once the margins, borders and
+    // padding are taken off (NaN if not known).
+    let room = main - margins - bp;
+    let room = if room.is_nan() { room } else { room.max(0.0) };
+    let resolve = |size: Size| match size {
+        Size::MinContent if !column => Some(content_min),
+        Size::MinContent | Size::MaxContent => Some(content),
+        Size::FitContent if column || room.is_nan() => Some(content),
+        Size::FitContent => Some(content.min(content_min.max(room))),
+        Size::Stretch => (!room.is_nan()).then_some(room),
+        size => size.definite(main).map(border_box),
+    };
+    let specified = resolve(size);
     let base = match s.flex_basis {
         Size::Auto => specified,
         Size::Content => None,
-        Size::MaxContent => Some(content),
-        Size::MinContent => Some(content_min),
-        basis => basis.definite(main).map(border_box),
+        basis => resolve(basis),
     }
     .unwrap_or(content);
-    let max = max_size
-        .definite(main)
-        .map(border_box)
-        .unwrap_or(f32::INFINITY);
+    let max = resolve(max_size).unwrap_or(f32::INFINITY);
     let min = match min_size {
         Size::Auto if s.clips => 0.0,
         Size::Auto => {
             let auto = specified.map_or(content_min, |w| w.min(content_min));
             auto.min(max)
         }
-        m => m.definite(main).map(border_box).unwrap_or(0.0),
+        m => resolve(m).unwrap_or(0.0),
     };
     let hyp = base.min(max).max(min);
     Item {
@@ -322,7 +329,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             let bp = v.get(it.c).bp();
             let o = v.set(it.c);
             o.w = it.target + bp[0];
-            o.avail_h = f32::NAN;
+            // Percentage and stretch heights look at the container's height.
+            o.avail_h = cbh;
             // An item stretched across a single line of known height has
             // a definite height.
             if single
@@ -385,7 +393,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let main = if cbh.is_nan() {
             let sum: f32 = list.iter().map(Item::outer_hyp).sum::<f32>()
                 + main_gap * list.len().saturating_sub(1) as f32;
-            clamp_height(cx, v, b, sum)
+            clamp_height(cx, v, b, sum, sum)
         } else {
             cbh
         };
@@ -484,7 +492,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 }
             } else {
                 let h = (lc - o.margin[0] - o.margin[2]).max(0.0);
-                let h = clamp_height(cx, v, c, (h - o.bp()[1]).max(0.0)) + o.bp()[1];
+                let content = (o.h - o.bp()[1]).max(0.0);
+                let h = clamp_height(cx, v, c, (h - o.bp()[1]).max(0.0), content) + o.bp()[1];
                 if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {
                     relayout(cx, v, c, o.w, h);
                 }
