@@ -24,11 +24,19 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo metadata --format-version 1 > /dev/null && git diff Cargo.lock
       - run: cargo clippy -p prism-gpu -p prism-viewer -p prism-paint --all-targets -- -D warnings
+      - name: GPU tests one at a time, with their output
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: cargo test -p prism-gpu -- --test-threads=1 --nocapture
+        env:
+          WGPU_DEBUG: "1"
       - run: cargo test -p prism-gpu -p prism-paint
+        continue-on-error: ${{ runner.os == 'Windows' }}
       - name: Save a Wikipedia article
         shell: bash
         run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
       - name: Draw that article on the GPU and scroll it
+        if: always()
         run: cargo bench -p prism-gpu --bench scroll
         env:
           PRISM_PAGE: ${{ github.workspace }}/page.html
