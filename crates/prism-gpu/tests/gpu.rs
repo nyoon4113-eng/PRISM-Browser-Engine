@@ -81,10 +81,14 @@ impl Screen {
     }
 
     /// Draws a frame scrolled down by `scroll`; gives how many tiles it
-    /// drew because they came into view.
+    /// drew because they came into view. Waits for the GPU each frame, as
+    /// a screen does: a software GPU stops waiting after a minute, and a
+    /// test's frames all at once can take that long on a slow computer.
     fn draw(&mut self, scroll: f32) -> usize {
         let view = self.target.create_view(&Default::default());
-        self.renderer.draw(gpu(), &view, scroll).painted
+        let painted = self.renderer.draw(gpu(), &view, scroll).painted;
+        gpu().wait();
+        painted
     }
 
     fn pixels(&self) -> Vec<[u8; 4]> {
