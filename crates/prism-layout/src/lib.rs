@@ -133,7 +133,6 @@ impl Shared {
     /// (the top box of an anonymous subtree), and reads the rest of the
     /// page as it was when the job started.
     fn run(&self, items: Range<u32>, kind: u16) {
-        let t = std::time::Instant::now();
         let st = self.state.read().expect("a layout worker panicked");
         let shaper = st.shaper.as_deref().expect("a shaper is set");
         let cx = Cx {
@@ -158,14 +157,6 @@ impl Shared {
             done.push((run.start, mine));
         }
         drop(st);
-        prism_core::phase(
-            if kind == MEASURE {
-                "layout measure task"
-            } else {
-                "layout flow task"
-            },
-            t,
-        );
         self.done
             .lock()
             .expect("a layout worker panicked")
@@ -222,9 +213,7 @@ impl Layout {
 
     /// Lays out a styled page in a window `viewport` wide and high.
     pub fn layout(&mut self, dom: &Dom, styler: &Styler, viewport: [f32; 2]) -> (Page, Report) {
-        let t = std::time::Instant::now();
         let boxes = Boxes::build(dom, styler);
-        prism_core::phase("layout build", t);
         let n = boxes.len();
         let mut out = vec![Out::default(); n];
         out[0].w = viewport[0];
@@ -248,19 +237,13 @@ impl Layout {
         };
         if lanes == 1 {
             self.on_this_thread(|cx, v| {
-                let t = std::time::Instant::now();
                 layout::intrinsic_tree(cx, v, 0);
-                prism_core::phase("layout one measure", t);
-                let t = std::time::Instant::now();
                 layout::layout_tree(cx, v, 0);
-                prism_core::phase("layout one flow", t);
             });
         } else {
             self.run_beams(lanes, &mut report);
         }
-        let t = std::time::Instant::now();
         self.on_this_thread(place::place);
-        prism_core::phase("layout place", t);
         let mut st = self.write();
         st.shaper = None;
         (std::mem::take(&mut st.page), report)
@@ -272,42 +255,30 @@ impl Layout {
     /// whole subtrees to rayon instead of waiting at every level.
     fn run_beams(&mut self, lanes: usize, report: &mut Report) {
         // Step 1, bottom up: measure the subtrees, then the top.
-        let t = std::time::Instant::now();
         let (top, subtrees) = self.split_tree(true, lanes);
-        prism_core::phase("layout split", t);
-        let t = std::time::Instant::now();
         self.subtrees(MEASURE, subtrees);
-        prism_core::phase("layout measure subtrees (wall)", t);
-        let t = std::time::Instant::now();
         self.on_this_thread(|cx, v| {
             for &b in top.iter().rev() {
                 layout::intrinsic(cx, v, b);
             }
         });
-        prism_core::phase("layout measure top", t);
         // Steps 2 and 3: widths down the top, then each subtree laid out
         // whole, then the top's heights from the bottom up. Absolute boxes
         // are left for placing.
         let (top, subtrees) = self.split_tree(false, lanes);
         report.top = top.len();
         report.subtrees = subtrees.len();
-        let t = std::time::Instant::now();
         self.on_this_thread(|cx, v| {
             for &b in &top {
                 layout::size_children(cx, v, b);
             }
         });
-        prism_core::phase("layout size top", t);
-        let t = std::time::Instant::now();
         self.subtrees(FLOW, subtrees);
-        prism_core::phase("layout flow subtrees (wall)", t);
-        let t = std::time::Instant::now();
         self.on_this_thread(|cx, v| {
             for &b in top.iter().rev() {
                 layout::finish(cx, v, b);
             }
         });
-        prism_core::phase("layout finish top", t);
     }
 
     /// Runs `f` on this thread with the page's results to write in place.

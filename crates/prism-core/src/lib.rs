@@ -25,11 +25,3 @@ pub use hash::{Fx, Map, Set};
 pub use pool::{Event, NO_LANE};
 pub use router::{Policy, Router, balanced_groups};
 pub use topology::{Core, CoreClass, Topology};
-
-/// Temporary: prints how long each phase took when PRISM_PHASES is set.
-pub fn phase(what: &str, since: std::time::Instant) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("PRISM_PHASES").is_some()) {
-        eprintln!("phase {what} {:.0} us", since.elapsed().as_secs_f64() * 1e6);
-    }
-}
