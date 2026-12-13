@@ -6,6 +6,7 @@
 //! to draw it (CSS 2.1 appendix E).
 
 use crate::color::{Rgba, rgba};
+use crate::motion::{self, Matrix, Motion, union};
 use prism_css::{Value, kw};
 use prism_dom::Dom;
 use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
@@ -28,6 +29,10 @@ pub struct DisplayList {
     pub items: Vec<Item>,
     /// The glyphs of every `Glyphs` item.
     pub glyphs: Vec<PlacedGlyph>,
+    /// The items the compositor draws over the page's tiles, in order:
+    /// fixed boxes, animated boxes, and what is painted after an animated
+    /// box where it can reach. They are not in the tiles.
+    pub lifted: Vec<u32>,
 }
 
 /// Items that are drawn together, as one layer.
@@ -43,6 +48,16 @@ pub struct Group {
     /// The group stays put in the window when the page scrolls
     /// (`position: fixed`), so it is not in the page's tiles.
     pub fixed: bool,
+    /// Moves what is in the group (`transform`), inside its parent's
+    /// moves. Its clip is in the moved coordinates, and does not take in
+    /// the clips of the groups around it.
+    pub transform: Option<Matrix>,
+    /// The animations of the group's box, which the compositor runs; its
+    /// opacity and transform come from them.
+    pub motion: Option<Arc<Motion>>,
+    /// This group or one around it has [`Group::motion`]: its items are
+    /// lifted out of the tiles.
+    pub moving: bool,
 }
 
 /// One thing to draw.
@@ -106,7 +121,87 @@ impl DisplayList {
         let mut layer = Layer::default();
         b.root(0, &mut layer, 0);
         b.list.items = layer.flatten();
+        b.list.lift();
         b.list
+    }
+
+    /// Works out [`DisplayList::lifted`]: items in fixed or animated
+    /// groups, and then each later item that overlaps where a lifted
+    /// animated item can be, since it must still be drawn over it.
+    fn lift(&mut self) {
+        let groups = &self.groups;
+        // Each animated group's reach: where its items can be.
+        let mut reach: Vec<Option<[f32; 4]>> = vec![None; groups.len()];
+        for item in &self.items {
+            let g = &groups[item.group as usize];
+            if g.moving {
+                let r = &mut reach[item.group as usize];
+                *r = Some(r.map_or(item.rect, |r| union(r, item.rect)));
+            }
+        }
+        // Groups in animated ones report to the nearest animated one.
+        for g in (0..groups.len()).rev() {
+            if let (Some(r), None) = (reach[g], &groups[g].motion) {
+                let up = groups[g].parent as usize;
+                if up < groups.len() {
+                    reach[up] = Some(reach[up].map_or(r, |u| union(u, r)));
+                }
+                reach[g] = None;
+            }
+        }
+        for (g, r) in reach.iter_mut().enumerate() {
+            if let (Some(rect), Some(m)) = (*r, &groups[g].motion) {
+                *r = Some(m.reach(rect));
+            }
+        }
+        let mut zones: Vec<[f32; 4]> = reach.into_iter().flatten().collect();
+        let mut seen_moving = false;
+        let mut lifted = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            let g = &groups[item.group as usize];
+            let lift = g.fixed
+                || g.moving
+                || (seen_moving
+                    && self.shown(item).is_some_and(|r| {
+                        let over = zones.iter().any(|z| {
+                            let o = intersect(*z, r);
+                            o[2] > 0.0 && o[3] > 0.0
+                        });
+                        if over {
+                            zones.push(r);
+                        }
+                        over
+                    }));
+            seen_moving |= g.moving;
+            if lift {
+                lifted.push(i as u32);
+            }
+        }
+        self.lifted = lifted;
+    }
+
+    /// The list with its animations stopped where they are at `t`
+    /// seconds: each animated group gets that moment's opacity and
+    /// transform, and nothing is lifted for it any more.
+    pub fn settled(&self, t: f32) -> DisplayList {
+        let mut list = self.clone();
+        for g in &mut list.groups {
+            g.moving = false;
+            if let Some(m) = g.motion.take() {
+                let (opacity, matrix) = m.at(t);
+                g.opacity = opacity;
+                g.transform = Some(matrix);
+            }
+        }
+        list.lift();
+        list
+    }
+
+    /// Whether an animation can still change something after `t` seconds.
+    pub fn running(&self, t: f32) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.motion.as_ref().is_some_and(|m| m.running(t)))
     }
 
     /// The part of `item` that can show: its rectangle inside its group's
@@ -116,7 +211,20 @@ impl DisplayList {
             Some(clip) => intersect(item.rect, clip),
             None => item.rect,
         };
-        (r[2] > 0.0 && r[3] > 0.0).then_some(r)
+        if r[2] <= 0.0 || r[3] <= 0.0 {
+            return None;
+        }
+        // Moved by the transforms of its groups, innermost first.
+        let mut r = r;
+        let mut g = item.group;
+        while g != NONE {
+            let group = &self.groups[g as usize];
+            if let Some(m) = group.transform {
+                r = motion::bounds(m, r);
+            }
+            g = group.parent;
+        }
+        Some(r)
     }
 }
 
@@ -221,6 +329,7 @@ impl Builder<'_> {
         let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
         if opacity(css.opacity()) < 1.0
             || position == Position::Fixed
+            || (d.kind != Kind::Inline && (!css.transform_funcs().is_empty() || animated(css)))
             || (z.is_some() && (position != Position::Static || item))
         {
             Role::Context(z.unwrap_or(0))
@@ -235,21 +344,57 @@ impl Builder<'_> {
         }
     }
 
-    /// Adds a group in `parent` and gives its number.
-    fn group(&mut self, parent: u32, clip: Option<[f32; 4]>, opacity: f32, fixed: bool) -> u32 {
-        let up = &self.list.groups[parent as usize];
-        let clip = match (up.clip, clip) {
-            (Some(a), Some(b)) => Some(intersect(a, b)),
-            (a, b) => a.or(b),
-        };
-        let fixed = fixed || up.fixed;
-        self.list.groups.push(Group {
-            parent,
-            opacity,
-            clip,
-            fixed,
-        });
+    /// Adds `group` to the list, in its parent, and gives its number.
+    /// Its clip takes in its parent's, unless it moves.
+    fn group(&mut self, mut group: Group) -> u32 {
+        let up = &self.list.groups[group.parent as usize];
+        let moves = group.transform.is_some() || group.motion.is_some();
+        if !moves {
+            group.clip = match (up.clip, group.clip) {
+                (Some(a), Some(b)) => Some(intersect(a, b)),
+                (a, b) => a.or(b),
+            };
+        }
+        group.fixed |= up.fixed;
+        group.moving = up.moving || group.motion.is_some();
+        self.list.groups.push(group);
         self.list.groups.len() as u32 - 1
+    }
+
+    /// The transform and animations of box `b`, as a group's.
+    fn motion(&self, b: u32) -> (Option<Matrix>, Option<Arc<Motion>>) {
+        let d = self.page.boxes.get(b);
+        let css = &d.style.css;
+        let funcs = css.transform_funcs();
+        if d.kind == Kind::Inline || (funcs.is_empty() && !animated(css)) {
+            return (None, None);
+        }
+        let o = &self.page.out[b as usize];
+        let rect = [o.page[0], o.page[1], o.w, o.h];
+        let origin = match css.transform_origin() {
+            Value::List(xy) if xy.len() == 2 => {
+                let at = |v: &Value, whole: f32| match v {
+                    Value::Px(n) => *n,
+                    Value::Percent(p) => p * whole / 100.0,
+                    Value::PxPercent(n, p) => n + p * whole / 100.0,
+                    _ => whole / 2.0,
+                };
+                [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
+            }
+            _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
+        };
+        let animations = css.animations();
+        if animations.is_empty() {
+            return (Some(motion::transform_matrix(funcs, rect, origin)), None);
+        }
+        let motion = Motion {
+            rect,
+            origin,
+            opacity: opacity(css.opacity()),
+            transform: funcs.to_vec(),
+            animations,
+        };
+        (None, Some(Arc::new(motion)))
     }
 
     /// Paints `b` as the root of `layer`: its background and border first,
@@ -271,7 +416,11 @@ impl Builder<'_> {
                 o.w - o.border[1] - o.border[3],
                 o.h - o.border[0] - o.border[2],
             ];
-            self.group(group, Some(clip), 1.0, false)
+            self.group(Group {
+                parent: group,
+                clip: Some(clip),
+                ..Group::default()
+            })
         } else {
             group
         };
@@ -289,8 +438,16 @@ impl Builder<'_> {
                 let d = self.page.boxes.get(c);
                 let alpha = opacity(d.style.css.opacity());
                 let fixed = d.style.position == Position::Fixed;
-                let group = match alpha < 1.0 || fixed {
-                    true => self.group(group, None, alpha, fixed),
+                let (transform, motion) = self.motion(c);
+                let group = match alpha < 1.0 || fixed || transform.is_some() || motion.is_some() {
+                    true => self.group(Group {
+                        parent: group,
+                        opacity: alpha,
+                        fixed,
+                        transform,
+                        motion,
+                        ..Group::default()
+                    }),
                     false => group,
                 };
                 let mut sub = Layer::default();
@@ -563,6 +720,14 @@ fn keyword(v: &Value) -> u8 {
     }
 }
 
+/// Whether an element names a `@keyframes` rule that exists.
+fn animated(css: &prism_css::ComputedStyle) -> bool {
+    match css.animation_name() {
+        Value::List(names) => names.iter().any(|n| matches!(n, Value::Frames(_))),
+        _ => false,
+    }
+}
+
 fn opacity(v: &Value) -> f32 {
     match v {
         Value::Number(n) => n.clamp(0.0, 1.0),
@@ -577,6 +742,9 @@ impl Default for Group {
             opacity: 1.0,
             clip: None,
             fixed: false,
+            transform: None,
+            motion: None,
+            moving: false,
         }
     }
 }

@@ -8,7 +8,11 @@
 //!    (stacking contexts by z-index, then blocks, floats, lines and
 //!    positioned boxes) and lists rectangles, borders and glyph runs, in
 //!    page coordinates. Clips (`overflow`), see-through groups (`opacity`)
-//!    and `position: fixed` become groups the items sit in.
+//!    and `position: fixed` become groups the items sit in, and so do
+//!    `transform` and animations: [`Motion`] says what an animated box's
+//!    opacity and transform are at any moment, which the compositor asks
+//!    each frame. Items that must be drawn over the tiles every frame
+//!    are listed in [`DisplayList::lifted`].
 //! 2. [`Tiles`] cuts the page into 256-pixel squares and fingerprints the
 //!    items in each. The GPU stage draws a tile once and keeps it; after a
 //!    change only tiles whose fingerprint changed are drawn again, and
@@ -19,8 +23,10 @@
 
 pub mod color;
 mod list;
+mod motion;
 mod tiles;
 
 pub use color::Rgba;
 pub use list::{DisplayList, Group, Item, ItemKind, PlacedGlyph, intersect};
+pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
 pub use tiles::{TILE, Tiles};

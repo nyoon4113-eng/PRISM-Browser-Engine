@@ -60,8 +60,9 @@ impl Tiles {
             (cols * rows) as usize
         ];
         let groups = group_prints(list);
+        let mut lifted = list.lifted.iter().peekable();
         for (i, item) in list.items.iter().enumerate() {
-            if list.groups[item.group as usize].fixed {
+            if lifted.next_if_eq(&&(i as u32)).is_some() {
                 continue;
             }
             let Some([x, y, w, h]) = list.shown(item) else {
@@ -163,10 +164,14 @@ fn group_prints(list: &DisplayList) -> Vec<u64> {
             out[g.parent as usize]
         };
         let clip = g.clip.unwrap_or([f32::NAN; 4]);
-        out.push(mix_f32s(
+        let h = mix_f32s(
             mix(up, u64::from(g.fixed)),
             &[g.opacity, clip[0], clip[1], clip[2], clip[3]],
-        ));
+        );
+        out.push(match g.transform {
+            Some(m) => mix_f32s(h, &m),
+            None => h,
+        });
     }
     out
 }

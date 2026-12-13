@@ -310,3 +310,106 @@ fn hidden_boxes_paint_nothing_but_visible_children_do() {
     assert!(p.fills(RED).is_empty());
     assert_eq!(p.fills(GREEN).len(), 1);
 }
+
+fn near(a: [f32; 6], b: [f32; 6]) -> bool {
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
+#[test]
+fn transforms_move_groups_around_their_origin() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='margin-left:100px;width:100px;height:50px;background:green;\
+         transform:rotate(90deg)'></div>\
+         <div style='width:40px;height:20px;background:blue;\
+         transform:translate(50%, 10px) scale(2);transform-origin:0 0'></div>"
+    ));
+    let turned = &p.list.items[p.fill(GREEN)];
+    let m = p.list.groups[turned.group as usize]
+        .transform
+        .expect("a transform");
+    // A quarter turn around the box's centre, (150, 25).
+    assert!(near(m, [0.0, 1.0, -1.0, 0.0, 175.0, -125.0]), "{m:?}");
+    let shown = p.list.shown(turned).unwrap();
+    assert!(near(
+        [shown[0], shown[1], shown[2], shown[3], 0.0, 0.0],
+        [125.0, -25.0, 50.0, 100.0, 0.0, 0.0]
+    ));
+    let moved = &p.list.items[p.fill(BLUE)];
+    let m = p.list.groups[moved.group as usize].transform.unwrap();
+    // Around (0, 50), the box's corner: moved by (20, 10), then doubled.
+    assert!(near(m, [2.0, 0.0, 0.0, 2.0, 20.0, -40.0]), "{m:?}");
+    // Static transforms stay in the tiles.
+    assert!(p.list.lifted.is_empty());
+}
+
+#[test]
+fn animations_run_from_the_display_list() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>@keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}\
+         @keyframes go {{ to {{ transform: translateX(100px) }} }}\
+         #a {{ animation: fade 2s linear }}\
+         #b {{ animation: go 1s linear 0.5s infinite alternate both }}</style>\
+         <div id=a style='height:10px;background:green'></div>\
+         <div id=b style='height:10px;width:10px;background:blue'></div>\
+         <div style='position:relative;top:-5px;z-index:1;height:10px;background:red'></div>\
+         <div style='height:10px;width:10px;margin-left:300px;background:teal'></div>"
+    ));
+    let list = &p.list;
+    let fade = list.groups[list.items[p.fill(GREEN)].group as usize]
+        .motion
+        .clone()
+        .expect("animated");
+    assert_eq!(fade.at(0.5).0, 0.25);
+    // After its end, with no fill, the animation has no effect.
+    assert_eq!(fade.at(3.0).0, 1.0);
+    let go = list.groups[list.items[p.fill(BLUE)].group as usize]
+        .motion
+        .clone()
+        .unwrap();
+    // Filling backwards: the first keyframe holds during the delay.
+    assert!(near(go.at(0.2).1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    assert!(near(go.at(1.0).1, [1.0, 0.0, 0.0, 1.0, 50.0, 0.0]));
+    // The second play goes back.
+    assert!(near(go.at(1.75).1, [1.0, 0.0, 0.0, 1.0, 75.0, 0.0]));
+    assert!(list.running(100.0));
+    // Lifted: the animated boxes, and the red block painted over them
+    // where they can reach, but not the teal box out of their way.
+    let lifted: Vec<u32> = [p.fill(GREEN), p.fill(BLUE), p.fill(RED)]
+        .map(|i| i as u32)
+        .to_vec();
+    assert_eq!(list.lifted, lifted);
+    let mut tiles = Tiles::new();
+    tiles.update(list);
+    assert!(!tiles.items(0).contains(&(p.fill(BLUE) as u32)));
+    assert!(tiles.items(1).contains(&(p.fill(TEAL) as u32)));
+    // Settled, everything is back in the tiles, as it is at that moment.
+    let settled = list.settled(1.0);
+    assert!(settled.lifted.is_empty() && !settled.running(0.0));
+    let blue = &settled.groups[settled.items[p.fill(BLUE)].group as usize];
+    assert!(near(
+        blue.transform.unwrap(),
+        [1.0, 0.0, 0.0, 1.0, 50.0, 0.0]
+    ));
+}
+
+#[test]
+fn transform_lists_of_other_kinds_mix_as_matrices() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>@keyframes spin {{ from {{ transform: rotate(0deg) }} \
+         to {{ transform: translate(10px, 0) rotate(90deg) }} }}\
+         #a {{ animation: spin 1s linear; transform-origin: 0 0 }}</style>\
+         <div id=a style='height:10px;width:10px;background:green'></div>"
+    ));
+    let m = p.list.groups[p.list.items[p.fill(GREEN)].group as usize]
+        .motion
+        .clone()
+        .unwrap();
+    // Half way: an eighth of a turn, and half the move.
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        near(m.at(0.5).1, [h, h, -h, h, 5.0, 0.0]),
+        "{:?}",
+        m.at(0.5).1
+    );
+    assert!(near(m.at(0.999_99).1, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]));
+}
