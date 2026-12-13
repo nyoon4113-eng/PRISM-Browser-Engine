@@ -11,13 +11,20 @@ use prism_gpu::{Gpu, Renderer, read_pixels, wgpu};
 use prism_layout::Layout;
 use prism_paint::{DisplayList, TILE};
 use prism_text::{FontDb, TextShaper};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const SIZE: [u32; 2] = [300, 200];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
 const WHITE: [u8; 4] = [255; 4];
+
+/// Tests take turns on the GPU: Windows' software GPU can fail when
+/// several threads draw on it at once.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn gpu() -> &'static Gpu {
     static GPU: OnceLock<Gpu> = OnceLock::new();
@@ -103,6 +110,7 @@ const RESET: &str = "<style>body{margin:0}</style>";
 
 #[test]
 fn boxes_land_where_layout_put_them() {
+    let _turn = turn();
     let mut s = Screen::new(&format!(
         "{RESET}<div style='height:100px;background:red'></div>\
          <div style='width:50px;height:50px;background:blue'></div>"
@@ -119,6 +127,7 @@ fn boxes_land_where_layout_put_them() {
 
 #[test]
 fn scrolling_moves_whole_pixels_and_draws_each_tile_once() {
+    let _turn = turn();
     // Stripes of 100 pixels, red then blue, 3,000 pixels down.
     let stripes: String = (0..30)
         .map(|i| {
@@ -157,6 +166,7 @@ fn scrolling_moves_whole_pixels_and_draws_each_tile_once() {
 
 #[test]
 fn see_through_and_clipped_boxes() {
+    let _turn = turn();
     let mut s = Screen::new(&format!(
         "{RESET}<div style='height:50px;background:red;opacity:0.5'></div>\
          <div style='width:100px;height:50px;overflow:hidden'>\
@@ -176,6 +186,7 @@ fn see_through_and_clipped_boxes() {
 
 #[test]
 fn fixed_boxes_stay_put_while_scrolling() {
+    let _turn = turn();
     let mut s = Screen::new(&format!(
         "{RESET}<div style='position:fixed;top:0;left:0;width:40px;height:20px;background:green'></div>\
          <div style='height:2000px;background:blue'></div>"
@@ -190,6 +201,7 @@ fn fixed_boxes_stay_put_while_scrolling() {
 
 #[test]
 fn borders_take_each_sides_color() {
+    let _turn = turn();
     let mut s = Screen::new(&format!(
         "{RESET}<div style='width:80px;height:80px;border:10px solid;\
          border-color:red green blue black'></div>"
@@ -205,6 +217,7 @@ fn borders_take_each_sides_color() {
 
 #[test]
 fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
+    let _turn = turn();
     let mut s = Screen::with(list(
         &format!("{RESET}<p style='margin:0;font:40px/50px sans-serif'>MMMM</p>"),
         true,
@@ -223,6 +236,7 @@ fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
 
 #[test]
 fn a_change_draws_only_the_tiles_it_touches() {
+    let _turn = turn();
     let page = |color: &str| {
         list(
             &format!(
