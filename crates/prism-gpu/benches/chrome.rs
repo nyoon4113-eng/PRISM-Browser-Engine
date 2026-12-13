@@ -15,7 +15,8 @@
 //! color: a box in the wrong place, of the wrong size or the wrong color
 //! changes squares, while the two browsers smoothing the edges of letters
 //! differently barely does. A page passes when fewer than 2% of its
-//! squares differ.
+//! squares differ, and when the same picture moved one square lower
+//! differs clearly, so a page that tests nothing fails too.
 
 use prism_css::Styler;
 use prism_dom::Dom;
@@ -32,6 +33,9 @@ const SQUARE: u32 = 8;
 const NEAR: i32 = 24;
 /// The share of squares that may differ on a page that passes.
 const ALLOWED: f64 = 0.02;
+/// How many squares must differ when PRISM's picture is moved one square
+/// lower, for the page to count as testing something.
+const MOVED_AT_LEAST: usize = 20;
 
 /// Draws `html` at the top, as RGBA pixels.
 fn draw(gpu: &Gpu, html: &str) -> Vec<[u8; 4]> {
@@ -86,6 +90,14 @@ fn squares(pixels: &[[u8; 4]]) -> Vec<[i32; 3]> {
         }
     }
     out
+}
+
+/// How many squares differ in color by more than [`NEAR`].
+fn differing(a: &[[i32; 3]], b: &[[i32; 3]]) -> usize {
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| x.iter().zip(*y).any(|(p, q)| (p - q).abs() > NEAR))
+        .count()
 }
 
 /// Saves RGBA pixels as a BMP picture.
@@ -153,11 +165,14 @@ fn main() {
             save_bmp(&dir.join(format!("{name}.bmp")), &ours);
         }
         let (a, b) = (squares(&ours), squares(theirs));
-        let off = a
-            .iter()
-            .zip(&b)
-            .filter(|(x, y)| (0..3).any(|c| (x[c] - y[c]).abs() > NEAR))
-            .count();
+        // A check that the page tests something: PRISM's picture one
+        // square lower must not match.
+        let lower: Vec<[i32; 3]> = std::iter::repeat_n([255; 3], (SIZE[0] / SQUARE) as usize)
+            .chain(a.iter().copied())
+            .take(a.len())
+            .collect();
+        let (off, moved) = (differing(&a, &b), differing(&lower, &b));
+        let drawn = b.iter().filter(|s| *s != &[255; 3]).count();
         let share = off as f64 / a.len() as f64;
         let verdict = if share < ALLOWED {
             "matches"
@@ -165,11 +180,12 @@ fn main() {
             "differs"
         };
         println!(
-            "  {name}: {verdict}, {off} of {} squares differ ({:.2}%)",
+            "  {name}: {verdict}, {off} of {} squares differ ({:.2}%); {drawn} squares hold \
+             something, and {moved} would differ {SQUARE} px lower",
             a.len(),
             share * 100.0
         );
-        if share >= ALLOWED {
+        if share >= ALLOWED || moved < MOVED_AT_LEAST {
             failed.push(name.to_owned());
         }
     }
