@@ -242,29 +242,46 @@ impl Cx<'_> {
     }
 }
 
-/// The results of every box, with a worker's own changes on top.
-pub struct View<'a> {
-    base: &'a [Out],
-    pub(crate) over: Map<u32, Out>,
+/// The results of every box. On one thread they are written in place, as
+/// Taffy and Servo do; a beam's worker keeps its own changes on top of the
+/// shared results and hands them back when its job ends.
+pub enum View<'a> {
+    Own(&'a mut [Out]),
+    Over {
+        base: &'a [Out],
+        over: Map<u32, Out>,
+    },
 }
 
 impl<'a> View<'a> {
+    /// A worker's view: its changes on top of `base`.
     pub fn new(base: &'a [Out]) -> View<'a> {
-        View {
+        View::Over {
             base,
             over: Map::default(),
         }
     }
 
     pub fn get(&self, b: u32) -> &Out {
-        self.over.get(&b).unwrap_or(&self.base[b as usize])
+        match self {
+            View::Own(out) => &out[b as usize],
+            View::Over { base, over } => over.get(&b).unwrap_or(&base[b as usize]),
+        }
     }
 
     pub fn set(&mut self, b: u32) -> &mut Out {
-        let base = self.base;
-        self.over
-            .entry(b)
-            .or_insert_with(|| base[b as usize].clone())
+        match self {
+            View::Own(out) => &mut out[b as usize],
+            View::Over { base, over } => over.entry(b).or_insert_with(|| base[b as usize].clone()),
+        }
+    }
+
+    /// A worker's changes.
+    pub fn changes(self) -> Vec<(u32, Out)> {
+        match self {
+            View::Own(_) => Vec::new(),
+            View::Over { over, .. } => over.into_iter().collect(),
+        }
     }
 }
 

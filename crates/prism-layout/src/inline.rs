@@ -172,9 +172,9 @@ struct Collect<'a> {
 
 impl Collect<'_> {
     fn children(&mut self, b: u32) {
-        let kids: Vec<u32> = self.cx.boxes.children(b).collect();
-        for c in kids {
-            let d = self.cx.boxes.get(c);
+        let cx = self.cx;
+        for c in cx.boxes.children(b) {
+            let d = cx.boxes.get(c);
             match d.kind {
                 Kind::Marker => {}
                 Kind::Text => self.text(c),

@@ -148,7 +148,7 @@ impl Shared {
                 (Step::Finish, _) => layout::finish(&cx, &mut v, b),
             }
         }
-        let changed: Vec<(u32, Out)> = v.over.into_iter().collect();
+        let changed = v.changes();
         drop(st);
         self.out
             .lock()
@@ -229,16 +229,10 @@ impl Layout {
                 shaper: &*shaper,
                 viewport,
             };
-            let over = {
-                let mut v = View::new(&st.page.out);
-                layout::intrinsic_tree(&cx, &mut v, 0);
-                layout::layout_tree(&cx, &mut v, 0);
-                place::place(&cx, &mut v);
-                v.over
-            };
-            for (b, o) in over {
-                st.page.out[b as usize] = o;
-            }
+            let mut v = View::Own(&mut st.page.out);
+            layout::intrinsic_tree(&cx, &mut v, 0);
+            layout::layout_tree(&cx, &mut v, 0);
+            place::place(&cx, &mut v);
         } else {
             self.run_levels(lanes, &mut report);
         }
@@ -280,14 +274,7 @@ impl Layout {
             shaper: &*shaper,
             viewport: st.page.viewport,
         };
-        let over = {
-            let mut v = View::new(&st.page.out);
-            place::place(&cx, &mut v);
-            v.over
-        };
-        for (b, o) in over {
-            st.page.out[b as usize] = o;
-        }
+        place::place(&cx, &mut View::Own(&mut st.page.out));
     }
 
     /// Runs one step for a level's boxes and its whole subtrees, and

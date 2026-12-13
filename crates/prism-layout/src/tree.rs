@@ -11,7 +11,6 @@
 use crate::style::{BoxStyle, Display, Position};
 use prism_css::{Styler, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -102,8 +101,8 @@ pub struct Boxes {
     pub list: Vec<BoxData>,
     /// The text of every text box.
     pub text: String,
-    /// The first box of each node, by node index.
-    pub of_node: HashMap<u32, u32>,
+    /// The first box of each node, by node index; `NONE` for none.
+    pub of_node: Vec<u32>,
 }
 
 impl Boxes {
@@ -134,7 +133,10 @@ impl Boxes {
 
     /// The box made for `node`, if any.
     pub fn of(&self, node: NodeId) -> Option<u32> {
-        self.of_node.get(&(node.index() as u32)).copied()
+        self.of_node
+            .get(node.index())
+            .copied()
+            .filter(|&b| b != NONE)
     }
 
     /// Builds the box tree of a styled page.
@@ -146,8 +148,11 @@ impl Boxes {
         let mut b = Builder {
             dom,
             styler,
-            boxes: Boxes::default(),
-            styles: HashMap::new(),
+            boxes: Boxes {
+                of_node: vec![NONE; dom.node_count()],
+                ..Boxes::default()
+            },
+            styles: Vec::new(),
         };
         let icb = b.add(
             Kind::Block,
@@ -197,7 +202,7 @@ struct Builder<'a> {
     styler: &'a Styler,
     boxes: Boxes,
     /// Box styles by style record, so elements with the same style share.
-    styles: HashMap<u32, Arc<BoxStyle>>,
+    styles: Vec<Option<Arc<BoxStyle>>>,
 }
 
 impl Builder<'_> {
@@ -220,8 +225,10 @@ impl Builder<'_> {
         if parent != NONE {
             self.link(parent, id);
         }
-        if let Some(n) = node {
-            self.boxes.of_node.entry(n.index() as u32).or_insert(id);
+        if let Some(n) = node
+            && self.boxes.of_node[n.index()] == NONE
+        {
+            self.boxes.of_node[n.index()] = id;
         }
         id
     }
@@ -240,12 +247,13 @@ impl Builder<'_> {
 
     fn style(&mut self, node: NodeId) -> Option<Arc<BoxStyle>> {
         let number = self.dom.style(node)?;
-        if let Some(s) = self.styles.get(&number) {
-            return Some(s.clone());
+        let i = number as usize;
+        if i >= self.styles.len() {
+            self.styles.resize(i + 1, None);
         }
-        let s = Arc::new(BoxStyle::new(self.styler.record(number)));
-        self.styles.insert(number, s.clone());
-        Some(s)
+        let s = self.styles[i]
+            .get_or_insert_with(|| Arc::new(BoxStyle::new(self.styler.record(number))));
+        Some(s.clone())
     }
 
     fn text(&mut self, text: &str) -> Range<u32> {
