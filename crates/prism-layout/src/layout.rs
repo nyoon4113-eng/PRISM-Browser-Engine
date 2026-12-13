@@ -316,7 +316,8 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Grid => grid::intrinsic(cx, v, b),
         Kind::Table => table::intrinsic(cx, v, b),
         Kind::Replaced => {
-            let w = replaced_size(cx, b, f32::NAN, f32::NAN)[0];
+            // Its own width limits apply later, to its contribution.
+            let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, f32::NAN)[0];
             (w, w)
         }
         Kind::Block | Kind::Cell | Kind::Caption if d.has(IFC) => inline::intrinsic(cx, v, b),
@@ -350,7 +351,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         Kind::Table => table::finish(cx, v, b),
         Kind::Replaced => {
             let out = v.get(b);
-            let size = replaced_size(cx, b, out.content_w(), out.avail_h);
+            let size = replaced_size(cx, b, out.content_w(), f32::NAN, out.avail_h);
             let h = if out.fixed_h.is_nan() {
                 size[1] + out.bp()[1]
             } else {
@@ -502,11 +503,18 @@ fn content_width(
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
         Size::Stretch if !cbw.is_nan() => Some((cbw - margin[1] - margin[3] - bp).max(0.0)),
+        Size::Auto => box_ratio(cx, b).and_then(|(r, [ox, oy])| {
+            // An `aspect-ratio` carries a set height over.
+            let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+            let h = s.height.definite(cbh)?;
+            let h = if s.border_box { h - bpy } else { h };
+            Some(((h + oy) * r - ox).max(0.0))
+        }),
         _ => None,
     };
     let w = match width {
         Some(w) => w,
-        None if replaced => replaced_size(cx, b, f32::NAN, cbh)[0],
+        None if replaced => replaced_size(cx, b, f32::NAN, cbw, cbh)[0],
         None => match fit {
             Fit::Fill if !cbw.is_nan() => cbw - margin[1] - margin[3] - bp,
             Fit::Fill => out.max,
@@ -549,6 +557,13 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
     }
     let bp = out.bp()[1];
     let h = definite_height(cx, v, b).unwrap_or(content);
+    let s = cx.style(b);
+    // A height from `aspect-ratio` still grows to fit what is inside.
+    let h = if s.height == Size::Auto && s.min_height == Size::Auto && !s.clips {
+        h.max(content)
+    } else {
+        h
+    };
     clamp_height(cx, v, b, h, content) + bp
 }
 
@@ -598,45 +613,126 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     if s.height == Size::Stretch {
         return stretch_height(out, bp).map(|h| clamp_height(cx, v, b, h, f32::NAN));
     }
+    if let (Size::Auto, Some((r, [ox, oy]))) = (s.height, box_ratio(cx, b)) {
+        // An `aspect-ratio` carries the width over.
+        let h = ((out.content_w() + ox) / r - oy).max(0.0);
+        return Some(clamp_height(cx, v, b, h, f32::NAN));
+    }
     let h = s.height.definite(out.avail_h)?;
     let h = if s.border_box { h - bp } else { h };
     Some(clamp_height(cx, v, b, h, f32::NAN))
 }
 
-/// The content-box size of a replaced box from its natural size, its
-/// width (if already known; NaN if not) and its `height`.
-pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbh: f32) -> [f32; 2] {
+/// The `aspect-ratio` of a box that is not replaced, and what to add to
+/// its content box to get the box the ratio is of.
+fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
+    let s = cx.style(b);
+    let (r, _) = s.ratio.filter(|_| cx.kind(b) != Kind::Replaced)?;
+    let off = if s.border_box {
+        [
+            s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3],
+            s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2],
+        ]
+    } else {
+        [0.0; 2]
+    };
+    Some((r, off))
+}
+
+/// A replaced element's content width and height. `width` is its used
+/// width if that is known already (NaN if not; infinite for its natural
+/// width before its own width limits); `cbw` and `cbh` are the
+/// containing block's sizes, for percentages (NaN if not known). Its
+/// aspect ratio carries a size, and limits on it, from one axis to the
+/// other (CSS 2 section 10.4).
+pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2] {
     let d = cx.boxes.get(b);
     let s = &d.style;
     let [nw, nh] = d.natural;
-    let ratio = if nw > 0.0 && nh > 0.0 {
-        nw / nh
-    } else {
-        f32::NAN
+    let natural = (nw > 0.0 && nh > 0.0).then(|| nw / nh);
+    let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
+    let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+    // The ratio, and what to add to the content box to get the box it is
+    // the ratio of: the border box for `aspect-ratio` with `box-sizing:
+    // border-box`.
+    let (ratio, [ox, oy]) = match s.ratio {
+        Some((_, true)) if natural.is_some() => (natural, [0.0; 2]),
+        Some((r, _)) if s.border_box => (Some(r), [bpx, bpy]),
+        Some((r, _)) => (Some(r), [0.0; 2]),
+        None => (natural, [0.0; 2]),
     };
-    let bp = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
-    let height = s
-        .height
-        .definite(cbh)
-        .map(|h| if s.border_box { (h - bp).max(0.0) } else { h });
-    let width = if !width.is_nan() {
+    let to_h = |w: f32, r: f32| ((w + ox) / r - oy).max(0.0);
+    let to_w = |h: f32, r: f32| ((h + oy) * r - ox).max(0.0);
+    let size = |size: Size, base: f32, bp: f32| {
+        size.definite(base)
+            .map(|x| if s.border_box { (x - bp).max(0.0) } else { x })
+    };
+    let natural_w = width == f32::INFINITY;
+    let width_limit = |limit: Size| size(limit, cbw, bpx).filter(|_| !natural_w);
+    let min_w = width_limit(s.min_width).unwrap_or(0.0);
+    let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
+    let min_h = size(s.min_height, cbh, bpy).unwrap_or(0.0);
+    let max_h = size(s.max_height, cbh, bpy).map_or(f32::INFINITY, |m| m.max(min_h));
+    let width = if width.is_nan() || natural_w {
+        size(s.width, cbw, bpx)
+    } else {
         Some(width)
-    } else {
-        match s.width {
-            Size::Lp(lp) if !lp.has_pct() => Some(lp.px),
-            _ => None,
-        }
     };
-    match (width, height) {
-        (Some(w), Some(h)) => [w, h],
-        (Some(w), None) if !ratio.is_nan() => [w, w / ratio],
-        (Some(w), None) => [w, if nh.is_nan() { 150.0 } else { nh }],
-        (None, Some(h)) if !ratio.is_nan() => [h * ratio, h],
-        (None, Some(h)) => [if nw.is_nan() { 300.0 } else { nw }, h],
-        (None, None) => [
-            if nw.is_nan() { 300.0 } else { nw },
-            if nh.is_nan() { 150.0 } else { nh },
+    let height = size(s.height, cbh, bpy);
+    let fallback_w = if nw.is_nan() { 300.0 } else { nw };
+    let fallback_h = if nh.is_nan() { 150.0 } else { nh };
+    match (width, height, ratio) {
+        (Some(w), Some(h), _) => [w, h],
+        (Some(w), None, Some(r)) => [w, to_h(w, r).clamp(min_h, max_h)],
+        (Some(w), None, None) => [w, fallback_h.clamp(min_h, max_h)],
+        (None, Some(h), Some(r)) => [to_w(h, r).clamp(min_w, max_w), h],
+        (None, Some(h), None) => [fallback_w.clamp(min_w, max_w), h],
+        (None, None, None) => [
+            fallback_w.clamp(min_w, max_w),
+            fallback_h.clamp(min_h, max_h),
         ],
+        (None, None, Some(r)) => {
+            let (w, h) = match (nw.is_nan(), nh.is_nan()) {
+                (false, _) => (nw, to_h(nw, r)),
+                (true, false) => (to_w(nh, r), nh),
+                (true, true) => (fallback_w, to_h(fallback_w, r)),
+            };
+            // Fit the box the ratio is of, then go back to the content box.
+            let [w, h] = fit_ratio(
+                w + ox,
+                h + oy,
+                r,
+                [min_w + ox, max_w + ox],
+                [min_h + oy, max_h + oy],
+            );
+            [(w - ox).max(0.0), (h - oy).max(0.0)]
+        }
+    }
+}
+
+/// Fits a `w` by `h` box with ratio `r` inside width and height limits,
+/// keeping the ratio where it can (the table in CSS 2 section 10.4).
+fn fit_ratio(
+    w: f32,
+    h: f32,
+    r: f32,
+    [min_w, max_w]: [f32; 2],
+    [min_h, max_h]: [f32; 2],
+) -> [f32; 2] {
+    let (wide, narrow) = (w > max_w, w < min_w);
+    let (tall, short) = (h > max_h, h < min_h);
+    match (wide, narrow, tall, short) {
+        (true, _, true, _) if max_w / w <= max_h / h => [max_w, (max_w / r).max(min_h)],
+        (true, _, true, _) => [(max_h * r).max(min_w), max_h],
+        (_, true, _, true) if min_w / w <= min_h / h => [(min_h * r).min(max_w), min_h],
+        (_, true, _, true) => [min_w, (min_w / r).min(max_h)],
+        (_, true, true, _) => [min_w, max_h],
+        (true, _, _, true) => [max_w, min_h],
+        (true, ..) => [max_w, (max_w / r).max(min_h)],
+        (_, true, ..) => [min_w, (min_w / r).min(max_h)],
+        (.., true, _) => [(max_h * r).max(min_w), max_h],
+        (.., true) => [(min_h * r).min(max_w), min_h],
+        _ => [w, h],
     }
 }
 

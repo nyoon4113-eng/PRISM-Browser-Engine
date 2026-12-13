@@ -343,6 +343,9 @@ pub struct BoxStyle {
     pub min_height: Size,
     pub max_width: Size,
     pub max_height: Size,
+    /// `aspect-ratio`: width over height, and whether `auto` came with it
+    /// (then a replaced element's own ratio wins).
+    pub ratio: Option<(f32, bool)>,
     /// Top, right, bottom, left. `None` is `auto`.
     pub margin: [Option<Lp>; 4],
     pub padding: [Lp; 4],
@@ -529,6 +532,14 @@ impl BoxStyle {
             min_height: size(c.min_height()),
             max_width: max(c.max_width()),
             max_height: max(c.max_height()),
+            ratio: match c.aspect_ratio() {
+                Value::List(parts) => {
+                    let n = parts.len();
+                    let (w, h) = (number(&parts[n - 2], 0.0), number(&parts[n - 1], 0.0));
+                    (w > 0.0 && h > 0.0).then_some((w / h, n == 3))
+                }
+                _ => None,
+            },
             margin: [
                 auto(c.margin_top()),
                 auto(c.margin_right()),

@@ -241,6 +241,8 @@ pub(crate) enum Type {
     Names,
     /// How many times an animation plays: a number or `infinite`.
     Count,
+    /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
+    Ratio,
 }
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
@@ -296,6 +298,7 @@ impl Type {
             Type::Tracks | Type::Transform | Type::Names => &["none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
+            Type::Ratio => &["auto"],
             Type::List(inner) => inner.words(),
             Type::Color
             | Type::FontFamily
@@ -325,6 +328,9 @@ impl Type {
         if let Type::Origin = self {
             return origin(input);
         }
+        if let Type::Ratio = self {
+            return ratio(input);
+        }
         if let Type::Display(words) = self {
             return display(input, words);
         }
@@ -342,7 +348,7 @@ impl Type {
         }
         match self {
             Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
-            Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin => None,
+            Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin | Type::Ratio => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
                 Tok::Str(text)
@@ -408,6 +414,18 @@ impl Type {
                 Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
             }
             (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Ratio, Value::List(parts)) => {
+                let side = Type::Number {
+                    min0: true,
+                    percent: false,
+                    up_to_1: false,
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(_) => v.clone(),
+                    _ => side.compute(v, cx),
+                };
+                Value::List(parts.iter().map(at).collect())
+            }
             (Type::Names, Value::Ident(name)) => match cx.keyframes.get(name) {
                 Some(rule) => Value::Frames(Frames::compute(rule, cx)),
                 None => value.clone(),
@@ -526,6 +544,12 @@ impl Type {
                 return parts.join(" ");
             }
             (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Ratio, Value::List(parts)) => {
+                let n = parts.len();
+                let lead = if n == 3 { "auto " } else { "" };
+                let [w, h] = [&parts[n - 2], &parts[n - 1]].map(|v| self.to_css(v));
+                return format!("{lead}{w} / {h}");
+            }
             _ => {}
         }
         match value {
@@ -651,6 +675,30 @@ pub(crate) fn integer(input: &mut Input) -> Option<Value> {
 
 /// Reads a number, or with `percent` a percentage as a fraction; or a
 /// `calc()` of either.
+/// `aspect-ratio`: `auto`, a ratio, or both in either order. A ratio is
+/// a list of its width and height, after `auto` if that was given too.
+fn ratio(input: &mut Input) -> Option<Value> {
+    let auto = |input: &mut Input| input.try_keyword(&["auto"]).is_some();
+    let before = auto(input);
+    let pair = input.attempt(|input| {
+        let w = fraction(input, true, false)?;
+        let h = input.attempt(|input| match input.next()? {
+            Tok::Delim('/') => fraction(input, true, false),
+            _ => None,
+        });
+        Some([w, h.unwrap_or(Value::Number(1.0))])
+    });
+    let after = !before && pair.is_some() && auto(input);
+    match pair {
+        None if before => Some(Value::Keyword(0)),
+        None => None,
+        Some(pair) if before || after => Some(Value::List(
+            [Value::Keyword(0), pair[0].clone(), pair[1].clone()].into(),
+        )),
+        Some(pair) => Some(Value::List(pair.into())),
+    }
+}
+
 fn fraction(input: &mut Input, min0: bool, percent: bool) -> Option<Value> {
     input.attempt(|input| {
         let n = match input.next()? {
