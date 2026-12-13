@@ -1,0 +1,24 @@
+name: Preview
+
+on:
+  push:
+    branches: [stage-2-gpu]
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo metadata --format-version 1 > /dev/null
+      - name: Show the lockfile changes
+        run: git diff Cargo.lock
+      - name: Show the APIs
+        run: |
+          S=$(ls -d ~/.cargo/registry/src/*/)
+          ls $S | grep -E "vello|peniko|skrifa|wgpu|kurbo|winit|pollster|image|png"
+          V=$(ls -d $S/vello-0.5*/)
+          cat $V/Cargo.toml
+          for f in lib.rs scene.rs; do echo "=== $f"; grep -n "pub \|^ *///" $V/src/$f | grep -v "^ *[0-9]*: *///" ; done
+          echo "=== util/wgpu_engine"; ls $V/src $V/src/*/ 2>/dev/null
+          P=$(ls -d $S/peniko-*/ | tail -1); echo "=== $P"; grep -rn "pub fn \|pub struct\|pub enum\|pub type" $P/src | head -120
+          W=$(ls -d $S/wgpu-24*/); echo "=== $W"; grep -n "pub fn \|pub struct" $W/src/util/blit.rs $W/src/api/instance.rs $W/src/api/adapter.rs | head -60
