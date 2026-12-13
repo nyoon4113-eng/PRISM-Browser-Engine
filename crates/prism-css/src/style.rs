@@ -4,11 +4,14 @@
 
 //! Computed styles: the final value of every property for one element.
 
+use crate::anim;
 use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
 use crate::values::{Cx, Value, Wide, num};
+use prism_core::Map;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// Every property's computed value for one element. Many elements can
 /// share one record; the Tiny DOM's style column says which record each
@@ -29,10 +32,12 @@ impl Hash for ComputedStyle {
 }
 
 /// What every element's style can depend on besides its parent.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Env {
     pub root_font_size: f32,
     pub viewport: (f32, f32),
+    /// The page's `@keyframes` rules, by name.
+    pub keyframes: Arc<Map<Box<str>, Arc<anim::Rule>>>,
 }
 
 impl ComputedStyle {
@@ -92,6 +97,7 @@ impl ComputedStyle {
             root_font_size: 16.0,
             viewport: env.viewport,
             color: Color::BLACK,
+            keyframes: &env.keyframes,
         };
         let mut style = ComputedStyle {
             values: std::array::from_fn(|i| {
@@ -119,6 +125,7 @@ impl ComputedStyle {
             root_font_size: env.root_font_size,
             viewport: env.viewport,
             color: parent.color_value(),
+            keyframes: &env.keyframes,
         };
         let mut style = parent.clone();
         style.borrows_parent = false;

@@ -44,6 +44,20 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         Split::Flex => flex(sh, input)?,
         Split::Font => font(sh, input)?,
         Split::Background => background(sh, input)?,
+        Split::Animation => {
+            let mut lists: Vec<Vec<Value>> = vec![Vec::new(); sh.longhands.len()];
+            loop {
+                let one = crate::anim::one_animation(sh.longhands, input)?;
+                for (list, v) in lists.iter_mut().zip(one) {
+                    list.push(v);
+                }
+                match input.peek() {
+                    Some(Tok::Comma) => input.next(),
+                    _ => break,
+                };
+            }
+            lists.into_iter().map(|l| Value::List(l.into())).collect()
+        }
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -272,6 +286,7 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             parts.join(" ")
         }
         Split::Background => text(0),
+        Split::Animation => animation_text(sh, values, computed)?,
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {
@@ -282,6 +297,47 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             side_text(sh, values, 4, computed)
         }
     })
+}
+
+/// `animation` from its longhands' lists, which must be as long as each
+/// other: for each animation the duration, easing, delay, count,
+/// direction, fill mode, play state and name. Specified values leave out
+/// parts that are initial, but keep the duration when the delay is set.
+fn animation_text(sh: &Shorthand, values: &[&Value], computed: bool) -> Option<String> {
+    let lists: Vec<&[Value]> = values
+        .iter()
+        .map(|v| match v {
+            Value::List(l) => Some(&l[..]),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let n = lists[0].len();
+    if lists.iter().any(|l| l.len() != n) {
+        return None;
+    }
+    // The longhands' places, in the order the text gives them.
+    const ORDER: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, 0];
+    let animations: Vec<String> = (0..n)
+        .map(|i| {
+            let initial = |p: usize| match sh.longhands[p].initial() {
+                Value::List(l) => lists[p][i] == l[0],
+                _ => false,
+            };
+            let parts: Vec<String> = ORDER
+                .iter()
+                .filter(|&&p| computed || !initial(p) || (p == 1 && !initial(3)))
+                .map(|&p| match sh.longhands[p].info().ty {
+                    crate::values::Type::List(inner) => inner.to_css(&lists[p][i]),
+                    ref t => t.to_css(&lists[p][i]),
+                })
+                .collect();
+            match parts.is_empty() {
+                true => "none".to_owned(),
+                false => parts.join(" "),
+            }
+        })
+        .collect();
+    Some(animations.join(", "))
 }
 
 fn side_text(sh: &Shorthand, values: &[&Value], step: usize, computed: bool) -> String {

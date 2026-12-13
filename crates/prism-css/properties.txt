@@ -28,6 +28,14 @@
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
+#   list T ...                values of type T separated by commas
+#   time [min0]               a time, like 2s or 150ms
+#   easing                    linear, ease, cubic-bezier(), steps() and so on
+#   transform                 none, or functions like rotate(45deg)
+#   origin                    one or two of left, center, right, top, bottom,
+#                             lengths and percentages
+#   names                     none, or a @keyframes rule's name
+#   count                     a number, or infinite
 #   color, font-family, font-size, font-style, font-weight, line-height
 #
 # In keywords and align, a+b+c and b+a+c are the same value, and a=b means
@@ -123,12 +131,22 @@ grid-row-start      | no  | auto         | grid-line
 grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
+transform           | no  | none         | transform
+transform-origin    | no  | 50% 50%      | origin
+animation-name      | no  | none         | list names
+animation-duration  | no  | 0s           | list time min0
+animation-timing-function | no | ease    | list easing
+animation-delay     | no  | 0s           | list time
+animation-iteration-count | no | 1       | list count
+animation-direction | no  | normal       | list keywords normal reverse alternate alternate-reverse
+animation-fill-mode | no  | none         | list keywords none forwards backwards both
+animation-play-state | no | running      | list keywords running paused
 
 # Shorthands. box4 takes one to four values (top, right, bottom, left);
 # pair takes one or two; side takes a width, a style and a color in any
 # order; border is side for all four sides at once; any takes one value
 # for each longhand, in any order; flex is `flex`; slash is a start and an
-# end with a / between them.
+# end with a / between them; animation is animations separated by commas.
 margin              | shorthand | box4   | margin-top margin-right margin-bottom margin-left
 padding             | shorthand | box4   | padding-top padding-right padding-bottom padding-left
 border-width        | shorthand | box4   | border-top-width border-right-width border-bottom-width border-left-width
@@ -149,3 +167,4 @@ grid-column         | shorthand | slash  | grid-column-start grid-column-end
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
 background          | shorthand | background | background-color
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color
+animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state

@@ -20,6 +20,7 @@
 //! the buckets for its own id, classes and tag, plus the rules that have
 //! none of these. Most rules on a page are never even looked at.
 
+use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::Selector;
@@ -58,6 +59,8 @@ pub(crate) struct Cascade {
     tested_names: Set<u32>,
     /// Whether some rule depends on where elements sit among siblings.
     pub structural: bool,
+    /// The `@keyframes` rules by name; a later rule of a name wins.
+    pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
 }
 
 impl Cascade {
@@ -67,6 +70,9 @@ impl Cascade {
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
         let mut order = 0u64;
         for (sheet, author) in sheets {
+            for rule in sheet.keyframes {
+                c.keyframes.insert(rule.name.clone(), rule);
+            }
             for rule in sheet.rules {
                 for selector in rule.selectors {
                     order += 1;

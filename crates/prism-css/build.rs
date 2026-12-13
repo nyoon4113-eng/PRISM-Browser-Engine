@@ -97,6 +97,7 @@ fn main() {
             "border" => 12,
             "font" => 5,
             "background" => 1,
+            "animation" => 8,
             "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };
@@ -150,9 +151,14 @@ fn main() {
 
     out += "/// Keyword numbers: `Value::Keyword(kw::display::BLOCK)` is `display: block`.\npub mod kw {\n";
     for long in &longs {
-        let words: Vec<&str> = match long.ty[0] {
-            "keywords" | "display" | "align" | "flags" | "counter" => long.ty[1..].to_vec(),
-            "length" | "integer" => long.ty[1..]
+        // A list's keywords are those of the type it lists.
+        let ty = match long.ty[0] {
+            "list" => &long.ty[1..],
+            _ => &long.ty[..],
+        };
+        let words: Vec<&str> = match ty[0] {
+            "keywords" | "display" | "align" | "flags" | "counter" => ty[1..].to_vec(),
+            "length" | "integer" => ty[1..]
                 .iter()
                 .copied()
                 .filter(|w| !FLAGS.contains(w))
@@ -175,7 +181,7 @@ fn main() {
                 continue;
             }
             // Flags are bits: the first word is none of them.
-            let number = match long.ty[0] {
+            let number = match ty[0] {
                 "flags" if i > 0 => 1 << (i - 1),
                 _ => i,
             };
@@ -214,6 +220,8 @@ fn value_type(words: &[&str]) -> String {
         .filter(|w| !FLAGS.contains(w))
         .collect();
     match words[0] {
+        "list" => format!("Type::List(&{})", value_type(rest)),
+        "time" => format!("Type::Time {{ min0: {} }}", switch("min0")),
         // `a+b` is the two-word value `a b`.
         "keywords" | "align" | "flags" | "counter" => format!(
             "Type::{}(&[{}])",
@@ -239,7 +247,8 @@ fn value_type(words: &[&str]) -> String {
             quoted(&plain)
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
-        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" => {
+        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "easing"
+        | "transform" | "origin" | "names" | "count" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),

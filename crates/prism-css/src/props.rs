@@ -44,6 +44,9 @@ pub(crate) enum Split {
     /// `background`: layers of images, positions and the like, and a
     /// color in the last layer. Only the color has a longhand so far.
     Background,
+    /// `animation`: animations separated by commas, each a name, times,
+    /// an easing and keywords in any order.
+    Animation,
 }
 
 pub(crate) struct Shorthand {

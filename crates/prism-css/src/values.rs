@@ -10,10 +10,12 @@
 //! `32px`). Each property's row in the table names its [`Type`], and the
 //! type decides which values are allowed and how they are computed.
 
+use crate::anim::{self, Easing, Frames, Func};
 use crate::color::Color;
 use crate::grid::{self, Grid};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
+use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -138,6 +140,12 @@ pub enum Value {
     List(Arc<[Value]>),
     /// Grid tracks or a grid line.
     Grid(Arc<Grid>),
+    /// How progress eases, as `animation-timing-function` says.
+    Easing(Easing),
+    /// The functions of a `transform`.
+    Transform(Arc<[Func]>),
+    /// A computed `animation-name` that a `@keyframes` rule has.
+    Frames(Frames),
     Wide(Wide),
 }
 
@@ -160,6 +168,9 @@ impl Hash for Value {
             Value::Ident(s) | Value::Str(s) => s.hash(h),
             Value::List(list) => list.hash(h),
             Value::Grid(g) => g.to_css().hash(h),
+            Value::Easing(e) => e.hash(h),
+            Value::Transform(f) => f.hash(h),
+            Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
         }
     }
@@ -212,6 +223,24 @@ pub(crate) enum Type {
     AutoTracks,
     /// `grid-row-start` and friends.
     GridLine,
+    /// Values of the inner type, separated by commas, like the
+    /// `animation-*` properties take.
+    List(&'static Type),
+    /// A time, like `2s` or `150ms`, kept as seconds.
+    Time {
+        min0: bool,
+    },
+    /// An easing function, like `ease-in` or `steps(4)`.
+    Easing,
+    /// `none`, or functions like `rotate(45deg) scale(2)`.
+    Transform,
+    /// Where a transform turns and stretches around: x and y, as words,
+    /// lengths or percentages.
+    Origin,
+    /// `none` or the name of a `@keyframes` rule.
+    Names,
+    /// How many times an animation plays: a number or `infinite`.
+    Count,
 }
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
@@ -264,13 +293,18 @@ impl Type {
             Type::FontWeight => &FONT_WEIGHTS,
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
-            Type::Tracks => &["none"],
+            Type::Tracks | Type::Transform | Type::Names => &["none"],
             Type::GridLine => &["auto"],
+            Type::Count => &["infinite"],
+            Type::List(inner) => inner.words(),
             Type::Color
             | Type::FontFamily
             | Type::Number { .. }
             | Type::Spacing
-            | Type::AutoTracks => &[],
+            | Type::AutoTracks
+            | Type::Time { .. }
+            | Type::Easing
+            | Type::Origin => &[],
         }
     }
 
@@ -280,6 +314,17 @@ impl Type {
     }
 
     fn read(&self, input: &mut Input) -> Option<Value> {
+        if let Type::List(inner) = self {
+            let mut items = vec![inner.parse(input)?];
+            while let Some(Tok::Comma) = input.peek() {
+                input.next();
+                items.push(inner.parse(input)?);
+            }
+            return Some(Value::List(items.into()));
+        }
+        if let Type::Origin = self {
+            return origin(input);
+        }
         if let Type::Display(words) = self {
             return display(input, words);
         }
@@ -297,7 +342,26 @@ impl Type {
         }
         match self {
             Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
-            Type::Align(_) | Type::Flags(_) => None,
+            Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin => None,
+            Type::Names => input.attempt(|input| match input.next()? {
+                Tok::Str(text) => Some(Value::Ident(text.clone())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                _ => None,
+            }),
+            Type::Count => fraction(input, true, false),
+            Type::Time { min0 } => input.attempt(|input| {
+                let Tok::Dimension { value, unit } = input.next()? else {
+                    return None;
+                };
+                let s = match &**unit {
+                    u if u.eq_ignore_ascii_case("s") => *value,
+                    u if u.eq_ignore_ascii_case("ms") => value / 1000.0,
+                    _ => return None,
+                };
+                (s.is_finite() && !(*min0 && s < 0.0)).then_some(Value::Number(s))
+            }),
+            Type::Easing => anim::easing(input).map(Value::Easing),
+            Type::Transform => anim::transform(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
                 Tok::Str(text) => Some(Value::Str(text.clone())),
                 Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
@@ -331,6 +395,22 @@ impl Type {
     /// Works out the computed value of `value`, which has this type.
     pub fn compute(&self, value: &Value, cx: &Cx) -> Value {
         match (self, value) {
+            (Type::List(inner), Value::List(items)) => {
+                Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
+            }
+            (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Names, Value::Ident(name)) => match cx.keyframes.get(name) {
+                Some(rule) => Value::Frames(Frames::compute(rule, cx)),
+                None => value.clone(),
+            },
+            (Type::Origin, Value::List(xy)) => {
+                let along = Type::Length {
+                    min0: false,
+                    percent: true,
+                    words: &[],
+                };
+                Value::List(xy.iter().map(|v| along.compute(v, cx)).collect())
+            }
             (Type::Color, Value::Color(c)) => Value::Color(c.resolve(cx.color)),
             (Type::LineWidth, Value::Keyword(k)) => Value::Px(LINE_WIDTH_PX[*k as usize]),
             (Type::LineWidth, v) => Value::Px(snap(cx.px(v, false))),
@@ -417,6 +497,15 @@ impl Type {
                 let set = (1..words.len()).filter(|i| bits & 1 << (i - 1) != 0);
                 return set.map(|i| words[i]).collect::<Vec<_>>().join(" ");
             }
+            (Type::List(inner), Value::List(items)) => {
+                let parts: Vec<String> = items.iter().map(|v| inner.to_css(v)).collect();
+                return parts.join(", ");
+            }
+            (Type::Time { .. }, Value::Number(s)) => return format!("{}s", num(*s)),
+            (Type::Origin, Value::List(xy)) => {
+                let parts: Vec<String> = xy.iter().map(|v| self.to_css(v)).collect();
+                return parts.join(" ");
+            }
             _ => {}
         }
         match value {
@@ -453,6 +542,9 @@ impl Type {
                 parts.join(" ")
             }
             Value::Grid(g) => g.to_css(),
+            Value::Easing(e) => e.to_css(),
+            Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
+            Value::Frames(f) => f.name().to_owned(),
             Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
         }
     }
@@ -567,6 +659,8 @@ pub(crate) struct Cx<'a> {
     pub viewport: (f32, f32),
     /// The color `currentcolor` means.
     pub color: Color,
+    /// The page's `@keyframes` rules, by name.
+    pub keyframes: &'a Map<Box<str>, Arc<anim::Rule>>,
 }
 
 impl Cx<'_> {
@@ -668,6 +762,40 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
             v => Some(v),
         }
     })
+}
+
+/// Reads a `transform-origin`: one or two of `left`, `center`, `right`,
+/// `top`, `bottom`, lengths and percentages, as x then y.
+fn origin(input: &mut Input) -> Option<Value> {
+    const WORDS: [&str; 5] = ["left", "center", "right", "top", "bottom"];
+    // Each word: its percentage, and whether it says x (Some(true)), y
+    // (Some(false)) or either (None).
+    const PLACE: [(f32, Option<bool>); 5] = [
+        (0.0, Some(true)),
+        (50.0, None),
+        (100.0, Some(true)),
+        (0.0, Some(false)),
+        (100.0, Some(false)),
+    ];
+    let mut read = || -> Option<(Value, Option<bool>)> {
+        if let Some(w) = input.try_keyword(&WORDS) {
+            let (pct, axis) = PLACE[w as usize];
+            return Some((Value::Length(pct, Unit::Percent), axis));
+        }
+        Some((length(input, false, true)?, None))
+    };
+    let center = || Value::Length(50.0, Unit::Percent);
+    let (a, a_axis) = read()?;
+    let (x, y) = match read() {
+        None if a_axis == Some(false) => (center(), a),
+        None => (a, center()),
+        Some((b, b_axis)) => match (a_axis, b_axis) {
+            (Some(false), Some(false)) | (Some(true), Some(true)) => return None,
+            (Some(false), _) | (_, Some(true)) => (b, a),
+            _ => (a, b),
+        },
+    };
+    Some(Value::List([x, y].into()))
 }
 
 /// Reads `display`. Two- and three-word values are turned into the one

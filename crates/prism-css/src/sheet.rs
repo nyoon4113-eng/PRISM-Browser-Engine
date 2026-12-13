@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Style sheets: rules, declarations, and `@media`.
+//! Style sheets: rules, declarations, `@media` and `@keyframes`.
 //!
 //! A sheet is a list of rules like `p.note { color: red }`. Each rule has
 //! selectors (before the `{`) and declarations (inside it). Anything PRISM
 //! cannot read is skipped, one rule or one declaration at a time, the way
 //! CSS asks: a typo spoils only the part it is in.
 
+use crate::anim;
 use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
@@ -35,15 +36,19 @@ pub(crate) struct Rule {
 #[derive(Clone)]
 pub struct Sheet {
     pub(crate) rules: Vec<Rule>,
+    pub(crate) keyframes: Vec<Arc<anim::Rule>>,
 }
 
 impl Sheet {
     /// Reads `css`. Rules inside `@media` blocks are kept only if the
     /// media query holds for a window `width` pixels wide.
     pub fn parse(css: &str, width: f32) -> Sheet {
-        let mut rules = Vec::new();
-        read_rules(&tokenize(css), width, &mut rules);
-        Sheet { rules }
+        let mut sheet = Sheet {
+            rules: Vec::new(),
+            keyframes: Vec::new(),
+        };
+        read_rules(&tokenize(css), width, &mut sheet);
+        sheet
     }
 
     pub fn rule_count(&self) -> usize {
@@ -51,7 +56,7 @@ impl Sheet {
     }
 }
 
-fn read_rules(toks: &[Tok], width: f32, out: &mut Vec<Rule>) {
+fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
     let mut rest = toks;
     while let Some(first) = rest.first() {
         if matches!(first, Tok::Space | Tok::Bad) {
@@ -76,11 +81,19 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Vec<Rule>) {
                     read_rules(body, width, out);
                 }
             }
+            Tok::AtKeyword(name)
+                if name.eq_ignore_ascii_case("keyframes")
+                    || name.eq_ignore_ascii_case("-webkit-keyframes") =>
+            {
+                if let Some(rule) = anim::rule(&rest[1..end], body) {
+                    out.keyframes.push(Arc::new(rule));
+                }
+            }
             Tok::AtKeyword(_) => {}
             _ if end == rest.len() => {} // A selector with no block.
             _ => {
                 if let Some(selectors) = parse_list(&rest[..end]) {
-                    out.push(Rule {
+                    out.rules.push(Rule {
                         selectors: selectors.into_iter().map(Arc::new).collect(),
                         decls: declarations(body).into(),
                     });
