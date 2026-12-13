@@ -1,0 +1,16 @@
+[package]
+name = "prism-paint"
+description = "PRISM's paint stage: turns a laid-out page into a display list and splits it into tiles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+prism-css = { path = "../prism-css" }
+prism-dom = { path = "../prism-dom" }
+prism-layout = { path = "../prism-layout" }
+
+[[bench]]
+name = "paint"
+harness = false

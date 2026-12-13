@@ -36,7 +36,7 @@ pub use layout::{Extra, Out};
 pub use style::{Align, BoxStyle, Display, Lp, Position, Size, VAlign};
 pub use table::{CellAt, TableData};
 pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
-pub use tree::{BoxData, Boxes, Kind, NONE};
+pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
 use prism_core::{Beam, Core, CoreClass, Kind as JobKind, Priority, Route, Router};

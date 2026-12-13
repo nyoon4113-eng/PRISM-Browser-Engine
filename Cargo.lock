@@ -2497,6 +2497,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-paint"
+version = "0.0.1"
+dependencies = [
+ "prism-css",
+ "prism-dom",
+ "prism-layout",
+]
+
+[[package]]
 name = "prism-text"
 version = "0.0.1"
 dependencies = [
