@@ -219,6 +219,7 @@ impl Renderer {
         self.draw_tiles(gpu, &drawing);
         eprintln!("TRACE drew tiles");
         self.draw_overlay(gpu);
+        gpu.wait();
         eprintln!("TRACE overlay");
 
         let quads: Vec<Quad> = shown
@@ -262,6 +263,8 @@ impl Renderer {
             self.list.background,
             &layers,
         );
+        gpu.wait();
+        eprintln!("TRACE composed");
         Drawn {
             painted: painted.len(),
             ahead: ahead.len(),
@@ -319,6 +322,7 @@ impl Renderer {
                 eprintln!("prism-gpu: drawing tiles failed: {e}");
                 return;
             }
+            gpu.wait();
             eprintln!("TRACE rendered");
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             for (i, slot) in slots.into_iter().enumerate() {
@@ -349,6 +353,8 @@ impl Renderer {
                 );
             }
             gpu.queue.submit([encoder.finish()]);
+            gpu.wait();
+            eprintln!("TRACE copied");
         }
     }
 

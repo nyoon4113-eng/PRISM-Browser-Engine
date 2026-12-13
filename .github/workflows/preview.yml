@@ -28,12 +28,6 @@ jobs:
         if: runner.os == 'Windows'
         continue-on-error: true
         run: cargo bench -p prism-gpu --bench scroll
-      - name: GPU tests one at a time, with their output
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: cargo test -p prism-gpu -- --test-threads=1 --nocapture
-        env:
-          WGPU_DEBUG: "1"
       - run: cargo test -p prism-gpu -p prism-paint
         continue-on-error: ${{ runner.os == 'Windows' }}
       - name: Save a Wikipedia article
