@@ -390,14 +390,27 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     // A column's main sizes.
     if column {
         let mut list: Vec<Item> = d.items.iter().map(|&c| item(cx, v, c, true, cbh)).collect();
-        let main = if cbh.is_nan() {
-            let sum: f32 = list.iter().map(Item::outer_hyp).sum::<f32>()
-                + main_gap * list.len().saturating_sub(1) as f32;
-            clamp_height(cx, v, b, sum, sum)
+        // With no height, lines break at the largest height allowed.
+        let limit = if cbh.is_nan() {
+            clamp_height(cx, v, b, f32::INFINITY, f32::NAN)
         } else {
             cbh
         };
-        d.lines = break_lines(&list, main, main_gap, wraps(s) && !cbh.is_nan());
+        d.lines = break_lines(&list, limit, main_gap, wraps(s) && limit.is_finite());
+        let main = if cbh.is_nan() {
+            let longest = d
+                .lines
+                .iter()
+                .map(|l| {
+                    let part = &list[l.start as usize..l.end as usize];
+                    part.iter().map(Item::outer_hyp).sum::<f32>()
+                        + main_gap * part.len().saturating_sub(1) as f32
+                })
+                .fold(0.0, f32::max);
+            clamp_height(cx, v, b, longest, longest)
+        } else {
+            cbh
+        };
         for line in &d.lines {
             let part = &mut list[line.start as usize..line.end as usize];
             let gaps = main_gap * part.len().saturating_sub(1) as f32;
