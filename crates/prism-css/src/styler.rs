@@ -400,9 +400,10 @@ impl Styler {
             let mut st = self.write();
             let mut next: Map<NodeId, bool> = Map::default();
             for done in styled {
-                let reach = st.apply(&done, &mut report);
-                let force = forced[&done.node] || reach == Reach::All;
-                for child in elements(&st.dom, done.node) {
+                let node = done.node;
+                let reach = st.apply(done, &mut report);
+                let force = forced[&node] || reach == Reach::All;
+                for child in elements(&st.dom, node) {
                     let borrows = || {
                         st.dom
                             .style(child)
@@ -436,7 +437,7 @@ impl Styler {
             let t = std::time::Instant::now();
             let mut st = self.write();
             for done in styled {
-                st.apply(&done, &mut report);
+                st.apply(done, &mut report);
             }
             prism_core::phase("style apply", t);
         }
@@ -709,7 +710,7 @@ impl State {
     }
 
     /// Writes one result into the page, and says how far it reaches.
-    fn apply(&mut self, done: &Styled, report: &mut Report) -> Reach {
+    fn apply(&mut self, done: Styled, report: &mut Report) -> Reach {
         let el = done.node;
         let old = self.dom.style(el);
         let n = self.number(&done.style, done.hash);
@@ -725,7 +726,7 @@ impl State {
             child = self.dom.next_sibling(c);
         }
         self.filters[el.index()] = done.filter;
-        self.outer[el.index()] = done.outer.clone();
+        self.outer[el.index()] = done.outer;
         self.kids[el.index()] = kids;
         report.styled += 1;
         report.shared += usize::from(done.shared);
