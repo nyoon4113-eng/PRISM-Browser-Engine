@@ -32,6 +32,12 @@ pub(crate) enum Split {
     Side,
     /// [`Split::Side`] for all four sides at once.
     Border,
+    /// One value for each longhand, in any order, like `flex-flow`.
+    Any,
+    /// `flex`: a grow factor, a shrink factor and a basis.
+    Flex,
+    /// A start and an end with a `/` between them, like `grid-row`.
+    Slash,
 }
 
 pub(crate) struct Shorthand {

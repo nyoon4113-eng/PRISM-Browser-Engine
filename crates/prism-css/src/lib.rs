@@ -11,7 +11,8 @@
 //!   `cssparser` crate is used.
 //! - `props`: the property table, written by `build.rs` from
 //!   `properties.txt`. Adding a property is one row there.
-//! - `values` and `color`: reading values, and working out computed ones.
+//! - `values`, `color` and `grid`: reading values, and working out
+//!   computed ones.
 //! - `sheet` and `shorthand`: rules, declarations and `@media`.
 //! - `selector` and `bloom`: matching selectors right to left, with a
 //!   Bloom filter of ancestors to skip most rules at once.
@@ -23,6 +24,7 @@
 mod bloom;
 mod cascade;
 mod color;
+mod grid;
 mod hasher;
 mod props;
 mod selector;
@@ -34,8 +36,9 @@ mod tokens;
 mod values;
 
 pub use color::Color;
+pub use grid::{Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Report, Styler};
-pub use values::{Family, Unit, Value, Wide};
+pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};

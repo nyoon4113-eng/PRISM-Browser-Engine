@@ -92,9 +92,10 @@ fn main() {
     for (name, split, words) in &shorts {
         let wanted = match *split {
             "box4" => 4,
-            "pair" => 2,
-            "side" => 3,
+            "pair" | "slash" => 2,
+            "side" | "flex" => 3,
             "border" => 12,
+            "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };
         assert_eq!(words.len(), wanted, "{name} must list {wanted} longhands");
@@ -148,8 +149,8 @@ fn main() {
     out += "/// Keyword numbers: `Value::Keyword(kw::display::BLOCK)` is `display: block`.\npub mod kw {\n";
     for long in &longs {
         let words: Vec<&str> = match long.ty[0] {
-            "keywords" | "display" => long.ty[1..].to_vec(),
-            "length" => long.ty[1..]
+            "keywords" | "display" | "align" | "flags" | "counter" => long.ty[1..].to_vec(),
+            "length" | "integer" => long.ty[1..]
                 .iter()
                 .copied()
                 .filter(|w| !FLAGS.contains(w))
@@ -167,9 +168,18 @@ fn main() {
         )
         .unwrap();
         for (i, word) in words.iter().enumerate() {
+            // `a=b` is another way to write `b`: it gets no number.
+            if word.contains('=') {
+                continue;
+            }
+            // Flags are bits: the first word is none of them.
+            let number = match long.ty[0] {
+                "flags" if i > 0 => 1 << (i - 1),
+                _ => i,
+            };
             writeln!(
                 out,
-                "        pub const {}: u8 = {i};",
+                "        pub const {}: u8 = {number};",
                 word.replace(['-', '+'], "_").to_uppercase()
             )
             .unwrap();
@@ -182,8 +192,9 @@ fn main() {
     std::fs::write(path, out).expect("write properties.rs");
 }
 
-/// Words in a `length` type that are switches, not keywords.
-const FLAGS: [&str; 2] = ["min0", "percent"];
+/// Words in a `length`, `number` or `integer` type that are switches,
+/// not keywords.
+const FLAGS: [&str; 3] = ["min0", "percent", "0to1"];
 
 /// The Rust value of a type column, like `Type::Length { .. }`.
 fn value_type(words: &[&str]) -> String {
@@ -193,29 +204,40 @@ fn value_type(words: &[&str]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let rest = &words[1..];
+    let switch = |w: &str| rest.contains(&w);
+    let plain: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|w| !FLAGS.contains(w))
+        .collect();
     match words[0] {
-        "keywords" => format!("Type::Keywords(&[{}])", quoted(&words[1..])),
+        // `a+b` is the two-word value `a b`.
+        "keywords" | "align" | "flags" | "counter" => format!(
+            "Type::{}(&[{}])",
+            camel(words[0]),
+            quoted(rest).replace('+', " ")
+        ),
+        "integer" => format!("Type::Integer(&[{}])", quoted(&plain)),
+        "number" => format!(
+            "Type::Number {{ min0: {}, percent: {}, up_to_1: {} }}",
+            switch("min0"),
+            switch("percent"),
+            switch("0to1")
+        ),
         // `block+ruby` in the table is the two-word value `block ruby`.
         "display" => format!(
             "Type::Display(&[{}])",
             quoted(&words[1..]).replace('+', " ")
         ),
-        "length" => {
-            let rest = &words[1..];
-            let words: Vec<&str> = rest
-                .iter()
-                .copied()
-                .filter(|w| !FLAGS.contains(w))
-                .collect();
-            format!(
-                "Type::Length {{ min0: {}, percent: {}, words: &[{}] }}",
-                rest.contains(&"min0"),
-                rest.contains(&"percent"),
-                quoted(&words)
-            )
-        }
+        "length" => format!(
+            "Type::Length {{ min0: {}, percent: {}, words: &[{}] }}",
+            switch("min0"),
+            switch("percent"),
+            quoted(&plain)
+        ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
-        | "line-height" => {
+        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),

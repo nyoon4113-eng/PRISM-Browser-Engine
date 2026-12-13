@@ -187,11 +187,16 @@ impl ComputedStyle {
             }
         }
         // The root element and boxes taken out of the flow become blocks.
+        // A box placed absolutely does not float.
         let out_of_flow = matches!(
             self.get(Position),
             Value::Keyword(kw::position::ABSOLUTE | kw::position::FIXED)
         );
-        if root || out_of_flow {
+        if out_of_flow {
+            self.values[Float as usize] = Value::Keyword(kw::float::NONE);
+        }
+        let floats = *self.get(Float) != Value::Keyword(kw::float::NONE);
+        if root || out_of_flow || floats {
             use kw::display::*;
             if let Value::Keyword(d) = self.get(Display) {
                 let block = match *d {

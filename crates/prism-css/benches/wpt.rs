@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Shorthands PRISM supports; their tests count too.
-const SHORTHANDS: [&str; 11] = [
+const SHORTHANDS: [&str; 18] = [
     "margin",
     "padding",
     "border-width",
@@ -40,6 +40,13 @@ const SHORTHANDS: [&str; 11] = [
     "border-left",
     "border",
     "overflow",
+    "inset",
+    "flex",
+    "flex-flow",
+    "gap",
+    "grid-row",
+    "grid-column",
+    "text-decoration",
 ];
 
 const KINDS: [&str; 3] = ["valid", "invalid", "computed"];

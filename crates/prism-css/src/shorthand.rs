@@ -5,8 +5,10 @@
 //! Shorthands like `margin` and `border`: splitting their values into
 //! longhands, and joining longhand values back into one.
 
+use crate::grid::{Grid, Line};
 use crate::props::{Shorthand, Split};
-use crate::values::{Input, Value};
+use crate::tokens::Tok;
+use crate::values::{Input, Unit, Value};
 
 /// Splits a shorthand's value into one value per longhand, in the order
 /// of `sh.longhands`.
@@ -32,24 +34,34 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             };
             pick.iter().map(|&i| got[i].clone()).collect()
         }
-        Split::Side | Split::Border => {
-            let side = side(sh, input)?;
-            match sh.split {
-                Split::Side => side.to_vec(),
-                _ => side.iter().flat_map(|v| [v, v, v, v]).cloned().collect(),
-            }
+        Split::Side | Split::Any => any_order(sh.longhands, input)?,
+        Split::Border => {
+            // The longhands go widths, styles, colors; read one of each.
+            let parts = [sh.longhands[0], sh.longhands[4], sh.longhands[8]];
+            let side = any_order(&parts, input)?;
+            side.iter().flat_map(|v| [v, v, v, v]).cloned().collect()
+        }
+        Split::Flex => flex(sh, input)?,
+        Split::Slash => {
+            let ty = &sh.longhands[0].info().ty;
+            let start = ty.parse(input)?;
+            let end = match input.peek() {
+                Some(Tok::Delim('/')) => {
+                    input.next();
+                    ty.parse(input)?
+                }
+                _ => end_for(&start),
+            };
+            vec![start, end]
         }
     };
     input.at_end().then_some(values)
 }
 
-/// Reads a border side: a width, a style and a color, in any order, each
-/// at most once. Parts left out go back to their initial values.
-fn side(sh: &Shorthand, input: &mut Input) -> Option<[Value; 3]> {
-    // For `border`, the longhands go widths, styles, colors; take one of each.
-    let step = if sh.split == Split::Border { 4 } else { 1 };
-    let parts = [sh.longhands[0], sh.longhands[step], sh.longhands[2 * step]];
-    let mut got: [Option<Value>; 3] = Default::default();
+/// Reads one value for each of `parts`, in any order, each at most once.
+/// Parts left out go back to their initial values.
+fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Value>> {
+    let mut got: Vec<Option<Value>> = vec![None; parts.len()];
     'read: while !input.at_end() {
         for (slot, prop) in got.iter_mut().zip(parts) {
             if slot.is_none()
@@ -64,9 +76,62 @@ fn side(sh: &Shorthand, input: &mut Input) -> Option<[Value; 3]> {
     if got.iter().all(Option::is_none) {
         return None;
     }
-    Some(std::array::from_fn(|i| {
-        got[i].take().unwrap_or_else(|| parts[i].initial().clone())
-    }))
+    let initial = |i: usize| parts[i].initial().clone();
+    Some(
+        got.into_iter()
+            .enumerate()
+            .map(|(i, v)| v.unwrap_or_else(|| initial(i)))
+            .collect(),
+    )
+}
+
+/// Reads `flex`: `none`, or a grow factor and maybe a shrink factor, and
+/// a basis, the factors and the basis in either order.
+fn flex(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let [grow_prop, _, basis_prop] = sh.longhands else {
+        return None;
+    };
+    let basis_ty = &basis_prop.info().ty;
+    if input.try_keyword(&["none"]).is_some() {
+        let auto = Value::Keyword(crate::props::kw::flex_basis::AUTO);
+        return Some(vec![Value::Number(0.0), Value::Number(0.0), auto]);
+    }
+    let factors = |input: &mut Input| {
+        let grow = grow_prop.info().ty.parse(input)?;
+        Some((grow, grow_prop.info().ty.parse(input)))
+    };
+    let mut nums = factors(input);
+    let basis = basis_ty.parse(input);
+    if nums.is_none() && basis.is_some() {
+        nums = factors(input);
+    }
+    let basis = match (basis, &nums) {
+        (Some(b), _) => b,
+        (None, Some(_)) => Value::Length(0.0, Unit::Percent),
+        (None, None) => return None,
+    };
+    let (grow, shrink) = nums.unwrap_or((Value::Number(1.0), None));
+    Some(vec![grow, shrink.unwrap_or(Value::Number(1.0)), basis])
+}
+
+/// The end a `grid-row` without a `/` gets: the same name if the start is
+/// only a name, or else `auto`.
+fn end_for(start: &Value) -> Value {
+    match start {
+        Value::Grid(g)
+            if matches!(
+                &**g,
+                Grid::Line(Line {
+                    span: false,
+                    number: 0,
+                    name: Some(_)
+                })
+            ) =>
+        {
+            start.clone()
+        }
+        _ => Value::Keyword(0),
+    }
 }
 
 /// Joins longhand values (in the order of `sh.longhands`) into the
@@ -89,6 +154,19 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         Split::Pair if same(0, 1) => text(0),
         Split::Pair => format!("{} {}", text(0), text(1)),
         Split::Side => side_text(sh, values, 1, computed),
+        Split::Any => {
+            let parts: Vec<String> = (0..values.len())
+                .filter(|&i| values[i] != sh.longhands[i].initial())
+                .map(text)
+                .collect();
+            match parts.is_empty() {
+                true => text(0),
+                false => parts.join(" "),
+            }
+        }
+        Split::Flex => (0..3).map(text).collect::<Vec<_>>().join(" "),
+        Split::Slash if *values[1] == end_for(values[0]) => text(0),
+        Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {
             let sides_match = (0..12).all(|i| values[i] == values[i - i % 4]);
             if !sides_match {

@@ -43,7 +43,7 @@ fn the_table_has_one_row_per_longhand() {
     assert!(!Prop::MarginTop.inherited() && !Prop::Display.inherited());
     // Shorthands are not longhands.
     assert_eq!(Prop::from_name("margin"), None);
-    assert_eq!(Prop::from_name("float"), None);
+    assert_eq!(Prop::from_name("flex"), None);
 }
 
 #[test]

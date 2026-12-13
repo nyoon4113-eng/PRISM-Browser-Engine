@@ -15,16 +15,22 @@ rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
 }
 
 li { display: list-item; }
-table { display: table; box-sizing: border-box; }
+table {
+  display: table;
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+  text-indent: 0;
+}
 caption { display: table-caption; text-align: center; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
-thead { display: table-header-group; }
-tbody { display: table-row-group; }
-tfoot { display: table-footer-group; }
-tr { display: table-row; }
-td, th { display: table-cell; padding: 1px; }
-th { font-weight: bold; }
+thead { display: table-header-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit; }
+th { font-weight: bold; text-align: center; }
 
 body { margin: 8px; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl, menu, dir, ol, ul {
@@ -35,6 +41,9 @@ blockquote, figure { margin-left: 40px; margin-right: 40px; }
 dd { margin-left: 40px; }
 menu, dir, ol, ul { padding-left: 40px; }
 ol ol, ol ul, ul ol, ul ul, menu ul, ul menu { margin-top: 0; margin-bottom: 0; }
+ol { list-style-type: decimal; }
+ul ul, ol ul, menu ul, ul menu { list-style-type: circle; }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }
 
 h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; }
 h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; }
@@ -53,6 +62,10 @@ big { font-size: larger; }
 center { text-align: center; }
 nobr { white-space: nowrap; }
 a:link { color: #0000ee; }
+a:link, a:visited, u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+sub { vertical-align: sub; font-size: smaller; }
+sup { vertical-align: super; font-size: smaller; }
 
 hr {
   color: gray;
