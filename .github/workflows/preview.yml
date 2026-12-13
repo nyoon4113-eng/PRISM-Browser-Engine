@@ -15,10 +15,15 @@ jobs:
       - name: Show the APIs
         run: |
           S=$(ls -d ~/.cargo/registry/src/*/)
-          ls $S | grep -E "vello|peniko|skrifa|wgpu|kurbo|winit|pollster|image|png"
-          V=$(ls -d $S/vello-0.5*/)
-          cat $V/Cargo.toml
-          for f in lib.rs scene.rs; do echo "=== $f"; grep -n "pub \|^ *///" $V/src/$f | grep -v "^ *[0-9]*: *///" ; done
-          echo "=== util/wgpu_engine"; ls $V/src $V/src/*/ 2>/dev/null
-          P=$(ls -d $S/peniko-*/ | tail -1); echo "=== $P"; grep -rn "pub fn \|pub struct\|pub enum\|pub type" $P/src | head -120
-          W=$(ls -d $S/wgpu-24*/); echo "=== $W"; grep -n "pub fn \|pub struct" $W/src/util/blit.rs $W/src/api/instance.rs $W/src/api/adapter.rs | head -60
+          V=$S/vello-0.5.1/src
+          sed -n 170,240p $V/lib.rs; sed -n 350,530p $V/lib.rs
+          sed -n 80,130p $V/scene.rs; sed -n 185,300p $V/scene.rs
+          P=$(ls -d $S/peniko-0.4*/src); cat $P/lib.rs | grep -v "^//"
+          ls $S | grep -i resource; R=$(ls -d $S/linebender_resource_handle-*/src); grep -n "pub " $R/*.rs | head -40
+          W=$S/wgpu-types-24.0.0/src/lib.rs
+          grep -n "pub struct InstanceDescriptor" -A30 $W; grep -n "pub struct RequestAdapterOptions" -A25 $W; grep -n "pub struct DeviceDescriptor" -A30 $W
+          grep -n "pub struct SurfaceConfiguration" -A40 $W | head -45
+          A=$S/wgpu-24.0.5/src/api; sed -n 245,300p $A/instance.rs; sed -n 55,75p $A/adapter.rs
+          grep -rn "pub fn poll\b\|pub fn poll(" -A3 $A/device.rs; grep -n "pub enum Maintain" -A10 $S/wgpu-types-24.0.0/src/lib.rs
+          grep -n "pub fn with_dashes\|pub fn new\|pub fn with_caps" $S/kurbo-0.11.3/src/stroke.rs
+          C=$(ls -d $S/color-0.3*/src); grep -n "pub const fn from_rgba8\|pub fn from_rgba8\|pub const TRANSPARENT\|pub const WHITE" -r $C | head
