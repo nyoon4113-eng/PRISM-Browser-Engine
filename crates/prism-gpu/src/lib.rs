@@ -11,6 +11,12 @@
 //! screen at the scroll position, which is why scrolling stays smooth:
 //! the expensive part, drawing, happens once per tile, not once per frame.
 //!
+//! Text needs no glyph atlas of its own. vello fills each glyph from its
+//! outline, so text stays sharp at any zoom, and its renderer keeps the
+//! GPU form of every glyph it has met (per font, size and glyph) from one
+//! frame to the next. A glyph is prepared once, and a tile that holds it
+//! is drawn once and then only copied.
+//!
 //! - [`Gpu`] finds a graphics card, or a software one when there is none.
 //! - [`Renderer`] keeps the tiles of one page and draws frames of it.
 //! - [`Compositor`] runs a renderer on its own thread for a window, so
