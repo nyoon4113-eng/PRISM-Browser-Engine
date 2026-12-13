@@ -150,12 +150,11 @@ impl Cascade {
                 }
             }
         };
-        if let Some(id) = dom.attr(el, "id") {
+        if let Some(id) = dom.id(el) {
             look(self.by_id.get(id));
         }
-        let classes = dom.attr(el, "class").unwrap_or("");
         let mut seen: Vec<&str> = Vec::new();
-        for class in classes.split_ascii_whitespace() {
+        for class in dom.classes(el) {
             if !seen.contains(&class) {
                 seen.push(class);
                 look(self.by_class.get(class));

@@ -760,10 +760,10 @@ impl State {
 fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom) -> Bloom {
     let mut filter = *parent;
     filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
-    if let Some(id) = dom.attr(el, "id") {
+    if let Some(id) = dom.id(el) {
         filter.insert(bloom::hash(bloom::ID, id));
     }
-    for class in dom.attr(el, "class").unwrap_or("").split_ascii_whitespace() {
+    for class in dom.classes(el) {
         filter.insert(bloom::hash(bloom::CLASS, class));
     }
     filter

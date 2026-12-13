@@ -460,16 +460,17 @@ impl Compound {
             return false;
         }
         if let Some(id) = &self.id
-            && dom.attr(el, "id") != Some(&**id)
+            && dom.id(el) != Some(&**id)
         {
             return false;
         }
-        if !self.classes.is_empty() {
-            let list = dom.attr(el, "class").unwrap_or("");
-            let has = |c: &str| list.split_ascii_whitespace().any(|x| x == c);
-            if !self.classes.iter().all(|c| has(c)) {
-                return false;
-            }
+        if !self.classes.is_empty()
+            && !self
+                .classes
+                .iter()
+                .all(|c| dom.classes(el).any(|x| x == &**c))
+        {
+            return false;
         }
         self.attrs.iter().all(|a| a.matches(el, dom))
     }

@@ -86,6 +86,12 @@ pub struct Dom {
     attrs: Vec<(u32, u32)>,
     /// Attribute name and value pairs, each element's in one run.
     attr_list: Vec<(Atom, Atom)>,
+    /// An element's `id`, if it has one, kept apart for style matching.
+    ids: Vec<Option<Atom>>,
+    /// An element's classes, split once: where its run starts in
+    /// `class_list`, and how many there are.
+    classes: Vec<(u32, u32)>,
+    class_list: Vec<Atom>,
     /// The style column: the number of each node's computed style record.
     /// Many nodes can share one record; the records themselves are kept by
     /// the style stage (`prism-css`).
@@ -114,6 +120,9 @@ impl Dom {
             name: Vec::new(),
             attrs: Vec::new(),
             attr_list: Vec::new(),
+            ids: Vec::new(),
+            classes: Vec::new(),
+            class_list: Vec::new(),
             style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
@@ -201,6 +210,19 @@ impl Dom {
             .find(|a| self.words.get(a.0) == name)?
             .1;
         Some(self.words.get(value))
+    }
+
+    /// The element's `id`, if it has one.
+    pub fn id(&self, node: NodeId) -> Option<&str> {
+        self.ids[node.index()].map(|a| self.words.get(a))
+    }
+
+    /// The element's classes, in the order of its `class` attribute.
+    pub fn classes(&self, node: NodeId) -> impl Iterator<Item = &str> + '_ {
+        let (start, len) = self.classes[node.index()];
+        self.class_list[start as usize..(start + len) as usize]
+            .iter()
+            .map(|&a| self.words.get(a))
     }
 
     pub fn attrs(&self, node: NodeId) -> impl Iterator<Item = (&str, &str)> + '_ {
@@ -322,6 +344,8 @@ impl Dom {
         self.links.push(UNLINKED);
         self.name.push(self.words.add(name));
         self.attrs.push((self.attr_list.len() as u32, 0));
+        self.ids.push(None);
+        self.classes.push((0, 0));
         self.style.push(NONE);
         self.dirty.push(0);
         node
@@ -344,6 +368,18 @@ impl Dom {
             NodeKind::Element,
             "only elements have attributes"
         );
+        match name {
+            "id" => self.ids[node.index()] = Some(self.words.add(value)),
+            "class" => {
+                let start = self.class_list.len() as u32;
+                for class in value.split_ascii_whitespace() {
+                    let atom = self.words.add(class);
+                    self.class_list.push(atom);
+                }
+                self.classes[node.index()] = (start, self.class_list.len() as u32 - start);
+            }
+            _ => {}
+        }
         let (name, value) = (self.words.add(name), self.words.add(value));
         let (start, len) = self.attrs[node.index()];
         let run = start as usize..(start + len) as usize;
@@ -432,6 +468,9 @@ impl Dom {
         self.name.shrink_to_fit();
         self.attrs.shrink_to_fit();
         self.attr_list.shrink_to_fit();
+        self.ids.shrink_to_fit();
+        self.classes.shrink_to_fit();
+        self.class_list.shrink_to_fit();
         self.style.shrink_to_fit();
         self.dirty.shrink_to_fit();
     }
