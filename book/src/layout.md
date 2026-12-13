@@ -20,7 +20,7 @@ Layout looks like a job that must go in order: a paragraph's height depends on i
 
 7. **Floats, the one non-local part.** A float shortens the lines of every block beside it, down the page. The levels do not know about floats; the root of each formatting context that holds floats walks its flow in order afterwards, placing floats and laying out again only the blocks that touch them. Most pages have few floats, so this costs little.
 
-8. **Text without fonts yet.** Line breaking needs to know how wide each piece of text is. Until `prism-text` arrives, a simple stand-in measures every character as a square one em wide, like the Ahem test font the Web Platform Tests use. Layout only talks to it through a `Shaper` interface, so the real shaper drops in without changing layout.
+8. **Text through an interface.** Line breaking needs to know how wide each piece of text is. Layout asks a `Shaper` for that: `prism-text` measures with the computer's real fonts (see [Text](text.md)), and a simple stand-in measures every character as a square one em wide, like the Ahem test font the Web Platform Tests use. The tests use the stand-in, so their numbers match Chrome's with Ahem.
 
 **What it supports so far**
 
@@ -36,7 +36,6 @@ Layout looks like a job that must go in order: a paragraph's height depends on i
 - Vertical writing modes, masonry, subgrid, multi-column layout, `aspect-ratio`, `contain` and the `stretch` size keyword.
 - Floats are placed exactly on one thread and approximately when a float's formatting context is split across beams; flex baselines of items without text are synthesized from the bottom.
 - Table captions sit inside the table box, and collapsed borders split each border in half instead of picking the winning one.
-- Real fonts arrive with `prism-text`; until then text is measured as Ahem squares.
 
 **How we check it**
 
