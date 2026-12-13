@@ -139,21 +139,32 @@ impl Shared {
         let mut v = View::new(&st.page.out);
         let list = if whole { &st.subtrees } else { &st.level };
         let step = st.step.expect("a step is set");
-        for &b in &list[items.start as usize..items.end as usize] {
-            match (step, whole) {
-                (Step::Intrinsic, false) => layout::intrinsic(&cx, &mut v, b),
-                (Step::Intrinsic, true) => layout::intrinsic_tree(&cx, &mut v, b),
-                (Step::Size, false) => layout::size_children(&cx, &mut v, b),
-                (Step::Size, true) => layout::layout_tree(&cx, &mut v, b),
-                (Step::Finish, _) => layout::finish(&cx, &mut v, b),
-            }
-        }
+        step_boxes(
+            &cx,
+            &mut v,
+            step,
+            &list[items.start as usize..items.end as usize],
+            whole,
+        );
         let changed = v.changes();
         drop(st);
         self.out
             .lock()
             .expect("a layout worker panicked")
             .extend(changed);
+    }
+}
+
+/// Runs `step` for each box of `list`, or each subtree when `whole`.
+fn step_boxes(cx: &Cx, v: &mut View, step: Step, list: &[u32], whole: bool) {
+    for &b in list {
+        match (step, whole) {
+            (Step::Intrinsic, false) => layout::intrinsic(cx, v, b),
+            (Step::Intrinsic, true) => layout::intrinsic_tree(cx, v, b),
+            (Step::Size, false) => layout::size_children(cx, v, b),
+            (Step::Size, true) => layout::layout_tree(cx, v, b),
+            (Step::Finish, _) => layout::finish(cx, v, b),
+        }
     }
 }
 
@@ -296,7 +307,20 @@ impl Layout {
                     router.submit(beam);
                     router.wait();
                 }
-                _ => self.shared.run(0..len as u32, kind == SUBTREES),
+                // Kept on this thread: results are written in place.
+                _ => {
+                    let mut st = self.write();
+                    let st = &mut *st;
+                    let cx = Cx {
+                        boxes: &st.page.boxes,
+                        shaper: st.shaper.as_deref().expect("a shaper is set"),
+                        viewport: st.page.viewport,
+                    };
+                    let whole = kind == SUBTREES;
+                    let list = if whole { &st.subtrees } else { &st.level };
+                    let step = st.step.expect("a step is set");
+                    step_boxes(&cx, &mut View::Own(&mut st.page.out), step, list, whole);
+                }
             }
         }
         let changed =
