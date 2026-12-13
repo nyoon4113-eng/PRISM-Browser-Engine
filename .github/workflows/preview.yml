@@ -24,6 +24,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo metadata --format-version 1 > /dev/null && git diff Cargo.lock
       - run: cargo clippy -p prism-gpu -p prism-viewer -p prism-paint --all-targets -- -D warnings
+      - name: Trace the benchmark on the made-up page
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: cargo bench -p prism-gpu --bench scroll
       - name: GPU tests one at a time, with their output
         if: runner.os == 'Windows'
         continue-on-error: true

@@ -98,6 +98,7 @@ fn main() {
     let started = Instant::now();
     let gpu = Gpu::new().expect("a GPU, or a software one");
     let gpu_ms = ms(started);
+    eprintln!("TRACE gpu {}", gpu.describe());
 
     let started = Instant::now();
     let view = SIZE.map(|n| n as f32);
@@ -111,10 +112,12 @@ fn main() {
     let list = Arc::new(DisplayList::build(&dom, &page));
     let page_ms = ms(started);
 
+    eprintln!("TRACE page");
     let started = Instant::now();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer =
         Renderer::new(&gpu, FontDb::shared(), format, SIZE, 1.0).expect("vello starts");
+    eprintln!("TRACE vello");
     renderer.show(list.clone());
     let start_ms = ms(started);
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -137,6 +140,7 @@ fn main() {
     let first = renderer.draw(&gpu, &screen, 0.0);
     gpu.wait();
     let first_ms = ms(started);
+    eprintln!("TRACE first");
     let top = read_pixels(&gpu, &target);
     let shots = std::env::var_os("PRISM_SHOTS").map(std::path::PathBuf::from);
     if let Some(dir) = &shots {
