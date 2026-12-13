@@ -39,7 +39,9 @@ A browser has to answer one question millions of times: *which CSS rules apply t
 
 **What it supports so far**
 
-The properties block and inline layout need: `display`, `position`, `width`, `height` and their `min-` and `max-`, `margin`, `padding`, `border` (width, style and color), `box-sizing`, `color`, `background-color`, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`, `visibility` and `overflow`.
+The properties block and inline layout need: `display`, `position`, `width`, `height` and their `min-` and `max-`, `margin`, `padding`, `border` (width, style and color), `box-sizing`, `color`, `background-color`, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height` and the `font` shorthand, `text-align`, `white-space`, `visibility` and `overflow`.
+
+The properties the other layout modes need: floats and `clear`; `top`, `right`, `bottom`, `left` and `z-index`; `vertical-align`, `text-indent`, letter and word spacing, `text-transform` and the line-breaking properties; list styles; `opacity` and text decoration; the table properties (`border-collapse`, `border-spacing`, `table-layout`, `caption-side`); everything flexbox needs (`flex` and its parts, `order`, the `justify-` and `align-` properties, `gap`); and the grid properties, from `grid-template-columns` to `grid-row` and `grid-column`.
 
 Selectors: type, class, id, `*`, attributes, the descendant, child and sibling combinators, `:first-child`, `:last-child`, `:nth-child()` and friends, `:not()`, `:root`, `:empty` and `:link`.
 

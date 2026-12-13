@@ -37,13 +37,23 @@ jobs:
         run: cargo bench -p prism-css --bench style
         env:
           PRISM_PAGE: ${{ github.workspace }}/page.html
-      - name: Fetch the Web Platform Tests for CSS parsing
+      - name: Lay that article out, on one thread and with beams
+        run: cargo bench -p prism-layout --bench layout
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Fetch the Web Platform Tests for CSS parsing and layout
         shell: bash
         run: |
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
-          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*'
-      - name: Run them for every property PRISM supports
+          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*' \
+            'css/CSS2/normal-flow/*' 'css/css-align/*' 'css/css-flexbox/*' 'css/css-grid/*' \
+            'css/css-position/*' 'css/css-sizing/*' 'css/css-tables/*'
+      - name: Run the parsing tests for every property PRISM supports
         run: cargo bench -p prism-css --bench wpt
+        env:
+          PRISM_WPT: ${{ github.workspace }}/wpt
+      - name: Run the layout tests for the layout modes PRISM supports
+        run: cargo bench -p prism-layout --bench wpt
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
 
