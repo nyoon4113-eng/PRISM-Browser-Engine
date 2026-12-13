@@ -364,6 +364,7 @@ impl Styler {
             std::mem::swap(&mut st.dom, dom);
         }
         // Subtrees to style whole, once all the levels above them are done.
+        let t = std::time::Instant::now();
         let mut subtrees = Vec::new();
         while let Some((depth, todo)) = by_depth.pop_first() {
             let mut level: Vec<(NodeId, bool)> = todo.into_iter().collect();
@@ -405,7 +406,9 @@ impl Styler {
                 }
             }
         }
+        prism_core::phase("style levels", t);
         if !subtrees.is_empty() {
+            let t = std::time::Instant::now();
             let lanes = self.router.as_ref().map_or(1, |r| r.lanes().len());
             let groups = balanced_groups(subtrees.iter().map(|s| s.1), lanes * GROUPS_PER_LANE);
             {
@@ -414,10 +417,13 @@ impl Styler {
                 st.groups = groups;
             }
             let styled = self.run_job(SUBTREES);
+            prism_core::phase("style subtrees (wall)", t);
+            let t = std::time::Instant::now();
             let mut st = self.write();
             for done in styled {
                 st.apply(&done, &mut report);
             }
+            prism_core::phase("style apply", t);
         }
         let mut st = self.write();
         st.seen.clear();
@@ -466,6 +472,7 @@ impl Shared {
     /// A worker's job: style the level's elements in `items`, or with
     /// `whole`, the whole subtrees of the groups in `items`.
     fn run(&self, items: Range<u32>, whole: bool) {
+        let t = std::time::Instant::now();
         let st = self.state.read().expect("the styler panicked");
         let list = if whole {
             let groups = &st.groups[items.start as usize..items.end as usize];
@@ -494,6 +501,7 @@ impl Shared {
             .expect("a style worker panicked")
             .extend(w.out);
         LANE_CACHE.set((st.pass, w.cache));
+        prism_core::phase(if whole { "style subtree task" } else { "style level task" }, t);
     }
 }
 
