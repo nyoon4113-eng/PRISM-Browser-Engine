@@ -71,7 +71,7 @@ impl Renderer {
         let vello = vello::Renderer::new(
             device,
             RendererOptions {
-                use_cpu: false,
+                use_cpu: std::env::var("PRISM_VELLO_CPU").is_ok(),
                 antialiasing_support: AaSupport::area_only(),
                 num_init_threads: None,
                 pipeline_cache: None,

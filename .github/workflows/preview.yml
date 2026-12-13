@@ -24,12 +24,14 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo metadata --format-version 1 > /dev/null && git diff Cargo.lock
       - run: cargo clippy -p prism-gpu -p prism-viewer -p prism-paint --all-targets -- -D warnings
-      - name: Trace the benchmark on the made-up page
+      - name: Trace the benchmark on the made-up page, vello's first stages on the CPU
         if: runner.os == 'Windows'
         continue-on-error: true
         run: cargo bench -p prism-gpu --bench scroll
+        env:
+          PRISM_VELLO_CPU: "1"
       - run: cargo test -p prism-gpu -p prism-paint
-        continue-on-error: ${{ runner.os == 'Windows' }}
+        if: runner.os == 'Linux'
       - name: Save a Wikipedia article
         shell: bash
         run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
