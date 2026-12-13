@@ -86,7 +86,9 @@ fn read_face(file: &mut File, start: u32) -> io::Result<Option<Info>> {
     let records = read_at(file, start + 12, u32::from(be16(&dir, 4)) * 16)?;
     let table = |tag: &[u8]| {
         records
-            .chunks_exact(16)
+            .as_chunks::<16>()
+            .0
+            .iter()
             .find(|r| &r[..4] == tag)
             .map(|r| (be32(r, 8), be32(r, 12).min(1 << 20)))
     };
@@ -137,7 +139,11 @@ fn family_names(name: &[u8]) -> Vec<String> {
         }
         match platform {
             0 | 3 => {
-                let units = bytes.chunks_exact(2).map(|c| be16(c, 0));
+                let units = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_be_bytes(c));
                 windows.push(char::decode_utf16(units).filter_map(Result::ok).collect());
             }
             1 if be16(r, 2) == 0 => mac.push(bytes.iter().map(|&b| char::from(b)).collect()),
