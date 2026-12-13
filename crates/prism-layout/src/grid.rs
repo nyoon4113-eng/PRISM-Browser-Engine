@@ -183,26 +183,38 @@ fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
     if avail.is_nan() {
         return 1;
     }
+    // A track's fixed maximum, but never under its fixed minimum.
     let size = |t: &Track| match t {
-        Track::Size(s) => match def(s) {
-            Def {
-                max: Br::Fixed(lp), ..
-            } => lp.of(avail),
-            Def {
-                min: Br::Fixed(lp), ..
-            } => lp.of(avail),
-            _ => 0.0,
-        },
+        Track::Size(s) => {
+            let d = def(s);
+            let at = |b: Br| match b {
+                Br::Fixed(lp) => lp.of(avail),
+                _ => 0.0,
+            };
+            match d.max {
+                Br::Fixed(_) => at(d.max).max(at(d.min)),
+                _ => at(d.min),
+            }
+        }
         _ => 0.0,
     };
-    let count = |ts: &[Track]| ts.iter().filter(|t| matches!(t, Track::Size(_))).count();
-    let one: f32 = inner.iter().map(size).sum::<f32>() + gap * count(inner) as f32;
-    let others: Vec<Track> = all
-        .iter()
-        .filter(|t| !matches!(t, Track::Repeat(..)))
-        .cloned()
-        .collect();
-    let fixed: f32 = others.iter().map(size).sum::<f32>() + gap * count(&others) as f32;
+    // The length of tracks and a gap after each.
+    let length = |ts: &[Track]| -> f32 {
+        let one = |t: &Track| match t {
+            Track::Size(_) => size(t) + gap,
+            _ => 0.0,
+        };
+        ts.iter()
+            .map(|t| match t {
+                Track::Repeat(Repeat::Times(n), inner) => {
+                    *n as f32 * inner.iter().map(one).sum::<f32>()
+                }
+                _ => one(t),
+            })
+            .sum()
+    };
+    let one = length(inner);
+    let fixed = length(all);
     if one <= 0.0 {
         return 1;
     }
@@ -847,6 +859,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
     let (areas, row_defs, col_defs, abs_lines) = place(cx, b, cbw, cbh);
+
     let g = gap(s.column_gap, cbw);
     let asks: Vec<Ask> = areas
         .iter()
