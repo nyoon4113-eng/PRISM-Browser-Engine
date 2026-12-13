@@ -1,0 +1,109 @@
+name: Preview
+
+on:
+  push:
+    branches: [stage-2-fast-style]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux first, then Windows: both must pass.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install the fonts the text tests use and a software GPU (Windows comes with both)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - name: Benchmark the router's spread across cores
+        run: cargo bench -p prism-core --bench spread
+      - name: Save a Wikipedia article for the memory benchmark
+        shell: bash
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Measure the Tiny DOM's memory on that article
+        run: cargo bench -p prism-dom --bench memory
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Style that article, on one thread and with beams
+        run: cargo bench -p prism-css --bench style
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Lay that article out, on one thread and with beams
+        run: cargo bench -p prism-layout --bench layout
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Lay that article out with the computer's fonts
+        run: cargo bench -p prism-text --bench text
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Paint that article and scroll it, counting tiles painted
+        run: cargo bench -p prism-paint --bench paint
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+      - name: Draw that article on the GPU and scroll it
+        run: cargo bench -p prism-gpu --bench scroll
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+          PRISM_SHOTS: ${{ github.workspace }}/shots
+      - name: Keep the screenshots of that article
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ runner.os }}
+          path: shots
+      - name: Fetch the Web Platform Tests for CSS parsing and layout
+        shell: bash
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
+          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*' \
+            'css/CSS2/normal-flow/*' 'css/css-align/*' 'css/css-flexbox/*' 'css/css-grid/*' \
+            'css/css-position/*' 'css/css-sizing/*' 'css/css-tables/*'
+      - name: Run the parsing tests for every property PRISM supports
+        run: cargo bench -p prism-css --bench wpt
+        env:
+          PRISM_WPT: ${{ github.workspace }}/wpt
+      - name: Run the layout tests for the layout modes PRISM supports
+        run: cargo bench -p prism-layout --bench wpt
+        env:
+          PRISM_WPT: ${{ github.workspace }}/wpt
+
+  stylo:
+    # Side by side with Stylo, Firefox's style engine, on the same article.
+    # Linux only: it is a measurement, not a gate.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Save a Wikipedia article
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Style it with prism-css and with Stylo
+        working-directory: bench/stylo-compare
+        run: cargo run --release
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prism-visualizer -p prism-viewer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-visualizer
+          path: target/release/prism-visualizer.exe
+      - name: Keep the program that opens saved pages
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-viewer
+          path: target/release/prism-viewer.exe
