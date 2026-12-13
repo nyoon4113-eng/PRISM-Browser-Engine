@@ -152,7 +152,6 @@ impl Screen {
                 },
             };
             for msg in first.into_iter().chain(rx.try_iter()) {
-                dirty = true;
                 match msg {
                     Msg::Show(list) => self.renderer.show(list),
                     Msg::ScrollBy(dy) => to += dy,
