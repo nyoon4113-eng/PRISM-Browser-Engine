@@ -139,11 +139,9 @@ fn main() {
         let name = path.file_stem().and_then(|s| s.to_str()).expect("a name");
         let html = std::fs::read_to_string(path).expect("a readable page");
         let ours = draw(&gpu, &html);
-        let theirs: Vec<[u8; 4]> = std::fs::read(chrome.join(format!("{name}.rgba")))
-            .unwrap_or_else(|e| panic!("no Chrome screenshot of {name}: {e}"))
-            .chunks_exact(4)
-            .map(|p| [p[0], p[1], p[2], p[3]])
-            .collect();
+        let bytes = std::fs::read(chrome.join(format!("{name}.rgba")))
+            .unwrap_or_else(|e| panic!("no Chrome screenshot of {name}: {e}"));
+        let theirs = bytes.as_chunks::<4>().0;
         assert_eq!(
             theirs.len(),
             ours.len(),
@@ -154,7 +152,7 @@ fn main() {
         if let Some(dir) = &shots {
             save_bmp(&dir.join(format!("{name}.bmp")), &ours);
         }
-        let (a, b) = (squares(&ours), squares(&theirs));
+        let (a, b) = (squares(&ours), squares(theirs));
         let off = a
             .iter()
             .zip(&b)
