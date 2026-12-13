@@ -118,8 +118,9 @@ struct Shared {
 struct State {
     page: Page,
     shaper: Option<Arc<dyn Shaper>>,
-    /// The subtrees going out whole: first box and number of boxes.
-    subtrees: Vec<(u32, u32)>,
+    /// The subtrees going out whole: the box at the top of each, and the
+    /// run of box numbers that holds the rest.
+    subtrees: Vec<(u32, Range<u32>)>,
     /// Runs of `subtrees`, one per group.
     groups: Vec<Range<u32>>,
 }
@@ -127,8 +128,10 @@ struct State {
 impl Shared {
     /// A worker's job: measures (`MEASURE`) or lays out (`FLOW`) the
     /// subtrees of the groups in `items`. A subtree's boxes were made one
-    /// after another, so they hold one run of box numbers, and a worker works on its own copy of that run and reads
-    /// the rest of the page as it was when the job started.
+    /// after another, so they hold one run of box numbers. A worker works
+    /// on its own copy of that run, keeps aside what it changes outside it
+    /// (the top box of an anonymous subtree), and reads the rest of the
+    /// page as it was when the job started.
     fn run(&self, items: Range<u32>, kind: u16) {
         let t = std::time::Instant::now();
         let st = self.state.read().expect("a layout worker panicked");
@@ -140,20 +143,19 @@ impl Shared {
         };
         let groups = &st.groups[items.start as usize..items.end as usize];
         let (mut done, mut stray) = (Vec::new(), Vec::new());
-        for &(first, len) in groups
+        for (root, run) in groups
             .iter()
             .flat_map(|g| &st.subtrees[g.start as usize..g.end as usize])
         {
-            let (s, e) = (first as usize, (first + len) as usize);
-            let mut mine = st.page.out[s..e].to_vec();
-            let mut v = View::part(&st.page.out, first, &mut mine);
+            let mut mine = st.page.out[run.start as usize..run.end as usize].to_vec();
+            let mut v = View::part(&st.page.out, run.start, &mut mine);
             if kind == MEASURE {
-                layout::intrinsic_tree(&cx, &mut v, first);
+                layout::intrinsic_tree(&cx, &mut v, *root);
             } else {
-                layout::layout_tree(&cx, &mut v, first);
+                layout::layout_tree(&cx, &mut v, *root);
             }
             stray.extend(v.changes());
-            done.push((first, mine));
+            done.push((run.start, mine));
         }
         drop(st);
         prism_core::phase(
@@ -323,8 +325,8 @@ impl Layout {
 
     /// The top of the tree as layout walks it (with or without absolute
     /// boxes), parents before children, and the subtrees below it small
-    /// enough to go out whole, each as its first box and size.
-    fn split_tree(&self, abs: bool, lanes: usize) -> (Vec<u32>, Vec<(u32, u32)>) {
+    /// enough to go out whole, each as its top box and run.
+    fn split_tree(&self, abs: bool, lanes: usize) -> (Vec<u32>, Vec<(u32, Range<u32>)>) {
         let st = self.read();
         let boxes = &st.page.boxes;
         let cx = Cx {
@@ -339,8 +341,8 @@ impl Layout {
             kids.clear();
             cx.kids(top[i], abs, &mut kids);
             for &k in &kids {
-                match boxes.subtree_len(k) {
-                    Some(size) if size <= budget => subtrees.push((k, size)),
+                match boxes.span(k) {
+                    Some(run) if run.end - run.start <= budget => subtrees.push((k, run)),
                     _ => top.push(k),
                 }
             }
@@ -351,7 +353,7 @@ impl Layout {
 
     /// Hands `subtrees` to the router in groups of about equal size as
     /// one job of `kind`, waits, and takes in the results.
-    fn subtrees(&mut self, kind: u16, subtrees: Vec<(u32, u32)>) {
+    fn subtrees(&mut self, kind: u16, subtrees: Vec<(u32, Range<u32>)>) {
         if subtrees.is_empty() {
             return;
         }
@@ -359,7 +361,7 @@ impl Layout {
             return;
         };
         let count = router.lanes().len().max(1) * GROUPS_PER_LANE;
-        let groups = balanced_groups(subtrees.iter().map(|s| s.1), count);
+        let groups = balanced_groups(subtrees.iter().map(|(_, r)| r.end - r.start), count);
         let beam = Beam::new(kind, Priority::Now, 0..groups.len() as u32);
         {
             let mut st = self.shared.state.write().expect("a layout worker panicked");

@@ -116,14 +116,26 @@ impl Boxes {
         self.list.is_empty()
     }
 
-    /// How many boxes were made while `b`'s subtree was built, `b`
-    /// included. They are numbered one after another and hold every box
-    /// of the subtree, and perhaps a few that were dropped from the tree.
-    /// `None` for an anonymous box, which is made after the boxes it
-    /// wraps.
-    pub fn subtree_len(&self, b: u32) -> Option<u32> {
+    /// The run of box numbers that holds `b`'s subtree: the boxes made
+    /// while it was built, numbered one after another, perhaps with a few
+    /// that were dropped from the tree. An anonymous box is made after the
+    /// boxes it wraps, so its run is theirs and leaves the box itself out.
+    /// `None` when the boxes it wraps are not one run.
+    pub fn span(&self, b: u32) -> Option<Range<u32>> {
         let end = self.ends[b as usize];
-        (end != 0).then(|| end - b)
+        if end != 0 {
+            return Some(b..end);
+        }
+        let mut run: Option<Range<u32>> = None;
+        for c in self.children(b) {
+            let next = self.span(c)?;
+            run = match run {
+                None => Some(next),
+                Some(r) if r.end == next.start => Some(r.start..next.end),
+                Some(_) => return None,
+            };
+        }
+        run
     }
 
     pub fn get(&self, b: u32) -> &BoxData {
