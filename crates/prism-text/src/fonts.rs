@@ -17,6 +17,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
+/// A shaping plan, with the direction, script and ligature setting it is for.
+type Plan = (Direction, Script, bool, Arc<ShapePlan>);
+
 /// A font face, read and ready to shape with.
 pub(crate) struct Face {
     /// The whole font file; kept for as long as PRISM runs.
@@ -36,7 +39,7 @@ pub(crate) struct Face {
     /// Shaping plans made so far: which of the font's lookups apply to a
     /// direction and script. Making one reads the font's tables, so they
     /// are kept, as HarfBuzz's plan cache does.
-    plans: Mutex<Vec<(Direction, Script, bool, Arc<ShapePlan>)>>,
+    plans: Mutex<Vec<Plan>>,
 }
 
 impl Face {
