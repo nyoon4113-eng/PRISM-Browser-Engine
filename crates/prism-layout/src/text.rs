@@ -73,6 +73,8 @@ pub struct Glyph {
     /// Which of the shaper's fonts draws it (see [`Shaped::fonts`]).
     pub font: u16,
     pub advance: f32,
+    /// How far to move the glyph from its place on the line: right, and
+    /// down.
     pub x_offset: f32,
     pub y_offset: f32,
     /// Byte offset in the paragraph text of the letters it draws.
