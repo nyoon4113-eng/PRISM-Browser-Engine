@@ -83,6 +83,13 @@ jobs:
         with:
           name: chrome-compare
           path: chrome
+      - name: Where vello keeps glyphs
+        if: runner.os == 'Linux'
+        run: |
+          d=$(ls -d ~/.cargo/registry/src/*/vello_encoding-0.5* | head -1); echo $d
+          grep -n "pub struct GlyphCache\|fn maintain\|fn get_or_insert\|max_entry_age\|serial" $d/src/glyph_cache.rs | head -20
+          grep -rn "glyph_cache" $d/src/resolve.rs | head
+          r=$(ls -d ~/.cargo/registry/src/*/vello-0.5* | head -1); grep -n "resolver" $r/src/lib.rs $r/src/render.rs | head
       - name: Fetch the Web Platform Tests for CSS parsing and layout
         shell: bash
         run: |
