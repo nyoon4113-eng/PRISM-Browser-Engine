@@ -91,6 +91,15 @@ impl Screen {
         painted
     }
 
+    /// Draws a frame `time` seconds into the page's animations; gives
+    /// whether they are still running.
+    fn draw_at(&mut self, scroll: f32, time: f32) -> bool {
+        let view = self.target.create_view(&Default::default());
+        let moving = self.renderer.draw_at(gpu(), &view, scroll, time).moving;
+        gpu().wait();
+        moving
+    }
+
     fn pixels(&self) -> Vec<[u8; 4]> {
         read_pixels(gpu(), &self.target)
     }
@@ -259,4 +268,34 @@ fn a_change_draws_only_the_tiles_it_touches() {
     assert_eq!(s.draw(420.0), 0);
     assert_pixel(&s.pixels(), 5, 185, GREEN);
     assert_pixel(&s.pixels(), 5, 175, BLUE);
+}
+
+#[test]
+fn animations_move_boxes_each_frame_and_then_settle() {
+    let _turn = turn();
+    let mut s = Screen::new(&format!(
+        "{RESET}<style>@keyframes slide{{from{{transform:translateX(0)}}\
+         to{{transform:translateX(100px)}}}}</style>\
+         <div style='width:50px;height:50px;background:blue;\
+         animation:slide 1s linear'></div>\
+         <div style='height:450px;background:green'></div>"
+    ));
+    assert!(s.draw_at(0.0, 0.0));
+    let p = s.pixels();
+    assert_pixel(&p, 25, 25, BLUE);
+    assert_pixel(&p, 75, 25, WHITE);
+    assert!(s.draw_at(0.0, 0.5));
+    let p = s.pixels();
+    assert_pixel(&p, 25, 25, WHITE);
+    assert_pixel(&p, 75, 25, BLUE);
+    assert_pixel(&p, 75, 75, GREEN);
+    // Scrolled, the moving box goes up with the page.
+    assert!(s.draw_at(10.0, 0.5));
+    assert_pixel(&s.pixels(), 75, 35, BLUE);
+    // Over: back where layout put it, drawn in the tiles again.
+    assert!(!s.draw_at(0.0, 2.0));
+    let p = s.pixels();
+    assert_pixel(&p, 25, 25, BLUE);
+    assert_pixel(&p, 75, 25, WHITE);
+    assert!(s.renderer.list().lifted.is_empty());
 }

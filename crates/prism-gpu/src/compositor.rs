@@ -6,7 +6,9 @@
 //! draws a frame whenever the page changes or scrolls. Scrolling glides
 //! toward where it was asked to go, a step each frame, and the screen's
 //! refresh paces the frames, so it moves at the screen's rate (60 frames a
-//! second on most screens) however busy the rest of the browser is.
+//! second on most screens) however busy the rest of the browser is. CSS
+//! animations of opacity and transform run here too, a frame each refresh,
+//! without the page being styled or laid out again.
 
 use crate::gpu::{Error, Gpu};
 use crate::renderer::Renderer;
@@ -166,8 +168,9 @@ impl Screen {
                 false => at + (to - at) * GLIDE,
             };
             let drawn = self.frame(at);
-            // Keep drawing while tiles ahead are left to draw.
-            dirty = drawn.is_some_and(|d| d.ahead > 0 || d.painted > 0);
+            // Keep drawing while tiles ahead are left to draw, and while
+            // animations run.
+            dirty = drawn.is_some_and(|d| d.ahead > 0 || d.painted > 0 || d.moving);
         }
     }
 

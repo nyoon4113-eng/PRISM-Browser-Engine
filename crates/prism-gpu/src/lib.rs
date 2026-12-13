@@ -17,6 +17,13 @@
 //! frame to the next. A glyph is prepared once, and a tile that holds it
 //! is drawn once and then only copied.
 //!
+//! Boxes that move on their own (CSS animations of `opacity` and
+//! `transform`), fixed boxes, and whatever they may pass under are lifted
+//! out of the tiles and drawn over them each frame they change. When the
+//! animations end, the page settles back into the tiles. Only opacity and
+//! 2D transforms animate, on one clock that starts when the page is first
+//! shown.
+//!
 //! - [`Gpu`] finds a graphics card, or a software one when there is none.
 //! - [`Renderer`] keeps the tiles of one page and draws frames of it.
 //! - [`Compositor`] runs a renderer on its own thread for a window, so
@@ -31,7 +38,7 @@ mod platform;
 mod renderer;
 
 pub use compositor::{Compositor, Msg};
-pub use draw::Painter;
+pub use draw::{Painter, Place};
 pub use gpu::{Error, Gpu, read_pixels};
 pub use renderer::{Drawn, Renderer};
 pub use vello::wgpu;

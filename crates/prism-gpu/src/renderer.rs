@@ -6,12 +6,13 @@
 
 use crate::atlas::{Atlas, LAYER};
 use crate::compose::{Compose, Layer, Quad};
-use crate::draw::Painter;
+use crate::draw::{Painter, Place};
 use crate::gpu::{Error, Gpu};
 use crate::platform;
 use prism_paint::{DisplayList, TILE, Tiles};
 use prism_text::FontDb;
 use std::sync::Arc;
+use std::time::Instant;
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Color, Mix};
 use vello::wgpu::{self, Texture, TextureFormat, TextureView};
@@ -28,6 +29,8 @@ pub struct Drawn {
     pub painted: usize,
     /// Tiles drawn ahead of time, just off the screen.
     pub ahead: usize,
+    /// Animations are still running, so the next frame will differ.
+    pub moving: bool,
 }
 
 pub struct Renderer {
@@ -39,13 +42,16 @@ pub struct Renderer {
     scratch_view: TextureView,
     atlas: Atlas,
     compose: Compose,
-    /// Fixed boxes, drawn over the page where scrolling does not move
-    /// them.
+    /// The items lifted out of the tiles (fixed and animated boxes, and
+    /// what they may pass under), drawn over the page each frame they
+    /// change.
     overlay: Option<Overlay>,
     list: Arc<DisplayList>,
     tiles: Tiles,
-    /// The items of fixed groups.
-    fixed: Vec<u32>,
+    /// Some lifted items scroll with the page.
+    lifted_scroll: bool,
+    /// When the page was first shown: its animations' clock.
+    start: Option<Instant>,
     size: [u32; 2],
     scale: f32,
     frame: u64,
@@ -54,7 +60,8 @@ pub struct Renderer {
 struct Overlay {
     texture: Texture,
     layers: TextureView,
-    drawn: bool,
+    /// Drawn, and at this scroll.
+    drawn: Option<f32>,
 }
 
 impl Renderer {
@@ -107,7 +114,8 @@ impl Renderer {
             overlay: None,
             list: Arc::new(DisplayList::default()),
             tiles: Tiles::new(),
-            fixed: Vec::new(),
+            lifted_scroll: false,
+            start: None,
             size,
             scale,
             frame: 0,
@@ -117,15 +125,18 @@ impl Renderer {
     }
 
     /// Shows a new display list of the page. Only the tiles that changed
-    /// are drawn again.
+    /// are drawn again. Its animations run from when the first list was
+    /// shown.
     pub fn show(&mut self, list: Arc<DisplayList>) {
         self.tiles.update(&list);
-        self.fixed = (0..list.items.len() as u32)
-            .filter(|&i| list.groups[list.items[i as usize].group as usize].fixed)
-            .collect();
+        self.lifted_scroll = list
+            .lifted
+            .iter()
+            .any(|&i| !list.groups[list.items[i as usize].group as usize].fixed);
         self.list = list;
+        self.start.get_or_insert_with(Instant::now);
         if let Some(o) = &mut self.overlay {
-            o.drawn = false;
+            o.drawn = None;
         }
     }
 
@@ -145,7 +156,7 @@ impl Renderer {
         }
         if self.overlay.is_none() || size != self.size {
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("fixed boxes"),
+                label: Some("lifted boxes"),
                 size: wgpu::Extent3d {
                     width: size[0],
                     height: size[1],
@@ -165,11 +176,11 @@ impl Renderer {
             self.overlay = Some(Overlay {
                 texture,
                 layers,
-                drawn: false,
+                drawn: None,
             });
         }
         if let Some(o) = &mut self.overlay {
-            o.drawn = false;
+            o.drawn = None;
         }
         self.size = size;
         self.scale = scale;
@@ -187,9 +198,21 @@ impl Renderer {
     }
 
     /// Draws the page scrolled down by `scroll` CSS pixels to `target`, a
-    /// texture of the screen's size. Draws the tiles that come into view;
-    /// when there are none, draws the next ones ahead instead.
+    /// texture of the screen's size, with its animations where they are
+    /// now. Draws the tiles that come into view; when there are none,
+    /// draws the next ones ahead instead.
     pub fn draw(&mut self, gpu: &Gpu, target: &TextureView, scroll: f32) -> Drawn {
+        let time = self.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        self.draw_at(gpu, target, scroll, time)
+    }
+
+    /// [`Renderer::draw`], with the animations `time` seconds in. Once
+    /// they are all over, the page settles back into the tiles.
+    pub fn draw_at(&mut self, gpu: &Gpu, target: &TextureView, scroll: f32, time: f32) -> Drawn {
+        let moving = self.list.running(time);
+        if !moving && self.list.groups.iter().any(|g| g.motion.is_some()) {
+            self.show(Arc::new(self.list.settled(time)));
+        }
         self.frame += 1;
         let s = self.scale();
         let tile = self.atlas.tile;
@@ -218,7 +241,7 @@ impl Renderer {
         let mut drawing = painted.clone();
         drawing.extend(&ahead);
         self.draw_tiles(gpu, &drawing);
-        self.draw_overlay(gpu);
+        self.draw_overlay(gpu, offset / s, time, moving);
 
         let quads: Vec<Quad> = shown
             .iter()
@@ -246,7 +269,7 @@ impl Renderer {
             quads: &quads,
             blend: false,
         }];
-        if !self.fixed.is_empty() {
+        if !self.list.lifted.is_empty() {
             layers.push(Layer {
                 pixels: &overlay.layers,
                 quads: &over,
@@ -264,6 +287,7 @@ impl Renderer {
         Drawn {
             painted: painted.len(),
             ahead: ahead.len(),
+            moving,
         }
     }
 
@@ -291,11 +315,16 @@ impl Renderer {
                 let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
                 self.scene
                     .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
+                let place = Place {
+                    to,
+                    scroll: 0.0,
+                    time: 0.0,
+                };
                 self.painter.draw(
                     &mut self.scene,
                     &self.list,
                     self.tiles.items(t).iter().copied(),
-                    to,
+                    place,
                 );
                 self.scene.pop_layer();
             }
@@ -349,19 +378,29 @@ impl Renderer {
         }
     }
 
-    /// Draws the fixed boxes, if they changed.
-    fn draw_overlay(&mut self, gpu: &Gpu) {
+    /// Draws the lifted items at `scroll` and `time`, if they changed:
+    /// while animations are `moving`, and when the page scrolled under
+    /// items that scroll with it.
+    fn draw_overlay(&mut self, gpu: &Gpu, scroll: f32, time: f32, moving: bool) {
         let Some(overlay) = &mut self.overlay else {
             return;
         };
-        if overlay.drawn || self.fixed.is_empty() {
+        let same = match overlay.drawn {
+            Some(at) => !moving && (at == scroll || !self.lifted_scroll),
+            None => false,
+        };
+        if same || self.list.lifted.is_empty() {
             return;
         }
-        overlay.drawn = true;
+        overlay.drawn = Some(scroll);
         self.scene.reset();
-        let to = Affine::scale(f64::from(self.atlas.tile as f32 / TILE));
-        self.painter
-            .draw(&mut self.scene, &self.list, self.fixed.iter().copied(), to);
+        let place = Place {
+            to: Affine::scale(f64::from(self.atlas.tile as f32 / TILE)),
+            scroll,
+            time,
+        };
+        let items = self.list.lifted.iter().copied();
+        self.painter.draw(&mut self.scene, &self.list, items, place);
         let view = overlay.texture.create_view(&Default::default());
         let rendered = self.vello.render_to_texture(
             &gpu.device,
@@ -376,7 +415,7 @@ impl Renderer {
             },
         );
         if let Err(e) = rendered {
-            eprintln!("prism-gpu: drawing fixed boxes failed: {e}");
+            eprintln!("prism-gpu: drawing lifted boxes failed: {e}");
         }
     }
 }

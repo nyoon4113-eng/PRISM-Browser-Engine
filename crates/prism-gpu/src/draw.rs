@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Turning display list items into a vello scene: rectangles, borders and
-//! glyphs, inside the layers of their clipped and see-through groups.
+//! glyphs, inside the layers of their clipped, see-through and moved
+//! groups.
 
 use prism_css::kw::border_top_style as style;
 use prism_paint::{DisplayList, Group, ItemKind, Rgba};
@@ -20,8 +21,21 @@ use vello::peniko::{Blob, Color, Fill, Font, Mix};
 pub struct Painter {
     fonts: Arc<FontDb>,
     loaded: HashMap<u32, Option<Font>>,
-    /// The groups whose layers are open, and whether each opened one.
-    open: Vec<(u32, bool)>,
+    /// The groups whose layers are open, whether each opened one, and
+    /// where each one's items are drawn.
+    open: Vec<(u32, bool, Affine)>,
+}
+
+/// Where and when a [`Painter`] draws.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    /// From the page to the pixels drawn.
+    pub to: Affine,
+    /// How far down the page is scrolled, in CSS pixels. Fixed groups stay
+    /// where they are.
+    pub scroll: f32,
+    /// Seconds into the page's animations.
+    pub time: f32,
 }
 
 impl Painter {
@@ -36,17 +50,19 @@ impl Painter {
     }
 
     /// Adds the items numbered `items` of `list` to `scene`, in order,
-    /// moved from the page by `to`.
+    /// drawn at `place`.
     pub fn draw(
         &mut self,
         scene: &mut Scene,
         list: &DisplayList,
         items: impl IntoIterator<Item = u32>,
-        to: Affine,
+        place: Place,
     ) {
+        let page = place.to * Affine::translate((0.0, -f64::from(place.scroll)));
         for i in items {
             let item = &list.items[i as usize];
-            self.enter(scene, list, item.group, to);
+            self.enter(scene, list, item.group, place);
+            let to = self.open.last().map_or(page, |o| o.2);
             let [x, y, w, h] = item.rect.map(f64::from);
             let rect = Rect::new(x, y, x + w, y + h);
             match &item.kind {
@@ -87,7 +103,7 @@ impl Painter {
 
     /// Closes the open layers that are not around `group` and opens the
     /// ones that are, from the outside in.
-    fn enter(&mut self, scene: &mut Scene, list: &DisplayList, group: u32, to: Affine) {
+    fn enter(&mut self, scene: &mut Scene, list: &DisplayList, group: u32, place: Place) {
         let mut chain = Vec::new();
         let mut g = group;
         while g != 0 {
@@ -99,19 +115,38 @@ impl Painter {
             .open
             .iter()
             .zip(&chain)
-            .take_while(|((a, _), b)| a == *b)
+            .take_while(|((a, ..), b)| a == *b)
             .count();
         self.leave(scene, same);
         for &g in &chain[same..] {
-            let opened = layer(scene, &list.groups[g as usize], to);
-            self.open.push((g, opened));
+            let group = &list.groups[g as usize];
+            let up = &list.groups[group.parent as usize];
+            // A fixed group starts again from the window, unscrolled.
+            let base = match (group.fixed && !up.fixed, self.open.last()) {
+                (false, Some(o)) => o.2,
+                (true, _) => place.to,
+                (false, None) => place.to * Affine::translate((0.0, -f64::from(place.scroll))),
+            };
+            let (opacity, matrix) = match &group.motion {
+                Some(m) => {
+                    let (opacity, matrix) = m.at(place.time);
+                    (opacity, Some(matrix))
+                }
+                None => (group.opacity, group.transform),
+            };
+            let to = match matrix {
+                Some(m) => base * Affine::new(m.map(f64::from)),
+                None => base,
+            };
+            let opened = layer(scene, group, opacity, to);
+            self.open.push((g, opened, to));
         }
     }
 
     /// Closes open layers until `keep` are left.
     fn leave(&mut self, scene: &mut Scene, keep: usize) {
         while self.open.len() > keep {
-            if let Some((_, true)) = self.open.pop() {
+            if let Some((_, true, _)) = self.open.pop() {
                 scene.pop_layer();
             }
         }
@@ -130,16 +165,16 @@ impl Painter {
 }
 
 /// Opens the layer of a group, if it needs one: a clip, or see-through
-/// drawing. Gives whether it opened one.
-fn layer(scene: &mut Scene, group: &Group, to: Affine) -> bool {
+/// drawing (`opacity` below 1). Gives whether it opened one.
+fn layer(scene: &mut Scene, group: &Group, opacity: f32, to: Affine) -> bool {
     let clip = group.clip.map(|[x, y, w, h]| {
         let [x, y, w, h] = [x, y, w, h].map(f64::from);
         Rect::new(x, y, x + w, y + h)
     });
-    if group.opacity < 1.0 {
+    if opacity < 1.0 {
         // A layer of everything, when it does not clip.
         let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
-        scene.push_layer(Mix::Normal, group.opacity, to, &clip.unwrap_or(all));
+        scene.push_layer(Mix::Normal, opacity, to, &clip.unwrap_or(all));
     } else if let Some(clip) = clip {
         scene.push_layer(Mix::Clip, 1.0, to, &clip);
     } else {
