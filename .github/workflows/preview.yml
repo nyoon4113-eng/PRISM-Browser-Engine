@@ -25,7 +25,7 @@ jobs:
         run: |
           $env:RUST_BACKTRACE = "1"
           foreach ($i in 1..3) {
-            cargo test -p prism-gpu --test gpu scrolling -- --nocapture
+            cargo test -p prism-gpu --test gpu scrolling '--' '--nocapture'
             "exit 0x{0:X}" -f $LASTEXITCODE
           }
       - name: All GPU tests, one at a time, three times
@@ -34,6 +34,6 @@ jobs:
         run: |
           $flag = if ("${{ matrix.build }}" -eq "release") { @("--release") } else { @() }
           foreach ($i in 1..3) {
-            cargo test @flag -p prism-gpu --test gpu -- --test-threads=1 --nocapture
+            cargo test @flag -p prism-gpu --test gpu '--' '--test-threads=1' '--nocapture'
             "exit 0x{0:X}" -f $LASTEXITCODE
           }
