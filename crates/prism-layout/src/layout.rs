@@ -23,32 +23,8 @@ use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
 use crate::tree::{ABS, Boxes, FLOAT, IFC, Kind, NONE};
 use crate::{block, flex, grid, inline, table};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use prism_core::Map;
 use std::sync::Arc;
-
-/// A tiny fast hash for box numbers.
-#[derive(Default)]
-pub(crate) struct Fx(u64);
-
-impl Hasher for Fx {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
-        }
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(u64::from(n));
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-
-pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
 /// Margins that meet and collapse into one: the biggest positive one
 /// plus the most negative one.

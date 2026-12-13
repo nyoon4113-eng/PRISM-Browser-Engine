@@ -22,11 +22,11 @@
 
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
-use crate::hasher::{Fx, Map};
 use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{Beam, Core, CoreClass, Kind, Priority, Route, Router};
+use prism_core::{Fx, Map};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

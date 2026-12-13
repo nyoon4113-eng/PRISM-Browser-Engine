@@ -21,11 +21,11 @@
 //! none of these. Most rules on a page are never even looked at.
 
 use crate::bloom::{self, Bloom};
-use crate::hasher::{Map, Set};
 use crate::props::COUNT;
 use crate::selector::Selector;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
+use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
 

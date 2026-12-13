@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A fast hasher for the styler's tables.
+//! A fast hasher for PRISM's tables.
 //!
 //! Rust's default hasher (SipHash) is built to resist people who pick keys
-//! to slow a table down, and it is slow on the many short keys styling
-//! uses: class names, rule numbers and the values of a style. This one
+//! to slow a table down, and it is slow on the many short keys PRISM
+//! uses: class names, rule numbers, the values of a style, box numbers and
+//! words. This one
 //! (FxHash, from the Rust compiler and Firefox) mixes in eight bytes at a
 //! time with one multiply.
 
@@ -14,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default, Clone, Copy)]
-pub(crate) struct Fx(u64);
+pub struct Fx(u64);
 
 impl Fx {
     fn add(&mut self, word: u64) {
@@ -54,8 +55,8 @@ impl Hasher for Fx {
     }
 }
 
-pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
-pub(crate) type Set<K> = HashSet<K, BuildHasherDefault<Fx>>;
+pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+pub type Set<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
 #[cfg(test)]
 mod tests {

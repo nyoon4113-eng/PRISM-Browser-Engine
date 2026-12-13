@@ -25,7 +25,6 @@ mod bloom;
 mod cascade;
 mod color;
 mod grid;
-mod hasher;
 mod props;
 mod selector;
 mod sheet;
