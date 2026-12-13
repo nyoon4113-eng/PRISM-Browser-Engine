@@ -24,12 +24,15 @@ pub(crate) struct Decl {
     pub important: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Rule {
-    pub selectors: Vec<Selector>,
+    /// Shared, so a copy of the sheet costs little.
+    pub selectors: Vec<Arc<Selector>>,
     pub decls: Arc<[Decl]>,
 }
 
 /// A style sheet, read and ready to match.
+#[derive(Clone)]
 pub struct Sheet {
     pub(crate) rules: Vec<Rule>,
 }
@@ -78,7 +81,7 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Vec<Rule>) {
             _ => {
                 if let Some(selectors) = parse_list(&rest[..end]) {
                     out.push(Rule {
-                        selectors,
+                        selectors: selectors.into_iter().map(Arc::new).collect(),
                         decls: declarations(body).into(),
                     });
                 }

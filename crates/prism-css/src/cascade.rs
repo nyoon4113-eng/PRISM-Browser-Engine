@@ -30,7 +30,7 @@ use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
 
 struct Entry {
-    selector: Selector,
+    selector: Arc<Selector>,
     decls: Arc<[Decl]>,
     author: bool,
     /// Whether the selector looks at siblings or children.
@@ -79,7 +79,7 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Selector, decls: Arc<[Decl]>, author: bool, order: u64) {
+    fn add(&mut self, selector: Arc<Selector>, decls: Arc<[Decl]>, author: bool, order: u64) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {

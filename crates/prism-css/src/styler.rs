@@ -87,6 +87,9 @@ struct State {
     /// The page, moved in for the length of a pass.
     dom: Dom,
     cascade: Cascade,
+    /// The user-agent sheet, read once for the viewport width it was read
+    /// at, since it never changes.
+    ua: Option<(f32, Sheet)>,
     env: Env,
     /// Style records by number, with their hashes. The style column holds
     /// these numbers.
@@ -185,6 +188,7 @@ impl Styler {
             state: RwLock::new(State {
                 dom: Dom::new(),
                 cascade: Cascade::default(),
+                ua: None,
                 env,
                 records: Vec::new(),
                 numbers: Map::default(),
@@ -237,7 +241,15 @@ impl Styler {
         let seeds = {
             let mut st = self.write();
             let width = st.env.viewport.0;
-            st.cascade = Cascade::new(Sheet::parse(UA_SHEET, width), author);
+            let ua = match &st.ua {
+                Some((w, ua)) if *w == width => ua.clone(),
+                _ => {
+                    let ua = Sheet::parse(UA_SHEET, width);
+                    st.ua = Some((width, ua.clone()));
+                    ua
+                }
+            };
+            st.cascade = Cascade::new(ua, author);
             st.env.root_font_size = 16.0;
             st.resize(dom.node_count());
             let initial = Arc::new(ComputedStyle::initial(&st.env));
