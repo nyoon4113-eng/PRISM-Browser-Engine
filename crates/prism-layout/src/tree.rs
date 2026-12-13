@@ -183,7 +183,9 @@ impl Boxes {
     /// Numbers the boxes in tree order, then sets levels, subtree ends
     /// and the float flags, once the tree is built.
     fn finish(&mut self) {
+        let t = std::time::Instant::now();
         self.renumber();
+        prism_core::phase("layout renumber", t);
         self.ends = (1..=self.list.len() as u32).collect();
         for b in (0..self.list.len()).rev() {
             let last = self.list[b].last;
