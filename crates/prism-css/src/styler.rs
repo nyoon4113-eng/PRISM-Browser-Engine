@@ -238,6 +238,7 @@ impl Styler {
     /// Styles every element with these author sheets instead of the page's
     /// own `<style>` elements.
     pub fn style_with(&mut self, dom: &mut Dom, author: Vec<Sheet>) -> Report {
+        let t0 = std::time::Instant::now();
         let seeds = {
             let mut st = self.write();
             let width = st.env.viewport.0;
@@ -250,6 +251,7 @@ impl Styler {
                 }
             };
             st.cascade = Cascade::new(ua, author);
+            prism_core::phase("style cascade", t0);
             st.env.root_font_size = 16.0;
             st.resize(dom.node_count());
             let initial = Arc::new(ComputedStyle::initial(&st.env));
@@ -274,6 +276,7 @@ impl Styler {
                 .is_some_and(|p| dom.kind(p) != NodeKind::Document);
             (under_root && size <= budget).then_some(size)
         };
+        prism_core::phase("style prologue", t0);
         self.run_levels(dom, seeds, &whole)
     }
 
