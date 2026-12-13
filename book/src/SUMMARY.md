@@ -20,6 +20,7 @@
   - [Layout: where every box goes](layout.md)
   - [Text: from letters to glyphs](text.md)
   - [Paint: from boxes to a display list](paint.md)
+  - [GPU: from a display list to the screen](gpu.md)
 - [PRISM JS, the light engine](prism-js-the-light-engine.md)
   - [PRISM JS design: split the beam](prism-js-design.md)
 - [Refraction, the WebAssembly fast lane](refraction-the-webassembly-fast-lane.md)
