@@ -12,7 +12,7 @@ use crate::scan::{self, Info};
 use crate::system;
 use prism_css::Family;
 use prism_layout::{Font, Metrics};
-use rustybuzz::ttf_parser;
+use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -30,6 +30,13 @@ pub(crate) struct Face {
     pub scale: f32,
     /// The glyph for a space, and how wide it is at a size of one pixel.
     pub space: (u32, f32),
+    /// Which ASCII letters it has, one bit each, so the common case needs
+    /// no lookup in the font's tables.
+    ascii: u128,
+    /// Shaping plans made so far: which of the font's lookups apply to a
+    /// direction and script. Making one reads the font's tables, so they
+    /// are kept, as HarfBuzz's plan cache does.
+    plans: Mutex<Vec<(Direction, Script, bool, Arc<ShapePlan>)>>,
 }
 
 impl Face {
@@ -47,6 +54,9 @@ impl Face {
             let advance = t.glyph_hor_advance(g).unwrap_or(0);
             (u32::from(g.0), f32::from(advance) * scale)
         });
+        let ascii = (0..128u8)
+            .filter(|&b| t.glyph_index(char::from(b)).is_some())
+            .fold(0, |bits, b| bits | 1u128 << b);
         Some(Face {
             data,
             index,
@@ -54,10 +64,44 @@ impl Face {
             metrics,
             scale,
             space,
+            ascii,
+            plans: Mutex::default(),
         })
     }
 
+    /// The plan for shaping text in `direction` and `script`, with
+    /// ligatures or without.
+    pub fn plan(&self, direction: Direction, script: Script, ligatures: bool) -> Arc<ShapePlan> {
+        let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(p) = plans
+            .iter()
+            .find(|p| (p.0, p.1, p.2) == (direction, script, ligatures))
+        {
+            return p.3.clone();
+        }
+        // Letter spacing turns ligatures off, as in browsers.
+        let features: Vec<Feature> = if ligatures {
+            Vec::new()
+        } else {
+            [b"liga", b"clig", b"dlig"]
+                .map(|t| Feature::new(ttf_parser::Tag::from_bytes(t), 0, ..))
+                .into()
+        };
+        let plan = Arc::new(ShapePlan::new(
+            &self.hb,
+            direction,
+            Some(script),
+            None,
+            &features,
+        ));
+        plans.push((direction, script, ligatures, plan.clone()));
+        plan
+    }
+
     pub fn covers(&self, ch: char) -> bool {
+        if ch.is_ascii() {
+            return self.ascii >> (ch as u32) & 1 == 1;
+        }
         let t: &ttf_parser::Face = &self.hb;
         t.glyph_index(ch).is_some()
     }

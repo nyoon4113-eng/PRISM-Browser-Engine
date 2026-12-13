@@ -145,3 +145,26 @@ fn a_mixed_paragraph_wraps_the_same_with_beams() {
     // Several lines of real text.
     assert!(rects[0][3] > 60.0, "{:?}", rects[0]);
 }
+
+#[test]
+fn words_shaped_again_come_out_the_same() {
+    let text = "the cat and the dog and the bird, the end";
+    let run = Run {
+        range: 0..text.len(),
+        font: font(16.0),
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaper = TextShaper::default();
+    let first = shaper.shape(text, std::slice::from_ref(&run), false);
+    let (kept, reused) = shaper.words();
+    assert!(reused > 0, "\"the \" and \"and \" come back");
+    let second = shaper.shape(text, &[run], false);
+    assert_eq!(first, second);
+    assert_eq!(shaper.words().0, kept, "no new words the second time");
+    for g in &first.glyphs {
+        assert_ne!(g.id, 0);
+    }
+}

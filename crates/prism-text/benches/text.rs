@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How long finding the computer's fonts takes, and laying out a page with
-//! real text, on one thread and with beams. Set `PRISM_PAGE` to an HTML
-//! file to use it instead of a made-up page in several scripts.
+//! real text, on one thread and with beams. A shaper keeps the words it has
+//! shaped, so "fresh" times a shaper that has seen none of the page yet
+//! and the other lines time laying it out again. Set `PRISM_PAGE` to an
+//! HTML file to use it instead of a made-up page in several scripts.
 
 use prism_css::Styler;
 use prism_dom::Dom;
@@ -27,10 +29,19 @@ fn made_up_page() -> String {
     html
 }
 
-fn time(dom: &Dom, styler: &Styler, layout: &mut Layout) -> (f64, Page) {
+/// The best of a few layouts; with `fresh`, each with a new shaper.
+fn time(
+    dom: &Dom,
+    styler: &Styler,
+    layout: &mut Layout,
+    fresh: Option<&Arc<FontDb>>,
+) -> (f64, Page) {
     let mut best = f64::MAX;
     let mut last = None;
     for _ in 0..RUNS {
+        if let Some(fonts) = fresh {
+            layout.set_shaper(Arc::new(TextShaper::new(fonts.clone())));
+        }
         let started = Instant::now();
         let (page, _) = layout.layout(dom, styler, VIEWPORT);
         best = best.min(started.elapsed().as_secs_f64() * 1e3);
@@ -56,17 +67,21 @@ fn main() {
     styler.set_viewport(VIEWPORT[0], VIEWPORT[1]);
     styler.style_page(&mut dom);
 
+    let shaper = Arc::new(TextShaper::new(fonts.clone()));
     let mut layouts = [Layout::new(false), Layout::new(true)];
     for layout in &mut layouts {
-        layout.set_shaper(Arc::new(TextShaper::new(fonts.clone())));
+        layout.set_shaper(shaper.clone());
     }
     let [one, beams] = &mut layouts;
     // The first layout reads the font files it needs; time it on its own.
     let started = Instant::now();
     one.layout(&dom, &styler, VIEWPORT);
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
-    let (one_ms, one_page) = time(&dom, &styler, one);
-    let (beams_ms, beams_page) = time(&dom, &styler, beams);
+    let (one_ms, one_page) = time(&dom, &styler, one, None);
+    let (beams_ms, beams_page) = time(&dom, &styler, beams, None);
+    let (kept, reused) = shaper.words();
+    let (fresh_one_ms, _) = time(&dom, &styler, &mut Layout::new(false), Some(&fonts));
+    let (fresh_beams_ms, _) = time(&dom, &styler, &mut Layout::new(true), Some(&fonts));
     for (i, (a, b)) in one_page.out.iter().zip(&beams_page.out).enumerate() {
         let same = |x: f32, y: f32| (x - y).abs() < 0.01 || (x.is_nan() && y.is_nan());
         assert!(
@@ -82,6 +97,12 @@ fn main() {
         "page             {:.0} px tall at {:.0} px wide",
         one_page.height(),
         VIEWPORT[0]
+    );
+    println!("words shaped     {kept}, used again {reused} times");
+    println!("fresh one thread {fresh_one_ms:>8.2} ms");
+    println!(
+        "fresh beams      {fresh_beams_ms:>8.2} ms   {:.2}x",
+        fresh_one_ms / fresh_beams_ms
     );
     println!("one thread       {one_ms:>8.2} ms");
     println!(

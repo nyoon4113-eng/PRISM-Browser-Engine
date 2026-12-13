@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+prism-core = { path = "../prism-core" }
 prism-css = { path = "../prism-css" }
 prism-layout = { path = "../prism-layout" }
 rustybuzz = "0.20"

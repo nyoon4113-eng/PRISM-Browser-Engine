@@ -5,11 +5,12 @@
 //! Shaping one paragraph: directions, fonts, glyphs and line breaks.
 
 use crate::fonts::{Face, FontDb};
+use prism_core::{Fx, Map};
 use prism_layout::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
-use rustybuzz::ttf_parser::Tag;
-use rustybuzz::{BufferFlags, Direction, Feature, UnicodeBuffer};
+use rustybuzz::{BufferFlags, Direction, UnicodeBuffer};
+use std::hash::{BuildHasher, BuildHasherDefault};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_script::{Script, UnicodeScript};
@@ -19,6 +20,7 @@ use unicode_script::{Script, UnicodeScript};
 #[derive(Debug, Clone)]
 pub struct TextShaper {
     fonts: Arc<FontDb>,
+    words: Arc<Words>,
 }
 
 impl Default for TextShaper {
@@ -30,18 +32,94 @@ impl Default for TextShaper {
 
 impl TextShaper {
     pub fn new(fonts: Arc<FontDb>) -> Self {
-        TextShaper { fonts }
+        TextShaper {
+            fonts,
+            words: Arc::default(),
+        }
     }
 
     /// The fonts it shapes with; [`Shaped::fonts`] are keys into them.
     pub fn fonts(&self) -> &FontDb {
         &self.fonts
     }
+
+    /// How many words it has shaped and kept, and how many times it used
+    /// one again instead of shaping it.
+    pub fn words(&self) -> (usize, usize) {
+        let kept = self.words.shards.iter().map(|s| lock(s).len()).sum();
+        let reused = self.words.reused.load(std::sync::atomic::Ordering::Relaxed);
+        (kept, reused)
+    }
+}
+
+/// A glyph of a word shaped alone: in font units, with where its letter
+/// starts in the word.
+#[derive(Clone, Copy)]
+struct WordGlyph {
+    id: u32,
+    advance: i32,
+    x: i32,
+    y: i32,
+    cluster: u32,
+}
+
+/// A word's text and the face and ligature setting it was shaped with.
+type WordKey = (u32, bool, Box<str>);
+
+/// Words shaped before. Most words on a page come back many times ("the",
+/// "of", "browser"), so each is shaped once and its glyphs are copied
+/// after that, as Blink's ShapeCache and Firefox's word cache do. A word
+/// is a run of letters up to and including the spaces after it, shaped
+/// without the text around it; like Blink, that gives up kerning between
+/// a letter and a space. Only left-to-right text is cut into words.
+#[derive(Default)]
+struct Words {
+    shards: [Mutex<Map<WordKey, Arc<[WordGlyph]>>>; 16],
+    reused: std::sync::atomic::AtomicUsize,
+}
+
+/// Longer runs of letters (Chinese, Japanese and Thai have no spaces) are
+/// shaped whole each time.
+const LONGEST_WORD: usize = 48;
+/// A shard holding this many words starts again empty.
+const WORDS_PER_SHARD: usize = 4096;
+
+impl std::fmt::Debug for Words {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Words")
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Words {
+    /// The glyphs of `word` in face `key`, shaped now if it is new.
+    fn get(&self, face: &Face, key: u32, ligatures: bool, word: &str) -> Arc<[WordGlyph]> {
+        let k = (key, ligatures, Box::<str>::from(word));
+        let hash = BuildHasherDefault::<Fx>::default().hash_one(&k);
+        let shard = &self.shards[(hash >> 60) as usize];
+        if let Some(found) = lock(shard).get(&k) {
+            self.reused
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return found.clone();
+        }
+        let glyphs: Arc<[WordGlyph]> =
+            shape_range(face, word, 0..word.len(), false, ligatures).into();
+        let mut shard = lock(shard);
+        if shard.len() >= WORDS_PER_SHARD {
+            shard.clear();
+        }
+        shard.insert(k, glyphs.clone());
+        glyphs
+    }
 }
 
 impl Shaper for TextShaper {
     fn shape(&self, text: &str, runs: &[Run], rtl: bool) -> Shaped {
-        shape(&self.fonts, text, runs, rtl).unwrap_or_else(|| Fixed.shape(text, runs, rtl))
+        shape(&self.fonts, &self.words, text, runs, rtl)
+            .unwrap_or_else(|| Fixed.shape(text, runs, rtl))
     }
 
     fn metrics(&self, font: &Font) -> Metrics {
@@ -94,7 +172,16 @@ fn within(table: &[(char, char)], ch: char) -> bool {
 }
 
 fn joins(ch: char) -> bool {
-    within(&JOINERS, ch) || ch.script() == Script::Inherited
+    within(&JOINERS, ch) || script_of(ch) == Script::Inherited
+}
+
+/// The script of `ch`, without a table lookup for ASCII.
+fn script_of(ch: char) -> Script {
+    match ch {
+        'a'..='z' | 'A'..='Z' => Script::Latin,
+        _ if ch.is_ascii() => Script::Common,
+        _ => ch.script(),
+    }
 }
 
 /// A stretch of a run in one font and direction, shaped in one go.
@@ -105,19 +192,39 @@ struct Seg {
     level: u8,
 }
 
-fn shape(db: &FontDb, text: &str, runs: &[Run], rtl: bool) -> Option<Shaped> {
+fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Option<Shaped> {
     if db.is_empty() {
         return None;
     }
     let levels = bidi_levels(text, rtl);
     let breaks = break_opportunities(text, runs);
     let mut out = Shaped::default();
+    // Runs next to each other mostly share a font list.
+    let mut last: Option<(&Font, Arc<[u32]>)> = None;
     for (r, run) in runs.iter().enumerate() {
-        for seg in segments(db, text, r, run, &levels)? {
-            shape_seg(db.face(seg.face)?, text, run, &seg, &breaks, &mut out);
+        let faces = match &last {
+            Some((f, faces)) if same_font(f, &run.font) => faces.clone(),
+            _ => db.faces_for(&run.font),
+        };
+        for seg in segments(db, &faces, text, r, run, &levels)? {
+            shape_seg(
+                db.face(seg.face)?,
+                words,
+                text,
+                run,
+                &seg,
+                &breaks,
+                &mut out,
+            );
         }
+        last = Some((&run.font, faces));
     }
     Some(out)
+}
+
+/// Whether two runs ask for the same faces (their size may differ).
+fn same_font(a: &Font, b: &Font) -> bool {
+    Arc::ptr_eq(&a.families, &b.families) && a.weight == b.weight && a.italic == b.italic
 }
 
 /// Each byte's bidi level; empty when the whole paragraph is level 0.
@@ -166,8 +273,14 @@ fn break_opportunities(text: &str, runs: &[Run]) -> Vec<Break> {
 }
 
 /// Cuts `run` where its font, direction or script changes.
-fn segments(db: &FontDb, text: &str, r: usize, run: &Run, levels: &[u8]) -> Option<Vec<Seg>> {
-    let faces = db.faces_for(&run.font);
+fn segments(
+    db: &FontDb,
+    faces: &[u32],
+    text: &str,
+    r: usize,
+    run: &Run,
+    levels: &[u8],
+) -> Option<Vec<Seg>> {
     let mut segs: Vec<Seg> = Vec::new();
     let mut script = None;
     let mut chars = text[run.range.clone()].char_indices().peekable();
@@ -176,7 +289,7 @@ fn segments(db: &FontDb, text: &str, r: usize, run: &Run, levels: &[u8]) -> Opti
         let level = levels.get(at).copied().unwrap_or(0);
         let next = chars.peek().map(|&(_, c)| c);
         let emoji = within(&EMOJI, ch) || next == Some('\u{fe0f}');
-        let s = ch.script();
+        let s = script_of(ch);
         let neutral = matches!(s, Script::Common | Script::Inherited | Script::Unknown);
         // Spaces, punctuation and marks stay in the font before them when
         // it has them, so a word in a fallback font is not cut at its
@@ -190,7 +303,7 @@ fn segments(db: &FontDb, text: &str, r: usize, run: &Run, levels: &[u8]) -> Opti
             {
                 seg.face
             }
-            _ => pick(db, &faces, ch, emoji, &run.font)?,
+            _ => pick(db, faces, ch, emoji, &run.font)?,
         };
         let end = at + ch.len_utf8();
         if let Some(seg) = segs.last_mut().filter(|seg| seg.range.end == at)
@@ -230,11 +343,16 @@ fn pick(db: &FontDb, faces: &[u32], ch: char, emoji: bool, font: &Font) -> Optio
         .or_else(|| faces.iter().copied().find(|&f| db.face(f).is_some()))
 }
 
-/// Shapes one segment and cuts its glyphs into pieces where lines may
-/// break.
-fn shape_seg(face: &Face, text: &str, run: &Run, seg: &Seg, breaks: &[Break], out: &mut Shaped) {
-    let Range { start, end } = seg.range;
-    let rtl = seg.level % 2 == 1;
+/// Shapes `range` of `text` (with the letters around it as context) in
+/// one go; clusters count from the range's start.
+fn shape_range(
+    face: &Face,
+    text: &str,
+    range: Range<usize>,
+    rtl: bool,
+    ligatures: bool,
+) -> Vec<WordGlyph> {
+    let Range { start, end } = range;
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(&text[start..end]);
     // The letters around it, so Arabic letters at its ends still join.
@@ -259,15 +377,73 @@ fn shape_seg(face: &Face, text: &str, run: &Run, seg: &Seg, breaks: &[Break], ou
     flags.set(BufferFlags::BEGINNING_OF_TEXT, start == 0);
     flags.set(BufferFlags::END_OF_TEXT, end == text.len());
     buffer.set_flags(flags);
-    // Letter spacing turns ligatures off, as in browsers.
-    let features: Vec<Feature> = if run.letter_spacing != 0.0 {
-        [b"liga", b"clig", b"dlig"]
-            .map(|t| Feature::new(Tag::from_bytes(t), 0, ..))
-            .into()
-    } else {
-        Vec::new()
+    let plan = face.plan(buffer.direction(), buffer.script(), ligatures);
+    let shaped = rustybuzz::shape_with_plan(&face.hb, &plan, buffer);
+    shaped
+        .glyph_infos()
+        .iter()
+        .zip(shaped.glyph_positions())
+        .map(|(info, pos)| WordGlyph {
+            id: info.glyph_id,
+            advance: pos.x_advance,
+            x: pos.x_offset,
+            y: pos.y_offset,
+            cluster: info.cluster,
+        })
+        .collect()
+}
+
+/// Splits left-to-right text into words: letters and the spaces after them.
+fn split_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b' ' {
+            i += 1;
+        }
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        (i > start).then(|| (start, &text[start..i]))
+    })
+}
+
+/// Shapes one segment and cuts its glyphs into pieces where lines may
+/// break.
+fn shape_seg(
+    face: &Face,
+    words: &Words,
+    text: &str,
+    run: &Run,
+    seg: &Seg,
+    breaks: &[Break],
+    out: &mut Shaped,
+) {
+    let Range { start, end } = seg.range;
+    let rtl = seg.level % 2 == 1;
+    let ligatures = run.letter_spacing == 0.0;
+    // Glyphs with clusters from the start of `text`.
+    let mut shaped: Vec<WordGlyph> = Vec::new();
+    let mut add = |glyphs: &[WordGlyph], at: usize| {
+        shaped.extend(glyphs.iter().map(|&g| WordGlyph {
+            cluster: g.cluster + at as u32,
+            ..g
+        }));
     };
-    let shaped = rustybuzz::shape(&face.hb, &features, buffer);
+    if rtl {
+        add(&shape_range(face, text, start..end, true, ligatures), start);
+    } else {
+        for (i, word) in split_words(&text[start..end]) {
+            let at = start + i;
+            if word.len() <= LONGEST_WORD {
+                add(&words.get(face, seg.face, ligatures, word), at);
+            } else {
+                let glyphs = shape_range(face, text, at..at + word.len(), false, ligatures);
+                add(&glyphs, at);
+            }
+        }
+    }
 
     let font = match out.fonts.iter().position(|&f| f == seg.face) {
         Some(i) => i,
@@ -280,15 +456,15 @@ fn shape_seg(face: &Face, text: &str, run: &Run, seg: &Seg, breaks: &[Break], ou
     let scale = face.scale * size;
     let mut glyphs: Vec<Glyph> = Vec::with_capacity(shaped.len());
     let mut last = u32::MAX;
-    for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-        let cluster = start as u32 + info.cluster;
+    for w in &shaped {
+        let cluster = w.cluster;
         let ch = text[cluster as usize..].chars().next().unwrap_or(' ');
         let mut g = Glyph {
-            id: info.glyph_id,
+            id: w.id,
             font,
-            advance: pos.x_advance as f32 * scale,
-            x_offset: pos.x_offset as f32 * scale,
-            y_offset: -pos.y_offset as f32 * scale,
+            advance: w.advance as f32 * scale,
+            x_offset: w.x as f32 * scale,
+            y_offset: -w.y as f32 * scale,
             cluster,
         };
         match ch {
