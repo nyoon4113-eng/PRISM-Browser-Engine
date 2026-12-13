@@ -96,6 +96,7 @@ fn main() {
             "side" | "flex" => 3,
             "border" => 12,
             "font" => 5,
+            "background" => 1,
             "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };

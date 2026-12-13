@@ -173,6 +173,18 @@ fn shorthands_split_and_join() {
         "italic bold 12px serif"
     );
     assert_eq!(declared("font: 12px", "font"), "");
+    // Only the color of `background` is kept so far.
+    let bg = "background: url(a.png) no-repeat 0 0 / 10px #f8f9fa";
+    assert_eq!(declared(bg, "background-color"), "rgb(248, 249, 250)");
+    assert_eq!(
+        declared("background: none", "background-color"),
+        "transparent"
+    );
+    assert_eq!(
+        declared("background: red, url(a.png)", "background-color"),
+        ""
+    );
+    assert_eq!(declared("background: red blue", "background-color"), "");
 }
 
 #[test]

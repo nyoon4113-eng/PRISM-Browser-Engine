@@ -43,6 +43,7 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         }
         Split::Flex => flex(sh, input)?,
         Split::Font => font(sh, input)?,
+        Split::Background => background(sh, input)?,
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -84,6 +85,68 @@ fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Valu
             .map(|(i, v)| v.unwrap_or_else(|| initial(i)))
             .collect(),
     )
+}
+
+/// Words of `background` besides the color: repeats, attachments,
+/// positions, sizes and boxes.
+const BACKGROUND_WORDS: [&str; 22] = [
+    "none",
+    "repeat",
+    "repeat-x",
+    "repeat-y",
+    "no-repeat",
+    "space",
+    "round",
+    "scroll",
+    "fixed",
+    "local",
+    "top",
+    "bottom",
+    "left",
+    "right",
+    "center",
+    "auto",
+    "cover",
+    "contain",
+    "border-box",
+    "padding-box",
+    "content-box",
+    "text",
+];
+
+/// Reads `background`. PRISM draws no background images yet, so images,
+/// positions, sizes and the rest are read and dropped, and only the
+/// color, which may only be in the last layer, is kept.
+fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let ty = &sh.longhands[0].info().ty;
+    let mut color = None;
+    while !input.at_end() {
+        if let Some(c) = ty.parse(input) {
+            if color.replace(c).is_some() {
+                return None;
+            }
+            continue;
+        }
+        match input.next()? {
+            // A color before a comma was not in the last layer.
+            Tok::Comma if color.is_some() => return None,
+            Tok::Comma
+            | Tok::Url(_)
+            | Tok::Number { .. }
+            | Tok::Percent(_)
+            | Tok::Dimension { .. }
+            | Tok::Delim('/') => {}
+            Tok::Ident(w) if BACKGROUND_WORDS.iter().any(|b| w.eq_ignore_ascii_case(b)) => {}
+            // `url()`, gradients and other images.
+            Tok::Function(_) => {
+                input.block();
+            }
+            _ => return None,
+        }
+    }
+    Some(vec![
+        color.unwrap_or_else(|| sh.longhands[0].initial().clone()),
+    ])
 }
 
 /// Reads `flex`: `none`, or a grow factor and maybe a shrink factor, and
@@ -208,6 +271,7 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             parts.push(text(4));
             parts.join(" ")
         }
+        Split::Background => text(0),
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {
