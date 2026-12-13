@@ -126,8 +126,8 @@ struct State {
 
 impl Shared {
     /// A worker's job: measures (`MEASURE`) or lays out (`FLOW`) the
-    /// subtrees of the groups in `items`. Each subtree is one run of box
-    /// numbers, so a worker works on its own copy of that run and reads
+    /// subtrees of the groups in `items`. A subtree's boxes were made one
+    /// after another, so they hold one run of box numbers, and a worker works on its own copy of that run and reads
     /// the rest of the page as it was when the job started.
     fn run(&self, items: Range<u32>, kind: u16) {
         let t = std::time::Instant::now();
@@ -339,11 +339,9 @@ impl Layout {
             kids.clear();
             cx.kids(top[i], abs, &mut kids);
             for &k in &kids {
-                let size = boxes.subtree_len(k);
-                if size <= budget {
-                    subtrees.push((k, size));
-                } else {
-                    top.push(k);
+                match boxes.subtree_len(k) {
+                    Some(size) if size <= budget => subtrees.push((k, size)),
+                    _ => top.push(k),
                 }
             }
             i += 1;

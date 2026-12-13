@@ -65,8 +65,6 @@ pub struct BoxData {
     pub last: u32,
     pub next: u32,
     pub flags: u16,
-    /// Depth in the box tree.
-    pub level: u32,
     /// Text boxes and markers: their text in [`Boxes::text`].
     pub text: Range<u32>,
     /// Replaced boxes: their natural width and height, NaN if unknown.
@@ -103,7 +101,9 @@ pub struct Boxes {
     pub text: String,
     /// The first box of each node, by node index; `NONE` for none.
     pub of_node: Vec<u32>,
-    /// One past the last box of each box's subtree.
+    /// For each box made for a node: one past the last box made while its
+    /// subtree was built, so its subtree is the boxes from it up to there.
+    /// 0 for anonymous boxes, made after the boxes they wrap.
     ends: Vec<u32>,
 }
 
@@ -116,10 +116,14 @@ impl Boxes {
         self.list.is_empty()
     }
 
-    /// How many boxes `b`'s subtree holds, `b` included. Boxes are
-    /// numbered in tree order, so they are `b` and the ones right after.
-    pub fn subtree_len(&self, b: u32) -> u32 {
-        self.ends[b as usize] - b
+    /// How many boxes were made while `b`'s subtree was built, `b`
+    /// included. They are numbered one after another and hold every box
+    /// of the subtree, and perhaps a few that were dropped from the tree.
+    /// `None` for an anonymous box, which is made after the boxes it
+    /// wraps.
+    pub fn subtree_len(&self, b: u32) -> Option<u32> {
+        let end = self.ends[b as usize];
+        (end != 0).then(|| end - b)
     }
 
     pub fn get(&self, b: u32) -> &BoxData {
@@ -175,28 +179,14 @@ impl Boxes {
             }
         }
         b.fix(icb);
+        b.boxes.ends[icb as usize] = b.boxes.list.len() as u32;
         let mut boxes = b.boxes;
         boxes.finish();
         boxes
     }
 
-    /// Numbers the boxes in tree order, then sets levels, subtree ends
-    /// and the float flags, once the tree is built.
+    /// Sets the float flags, once the tree is built.
     fn finish(&mut self) {
-        let t = std::time::Instant::now();
-        self.renumber();
-        prism_core::phase("layout renumber", t);
-        self.ends = (1..=self.list.len() as u32).collect();
-        for b in (0..self.list.len()).rev() {
-            let last = self.list[b].last;
-            if last != NONE {
-                self.ends[b] = self.ends[last as usize];
-            }
-        }
-        for i in 1..self.list.len() {
-            let p = self.list[i].parent as usize;
-            self.list[i].level = self.list[p].level + 1;
-        }
         // Floats mark every box up to their formatting context's root.
         for i in 0..self.list.len() {
             if !self.list[i].has(FLOAT) {
@@ -212,53 +202,6 @@ impl Boxes {
                 data.flags |= FLOATY;
                 up = data.parent;
             }
-        }
-    }
-}
-
-impl Boxes {
-    /// Numbers the boxes in tree order, so every subtree is one run of
-    /// numbers: anonymous boxes are made after the boxes they wrap.
-    fn renumber(&mut self) {
-        let n = self.list.len();
-        let mut order = Vec::with_capacity(n);
-        let mut stack = vec![0u32];
-        while let Some(b) = stack.pop() {
-            order.push(b);
-            let from = stack.len();
-            stack.extend(self.children(b));
-            stack[from..].reverse();
-        }
-        if order.iter().enumerate().all(|(i, &b)| i as u32 == b) && order.len() == n {
-            return;
-        }
-        // Boxes no longer in the tree keep their order, after it.
-        let mut new = vec![NONE; n];
-        for (i, &b) in order.iter().enumerate() {
-            new[b as usize] = i as u32;
-        }
-        for (b, at) in new.iter_mut().enumerate() {
-            if *at == NONE {
-                *at = order.len() as u32;
-                order.push(b as u32);
-            }
-        }
-        let at = |b: u32| if b == NONE { NONE } else { new[b as usize] };
-        let mut old: Vec<Option<BoxData>> = std::mem::take(&mut self.list)
-            .into_iter()
-            .map(Some)
-            .collect();
-        self.list = order
-            .iter()
-            .map(|&b| {
-                let mut d = old[b as usize].take().expect("each box once");
-                (d.parent, d.first, d.last, d.next) =
-                    (at(d.parent), at(d.first), at(d.last), at(d.next));
-                d
-            })
-            .collect();
-        for b in &mut self.of_node {
-            *b = at(*b);
         }
     }
 }
@@ -283,11 +226,13 @@ impl Builder<'_> {
             last: NONE,
             next: NONE,
             flags: 0,
-            level: 0,
             text: 0..0,
             natural: [f32::NAN; 2],
             span: [1, 1],
         });
+        self.boxes
+            .ends
+            .push(if node.is_some() { id + 1 } else { 0 });
         if parent != NONE {
             self.link(parent, id);
         }
@@ -413,6 +358,7 @@ impl Builder<'_> {
             self.node(child, b);
         }
         self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
     }
 
     fn flag_out_of_flow(&mut self, b: u32) {
