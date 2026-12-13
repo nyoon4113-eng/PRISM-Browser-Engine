@@ -113,6 +113,18 @@ fn scrolling_a_static_page_repaints_no_tiles() {
 }
 
 #[test]
+fn a_forgotten_tile_is_painted_again() {
+    let p = Painted::new(&long_page());
+    let mut tiles = Tiles::new();
+    tiles.update(&p.list);
+    let view = [0.0, 0.0, VIEW[0], VIEW[1]];
+    let first = tiles.to_paint(view);
+    tiles.forget(first[1]);
+    tiles.forget(u32::MAX);
+    assert_eq!(tiles.to_paint(view), [first[1]]);
+}
+
+#[test]
 fn a_change_repaints_only_the_tiles_it_touches() {
     let mut p = Painted::new(&long_page());
     let mut tiles = Tiles::new();

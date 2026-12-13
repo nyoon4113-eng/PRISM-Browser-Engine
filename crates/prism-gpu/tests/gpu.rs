@@ -1,0 +1,244 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Small pages drawn off screen on the GPU, checked pixel by pixel. They
+//! need a GPU or a software one (lavapipe on Linux, WARP on Windows).
+
+use prism_css::Styler;
+use prism_dom::Dom;
+use prism_gpu::{Gpu, Renderer, read_pixels, wgpu};
+use prism_layout::Layout;
+use prism_paint::{DisplayList, TILE};
+use prism_text::{FontDb, TextShaper};
+use std::sync::{Arc, OnceLock};
+
+const SIZE: [u32; 2] = [300, 200];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+const WHITE: [u8; 4] = [255; 4];
+
+fn gpu() -> &'static Gpu {
+    static GPU: OnceLock<Gpu> = OnceLock::new();
+    GPU.get_or_init(|| Gpu::new().expect("a GPU, or a software one such as lavapipe or WARP"))
+}
+
+/// The display list of `html` in a window of `SIZE`, with text measured
+/// by the real fonts when `text`.
+fn list(html: &str, text: bool) -> Arc<DisplayList> {
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    let view = SIZE.map(|n| n as f32);
+    styler.set_viewport(view[0], view[1]);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    if text {
+        layout.set_shaper(Arc::new(TextShaper::default()));
+    }
+    let (page, _) = layout.layout(&dom, &styler, view);
+    Arc::new(DisplayList::build(&dom, &page))
+}
+
+struct Screen {
+    renderer: Renderer,
+    target: wgpu::Texture,
+}
+
+impl Screen {
+    fn new(html: &str) -> Screen {
+        Screen::with(list(html, false))
+    }
+
+    fn with(list: Arc<DisplayList>) -> Screen {
+        let gpu = gpu();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer =
+            Renderer::new(gpu, FontDb::shared(), format, SIZE, 1.0).expect("vello starts");
+        renderer.show(list);
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screen"),
+            size: wgpu::Extent3d {
+                width: SIZE[0],
+                height: SIZE[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Screen { renderer, target }
+    }
+
+    /// Draws a frame scrolled down by `scroll`; gives how many tiles it
+    /// drew because they came into view.
+    fn draw(&mut self, scroll: f32) -> usize {
+        let view = self.target.create_view(&Default::default());
+        self.renderer.draw(gpu(), &view, scroll).painted
+    }
+
+    fn pixels(&self) -> Vec<[u8; 4]> {
+        read_pixels(gpu(), &self.target)
+    }
+}
+
+fn at(pixels: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
+    pixels[(y * SIZE[0] + x) as usize]
+}
+
+fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 2)
+}
+
+#[track_caller]
+fn assert_pixel(pixels: &[[u8; 4]], x: u32, y: u32, want: [u8; 4]) {
+    let got = at(pixels, x, y);
+    assert!(close(got, want), "pixel {x},{y} is {got:?}, not {want:?}");
+}
+
+const RESET: &str = "<style>body{margin:0}</style>";
+
+#[test]
+fn boxes_land_where_layout_put_them() {
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='height:100px;background:red'></div>\
+         <div style='width:50px;height:50px;background:blue'></div>"
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    assert_pixel(&p, 10, 0, RED);
+    assert_pixel(&p, 299, 99, RED);
+    assert_pixel(&p, 0, 100, BLUE);
+    assert_pixel(&p, 49, 149, BLUE);
+    assert_pixel(&p, 50, 120, WHITE);
+    assert_pixel(&p, 10, 150, WHITE);
+}
+
+#[test]
+fn scrolling_moves_whole_pixels_and_draws_each_tile_once() {
+    // Stripes of 100 pixels, red then blue, 3,000 pixels down.
+    let stripes: String = (0..30)
+        .map(|i| {
+            let color = ["red", "blue"][i % 2];
+            format!("<div style='height:100px;background:{color}'></div>")
+        })
+        .collect();
+    let mut s = Screen::new(&format!("{RESET}{stripes}"));
+    let mut painted = 0;
+    let mut y = 0.0;
+    while y <= 2800.0 {
+        painted += s.draw(y);
+        y += 37.0;
+    }
+    s.draw(1030.0);
+    let p = s.pixels();
+    // 1030 is in a red stripe (1000 to 1100); 1100 is blue.
+    assert_pixel(&p, 5, 0, RED);
+    assert_pixel(&p, 5, 69, RED);
+    assert_pixel(&p, 5, 70, BLUE);
+    assert_pixel(&p, 5, 169, BLUE);
+    assert_pixel(&p, 5, 170, RED);
+    // Going back up finds every tile kept: none is drawn again.
+    let mut again = 0;
+    while y > 0.0 {
+        y -= 37.0;
+        again += s.draw(y.max(0.0));
+    }
+    let rows = (3000.0 / TILE).ceil() as usize;
+    assert!(
+        painted <= rows * 2,
+        "painted {painted} tiles for {rows} rows"
+    );
+    assert_eq!(again, 0, "tiles drawn again on the way back up");
+}
+
+#[test]
+fn see_through_and_clipped_boxes() {
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='height:50px;background:red;opacity:0.5'></div>\
+         <div style='width:100px;height:50px;overflow:hidden'>\
+           <div style='width:200px;height:200px;background:blue'></div></div>"
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    let half = at(&p, 10, 10);
+    assert!(
+        close(half, [255, 128, 128, 255]) || close(half, [255, 127, 127, 255]),
+        "half see-through red over white is {half:?}"
+    );
+    assert_pixel(&p, 99, 60, BLUE);
+    assert_pixel(&p, 100, 60, WHITE);
+    assert_pixel(&p, 50, 100, WHITE);
+}
+
+#[test]
+fn fixed_boxes_stay_put_while_scrolling() {
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='position:fixed;top:0;left:0;width:40px;height:20px;background:green'></div>\
+         <div style='height:2000px;background:blue'></div>"
+    ));
+    s.draw(500.0);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 5, GREEN);
+    assert_pixel(&p, 39, 19, GREEN);
+    assert_pixel(&p, 40, 5, BLUE);
+    assert_pixel(&p, 5, 20, BLUE);
+}
+
+#[test]
+fn borders_take_each_sides_color() {
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='width:80px;height:80px;border:10px solid;\
+         border-color:red green blue black'></div>"
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    assert_pixel(&p, 50, 3, RED);
+    assert_pixel(&p, 96, 50, GREEN);
+    assert_pixel(&p, 50, 96, BLUE);
+    assert_pixel(&p, 3, 50, [0, 0, 0, 255]);
+    assert_pixel(&p, 50, 50, WHITE);
+}
+
+#[test]
+fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
+    let mut s = Screen::with(list(
+        &format!("{RESET}<p style='margin:0;font:40px/50px sans-serif'>MMMM</p>"),
+        true,
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    let ink = |x0: u32, x1: u32, y0: u32, y1: u32| {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| at(&p, x, y)[0] < 128)
+            .count()
+    };
+    assert!(ink(0, 150, 0, 50) > 200, "the letters left too little ink");
+    assert_eq!(ink(0, 300, 60, 200), 0, "ink below the line");
+}
+
+#[test]
+fn a_change_draws_only_the_tiles_it_touches() {
+    let page = |color: &str| {
+        list(
+            &format!(
+                "{RESET}<div style='height:600px;background:blue'></div>\
+                 <div style='height:20px;background:{color}'></div>"
+            ),
+            false,
+        )
+    };
+    // Scrolled to the bottom, 420 pixels down.
+    let mut s = Screen::with(page("red"));
+    s.draw(420.0);
+    s.renderer.show(page("green"));
+    // The change is at 600 to 620: one row of tiles, two across.
+    assert_eq!(s.draw(420.0), 2);
+    assert_eq!(s.draw(420.0), 0);
+    assert_pixel(&s.pixels(), 5, 185, GREEN);
+    assert_pixel(&s.pixels(), 5, 175, BLUE);
+}

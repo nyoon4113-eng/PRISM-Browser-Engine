@@ -2,4 +2,30 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! PRISM's GPU stage.
+//! PRISM's GPU stage: puts a display list on the screen.
+//!
+//! The page is cut into 256-pixel tiles (see `prism_paint::Tiles`). A tile
+//! is drawn once by [vello](https://github.com/linebender/vello), a
+//! renderer that runs on the GPU's compute shaders, and kept in a texture
+//! called the atlas. Each frame then only copies the kept tiles to the
+//! screen at the scroll position, which is why scrolling stays smooth:
+//! the expensive part, drawing, happens once per tile, not once per frame.
+//!
+//! - [`Gpu`] finds a graphics card, or a software one when there is none.
+//! - [`Renderer`] keeps the tiles of one page and draws frames of it.
+//! - [`Compositor`] runs a renderer on its own thread for a window, so
+//!   scrolling never waits for the page to be laid out.
+
+mod atlas;
+mod compose;
+mod compositor;
+mod draw;
+mod gpu;
+mod platform;
+mod renderer;
+
+pub use compositor::{Compositor, Msg};
+pub use draw::Painter;
+pub use gpu::{Error, Gpu, read_pixels};
+pub use renderer::{Drawn, Renderer};
+pub use vello::wgpu;

@@ -5,31 +5,42 @@ on:
     branches: [stage-2-gpu]
 
 jobs:
-  api:
-    runs-on: ubuntu-latest
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo metadata --format-version 1 > /dev/null
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install fonts and a software GPU
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo fmt --all -- --check
       - name: Show the lockfile changes
-        run: git diff Cargo.lock
-      - name: Show the APIs
-        run: |
-          set +e
-          S=$(ls -d ~/.cargo/registry/src/*/)
-          ls $S | grep -E "wgpu|kurbo|color|peniko|vello|skrifa"
-          W=$(ls -d $S/wgpu-types-24*/src | head -1)
-          for t in InstanceDescriptor RequestAdapterOptions DeviceDescriptor SurfaceConfiguration TextureDescriptor SamplerDescriptor; do grep -rn "pub struct $t\b" -A30 $W | head -34; done
-          grep -rn "pub enum Maintain\b" -A10 $W
-          grep -rn "pub enum PresentMode" -A3 $W | head -5
-          grep -rn "impl.*Default for Limits" -A3 $W | head
-          A=$(ls -d $S/wgpu-24*/src/api | head -1)
-          grep -n "pub fn \|pub async fn " $A/instance.rs $A/adapter.rs $A/device.rs $A/surface.rs $A/queue.rs | head -80
-          grep -rn "pub fn create_surface\b" -A8 $A/instance.rs
-          grep -rn "pub enum SurfaceTarget\|impl.*From.*SurfaceTarget\|pub fn get_current_texture" -A4 $A | head -30
-          K=$(ls -d $S/kurbo-0.11*/src | head -1); grep -n "pub fn \|pub const fn " $K/stroke.rs | head -30
-          C=$(ls -d $S/color-0.3*/src | head -1); grep -rn "fn from_rgba8\|pub const TRANSPARENT\|pub const WHITE" $C | head
-          V=$(ls -d $S/vello-0.5*/src | head -1); grep -n "pub struct RendererOptions" -A30 $V/lib.rs; grep -n "pub fn render_to_texture\|pub fn new" -A6 $V/lib.rs | head -30
-          grep -rn "pub struct RenderParams" -A16 $V/lib.rs
-          grep -n "pub fn draw_glyphs\|pub fn normalized_coords\|pub fn hint\|pub fn font_size\|pub fn transform\|pub fn glyph_transform\|pub fn brush\|pub fn draw\b\|pub fn draw(" $V/scene.rs
-          grep -rn "pub fn push_layer\|pub fn fill\b\|pub fn fill(\|pub fn stroke(\|pub fn reset\|pub fn append" -A8 $V/scene.rs | head -70
-          true
+        if: runner.os == 'Linux'
+        run: cargo metadata --format-version 1 > /dev/null && git diff Cargo.lock
+      - run: cargo clippy -p prism-gpu -p prism-viewer -p prism-paint --all-targets -- -D warnings
+      - run: cargo test -p prism-gpu -p prism-paint
+      - name: Save a Wikipedia article
+        shell: bash
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Draw that article on the GPU and scroll it
+        run: cargo bench -p prism-gpu --bench scroll
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+          PRISM_SHOTS: ${{ github.workspace }}/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frames-${{ runner.os }}
+          path: shots
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prism-viewer

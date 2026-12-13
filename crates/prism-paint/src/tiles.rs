@@ -96,24 +96,38 @@ impl Tiles {
         changed
     }
 
-    /// The tiles that cover `view` (x, y, width, height on the page) and
-    /// are not painted yet, which now count as painted.
+    /// The tiles that cover `view` (x, y, width, height on the page), row
+    /// by row.
+    pub fn in_view(&self, view: [f32; 4]) -> impl Iterator<Item = u32> + use<> {
+        let first = |a: f32| (a / TILE).floor().max(0.0) as u32;
+        let last = |a: f32, n: u32| ((a / TILE).ceil().max(0.0) as u32).min(n);
+        let cols = self.cols;
+        let (c0, c1) = (first(view[0]), last(view[0] + view[2], cols));
+        (first(view[1])..last(view[1] + view[3], self.rows))
+            .flat_map(move |row| (c0..c1).map(move |col| row * cols + col))
+    }
+
+    /// The tiles that cover `view` and are not painted yet, which now
+    /// count as painted.
     pub fn to_paint(&mut self, view: [f32; 4]) -> Vec<u32> {
         let mut out = Vec::new();
-        let first = |a: f32| (a / TILE).floor().max(0.0) as u32;
-        let last = |a: f32, n: u32| ((a / TILE).ceil() as u32).min(n);
-        for row in first(view[1])..last(view[1] + view[3], self.rows) {
-            for col in first(view[0])..last(view[0] + view[2], self.cols) {
-                let t = row * self.cols + col;
-                let tile = &mut self.tiles[t as usize];
-                if !tile.fresh {
-                    tile.fresh = true;
-                    out.push(t);
-                }
+        for t in self.in_view(view) {
+            let tile = &mut self.tiles[t as usize];
+            if !tile.fresh {
+                tile.fresh = true;
+                out.push(t);
             }
         }
         self.paints += out.len() as u64;
         out
+    }
+
+    /// Marks tile `t` as not painted, as when its pixels were thrown away
+    /// to make room for others.
+    pub fn forget(&mut self, t: u32) {
+        if let Some(tile) = self.tiles.get_mut(t as usize) {
+            tile.fresh = false;
+        }
     }
 
     /// Where tile `t` is on the page: x, y, width, height.

@@ -1,0 +1,269 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Turning display list items into a vello scene: rectangles, borders and
+//! glyphs, inside the layers of their clipped and see-through groups.
+
+use prism_css::kw::border_top_style as style;
+use prism_paint::{DisplayList, Group, ItemKind, Rgba};
+use prism_text::FontDb;
+use std::collections::HashMap;
+use std::sync::Arc;
+use vello::Scene;
+use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, Stroke};
+use vello::peniko::{Blob, Color, Fill, Font, Mix};
+
+/// Draws display list items into vello scenes. It keeps every font it has
+/// loaded, since vello keeps a font's outlines on the GPU by the font's
+/// identity.
+pub struct Painter {
+    fonts: Arc<FontDb>,
+    loaded: HashMap<u32, Option<Font>>,
+    /// The groups whose layers are open, and whether each opened one.
+    open: Vec<(u32, bool)>,
+}
+
+impl Painter {
+    /// A painter that finds the glyphs of the display list's font keys in
+    /// `fonts`, the font list the text was shaped with.
+    pub fn new(fonts: Arc<FontDb>) -> Painter {
+        Painter {
+            fonts,
+            loaded: HashMap::new(),
+            open: Vec::new(),
+        }
+    }
+
+    /// Adds the items numbered `items` of `list` to `scene`, in order,
+    /// moved from the page by `to`.
+    pub fn draw(
+        &mut self,
+        scene: &mut Scene,
+        list: &DisplayList,
+        items: impl IntoIterator<Item = u32>,
+        to: Affine,
+    ) {
+        for i in items {
+            let item = &list.items[i as usize];
+            self.enter(scene, list, item.group, to);
+            let [x, y, w, h] = item.rect.map(f64::from);
+            let rect = Rect::new(x, y, x + w, y + h);
+            match &item.kind {
+                ItemKind::Fill(c) => scene.fill(Fill::NonZero, to, color(*c), None, &rect),
+                ItemKind::Border {
+                    widths,
+                    colors,
+                    styles,
+                } => border(scene, to, rect, widths, colors, styles),
+                ItemKind::Glyphs {
+                    font,
+                    size,
+                    color: c,
+                    glyphs,
+                } => {
+                    let Some(font) = self.font(*font) else {
+                        continue;
+                    };
+                    let placed = &list.glyphs[glyphs.start as usize..glyphs.end as usize];
+                    scene
+                        .draw_glyphs(font)
+                        .font_size(*size)
+                        .transform(to)
+                        .brush(color(*c))
+                        .draw(
+                            Fill::NonZero,
+                            placed.iter().map(|g| vello::Glyph {
+                                id: g.id,
+                                x: g.x,
+                                y: g.y,
+                            }),
+                        );
+                }
+            }
+        }
+        self.leave(scene, 0);
+    }
+
+    /// Closes the open layers that are not around `group` and opens the
+    /// ones that are, from the outside in.
+    fn enter(&mut self, scene: &mut Scene, list: &DisplayList, group: u32, to: Affine) {
+        let mut chain = Vec::new();
+        let mut g = group;
+        while g != 0 {
+            chain.push(g);
+            g = list.groups[g as usize].parent;
+        }
+        chain.reverse();
+        let same = self
+            .open
+            .iter()
+            .zip(&chain)
+            .take_while(|((a, _), b)| a == *b)
+            .count();
+        self.leave(scene, same);
+        for &g in &chain[same..] {
+            let opened = layer(scene, &list.groups[g as usize], to);
+            self.open.push((g, opened));
+        }
+    }
+
+    /// Closes open layers until `keep` are left.
+    fn leave(&mut self, scene: &mut Scene, keep: usize) {
+        while self.open.len() > keep {
+            if let Some((_, true)) = self.open.pop() {
+                scene.pop_layer();
+            }
+        }
+    }
+
+    fn font(&mut self, key: u32) -> Option<&Font> {
+        let fonts = &self.fonts;
+        self.loaded
+            .entry(key)
+            .or_insert_with(|| {
+                let (data, index) = fonts.data(key)?;
+                Some(Font::new(Blob::new(Arc::new(data)), index))
+            })
+            .as_ref()
+    }
+}
+
+/// Opens the layer of a group, if it needs one: a clip, or see-through
+/// drawing. Gives whether it opened one.
+fn layer(scene: &mut Scene, group: &Group, to: Affine) -> bool {
+    let clip = group.clip.map(|[x, y, w, h]| {
+        let [x, y, w, h] = [x, y, w, h].map(f64::from);
+        Rect::new(x, y, x + w, y + h)
+    });
+    if group.opacity < 1.0 {
+        // A layer of everything, when it does not clip.
+        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
+        scene.push_layer(Mix::Normal, group.opacity, to, &clip.unwrap_or(all));
+    } else if let Some(clip) = clip {
+        scene.push_layer(Mix::Clip, 1.0, to, &clip);
+    } else {
+        return false;
+    }
+    true
+}
+
+fn color([r, g, b, a]: Rgba) -> Color {
+    Color::from_rgba8(r, g, b, a)
+}
+
+/// Bands across a border's width, from the outside in (as fractions of
+/// it), and how each band is shaded: `Some(true)` darkens its top and left
+/// sides, `Some(false)` its bottom and right sides.
+type Bands = &'static [(f64, f64, Option<bool>)];
+
+/// How each border style with bands is drawn, by its keyword number.
+const BANDS: [(u8, Bands); 6] = [
+    (style::SOLID, &[(0.0, 1.0, None)]),
+    (
+        style::DOUBLE,
+        &[(0.0, 1.0 / 3.0, None), (2.0 / 3.0, 1.0, None)],
+    ),
+    (
+        style::GROOVE,
+        &[(0.0, 0.5, Some(true)), (0.5, 1.0, Some(false))],
+    ),
+    (
+        style::RIDGE,
+        &[(0.0, 0.5, Some(false)), (0.5, 1.0, Some(true))],
+    ),
+    (style::INSET, &[(0.0, 1.0, Some(true))]),
+    (style::OUTSET, &[(0.0, 1.0, Some(false))]),
+];
+
+/// Draws a border inside `rect`. Each side is the trapezoid between the
+/// outer and inner edges, so the corners meet on the diagonal.
+fn border(
+    scene: &mut Scene,
+    to: Affine,
+    rect: Rect,
+    widths: &[f32; 4],
+    colors: &[Rgba; 4],
+    styles: &[u8; 4],
+) {
+    let [t, r, b, l] = widths.map(f64::from);
+    let outer = [
+        Point::new(rect.x0, rect.y0),
+        Point::new(rect.x1, rect.y0),
+        Point::new(rect.x1, rect.y1),
+        Point::new(rect.x0, rect.y1),
+    ];
+    let inner = [
+        Point::new(rect.x0 + l, rect.y0 + t),
+        Point::new(rect.x1 - r, rect.y0 + t),
+        Point::new(rect.x1 - r, rect.y1 - b),
+        Point::new(rect.x0 + l, rect.y1 - b),
+    ];
+    for side in 0..4 {
+        let (width, c, s) = (widths[side], colors[side], styles[side]);
+        if width <= 0.0 || c[3] == 0 {
+            continue;
+        }
+        let next = (side + 1) % 4;
+        // The side's edges, `at` 0 being the outside and 1 the inside.
+        let edge = |at: f64| {
+            (
+                outer[side].lerp(inner[side], at),
+                outer[next].lerp(inner[next], at),
+            )
+        };
+        let band = |from: f64, till: f64| {
+            let ((a, b), (c, d)) = (edge(from), edge(till));
+            polygon(&[a, b, d, c])
+        };
+        if s == style::DOTTED || s == style::DASHED {
+            let w = f64::from(width);
+            let (a, b) = edge(0.5);
+            let mut line = BezPath::new();
+            line.move_to(a);
+            line.line_to(b);
+            let stroke = match s == style::DOTTED {
+                true => Stroke::new(w)
+                    .with_caps(Cap::Round)
+                    .with_dashes(0.0, [0.0, 2.0 * w]),
+                false => Stroke::new(w).with_dashes(0.0, [3.0 * w, 2.0 * w]),
+            };
+            scene.push_layer(Mix::Clip, 1.0, to, &band(0.0, 1.0));
+            scene.stroke(&stroke, to, color(c), None, &line);
+            scene.pop_layer();
+            continue;
+        }
+        let Some((_, bands)) = BANDS.iter().find(|(k, _)| *k == s) else {
+            continue;
+        };
+        // A border too thin to split is drawn solid.
+        let bands: Bands = match width < 3.0 {
+            true => BANDS[0].1,
+            false => bands,
+        };
+        let top_left = side == 0 || side == 3;
+        for &(from, till, dark) in bands {
+            let c = match dark == Some(top_left) {
+                true => darker(c),
+                false => c,
+            };
+            scene.fill(Fill::NonZero, to, color(c), None, &band(from, till));
+        }
+    }
+}
+
+fn polygon(points: &[Point]) -> BezPath {
+    let mut path = BezPath::new();
+    path.move_to(points[0]);
+    for &p in &points[1..] {
+        path.line_to(p);
+    }
+    path.close_path();
+    path
+}
+
+/// The shaded side of a 3D-looking border: two thirds as bright.
+fn darker([r, g, b, a]: Rgba) -> Rgba {
+    let d = |c: u8| (u16::from(c) * 2 / 3) as u8;
+    [d(r), d(g), d(b), a]
+}
