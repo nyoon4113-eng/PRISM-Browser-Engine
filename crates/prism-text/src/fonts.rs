@@ -14,7 +14,7 @@ use prism_css::Family;
 use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 /// A font face, read and ready to shape with.
@@ -192,7 +192,7 @@ impl FontDb {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .entry(info.path.clone())
-                    .or_insert_with(|| std::fs::read(&info.path).ok().map(|b| &*b.leak()));
+                    .or_insert_with(|| read(&info.path));
                 Face::new(data?, info.index)
             })
             .as_ref()
@@ -306,6 +306,22 @@ impl FontDb {
     }
 }
 
+/// A font file's bytes, kept for as long as PRISM runs. The file is mapped
+/// into memory rather than read: shaping reads a few of a font's tables, so
+/// only those parts come off the disk. That matters for the large fonts
+/// with many scripts (a Chinese, Japanese and Korean font is 20 MB or more).
+fn read(path: &Path) -> Option<&'static [u8]> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: the map is only read, and stays mapped as long as PRISM
+    // runs. It is sound as long as no other program changes the file while
+    // it is mapped; system fonts change only when fonts are installed or
+    // removed, a risk every program that maps fonts takes (Firefox, Chrome
+    // and fontdb do).
+    match unsafe { memmap2::Mmap::map(&file) } {
+        Ok(map) => Some(&**Box::leak(Box::new(map))),
+        Err(_) => std::fs::read(path).ok().map(|b| &*b.leak()),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

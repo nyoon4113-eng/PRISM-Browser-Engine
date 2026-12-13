@@ -2617,6 +2617,8 @@ name = "prism-text"
 version = "0.0.1"
 dependencies = [
  "dwrote",
+ "memmap2",
+ "prism-core",
  "prism-css",
  "prism-dom",
  "prism-layout",
