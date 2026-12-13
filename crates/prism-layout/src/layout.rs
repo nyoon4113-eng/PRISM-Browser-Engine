@@ -243,44 +243,66 @@ impl Cx<'_> {
 }
 
 /// The results of every box. On one thread they are written in place, as
-/// Taffy and Servo do; a beam's worker keeps its own changes on top of the
-/// shared results and hands them back when its job ends.
+/// Taffy and Servo do. A beam's worker writes its own copy of the run of
+/// boxes it was given and reads the rest of the page as it was; anything
+/// it changes outside that run is kept aside and handed back.
 pub enum View<'a> {
     Own(&'a mut [Out]),
-    Over {
+    Part {
         base: &'a [Out],
-        over: Map<u32, Out>,
+        first: u32,
+        mine: &'a mut [Out],
+        stray: Map<u32, Out>,
     },
 }
 
 impl<'a> View<'a> {
-    /// A worker's view: its changes on top of `base`.
-    pub fn new(base: &'a [Out]) -> View<'a> {
-        View::Over {
+    /// A worker's view: its own copy `mine` of the boxes from `first` on,
+    /// over `base`.
+    pub fn part(base: &'a [Out], first: u32, mine: &'a mut [Out]) -> View<'a> {
+        View::Part {
             base,
-            over: Map::default(),
+            first,
+            mine,
+            stray: Map::default(),
         }
     }
 
     pub fn get(&self, b: u32) -> &Out {
         match self {
             View::Own(out) => &out[b as usize],
-            View::Over { base, over } => over.get(&b).unwrap_or(&base[b as usize]),
+            View::Part {
+                base,
+                first,
+                mine,
+                stray,
+            } => match mine.get(b.wrapping_sub(*first) as usize) {
+                Some(out) => out,
+                None => stray.get(&b).unwrap_or(&base[b as usize]),
+            },
         }
     }
 
     pub fn set(&mut self, b: u32) -> &mut Out {
         match self {
             View::Own(out) => &mut out[b as usize],
-            View::Over { base, over } => over.entry(b).or_insert_with(|| base[b as usize].clone()),
+            View::Part {
+                base,
+                first,
+                mine,
+                stray,
+            } => match mine.get_mut(b.wrapping_sub(*first) as usize) {
+                Some(out) => out,
+                None => stray.entry(b).or_insert_with(|| base[b as usize].clone()),
+            },
         }
     }
 
-    /// A worker's changes.
+    /// What a worker changed outside its own boxes.
     pub fn changes(self) -> Vec<(u32, Out)> {
         match self {
             View::Own(_) => Vec::new(),
-            View::Over { over, .. } => over.into_iter().collect(),
+            View::Part { stray, .. } => stray.into_iter().collect(),
         }
     }
 }

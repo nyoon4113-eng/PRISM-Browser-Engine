@@ -103,6 +103,8 @@ pub struct Boxes {
     pub text: String,
     /// The first box of each node, by node index; `NONE` for none.
     pub of_node: Vec<u32>,
+    /// One past the last box of each box's subtree.
+    ends: Vec<u32>,
 }
 
 impl Boxes {
@@ -112,6 +114,12 @@ impl Boxes {
 
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+
+    /// How many boxes `b`'s subtree holds, `b` included. Boxes are
+    /// numbered in tree order, so they are `b` and the ones right after.
+    pub fn subtree_len(&self, b: u32) -> u32 {
+        self.ends[b as usize] - b
     }
 
     pub fn get(&self, b: u32) -> &BoxData {
@@ -172,8 +180,17 @@ impl Boxes {
         boxes
     }
 
-    /// Sets levels and the float flags, once the tree is built.
+    /// Numbers the boxes in tree order, then sets levels, subtree ends
+    /// and the float flags, once the tree is built.
     fn finish(&mut self) {
+        self.renumber();
+        self.ends = (1..=self.list.len() as u32).collect();
+        for b in (0..self.list.len()).rev() {
+            let last = self.list[b].last;
+            if last != NONE {
+                self.ends[b] = self.ends[last as usize];
+            }
+        }
         for i in 1..self.list.len() {
             let p = self.list[i].parent as usize;
             self.list[i].level = self.list[p].level + 1;
@@ -193,6 +210,53 @@ impl Boxes {
                 data.flags |= FLOATY;
                 up = data.parent;
             }
+        }
+    }
+}
+
+impl Boxes {
+    /// Numbers the boxes in tree order, so every subtree is one run of
+    /// numbers: anonymous boxes are made after the boxes they wrap.
+    fn renumber(&mut self) {
+        let n = self.list.len();
+        let mut order = Vec::with_capacity(n);
+        let mut stack = vec![0u32];
+        while let Some(b) = stack.pop() {
+            order.push(b);
+            let from = stack.len();
+            stack.extend(self.children(b));
+            stack[from..].reverse();
+        }
+        if order.iter().enumerate().all(|(i, &b)| i as u32 == b) && order.len() == n {
+            return;
+        }
+        // Boxes no longer in the tree keep their order, after it.
+        let mut new = vec![NONE; n];
+        for (i, &b) in order.iter().enumerate() {
+            new[b as usize] = i as u32;
+        }
+        for (b, at) in new.iter_mut().enumerate() {
+            if *at == NONE {
+                *at = order.len() as u32;
+                order.push(b as u32);
+            }
+        }
+        let at = |b: u32| if b == NONE { NONE } else { new[b as usize] };
+        let mut old: Vec<Option<BoxData>> = std::mem::take(&mut self.list)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.list = order
+            .iter()
+            .map(|&b| {
+                let mut d = old[b as usize].take().expect("each box once");
+                (d.parent, d.first, d.last, d.next) =
+                    (at(d.parent), at(d.first), at(d.last), at(d.next));
+                d
+            })
+            .collect();
+        for b in &mut self.of_node {
+            *b = at(*b);
         }
     }
 }

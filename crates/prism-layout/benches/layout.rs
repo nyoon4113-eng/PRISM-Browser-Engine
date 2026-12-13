@@ -104,7 +104,7 @@ fn main() {
         one_ms / beams_ms
     );
     println!(
-        "jobs             {} levels split, {} subtrees laid out whole",
-        beams_report.levels, beams_report.subtrees
+        "jobs             {} boxes at the top on one thread, {} subtrees laid out whole",
+        beams_report.top, beams_report.subtrees
     );
 }
