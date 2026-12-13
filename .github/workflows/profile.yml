@@ -27,7 +27,7 @@ jobs:
           PRISM_PAGE: ${{ github.workspace }}/page.html
         run: |
           set +e
-          PERF=$(ls /usr/lib/linux-tools/*/perf | head -1)
+          PERF=$(find /usr/lib/linux-tools* /usr/bin -name perf -type f 2>/dev/null | head -1); echo "perf: $PERF"
           for b in prism-css:style prism-layout:layout prism-text:text prism-paint:paint; do
             p=${b%%:*}; n=${b##*:}
             echo "=================== $n"
