@@ -372,7 +372,7 @@ impl Builder<'_> {
         let o = &self.page.out[b as usize];
         let rect = [o.page[0], o.page[1], o.w, o.h];
         let origin = match css.transform_origin() {
-            Value::List(xy) if xy.len() == 2 => {
+            Value::List(xy) if xy.len() >= 2 => {
                 let at = |v: &Value, whole: f32| match v {
                     Value::Px(n) => *n,
                     Value::Percent(p) => p * whole / 100.0,

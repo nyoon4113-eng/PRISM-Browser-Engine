@@ -61,20 +61,21 @@ fn transforms_read_and_compute() {
 #[test]
 fn transform_origin_takes_words_in_either_order() {
     let cases = [
-        ("left", "0% 50%"),
-        ("top", "50% 0%"),
-        ("top left", "0% 0%"),
-        ("right 10px", "100% 10px"),
-        ("10px bottom", "10px 100%"),
+        ("left", "left center"),
+        ("top", "center top"),
+        ("top left", "left top"),
+        ("right 10px", "right 10px"),
+        ("10px bottom 2px", "10px bottom 2px"),
     ];
     for (css, want) in cases {
         let decls = Declarations::parse(&format!("transform-origin: {css}"));
         assert_eq!(decls.value("transform-origin"), want, "{css}");
     }
-    assert_eq!(
-        Declarations::parse("transform-origin: left right").value("transform-origin"),
-        ""
-    );
+    // Two words of one axis, or a length before an x word.
+    for css in ["left right", "1px left", "top 1px"] {
+        let decls = Declarations::parse(&format!("transform-origin: {css}"));
+        assert_eq!(decls.value("transform-origin"), "", "{css}");
+    }
 }
 
 #[test]

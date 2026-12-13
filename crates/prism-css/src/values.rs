@@ -344,6 +344,15 @@ impl Type {
             Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
             Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin => None,
             Type::Names => input.attempt(|input| match input.next()? {
+                // A quoted name that is a keyword keeps its quotes.
+                Tok::Str(text)
+                    if is_wide(text)
+                        || ["none", "default"]
+                            .iter()
+                            .any(|w| text.eq_ignore_ascii_case(w)) =>
+                {
+                    Some(Value::Str(text.clone()))
+                }
                 Tok::Str(text) => Some(Value::Ident(text.clone())),
                 Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
                 _ => None,
@@ -403,13 +412,17 @@ impl Type {
                 Some(rule) => Value::Frames(Frames::compute(rule, cx)),
                 None => value.clone(),
             },
-            (Type::Origin, Value::List(xy)) => {
+            (Type::Origin, Value::List(xyz)) => {
                 let along = Type::Length {
                     min0: false,
                     percent: true,
                     words: &[],
                 };
-                Value::List(xy.iter().map(|v| along.compute(v, cx)).collect())
+                let at = |v: &Value| match v {
+                    Value::Keyword(k) => Value::Percent(ORIGIN_PLACE[*k as usize].0),
+                    _ => along.compute(v, cx),
+                };
+                Value::List(xyz.iter().map(at).collect())
             }
             (Type::Color, Value::Color(c)) => Value::Color(c.resolve(cx.color)),
             (Type::LineWidth, Value::Keyword(k)) => Value::Px(LINE_WIDTH_PX[*k as usize]),
@@ -502,10 +515,17 @@ impl Type {
                 return parts.join(", ");
             }
             (Type::Time { .. }, Value::Number(s)) => return format!("{}s", num(*s)),
-            (Type::Origin, Value::List(xy)) => {
-                let parts: Vec<String> = xy.iter().map(|v| self.to_css(v)).collect();
+            (Type::Origin, Value::List(xyz)) => {
+                let parts: Vec<String> = xyz
+                    .iter()
+                    .map(|v| match v {
+                        Value::Keyword(k) => ORIGIN_WORDS[*k as usize].to_owned(),
+                        _ => self.to_css(v),
+                    })
+                    .collect();
                 return parts.join(" ");
             }
+            (Type::Names, Value::Ident(name)) => return escape_ident(name),
             _ => {}
         }
         match value {
@@ -767,35 +787,61 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
 /// Reads a `transform-origin`: one or two of `left`, `center`, `right`,
 /// `top`, `bottom`, lengths and percentages, as x then y.
 fn origin(input: &mut Input) -> Option<Value> {
-    const WORDS: [&str; 5] = ["left", "center", "right", "top", "bottom"];
-    // Each word: its percentage, and whether it says x (Some(true)), y
-    // (Some(false)) or either (None).
-    const PLACE: [(f32, Option<bool>); 5] = [
-        (0.0, Some(true)),
-        (50.0, None),
-        (100.0, Some(true)),
-        (0.0, Some(false)),
-        (100.0, Some(false)),
-    ];
-    let mut read = || -> Option<(Value, Option<bool>)> {
-        if let Some(w) = input.try_keyword(&WORDS) {
-            let (pct, axis) = PLACE[w as usize];
-            return Some((Value::Length(pct, Unit::Percent), axis));
+    // A word, and whether it says x (Some(true)), y (Some(false)) or
+    // either (None); a length says either.
+    let mut read = || -> Option<(Value, Option<bool>, bool)> {
+        if let Some(w) = input.try_keyword(&ORIGIN_WORDS) {
+            return Some((Value::Keyword(w), ORIGIN_PLACE[w as usize].1, true));
         }
-        Some((length(input, false, true)?, None))
+        Some((length(input, false, true)?, None, false))
     };
-    let center = || Value::Length(50.0, Unit::Percent);
-    let (a, a_axis) = read()?;
-    let (x, y) = match read() {
-        None if a_axis == Some(false) => (center(), a),
-        None => (a, center()),
-        Some((b, b_axis)) => match (a_axis, b_axis) {
+    let center = || Value::Keyword(1);
+    let (a, a_axis, a_word) = read()?;
+    let mut xyz = match read() {
+        None if a_axis == Some(false) => vec![center(), a],
+        None => vec![a, center()],
+        Some((b, b_axis, b_word)) => match (a_axis, b_axis) {
             (Some(false), Some(false)) | (Some(true), Some(true)) => return None,
-            (Some(false), _) | (_, Some(true)) => (b, a),
-            _ => (a, b),
+            // A length is x first, then y.
+            (_, Some(true)) | (Some(false), _) if !(a_word && b_word) => return None,
+            (Some(false), _) | (_, Some(true)) => vec![b, a],
+            _ => vec![a, b],
         },
     };
-    Some(Value::List([x, y].into()))
+    if xyz.len() == 2
+        && let Some(z) = input.attempt(|input| length(input, false, false))
+    {
+        xyz.push(z);
+    }
+    Some(Value::List(xyz.into()))
+}
+
+/// The words of `transform-origin`, and the percentage and axis of each.
+const ORIGIN_WORDS: [&str; 5] = ["left", "center", "right", "top", "bottom"];
+const ORIGIN_PLACE: [(f32, Option<bool>); 5] = [
+    (0.0, Some(true)),
+    (50.0, None),
+    (100.0, Some(true)),
+    (0.0, Some(false)),
+    (100.0, Some(false)),
+];
+
+/// A name written so CSS reads it back as the same identifier.
+fn escape_ident(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let plain = c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+        let leading_digit = c.is_ascii_digit() && (i == 0 || (i == 1 && name.starts_with('-')));
+        if leading_digit || c.is_ascii_control() {
+            out += &format!("\\{:x} ", c as u32);
+        } else {
+            if !plain || (name == "-" && i == 0) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Reads `display`. Two- and three-word values are turned into the one
