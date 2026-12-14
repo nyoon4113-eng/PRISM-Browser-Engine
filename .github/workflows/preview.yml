@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           for t in before after; do
-            (cd $t && cargo bench --no-run -p prism-css -p prism-layout -p prism-text)
+            (cd $t && cargo bench --no-run -p prism-css -p prism-layout -p prism-text -p prism-paint)
           done
       - name: Take turns
         shell: bash
@@ -178,7 +178,8 @@ jobs:
               echo "=== round $round: $t"
               (cd $t && cargo bench -q -p prism-css --bench style | grep -E "thread|beams|router" \
                 && cargo bench -q -p prism-layout --bench layout | grep -E "thread|beams|router" \
-                && cargo bench -q -p prism-text --bench text | grep -E "thread|beams|router")
+                && cargo bench -q -p prism-text --bench text | grep -E "thread|beams|router" \\
+                && cargo bench -q -p prism-paint --bench paint | grep -E "tiles|one|simd|beams|router")
             done
           done
       - name: Stylo, before and after
