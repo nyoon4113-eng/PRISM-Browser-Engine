@@ -438,6 +438,7 @@ impl Router {
             items,
             start_ns,
             dur_ns: 0,
+            failed: false,
         };
         let _ = self.trace.try_send(event);
     }

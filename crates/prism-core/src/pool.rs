@@ -98,6 +98,8 @@ pub struct Event {
     /// When it started, in nanoseconds since the router was made.
     pub start_ns: u64,
     pub dur_ns: u64,
+    /// Whether its handler panicked on any of its items.
+    pub failed: bool,
 }
 
 /// The `lane` of a beam that did not run.
@@ -390,24 +392,27 @@ impl Shared {
             }
         }
         let dur_ns = start.elapsed().as_nanos() as u64;
+        let items = ranges
+            .iter()
+            .fold(0u32, |n, r| n.saturating_add(r.end - r.start));
+        // A crashed beam's time says nothing about its cost, but it is
+        // still shown, so a crash is easy to find in the visualizer.
         if !failed {
-            let items = ranges
-                .iter()
-                .fold(0u32, |n, r| n.saturating_add(r.end - r.start));
             self.cost.learn(task.kind, items, dur_ns);
-            let _ = self.trace.try_send(Event {
-                job: task.job,
-                kind: task.kind,
-                priority: task.priority,
-                route: task.route,
-                lane: me as u16,
-                stolen,
-                parts: task.parts,
-                items,
-                start_ns: start.duration_since(self.epoch).as_nanos() as u64,
-                dur_ns,
-            });
         }
+        let _ = self.trace.try_send(Event {
+            job: task.job,
+            kind: task.kind,
+            priority: task.priority,
+            route: task.route,
+            lane: me as u16,
+            stolen,
+            parts: task.parts,
+            items,
+            start_ns: start.duration_since(self.epoch).as_nanos() as u64,
+            dur_ns,
+            failed,
+        });
         if self.pending.fetch_sub(1, AcqRel) == 1 {
             let _sleeping = lock(&self.sleep);
             self.idle.notify_all();

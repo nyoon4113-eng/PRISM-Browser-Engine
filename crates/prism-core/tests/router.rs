@@ -512,6 +512,18 @@ fn panic_does_not_strand_merged_ranges_or_waiters() {
 }
 
 #[test]
+fn crashed_beams_still_show_up() {
+    let (mut k, _) = kind(1.0, false, Duration::ZERO);
+    k.run = Arc::new(|items| assert_ne!(items.start, 0));
+    let mut router = Router::with(vec![k], WHOLE, &Topology::with_classes(&[P, P]));
+    router.submit(Beam::new(0, Now, 0..1));
+    router.submit(Beam::new(0, Now, 1..2));
+    let events = ran(&mut router);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events.iter().filter(|e| e.failed).count(), 1);
+}
+
+#[test]
 fn discarding_offscreen_work_preserves_visible_work() {
     let (k, log) = kind(1.0, false, Duration::ZERO);
     let mut router = Router::new(vec![k]);

@@ -141,6 +141,7 @@ mod tests {
             items,
             start_ns,
             dur_ns,
+            failed: false,
         }
     }
 
