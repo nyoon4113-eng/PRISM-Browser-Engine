@@ -1,0 +1,308 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Light Trail: a compact record of what a run did.
+//!
+//! PRISM JS runs are fully repeatable: `Math.random` is seeded and
+//! nothing depends on the clock. So a run can be recorded as a trail of
+//! small events (a function was entered or left, an instruction saw a
+//! new type color) and replayed later. Replaying the same script must
+//! give the same output and the same trail, event for event. A trail can
+//! also be "scrubbed" like a video: [`scrub`] rebuilds the call stack at
+//! any event.
+//!
+//! Events are written as variable-length integers, so most take two or
+//! three bytes.
+
+use crate::engine::{Engine, St};
+
+/// How much Light Trail records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TrailLevel {
+    /// Nothing. Costs one branch per call.
+    Off,
+    /// Function enter and leave, and each new type color.
+    Summary,
+    /// Everything in `Summary`, plus every instruction run.
+    Full,
+}
+
+/// One trail event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A function started, at a light level (0 is Glow) on a lane.
+    Enter { func: u32, level: u8, lane: u8 },
+    /// A function returned or threw.
+    Leave { func: u32 },
+    /// A feedback slot saw a new color; `colors` is its full set now.
+    /// Slot `2n` is slot `n`'s first value and `2n + 1` its second.
+    Colors { func: u32, slot: u32, colors: u8 },
+    /// An instruction at byte `pc` is about to run (only in `Full`).
+    Step { func: u32, pc: u32 },
+}
+
+const MAGIC: &[u8; 8] = b"PRISMTRL";
+const VERSION: u8 = 1;
+
+/// The recorder.
+pub(crate) struct Trail {
+    pub level: TrailLevel,
+    pub bytes: Vec<u8>,
+    pub output: String,
+}
+
+fn put(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+fn get(b: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let mut n = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *b.get(*pos).ok_or("the trail ends too early")?;
+        *pos += 1;
+        n |= ((byte & 0x7F) as u64) << shift;
+        if byte < 0x80 {
+            return Ok(n);
+        }
+    }
+    Err("a number in the trail is too long".into())
+}
+
+impl Trail {
+    pub fn new(level: TrailLevel) -> Trail {
+        Trail {
+            level,
+            bytes: Vec::new(),
+            output: String::new(),
+        }
+    }
+
+    #[inline]
+    pub fn on(&self) -> bool {
+        self.level != TrailLevel::Off
+    }
+
+    pub fn push(&mut self, e: Event) {
+        let b = &mut self.bytes;
+        match e {
+            Event::Enter { func, level, lane } => {
+                put(b, 0);
+                put(b, func as u64);
+                b.extend([level, lane]);
+            }
+            Event::Leave { func } => {
+                put(b, 1);
+                put(b, func as u64);
+            }
+            Event::Colors { func, slot, colors } => {
+                put(b, 2);
+                put(b, func as u64);
+                put(b, slot as u64);
+                b.push(colors);
+            }
+            Event::Step { func, pc } => {
+                put(b, 3);
+                put(b, func as u64);
+                put(b, pc as u64);
+            }
+        }
+    }
+}
+
+/// Reads events back from their bytes.
+pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
+    let mut pos = 0;
+    let mut out = Vec::new();
+    let byte = |pos: &mut usize| -> Result<u8, String> {
+        *pos += 1;
+        b.get(*pos - 1)
+            .copied()
+            .ok_or_else(|| "the trail ends too early".to_string())
+    };
+    while pos < b.len() {
+        let tag = get(b, &mut pos)?;
+        let func = get(b, &mut pos)? as u32;
+        out.push(match tag {
+            0 => Event::Enter {
+                func,
+                level: byte(&mut pos)?,
+                lane: byte(&mut pos)?,
+            },
+            1 => Event::Leave { func },
+            2 => Event::Colors {
+                func,
+                slot: get(b, &mut pos)? as u32,
+                colors: byte(&mut pos)?,
+            },
+            3 => Event::Step {
+                func,
+                pc: get(b, &mut pos)? as u32,
+            },
+            _ => return Err(format!("unknown trail event {tag}")),
+        });
+    }
+    Ok(out)
+}
+
+/// The call stack (function ids, outermost first) after the first `n` events.
+pub fn scrub(events: &[Event], n: usize) -> Vec<u32> {
+    let mut stack = Vec::new();
+    for e in &events[..n.min(events.len())] {
+        match e {
+            Event::Enter { func, .. } => stack.push(*func),
+            Event::Leave { .. } => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack
+}
+
+/// A saved trail: the settings a run needs to repeat itself, its
+/// output, and its events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrailFile {
+    pub level: TrailLevel,
+    pub seed: u64,
+    pub feedback: bool,
+    /// A hash of the script, so a trail is never replayed on another one.
+    pub source_hash: u64,
+    pub output: String,
+    pub events: Vec<u8>,
+}
+
+/// A repeatable hash of the script text.
+pub fn source_hash(source: &str) -> u64 {
+    source.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+impl TrailFile {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = MAGIC.to_vec();
+        b.extend([VERSION, self.level as u8, self.feedback as u8]);
+        b.extend(self.seed.to_le_bytes());
+        b.extend(self.source_hash.to_le_bytes());
+        put(&mut b, self.output.len() as u64);
+        b.extend(self.output.as_bytes());
+        put(&mut b, self.events.len() as u64);
+        b.extend(&self.events);
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<TrailFile, String> {
+        if b.len() < 27 || &b[..8] != MAGIC {
+            return Err("not a Light Trail file".into());
+        }
+        if b[8] != VERSION {
+            return Err(format!("trail version {} is not supported", b[8]));
+        }
+        let level = match b[9] {
+            0 => TrailLevel::Off,
+            1 => TrailLevel::Summary,
+            2 => TrailLevel::Full,
+            n => return Err(format!("unknown trail level {n}")),
+        };
+        let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
+        let (seed, source_hash) = (word(11), word(19));
+        let mut pos = 27;
+        let chunk = |pos: &mut usize| -> Result<Vec<u8>, String> {
+            let len = get(b, pos)? as usize;
+            let part = b
+                .get(*pos..*pos + len)
+                .ok_or("the trail ends too early")?
+                .to_vec();
+            *pos += len;
+            Ok(part)
+        };
+        let output =
+            String::from_utf8(chunk(&mut pos)?).map_err(|_| "the trail output is not UTF-8")?;
+        let events = chunk(&mut pos)?;
+        Ok(TrailFile {
+            level,
+            seed,
+            feedback: b[10] != 0,
+            source_hash,
+            output,
+            events,
+        })
+    }
+}
+
+impl Engine {
+    #[inline]
+    pub(crate) fn trail_enter(&mut self, func: u32) {
+        if self.trail.on() {
+            self.trail.push(Event::Enter {
+                func,
+                level: 0,
+                lane: 0,
+            });
+        }
+    }
+
+    #[inline]
+    pub(crate) fn trail_leave(&mut self, func: u32) {
+        if self.trail.on() {
+            self.trail.push(Event::Leave { func });
+        }
+    }
+
+    pub(crate) fn trail_step(&mut self, st: &St) {
+        self.trail.push(Event::Step {
+            func: st.func.id,
+            pc: st.pc as u32,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_round_trip() {
+        let mut t = Trail::new(TrailLevel::Full);
+        let events = vec![
+            Event::Enter {
+                func: 0,
+                level: 0,
+                lane: 0,
+            },
+            Event::Colors {
+                func: 300,
+                slot: 5,
+                colors: 0b101,
+            },
+            Event::Step {
+                func: 0,
+                pc: 70_000,
+            },
+            Event::Leave { func: 0 },
+        ];
+        for e in &events {
+            t.push(e.clone());
+        }
+        assert_eq!(decode(&t.bytes).unwrap(), events);
+        assert_eq!(scrub(&events, 2), vec![0]);
+        assert_eq!(scrub(&events, 4), Vec::<u32>::new());
+        let f = TrailFile {
+            level: TrailLevel::Full,
+            seed: 9,
+            feedback: true,
+            source_hash: 7,
+            output: "hi\n".into(),
+            events: t.bytes,
+        };
+        assert_eq!(TrailFile::from_bytes(&f.to_bytes()).unwrap(), f);
+        assert!(TrailFile::from_bytes(b"nope").is_err());
+        assert!(decode(&[2, 1]).is_err());
+    }
+}

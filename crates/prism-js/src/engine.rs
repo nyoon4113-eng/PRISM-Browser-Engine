@@ -1,0 +1,1265 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The engine: frames, calls, exceptions, scopes, properties and the
+//! rules for turning one type into another.
+//!
+//! Glow (in [`crate::ops`]) decodes instructions; everything an
+//! instruction needs that is more than a line or two lives here.
+
+use crate::builtins::{self, NATIVES};
+use crate::compiler::Func;
+use crate::convert;
+use crate::heap::*;
+use crate::host::{Host, LAYOUT_PROPS};
+use crate::trail::{Trail, TrailLevel};
+use crate::value::Value;
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+/// Why a run was stopped. These cannot be caught by `catch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Abort {
+    /// The script used up its fuel (its step limit).
+    OutOfFuel,
+    /// The heap grew past the memory limit.
+    OutOfMemory,
+}
+
+/// Something thrown: a JavaScript value, or a stop that cannot be caught.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Throw {
+    Value(Value),
+    Abort(Abort),
+}
+
+/// The built-in error types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrKind {
+    Error,
+    Type,
+    Range,
+    Reference,
+    Syntax,
+}
+
+impl ErrKind {
+    /// Every kind, in order (the number `ThrowError` uses).
+    pub const ALL: [ErrKind; 5] = [
+        ErrKind::Error,
+        ErrKind::Type,
+        ErrKind::Range,
+        ErrKind::Reference,
+        ErrKind::Syntax,
+    ];
+}
+
+/// How deeply built-ins may call back into JavaScript.
+const MAX_NESTED: usize = 128;
+/// How many calls an error's `stack` lists (Node also shows 10).
+const STACK_LIMIT: usize = 10;
+
+/// Settings for an [`Engine`].
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Seed for `Math.random`, so runs repeat exactly.
+    pub seed: u64,
+    /// Record Rainbow typing colors.
+    pub feedback: bool,
+    /// What Light Trail records.
+    pub trail: TrailLevel,
+    /// Heap size limit in bytes.
+    pub memory_limit: usize,
+    /// Step limit: each call and each backward jump uses one unit, and a
+    /// built-in uses one unit for every 64 items it works through.
+    pub fuel: u64,
+    /// Deepest allowed call stack.
+    pub max_depth: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            seed: 0x5EED,
+            feedback: true,
+            trail: TrailLevel::Off,
+            memory_limit: 1 << 30,
+            fuel: u64::MAX,
+            max_depth: 2000,
+        }
+    }
+}
+
+/// One active function call.
+pub(crate) struct Frame {
+    pub func: Rc<Func>,
+    /// Where to continue in this function (saved when it calls another).
+    pub pc: usize,
+    /// Where this call's registers start in [`Engine::regs`].
+    pub base: usize,
+    /// The innermost scope of captured variables.
+    pub env: Value,
+    pub this: Value,
+    /// The register in the caller that gets the result.
+    pub ret: usize,
+    pub construct: bool,
+}
+
+/// Glow's working state for the current frame, kept in local variables.
+pub(crate) struct St {
+    pub func: Rc<Func>,
+    pub pc: usize,
+    pub base: usize,
+    /// Glow returns when the frame count drops back to this.
+    pub stop: usize,
+}
+
+impl St {
+    pub fn load(vm: &Engine, stop: usize) -> St {
+        let f = vm.frames.last().expect("a frame to run");
+        St {
+            func: f.func.clone(),
+            pc: f.pc,
+            base: f.base,
+            stop,
+        }
+    }
+}
+
+/// Built-in objects the engine needs to find quickly.
+pub(crate) struct Intrinsics {
+    pub object: Value,
+    pub function: Value,
+    pub array: Value,
+    pub string: Value,
+    pub number: Value,
+    pub boolean: Value,
+    pub node: Value,
+    /// Prototypes of Error, TypeError, RangeError, ReferenceError, SyntaxError.
+    pub errors: [Value; 5],
+    /// Atoms for the `typeof` results.
+    pub type_names: [Atom; 6],
+}
+
+/// A PRISM JS engine: one heap, one global object, one host.
+pub struct Engine {
+    pub(crate) heap: Heap,
+    pub(crate) regs: Vec<Value>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) global: Value,
+    pub(crate) intr: Intrinsics,
+    /// Every compiled function, by id.
+    pub(crate) funcs: Vec<Rc<Func>>,
+    /// Rainbow typing shapes per (function, slot), at most
+    /// [`crate::feedback::MAX_SHAPES`] each.
+    pub(crate) shapes: FxMap<(u32, u16), Vec<u32>>,
+    pub(crate) feedback_on: bool,
+    pub(crate) trail: Trail,
+    pub(crate) trail_full: bool,
+    pub(crate) host: Box<dyn Host>,
+    pub(crate) rng: u64,
+    pub(crate) fuel: u64,
+    pub(crate) opts: Options,
+    /// Values a built-in holds while it calls back into JavaScript.
+    pub(crate) temp: Vec<Value>,
+    arg_buf: Vec<Value>,
+    /// The instruction Glow is running (for error line numbers).
+    pub(crate) cur_pc: usize,
+    /// How many Glow loops are running inside each other.
+    nested: usize,
+    /// Arrays being joined into strings, so a cycle gives "" (like Node).
+    pub(crate) joining: Vec<u32>,
+    /// True while a built-in runs as `new F()`. Built-ins read it first.
+    pub(crate) constructing: bool,
+    pub(crate) layout_atoms: Vec<Atom>,
+}
+
+// The `to_*` names follow the JavaScript spec (ToNumber, ToPrimitive), and
+// they take `&mut self` because a conversion can run user code.
+#[allow(clippy::wrong_self_convention)]
+impl Engine {
+    /// Makes an engine that talks to `host`.
+    pub fn new(host: Box<dyn Host>, opts: Options) -> Engine {
+        let mut heap = Heap::new();
+        let object = heap.new_obj(Value::NULL, Kind::Plain);
+        let function = heap.new_obj(object, Kind::Plain);
+        let new_proto = |h: &mut Heap| h.new_obj(object, Kind::Plain);
+        let array = new_proto(&mut heap);
+        let string = new_proto(&mut heap);
+        let number = new_proto(&mut heap);
+        let boolean = new_proto(&mut heap);
+        let node = new_proto(&mut heap);
+        let error = new_proto(&mut heap);
+        let mut errors = [error; 5];
+        for e in errors.iter_mut().skip(1) {
+            *e = heap.new_obj(error, Kind::Plain);
+        }
+        let type_names = [
+            "undefined",
+            "object",
+            "boolean",
+            "number",
+            "string",
+            "function",
+        ]
+        .map(|n| heap.atom(n));
+        let global = heap.new_obj(object, Kind::Plain);
+        heap.make_dict(global.as_obj().expect("object"));
+        let layout_atoms = LAYOUT_PROPS.iter().map(|(n, _)| heap.atom(n)).collect();
+        let mut vm = Engine {
+            heap,
+            regs: Vec::new(),
+            frames: Vec::new(),
+            global,
+            intr: Intrinsics {
+                object,
+                function,
+                array,
+                string,
+                number,
+                boolean,
+                node,
+                errors,
+                type_names,
+            },
+            funcs: Vec::new(),
+            shapes: FxMap::default(),
+            feedback_on: opts.feedback,
+            trail: Trail::new(opts.trail),
+            trail_full: opts.trail == TrailLevel::Full,
+            host,
+            rng: opts.seed,
+            fuel: opts.fuel,
+            opts,
+            temp: Vec::new(),
+            arg_buf: Vec::new(),
+            cur_pc: 0,
+            nested: 0,
+            constructing: false,
+            joining: Vec::new(),
+            layout_atoms,
+        };
+        builtins::install(&mut vm);
+        vm
+    }
+
+    /// The top of the register stack in use.
+    fn reg_top(&self) -> usize {
+        self.frames
+            .last()
+            .map_or(0, |f| f.base + f.func.regs as usize)
+    }
+
+    /// Records a newly compiled function and its inner functions.
+    pub(crate) fn register(&mut self, f: &Rc<Func>) {
+        debug_assert_eq!(f.id as usize, self.funcs.len());
+        self.funcs.push(f.clone());
+        for inner in &f.funcs {
+            self.register(inner);
+        }
+    }
+
+    /// Pushes a frame for `func` and runs it to the end.
+    pub(crate) fn run_func(
+        &mut self,
+        func: Rc<Func>,
+        env: Value,
+        this: Value,
+        args: &[Value],
+        construct: bool,
+    ) -> Result<Value, Throw> {
+        // Calls from JavaScript to JavaScript stay inside one Glow loop.
+        // Only calls back from built-ins (like `toString` during `+`) nest
+        // Rust calls, so those are limited too, to protect the Rust stack.
+        if self.frames.len() >= self.opts.max_depth || self.nested >= MAX_NESTED {
+            return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+        }
+        let base = self.reg_top();
+        let need = base + func.regs as usize;
+        if self.regs.len() < need {
+            self.regs.resize(need, Value::UNDEFINED);
+        }
+        for k in 0..func.regs as usize {
+            self.regs[base + k] = if k < func.params as usize {
+                args.get(k).copied().unwrap_or(Value::UNDEFINED)
+            } else {
+                Value::UNDEFINED
+            };
+        }
+        let stop = self.frames.len();
+        self.trail_enter(func.id);
+        self.frames.push(Frame {
+            func,
+            pc: 0,
+            base,
+            env,
+            this,
+            ret: 0,
+            construct,
+        });
+        self.nested += 1;
+        let r = self.glow(stop);
+        self.nested -= 1;
+        r
+    }
+
+    /// Calls any function value with a `this` and arguments. Built-ins use
+    /// this to call back into JavaScript.
+    pub(crate) fn call_value(
+        &mut self,
+        f: Value,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, Throw> {
+        let Some(i) = f.as_obj() else {
+            return Err(self.not_a_function(f));
+        };
+        match &self.heap.obj(i).kind {
+            Kind::Closure {
+                func,
+                env,
+                this: captured,
+            } => {
+                let (func, env) = (func.clone(), *env);
+                let this = if func.arrow { *captured } else { this };
+                let pc = self.cur_pc;
+                let r = self.run_func(func, env, this, args, false);
+                self.cur_pc = pc;
+                r
+            }
+            Kind::Native(id) => {
+                // Built-ins can call each other forever (`toString` calling
+                // `join` calling `toString`), so they count as nesting too.
+                let native = NATIVES[*id as usize].f;
+                if self.nested >= MAX_NESTED {
+                    return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+                }
+                self.nested += 1;
+                let r = native(self, this, args);
+                self.nested -= 1;
+                r
+            }
+            _ => Err(self.not_a_function(f)),
+        }
+    }
+
+    fn not_a_function(&mut self, f: Value) -> Throw {
+        let what = self.describe(f);
+        self.error(ErrKind::Type, &format!("{what} is not a function"))
+    }
+
+    /// The `this` object for `new f()`: a fresh object whose prototype is
+    /// `f.prototype`.
+    fn construct_this(&mut self, f: Value) -> Result<Value, Throw> {
+        let p = self.get_named(f, A_PROTOTYPE)?;
+        let proto = if p.is_obj() { p } else { self.intr.object };
+        Ok(self.heap.new_obj(proto, Kind::Plain))
+    }
+
+    /// The `Call`, `CallMethod` and `New` instructions.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_op(
+        &mut self,
+        st: &mut St,
+        dst: usize,
+        callee: Value,
+        this: Value,
+        argc: usize,
+        args: usize,
+        construct: bool,
+    ) -> Result<(), Throw> {
+        let Some(i) = callee.as_obj() else {
+            return Err(self.not_a_function(callee));
+        };
+        match &self.heap.obj(i).kind {
+            Kind::Closure {
+                func,
+                env,
+                this: captured,
+            } => {
+                let (func, env, captured) = (func.clone(), *env, *captured);
+                if construct && func.arrow {
+                    return Err(
+                        self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
+                    );
+                }
+                self.safepoint(st)?;
+                if self.frames.len() >= self.opts.max_depth {
+                    return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+                }
+                let this = if func.arrow {
+                    captured
+                } else if construct {
+                    self.construct_this(callee)?
+                } else {
+                    this
+                };
+                let base = st.base + st.func.regs as usize;
+                let need = base + func.regs as usize;
+                if self.regs.len() < need {
+                    self.regs.resize(need, Value::UNDEFINED);
+                }
+                let params = func.params as usize;
+                for k in 0..func.regs as usize {
+                    self.regs[base + k] = if k < params && k < argc {
+                        self.regs[st.base + args + k]
+                    } else {
+                        Value::UNDEFINED
+                    };
+                }
+                self.frames.last_mut().expect("caller").pc = st.pc;
+                self.trail_enter(func.id);
+                self.frames.push(Frame {
+                    func: func.clone(),
+                    pc: 0,
+                    base,
+                    env,
+                    this,
+                    ret: dst,
+                    construct,
+                });
+                *st = St {
+                    func,
+                    pc: 0,
+                    base,
+                    stop: st.stop,
+                };
+                Ok(())
+            }
+            Kind::Native(id) => {
+                let n = &NATIVES[*id as usize];
+                let this = if construct {
+                    self.construct_this(callee)?
+                } else {
+                    this
+                };
+                self.frames.last_mut().expect("caller").pc = st.pc;
+                let mut buf = std::mem::take(&mut self.arg_buf);
+                buf.clear();
+                buf.extend_from_slice(&self.regs[st.base + args..st.base + args + argc]);
+                self.constructing = construct;
+                let r = (n.f)(self, this, &buf);
+                self.constructing = false;
+                self.arg_buf = buf;
+                let r = r?;
+                self.regs[st.base + dst] = if construct && !r.is_obj() { this } else { r };
+                Ok(())
+            }
+            _ => Err(self.not_a_function(callee)),
+        }
+    }
+
+    /// The `Ret` instruction. Returns the result when Glow should stop.
+    pub(crate) fn ret_op(&mut self, st: &mut St, v: Value) -> Option<Value> {
+        let f = self.frames.pop().expect("frame");
+        self.trail_leave(f.func.id);
+        let v = if f.construct && !v.is_obj() {
+            f.this
+        } else {
+            v
+        };
+        if self.frames.len() == st.stop {
+            return Some(v);
+        }
+        *st = St::load(self, st.stop);
+        self.regs[st.base + f.ret] = v;
+        None
+    }
+
+    /// Finds the nearest `catch` or `finally` for a throw. Returns `None`
+    /// when Glow should continue there, or the throw to pass outward.
+    pub(crate) fn catch(&mut self, st: &mut St, err: Throw) -> Option<Throw> {
+        loop {
+            if let Throw::Value(v) = err {
+                let pc = st.pc as u32;
+                if let Some(h) = st
+                    .func
+                    .handlers
+                    .iter()
+                    .find(|h| h.start < pc && pc <= h.end)
+                {
+                    self.regs[st.base + h.reg as usize] = v;
+                    st.pc = h.target as usize;
+                    return None;
+                }
+            }
+            let f = self.frames.pop().expect("frame");
+            self.trail_leave(f.func.id);
+            if self.frames.len() == st.stop {
+                return Some(err);
+            }
+            *st = St::load(self, st.stop);
+        }
+    }
+
+    /// Runs at calls and backward jumps: spends fuel, and collects garbage
+    /// when the heap has grown.
+    pub(crate) fn safepoint(&mut self, st: &St) -> Result<(), Throw> {
+        if self.fuel == 0 {
+            return Err(Throw::Abort(Abort::OutOfFuel));
+        }
+        self.fuel -= 1;
+        if self.heap.bytes >= self.heap.next_gc {
+            self.collect_garbage(st.base + st.func.regs as usize);
+            if self.heap.bytes > self.opts.memory_limit {
+                return Err(Throw::Abort(Abort::OutOfMemory));
+            }
+        }
+        Ok(())
+    }
+
+    /// Spends fuel for a built-in that works through `items` items (array
+    /// elements or characters): one unit per 64. A long `join` or `indexOf`
+    /// then counts like the loop it stands for, so no script can hide
+    /// unlimited work inside built-ins.
+    pub(crate) fn spend(&mut self, items: usize) -> Result<(), Throw> {
+        let units = (items / 64) as u64;
+        if units > self.fuel {
+            self.fuel = 0;
+            return Err(Throw::Abort(Abort::OutOfFuel));
+        }
+        self.fuel -= units;
+        Ok(())
+    }
+
+    /// Collects garbage. Everything in registers below `top`, every frame,
+    /// the global object and the built-ins are roots.
+    pub(crate) fn collect_garbage(&mut self, top: usize) -> (usize, usize) {
+        let i = &self.intr;
+        let fixed = [self.global, i.object, i.function, i.array, i.string, i.node];
+        let roots = self.regs[..top.min(self.regs.len())]
+            .iter()
+            .copied()
+            .chain(self.frames.iter().flat_map(|f| [f.env, f.this]))
+            .chain(fixed)
+            .chain(i.errors)
+            .chain(self.temp.iter().copied())
+            .collect::<Vec<_>>();
+        self.heap.collect(roots.into_iter())
+    }
+
+    // ----- scopes -----
+
+    fn env_mut(&mut self) -> &mut Value {
+        &mut self.frames.last_mut().expect("frame").env
+    }
+
+    pub(crate) fn push_scope(&mut self, n: usize) {
+        let parent = *self.env_mut();
+        let s = self.heap.alloc(Obj {
+            proto: Value::NULL,
+            shape: 0,
+            slots: vec![Value::HOLE; n],
+            kind: Kind::Scope { parent },
+            dict: None,
+        });
+        *self.env_mut() = s;
+    }
+
+    fn scope_parent(&self, s: Value) -> Value {
+        match self.heap.obj(s.as_obj().expect("scope")).kind {
+            Kind::Scope { parent } => parent,
+            _ => unreachable!("not a scope"),
+        }
+    }
+
+    pub(crate) fn pop_scope(&mut self) {
+        let s = *self.env_mut();
+        *self.env_mut() = self.scope_parent(s);
+    }
+
+    pub(crate) fn copy_scope(&mut self) {
+        let s = *self.env_mut();
+        let (parent, slots) = (
+            self.scope_parent(s),
+            self.heap.obj(s.as_obj().expect("scope")).slots.clone(),
+        );
+        let copy = self.heap.alloc(Obj {
+            proto: Value::NULL,
+            shape: 0,
+            slots,
+            kind: Kind::Scope { parent },
+            dict: None,
+        });
+        *self.env_mut() = copy;
+    }
+
+    fn scope_at(&self, depth: usize) -> u32 {
+        let mut s = self.frames.last().expect("frame").env;
+        for _ in 0..depth {
+            s = self.scope_parent(s);
+        }
+        s.as_obj().expect("scope")
+    }
+
+    pub(crate) fn slot(&self, depth: usize, i: usize) -> Value {
+        self.heap.obj(self.scope_at(depth)).slots[i]
+    }
+
+    pub(crate) fn set_slot(&mut self, depth: usize, i: usize, v: Value) {
+        let s = self.scope_at(depth);
+        self.heap.obj_mut(s).slots[i] = v;
+    }
+
+    pub(crate) fn this_value(&self) -> Value {
+        let t = self.frames.last().expect("frame").this;
+        if t.is_nullish() { self.global } else { t }
+    }
+
+    pub(crate) fn closure(&mut self, func: Rc<Func>) -> Value {
+        let env = self.frames.last().expect("frame").env;
+        let this = if func.arrow {
+            self.this_value()
+        } else {
+            Value::UNDEFINED
+        };
+        self.heap
+            .new_obj(self.intr.function, Kind::Closure { func, env, this })
+    }
+
+    // ----- globals -----
+
+    pub(crate) fn get_global(&mut self, name: Atom, must_exist: bool) -> Result<Value, Throw> {
+        match self.find_prop(self.global.as_obj().expect("global"), name)? {
+            Some(v) => Ok(v),
+            None if must_exist => {
+                let n = self.heap.atom_text(name);
+                Err(self.error(ErrKind::Reference, &format!("{n} is not defined")))
+            }
+            None => Ok(Value::UNDEFINED),
+        }
+    }
+
+    pub(crate) fn set_global_atom(&mut self, name: Atom, v: Value) {
+        let g = self.global;
+        let _ = self.set_named(g, name, v);
+    }
+
+    pub(crate) fn def_global(&mut self, name: Atom) {
+        let g = self.global.as_obj().expect("global");
+        if self.heap.find(self.heap.obj(g), name).is_none() {
+            self.heap.add_prop(g, name, Value::UNDEFINED);
+        }
+    }
+
+    // ----- objects and properties -----
+
+    pub(crate) fn new_object(&mut self) -> Value {
+        self.heap.new_obj(self.intr.object, Kind::Plain)
+    }
+
+    pub(crate) fn new_array(&mut self, items: Vec<Value>) -> Value {
+        self.heap.bytes += items.len() * 8;
+        self.heap.new_obj(self.intr.array, Kind::Array(items))
+    }
+
+    pub(crate) fn literal_push(&mut self, arr: Value, v: Value) {
+        self.heap.bytes += 8;
+        if let Kind::Array(e) = &mut self.heap.obj_mut(arr.as_obj().expect("array")).kind {
+            e.push(v);
+        }
+    }
+
+    /// Makes a string value from Rust text.
+    pub(crate) fn str_value(&mut self, s: &str) -> Value {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        self.heap.string(&units)
+    }
+
+    /// Looks up a property on an object and its prototypes.
+    pub(crate) fn find_prop(&mut self, mut i: u32, key: Atom) -> Result<Option<Value>, Throw> {
+        // Values some kinds of object compute instead of storing.
+        enum Special {
+            None,
+            Num(f64),
+            Name(String),
+            Prototype,
+            Layout(u32, usize),
+        }
+        loop {
+            let o = self.heap.obj(i);
+            if let Some(off) = self.heap.find(o, key) {
+                return Ok(Some(o.slots[off]));
+            }
+            let special = match &o.kind {
+                Kind::Array(e) if key == A_LENGTH => Special::Num(e.len() as f64),
+                Kind::Closure { func, .. } => match key {
+                    A_NAME => Special::Name(func.name.clone()),
+                    A_LENGTH => Special::Num(func.params as f64),
+                    A_PROTOTYPE if !func.arrow => Special::Prototype,
+                    _ => Special::None,
+                },
+                Kind::Native(id) => match key {
+                    A_NAME => Special::Name(NATIVES[*id as usize].name.into()),
+                    A_LENGTH => Special::Num(NATIVES[*id as usize].len as f64),
+                    _ => Special::None,
+                },
+                Kind::Node(node) => match self.layout_atoms.iter().position(|&a| a == key) {
+                    Some(p) => Special::Layout(*node, p),
+                    None => Special::None,
+                },
+                _ => Special::None,
+            };
+            let proto = o.proto;
+            match special {
+                Special::Num(n) => return Ok(Some(Value::num(n))),
+                Special::Name(n) => return Ok(Some(self.str_value(&n))),
+                Special::Prototype => {
+                    // Made the first time someone asks for it.
+                    let p = self.new_object();
+                    self.heap
+                        .add_prop(p.as_obj().expect("object"), A_CONSTRUCTOR, Value::obj(i));
+                    self.heap.add_prop(i, A_PROTOTYPE, p);
+                    return Ok(Some(p));
+                }
+                Special::Layout(node, p) => {
+                    return Ok(Some(Value::num(self.refract(node, LAYOUT_PROPS[p].1))));
+                }
+                Special::None => {}
+            }
+            match proto.as_obj() {
+                Some(p) => i = p,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    fn prototype_of_primitive(
+        &mut self,
+        v: Value,
+        key: &dyn Fn(&mut Self) -> String,
+    ) -> Result<u32, Throw> {
+        if v.is_str() {
+            Ok(self.intr.string.as_obj().expect("object"))
+        } else if v.is_nullish() || v == Value::HOLE {
+            let (what, k) = (self.describe(v), key(self));
+            Err(self.error(
+                ErrKind::Type,
+                &format!("Cannot read properties of {what} (reading '{k}')"),
+            ))
+        } else if v.is_num() {
+            Ok(self.intr.number.as_obj().expect("object"))
+        } else {
+            Ok(self.intr.boolean.as_obj().expect("object"))
+        }
+    }
+
+    /// `v.key`
+    pub(crate) fn get_named(&mut self, v: Value, key: Atom) -> Result<Value, Throw> {
+        let i = match v.as_obj() {
+            Some(i) => i,
+            None => {
+                if let (Some(s), A_LENGTH) = (v.as_str(), key) {
+                    return Ok(Value::num(self.heap.str_len(s) as f64));
+                }
+                self.prototype_of_primitive(v, &|vm: &mut Self| vm.heap.atom_text(key))?
+            }
+        };
+        Ok(self.find_prop(i, key)?.unwrap_or(Value::UNDEFINED))
+    }
+
+    /// `v.key = val`
+    pub(crate) fn set_named(&mut self, v: Value, key: Atom, val: Value) -> Result<(), Throw> {
+        let Some(i) = v.as_obj() else {
+            if v.is_nullish() {
+                let (what, k) = (self.describe(v), self.heap.atom_text(key));
+                return Err(self.error(
+                    ErrKind::Type,
+                    &format!("Cannot set properties of {what} (setting '{k}')"),
+                ));
+            }
+            return Ok(());
+        };
+        if let Some(off) = self.heap.find(self.heap.obj(i), key) {
+            self.heap.obj_mut(i).slots[off] = val;
+            return Ok(());
+        }
+        match self.heap.obj(i).kind {
+            Kind::Array(_) if key == A_LENGTH => return self.set_length(i, val),
+            Kind::Closure { .. } | Kind::Native(_) if key == A_NAME || key == A_LENGTH => {
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.heap.add_prop(i, key, val);
+        Ok(())
+    }
+
+    fn set_length(&mut self, i: u32, val: Value) -> Result<(), Throw> {
+        let n = self.to_number(val)?;
+        if n != n.trunc()
+            || !(0.0..4294967296.0).contains(&n)
+            || n * 8.0
+                > (self.opts.memory_limit - self.heap.bytes.min(self.opts.memory_limit)) as f64
+        {
+            return Err(self.error(ErrKind::Range, "Invalid array length"));
+        }
+        if let Kind::Array(e) = &mut self.heap.obj_mut(i).kind {
+            e.resize(n as usize, Value::HOLE);
+        }
+        self.heap.bytes += n as usize * 8;
+        Ok(())
+    }
+
+    /// Turns a value into a property key: an array index or a name.
+    fn to_key(&mut self, k: Value) -> Result<Result<u32, Atom>, Throw> {
+        if k.is_num() {
+            let n = k.as_num();
+            if n >= 0.0
+                && n < u32::MAX as f64
+                && n == n.trunc()
+                && !(n == 0.0 && n.is_sign_negative())
+            {
+                return Ok(Ok(n as u32));
+            }
+        }
+        let s = self.to_string_value(k)?;
+        let text = self.heap.flat(s.as_str().expect("string"));
+        if let Some(n) = convert::array_index(&text) {
+            return Ok(Ok(n));
+        }
+        Ok(Err(self.heap.atom16(&text)))
+    }
+
+    fn index_atom(&mut self, n: u32) -> Atom {
+        self.heap.atom(&n.to_string())
+    }
+
+    /// `v[k]`
+    pub(crate) fn get_elem(&mut self, v: Value, k: Value) -> Result<Value, Throw> {
+        if v.is_nullish() {
+            let what = self.describe(v);
+            return Err(self.error(ErrKind::Type, &format!("Cannot read properties of {what}")));
+        }
+        match self.to_key(k)? {
+            Ok(n) => {
+                if let Some(i) = v.as_obj()
+                    && let Kind::Array(e) = &self.heap.obj(i).kind
+                    && let Some(&x) = e.get(n as usize)
+                {
+                    return Ok(if x == Value::HOLE {
+                        Value::UNDEFINED
+                    } else {
+                        x
+                    });
+                }
+                if let Some(s) = v.as_str() {
+                    let text = self.heap.flat(s);
+                    if let Some(&u) = text.get(n as usize) {
+                        return Ok(self.heap.string(&[u]));
+                    }
+                }
+                let a = self.index_atom(n);
+                self.get_named(v, a)
+            }
+            Err(a) => self.get_named(v, a),
+        }
+    }
+
+    /// `v[k] = val`
+    pub(crate) fn set_elem(&mut self, v: Value, k: Value, val: Value) -> Result<(), Throw> {
+        if v.is_nullish() {
+            let what = self.describe(v);
+            return Err(self.error(ErrKind::Type, &format!("Cannot set properties of {what}")));
+        }
+        match self.to_key(k)? {
+            Ok(n) => {
+                if let Some(i) = v.as_obj()
+                    && let Kind::Array(e) = &mut self.heap.obj_mut(i).kind
+                {
+                    let n = n as usize;
+                    if n < e.len() {
+                        e[n] = val;
+                        return Ok(());
+                    }
+                    if n <= e.len() + (1 << 16) {
+                        let grow = (n + 1 - e.len()) * 8;
+                        e.resize(n, Value::HOLE);
+                        e.push(val);
+                        self.heap.bytes += grow;
+                        return Ok(());
+                    }
+                }
+                let a = self.index_atom(n);
+                self.set_named(v, a, val)
+            }
+            Err(a) => self.set_named(v, a, val),
+        }
+    }
+
+    /// `k in obj`
+    pub(crate) fn has_property(&mut self, obj: Value, k: Value) -> Result<Value, Throw> {
+        let Some(i) = obj.as_obj() else {
+            return Err(self.error(ErrKind::Type, "the right side of 'in' must be an object"));
+        };
+        let key = match self.to_key(k)? {
+            Ok(n) => {
+                if let Kind::Array(e) = &self.heap.obj(i).kind
+                    && e.get(n as usize).is_some_and(|&x| x != Value::HOLE)
+                {
+                    return Ok(Value::TRUE);
+                }
+                self.index_atom(n)
+            }
+            Err(a) => a,
+        };
+        Ok(Value::bool(self.find_prop(i, key)?.is_some()))
+    }
+
+    /// Is `v` a function?
+    pub(crate) fn is_callable(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|i| {
+            matches!(
+                self.heap.obj(i).kind,
+                Kind::Closure { .. } | Kind::Native(_)
+            )
+        })
+    }
+
+    /// `a instanceof b`
+    pub(crate) fn instance_of(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        if !self.is_callable(b) {
+            return Err(self.error(
+                ErrKind::Type,
+                "the right side of 'instanceof' is not a function",
+            ));
+        }
+        let proto = self.get_named(b, A_PROTOTYPE)?;
+        let mut cur = a;
+        while let Some(i) = cur.as_obj() {
+            cur = self.heap.obj(i).proto;
+            if cur == proto {
+                return Ok(Value::TRUE);
+            }
+        }
+        Ok(Value::FALSE)
+    }
+
+    // ----- type conversion -----
+
+    pub(crate) fn truthy(&self, v: Value) -> bool {
+        if v.is_num() {
+            let n = v.as_num();
+            return n != 0.0 && !n.is_nan();
+        }
+        if let Some(s) = v.as_str() {
+            return self.heap.str_len(s) > 0;
+        }
+        v == Value::TRUE || v.is_obj()
+    }
+
+    pub(crate) fn type_of(&mut self, v: Value) -> Value {
+        let t = if v.is_num() {
+            3
+        } else if v.is_str() {
+            4
+        } else if v.is_bool() {
+            2
+        } else if v == Value::UNDEFINED || v == Value::HOLE {
+            0
+        } else if self.is_callable(v) {
+            5
+        } else {
+            1
+        };
+        self.heap.atom_value(self.intr.type_names[t])
+    }
+
+    /// A short description of a value for error messages.
+    pub(crate) fn describe(&mut self, v: Value) -> String {
+        if v.is_str() {
+            let s = self.to_rust_string(v).unwrap_or_default();
+            return format!("\"{s}\"");
+        }
+        if let Some(i) = v.as_obj() {
+            return match &self.heap.obj(i).kind {
+                Kind::Closure { func, .. } => format!("function {}", func.name),
+                Kind::Array(_) => "an array".into(),
+                _ => "an object".into(),
+            };
+        }
+        self.to_rust_string(v).unwrap_or_default()
+    }
+
+    /// Turns an object into a primitive by calling its `valueOf` and
+    /// `toString` methods (in that order, or the other way for strings).
+    pub(crate) fn to_primitive(&mut self, v: Value, prefer_string: bool) -> Result<Value, Throw> {
+        if !v.is_obj() {
+            return Ok(v);
+        }
+        let order = if prefer_string {
+            [A_TO_STRING, A_VALUE_OF]
+        } else {
+            [A_VALUE_OF, A_TO_STRING]
+        };
+        for key in order {
+            let m = self.get_named(v, key)?;
+            if self.is_callable(m) {
+                self.temp.push(v);
+                let r = self.call_value(m, v, &[]);
+                self.temp.pop();
+                let r = r?;
+                if !r.is_obj() {
+                    return Ok(r);
+                }
+            }
+        }
+        Err(self.error(
+            ErrKind::Type,
+            "cannot turn this object into a primitive value",
+        ))
+    }
+
+    pub(crate) fn to_number(&mut self, v: Value) -> Result<f64, Throw> {
+        if v.is_num() {
+            return Ok(v.as_num());
+        }
+        if let Some(s) = v.as_str() {
+            return Ok(convert::str_to_num(&self.heap.flat(s)));
+        }
+        Ok(match v {
+            Value::TRUE => 1.0,
+            Value::FALSE | Value::NULL => 0.0,
+            _ if v.is_obj() => {
+                let p = self.to_primitive(v, false)?;
+                return self.to_number(p);
+            }
+            _ => f64::NAN,
+        })
+    }
+
+    pub(crate) fn to_string_value(&mut self, v: Value) -> Result<Value, Throw> {
+        if v.is_str() {
+            return Ok(v);
+        }
+        if v.is_obj() {
+            let p = self.to_primitive(v, true)?;
+            return self.to_string_value(p);
+        }
+        let text = if v.is_num() {
+            convert::num_to_string(v.as_num())
+        } else {
+            match v {
+                Value::TRUE => "true".into(),
+                Value::FALSE => "false".into(),
+                Value::NULL => "null".into(),
+                _ => "undefined".into(),
+            }
+        };
+        Ok(self.str_value(&text))
+    }
+
+    /// `String(v)` as a Rust string.
+    pub(crate) fn to_rust_string(&mut self, v: Value) -> Result<String, Throw> {
+        let s = self.to_string_value(v)?;
+        Ok(String::from_utf16_lossy(
+            &self.heap.flat(s.as_str().expect("string")),
+        ))
+    }
+
+    /// Joins two strings. Long results become ropes, so building a string
+    /// piece by piece does not copy it again and again.
+    pub(crate) fn concat(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        let (sa, sb) = (a.as_str().expect("string"), b.as_str().expect("string"));
+        let (la, lb) = (self.heap.str_len(sa), self.heap.str_len(sb));
+        if la + lb > (1 << 28) {
+            return Err(self.error(ErrKind::Range, "Invalid string length"));
+        }
+        if self.heap.bytes + (la + lb) * 2 > self.opts.memory_limit {
+            return Err(Throw::Abort(Abort::OutOfMemory));
+        }
+        if la == 0 {
+            return Ok(b);
+        }
+        if lb == 0 {
+            return Ok(a);
+        }
+        if la + lb < 64 {
+            let mut u = self.heap.flat(sa).to_vec();
+            u.extend_from_slice(&self.heap.flat(sb));
+            return Ok(self.heap.string(&u));
+        }
+        Ok(Value::str(self.heap.alloc_str(Str::Rope {
+            left: sa,
+            right: sb,
+            len: (la + lb) as u32,
+        })))
+    }
+
+    pub(crate) fn add_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        let pa = self.to_primitive(a, false)?;
+        self.temp.push(pa);
+        let pb = self.to_primitive(b, false);
+        self.temp.pop();
+        let pb = pb?;
+        if pa.is_str() || pb.is_str() {
+            let sa = self.to_string_value(pa)?;
+            self.temp.push(sa);
+            let sb = self.to_string_value(pb);
+            self.temp.pop();
+            return self.concat(sa, sb?);
+        }
+        Ok(Value::num(self.to_number(pa)? + self.to_number(pb)?))
+    }
+
+    fn numbers(&mut self, a: Value, b: Value) -> Result<(f64, f64), Throw> {
+        Ok((self.to_number(a)?, self.to_number(b)?))
+    }
+
+    /// Compares two values with `<` rules. `None` means a NaN was involved.
+    fn compare(&mut self, a: Value, b: Value) -> Result<Option<Ordering>, Throw> {
+        let pa = self.to_primitive(a, false)?;
+        self.temp.push(pa);
+        let pb = self.to_primitive(b, false);
+        self.temp.pop();
+        let pb = pb?;
+        if let (Some(x), Some(y)) = (pa.as_str(), pb.as_str()) {
+            let (x, y) = (self.heap.flat(x), self.heap.flat(y));
+            return Ok(Some(x.cmp(&y)));
+        }
+        let (x, y) = self.numbers(pa, pb)?;
+        Ok(x.partial_cmp(&y))
+    }
+
+    pub(crate) fn strict_equals(&mut self, a: Value, b: Value) -> bool {
+        if a.is_num() && b.is_num() {
+            return a.as_num() == b.as_num();
+        }
+        if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
+            return x == y || self.heap.flat(x) == self.heap.flat(y);
+        }
+        a == b
+    }
+
+    pub(crate) fn loose_equals(&mut self, a: Value, b: Value) -> Result<bool, Throw> {
+        if a.is_nullish() || b.is_nullish() {
+            return Ok(a.is_nullish() && b.is_nullish());
+        }
+        if a.is_obj() && b.is_obj()
+            || a.is_num() && b.is_num()
+            || a.is_str() && b.is_str()
+            || a.is_bool() && b.is_bool()
+        {
+            return Ok(self.strict_equals(a, b));
+        }
+        if a.is_obj() || b.is_obj() {
+            let (pa, pb) = (self.to_primitive(a, false)?, self.to_primitive(b, false)?);
+            return self.loose_equals(pa, pb);
+        }
+        // Mixed primitives: compare as numbers.
+        let (x, y) = self.numbers(a, b)?;
+        Ok(x == y)
+    }
+
+    // ----- errors -----
+
+    /// The innermost [`STACK_LIMIT`] calls as (function name, line) pairs,
+    /// innermost first.
+    pub(crate) fn stack(&self) -> Vec<(String, u32)> {
+        let n = self.frames.len();
+        self.frames
+            .iter()
+            .enumerate()
+            .rev()
+            .take(STACK_LIMIT)
+            .map(|(k, f)| {
+                let pc = if k + 1 == n {
+                    self.cur_pc
+                } else {
+                    f.pc.saturating_sub(1)
+                };
+                (f.func.name.clone(), f.func.line_at(pc))
+            })
+            .collect()
+    }
+
+    /// Makes an error object of `kind` with a message and a stack.
+    pub(crate) fn make_error(&mut self, kind: ErrKind, message: &str) -> Value {
+        let e = self
+            .heap
+            .new_obj(self.intr.errors[kind as usize], Kind::Plain);
+        let i = e.as_obj().expect("object");
+        let m = self.str_value(message);
+        self.heap.add_prop(i, A_MESSAGE, m);
+        let name = builtins::ERROR_NAMES[kind as usize];
+        let mut stack = if message.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}: {message}")
+        };
+        for (name, line) in self.stack() {
+            let name = if name.is_empty() {
+                "<anonymous>"
+            } else {
+                &name
+            };
+            stack.push_str(&format!("\n    at {name} (line {line})"));
+        }
+        let s = self.str_value(&stack);
+        self.heap.add_prop(i, A_STACK, s);
+        e
+    }
+
+    pub(crate) fn error(&mut self, kind: ErrKind, message: &str) -> Throw {
+        Throw::Value(self.make_error(kind, message))
+    }
+}
+
+// Slow paths for the arithmetic and comparison instructions.
+macro_rules! num_ops {
+    ($($name:ident: |$x:ident, $y:ident| $e:expr;)*) => {
+        impl Engine {
+            $(pub(crate) fn $name(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+                let ($x, $y) = self.numbers(a, b)?;
+                Ok($e)
+            })*
+        }
+    };
+}
+num_ops! {
+    sub_slow: |x, y| Value::num(x - y);
+    mul_slow: |x, y| Value::num(x * y);
+    div_slow: |x, y| Value::num(x / y);
+    mod_slow: |x, y| Value::num(x % y);
+    exp_slow: |x, y| Value::num(convert::pow(x, y));
+    and_slow: |x, y| Value::num((convert::to_i32(x) & convert::to_i32(y)) as f64);
+    or_slow: |x, y| Value::num((convert::to_i32(x) | convert::to_i32(y)) as f64);
+    xor_slow: |x, y| Value::num((convert::to_i32(x) ^ convert::to_i32(y)) as f64);
+    shl_slow: |x, y| Value::num(convert::to_i32(x).wrapping_shl(convert::to_i32(y) as u32) as f64);
+    shr_slow: |x, y| Value::num(convert::to_i32(x).wrapping_shr(convert::to_i32(y) as u32) as f64);
+    ushr_slow: |x, y| Value::num((convert::to_i32(x) as u32).wrapping_shr(convert::to_i32(y) as u32) as f64);
+}
+
+impl Engine {
+    pub(crate) fn loose_eq(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        self.loose_equals(a, b).map(Value::bool)
+    }
+    pub(crate) fn loose_ne(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        self.loose_equals(a, b).map(|r| Value::bool(!r))
+    }
+    pub(crate) fn strict_eq(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(self.strict_equals(a, b)))
+    }
+    pub(crate) fn strict_ne(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(!self.strict_equals(a, b)))
+    }
+    pub(crate) fn lt_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(self.compare(a, b)? == Some(Ordering::Less)))
+    }
+    pub(crate) fn le_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(matches!(
+            self.compare(a, b)?,
+            Some(Ordering::Less | Ordering::Equal)
+        )))
+    }
+    pub(crate) fn gt_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(self.compare(a, b)? == Some(Ordering::Greater)))
+    }
+    pub(crate) fn ge_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        Ok(Value::bool(matches!(
+            self.compare(a, b)?,
+            Some(Ordering::Greater | Ordering::Equal)
+        )))
+    }
+}
