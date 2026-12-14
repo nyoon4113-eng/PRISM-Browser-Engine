@@ -21,6 +21,21 @@ The order matters. Skipping costs nothing, so it is checked first. Splitting a j
 
 **What I will use:** Rust, the `crossbeam` library for the work-stealing queues, and Windows' thread priority and power APIs. **Size:** about 1,500 lines. **Done when** styling 10,000 test elements runs faster as beams than on one thread, and tiny jobs are merged instead of split.
 
+### Four ways to run a job
+
+Splitting work across cores only pays when the job is big enough to cover the cost of waking the cores and waiting for the last one. So for each job (one level of the page being styled, or one layout pass) the router picks one of four ways to run it:
+
+| Way | What happens | Good for |
+| --- | --- | --- |
+| One thread | The job runs right where it was asked for | Small jobs, and work that does not split well |
+| SIMD | One thread, working on several numbers per instruction | Work done the same way on many numbers packed side by side |
+| Beams | The job is split across every core | Big jobs |
+| SIMD in beams | Split across cores, each using SIMD | Big jobs of packed numbers |
+
+The router times every job it runs and keeps, for each kind of job and each way, a straight line: time = a fixed cost + a cost per item. The fixed cost of beams is the price of waking the cores; the cost per item is the work. To pick, it reads the expected time off each line for the job's size and takes the smallest. Until a way has been timed, its time is a guess from the others, and the first job big enough to matter is run that way once, so the guess is soon replaced by a timing. Every 32nd job tries the runner-up when it was close, so a way that got faster is noticed.
+
+Newer timings count more than older ones, so the lines follow the machine as it changes: plugged in or not, hot or cool, other programs busy or not.
+
 ### Calibrate: PRISM tunes itself to your laptop
 
 Every laptop is different, so fixed settings that are fast on one machine are slow on another. Calibrate measures the laptop PRISM runs on and adjusts the router to match it.

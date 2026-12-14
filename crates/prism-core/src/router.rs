@@ -4,8 +4,9 @@
 
 //! The Beam Router: decides, for every beam, where it runs or whether it runs.
 
-use crate::beam::{Beam, CACHED, Kind, OFFSCREEN, Priority, Route};
+use crate::beam::{Beam, CACHED, Handler, Kind, OFFSCREEN, Priority, Route};
 use crate::cost::CostModel;
+use crate::mode::{Fit, Mode};
 use crate::pool::{Event, NO_LANE, Pool, Task};
 use crate::topology::{Core, Topology};
 use std::ops::Range;
@@ -35,6 +36,10 @@ pub struct Policy {
     /// They hand those pieces out in about this many groups per lane, so
     /// a lane that finishes early takes another group.
     pub groups_per_lane: u32,
+    /// What it costs to wake the cores for a job and wait for them all,
+    /// before any work: the router's guess at the fixed part of running a
+    /// job as beams, until its timings show the real one.
+    pub fork_ns: f64,
 }
 
 impl Default for Policy {
@@ -46,6 +51,7 @@ impl Default for Policy {
             max_split: 1024,
             subtree_share: 8,
             groups_per_lane: 4,
+            fork_ns: 20_000.0,
         }
     }
 }
@@ -69,6 +75,16 @@ const RULES: [Rule; 4] = [
     (Route::Gpu, |b, a| a.gpu && b.len >= a.policy.gpu_min_items),
 ];
 
+/// How much faster the SIMD form of a job is guessed to be before it has
+/// been timed: hopeful, so it gets tried.
+const SIMD_GUESS: f64 = 0.5;
+
+/// Every this many jobs of a kind, the second-fastest mode runs instead
+/// of the fastest if it was predicted to be close (within
+/// [`RECHECK_WITHIN`] times), so a stale timing cannot lock a mode in.
+const RECHECK: u32 = 32;
+const RECHECK_WITHIN: f64 = 1.5;
+
 /// Tiny beams of one kind waiting to be run together.
 struct Merging {
     ranges: Vec<Range<u32>>,
@@ -87,6 +103,12 @@ pub struct Router {
     merging: Vec<Merging>,
     delayed: Vec<Beam>,
     routes: [u64; 5],
+    /// Each kind's timings in each mode, by `Mode as usize`.
+    fits: Vec<[Fit; 4]>,
+    /// How many jobs of each kind ran, and in each mode.
+    jobs: Vec<u32>,
+    modes: [u64; 4],
+    force: Option<Mode>,
     next_job: u32,
     /// How many CPU lanes share split work.
     cpu_lanes: u32,
@@ -110,6 +132,8 @@ impl Router {
         Self {
             cpu_lanes: (topology.cores.len() as u32).max(1),
             merging: kinds.iter().map(|_| empty()).collect(),
+            fits: vec![[Fit::default(); 4]; kinds.len()],
+            jobs: vec![0; kinds.len()],
             pool: Pool::new(topology, cost.clone(), trace.clone()),
             kinds,
             policy,
@@ -118,6 +142,8 @@ impl Router {
             events: Some(events),
             delayed: Vec::new(),
             routes: [0; 5],
+            modes: [0; 4],
+            force: None,
             next_job: 0,
         }
     }
@@ -146,9 +172,127 @@ impl Router {
                 self.note(&beam, route);
             }
             Route::Merge => self.merge(beam),
-            Route::Cpu | Route::Gpu => self.split(beam, route),
+            Route::Cpu | Route::Gpu => {
+                let run = self.kinds[beam.kind as usize].run.clone();
+                self.split(beam, route, run);
+            }
         }
         route
+    }
+
+    /// What the router predicts each mode would take for a job: `beam`
+    /// holds its items and `weight` how much work they are, in any unit
+    /// that grows with the work (elements, boxes); jobs of one kind must
+    /// use the same unit. Modes the job cannot run in are left out:
+    /// SIMD without the kind's SIMD form, beams with one core.
+    pub fn predict(&self, beam: &Beam, weight: u32) -> Vec<(Mode, f64)> {
+        let k = beam.kind as usize;
+        let w = f64::from(weight);
+        let fits = &self.fits[k];
+        let prior = |m: Mode| if m.beams() { self.policy.fork_ns } else { 0.0 };
+        let timed = |m: Mode| fits[m as usize].predict(w, prior(m));
+        // Until a mode has been timed, it is guessed from the others: one
+        // thread from the cost of the job's items, SIMD as faster than
+        // that, beams as that shared by the lanes, plus waking them.
+        let one = timed(Mode::One).unwrap_or_else(|| self.cost.predict(beam.kind, beam.len));
+        let simd = timed(Mode::Simd).unwrap_or(one * SIMD_GUESS);
+        let lanes = f64::from(self.cpu_lanes);
+        let guess = |m: Mode| match m {
+            Mode::One => one,
+            Mode::Simd => simd,
+            Mode::Beams => self.policy.fork_ns + one / lanes,
+            Mode::SimdBeams => self.policy.fork_ns + simd / lanes,
+        };
+        let has_simd = self.kinds[k].simd.is_some();
+        Mode::ALL
+            .into_iter()
+            .filter(|m| (has_simd || !m.simd()) && (self.cpu_lanes > 1 || !m.beams()))
+            .map(|m| (m, timed(m).unwrap_or_else(|| guess(m))))
+            .collect()
+    }
+
+    /// Picks the mode to run a job in, for [`Router::run`] or for a
+    /// caller that runs the job itself and then tells [`Router::learn`]
+    /// how long it took: the mode predicted fastest (see
+    /// [`Router::predict`]) or the forced one.
+    ///
+    /// Until a kind has run in every mode, a job that is not tiny (its
+    /// fastest guess is above `fork_ns`) gets a mode not yet timed; and
+    /// every 32nd job gets the second-fastest mode when that was
+    /// predicted to be close, so a mode that got faster is noticed.
+    pub fn choose(&mut self, beam: &Beam, weight: u32) -> Mode {
+        let k = beam.kind as usize;
+        let mut modes = self.predict(beam, weight);
+        modes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        self.jobs[k] = self.jobs[k].wrapping_add(1);
+        let fits = &self.fits[k];
+        let untried = modes
+            .iter()
+            .find(|m| !fits[m.0 as usize].known())
+            .filter(|_| modes[0].1 >= self.policy.fork_ns);
+        match (self.force, untried) {
+            (Some(forced), _) => modes
+                .iter()
+                .map(|m| m.0)
+                .find(|&m| m == forced || m == forced.plain())
+                .unwrap_or(Mode::One),
+            (None, Some(&(m, _))) => m,
+            (None, None)
+                if self.jobs[k].is_multiple_of(RECHECK)
+                    && modes.len() > 1
+                    && modes[1].1 < modes[0].1 * RECHECK_WITHIN =>
+            {
+                modes[1].0
+            }
+            (None, None) => modes[0].0,
+        }
+    }
+
+    /// Runs a job now in the mode [`Router::choose`] picks, and learns
+    /// from how long it took: `beam` holds its items and `weight` how much
+    /// work they are (see [`Router::predict`]). Returns once every item
+    /// has run, and gives the mode it ran in.
+    pub fn run(&mut self, beam: Beam, weight: u32) -> Mode {
+        if beam.len == 0 {
+            return Mode::One;
+        }
+        let mode = self.choose(&beam, weight);
+        let kind = &self.kinds[beam.kind as usize];
+        let handler = match (mode.simd(), &kind.simd) {
+            (true, Some(simd)) => simd.clone(),
+            _ => kind.run.clone(),
+        };
+        let started = Instant::now();
+        if mode.beams() {
+            self.routes[Route::Cpu as usize] += 1;
+            self.split(beam, Route::Cpu, handler);
+            self.pool.wait();
+        } else {
+            handler(beam.items());
+        }
+        let ns = started.elapsed().as_nanos() as f64;
+        self.learn(beam.kind, mode, weight, ns);
+        mode
+    }
+
+    /// Records that a job of `kind` weighing `weight` took `ns`
+    /// nanoseconds in `mode`: for work the caller ran itself, like a
+    /// whole layout pass on one thread.
+    pub fn learn(&mut self, kind: u16, mode: Mode, weight: u32, ns: f64) {
+        self.fits[kind as usize][mode as usize].add(f64::from(weight), ns);
+        self.modes[mode as usize] += 1;
+    }
+
+    /// Runs every job in `mode` from now on, or with `None` in the mode
+    /// predicted fastest again. For comparing modes (benchmarks,
+    /// Calibrate). Kinds without a SIMD form run the mode without SIMD.
+    pub fn force(&mut self, mode: Option<Mode>) {
+        self.force = mode;
+    }
+
+    /// How many jobs ran in each mode so far, indexed by `Mode as usize`.
+    pub fn mode_counts(&self) -> [u64; 4] {
+        self.modes
     }
 
     /// Runs the delayed beams now, for example once the page scrolls near them.
@@ -239,7 +383,7 @@ impl Router {
     /// `merge_below_ns`, so a short burst uses every core. With fewer than
     /// two beams per lane, and at least one each, the count is rounded up to a multiple of the lanes,
     /// so no lane is left running the last beam alone.
-    fn split(&mut self, beam: Beam, route: Route) {
+    fn split(&mut self, beam: Beam, route: Route, run: Handler) {
         let cost = self.cost.predict(beam.kind, beam.len);
         let lanes = if route == Route::Gpu {
             1
@@ -256,7 +400,7 @@ impl Router {
             .len
             .div_ceil(wanted.clamp(1, self.policy.max_split.min(beam.len)));
         let parts = beam.len.div_ceil(size);
-        let (job, run) = (self.job(), self.kinds[beam.kind as usize].run.clone());
+        let job = self.job();
         let end = beam.start + beam.len;
         let tasks = (0..parts).map(|i| {
             let range = beam.start + i * size..end.min(beam.start + (i + 1) * size);

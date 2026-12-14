@@ -26,7 +26,7 @@ use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{
-    Beam, Core, CoreClass, Kind, Policy, Priority, Route, Router, Topology, balanced_groups,
+    Beam, Core, CoreClass, Kind, Policy, Priority, Router, Topology, balanced_groups,
 };
 use prism_core::{Fx, Map};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
@@ -225,12 +225,14 @@ impl Styler {
                     guess_ns: 2_000.0,
                     gpu: false,
                     run: Arc::new(move |items| levels.run(items, false)),
+                    simd: None,
                 },
                 Kind {
                     name: "style subtrees",
                     guess_ns: 100_000.0,
                     gpu: false,
                     run: Arc::new(move |items| subtrees.run(items, true)),
+                    simd: None,
                 },
             ];
             Router::with(kinds, policy, &Topology::detect())
@@ -414,7 +416,8 @@ impl Styler {
                 }
                 st.level = single;
             }
-            let styled = self.run_job(LEVEL);
+            let weight = self.read().level.len() as u32;
+            let styled = self.run_job(LEVEL, weight);
             let mut st = self.write();
             let mut next: Map<NodeId, bool> = Map::default();
             for done in styled {
@@ -444,13 +447,14 @@ impl Styler {
             let count = self.router.as_ref().map_or(1, |r| {
                 r.lanes().len() * r.policy().groups_per_lane.max(1) as usize
             });
+            let weight = subtrees.iter().map(|s| s.1).sum::<u32>();
             let groups = balanced_groups(subtrees.iter().map(|s| s.1), count);
             {
                 let mut st = self.write();
                 st.subtrees = subtrees.into_iter().map(|s| s.0).collect();
                 st.groups = groups;
             }
-            let styled = self.run_job(SUBTREES);
+            let styled = self.run_job(SUBTREES, weight);
             let mut st = self.write();
             for done in styled {
                 st.apply(done, &mut report);
@@ -463,9 +467,10 @@ impl Styler {
         report
     }
 
-    /// Styles the level's elements, or with [`SUBTREES`] its subtrees, on
-    /// the router's beams, and gives the results.
-    fn run_job(&mut self, kind: u16) -> Vec<Styled> {
+    /// Styles the level's elements, or with [`SUBTREES`] its subtrees, in
+    /// the mode the router picks for a job of `weight` elements, and gives
+    /// the results.
+    fn run_job(&mut self, kind: u16, weight: u32) -> Vec<Styled> {
         let len = {
             let st = self.read();
             if kind == SUBTREES {
@@ -474,15 +479,11 @@ impl Styler {
                 st.level.len() as u32
             }
         };
-        let beam = Beam::new(kind, Priority::Now, 0..len);
         match &mut self.router {
-            Some(router) if router.decide(&beam) != Route::Merge => {
-                router.submit(beam);
-                router.wait();
+            Some(router) => {
+                router.run(Beam::new(kind, Priority::Now, 0..len), weight);
             }
-            // Work too small to be worth another core (the router would
-            // merge it) runs right here.
-            _ => self.shared.run(0..len, kind == SUBTREES),
+            None => self.shared.run(0..len, kind == SUBTREES),
         }
         std::mem::take(&mut *self.shared.out.lock().expect("a style worker panicked"))
     }

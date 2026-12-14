@@ -105,4 +105,7 @@ pub struct Kind {
     /// Whether this work can run on the GPU.
     pub gpu: bool,
     pub run: Handler,
+    /// The same work written for SIMD over data packed in columns, if
+    /// the kind has such a form; see [`crate::Mode`].
+    pub simd: Option<Handler>,
 }

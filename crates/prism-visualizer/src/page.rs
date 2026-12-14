@@ -89,6 +89,7 @@ pub fn start(controls: Arc<Controls>) -> Feed {
             guess_ns,
             gpu,
             run,
+            simd: None,
         }
     });
     let mut router = Router::new(kinds.collect());

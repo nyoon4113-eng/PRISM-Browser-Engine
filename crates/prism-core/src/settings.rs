@@ -22,7 +22,7 @@ pub struct Field {
 }
 
 /// Every field, in the order the file lists them.
-pub const FIELDS: [Field; 6] = [
+pub const FIELDS: [Field; 7] = [
     Field {
         name: "beam_ns",
         get: |p| p.beam_ns,
@@ -58,6 +58,12 @@ pub const FIELDS: [Field; 6] = [
         get: |p| f64::from(p.groups_per_lane),
         set: |p, v| p.groups_per_lane = v as u32,
         tune: Some((1.0, 32.0)),
+    },
+    Field {
+        name: "fork_ns",
+        get: |p| p.fork_ns,
+        set: |p, v| p.fork_ns = v,
+        tune: None,
     },
 ];
 

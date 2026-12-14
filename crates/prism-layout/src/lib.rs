@@ -40,12 +40,14 @@ pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
 use prism_core::{
-    Beam, Core, CoreClass, Kind as JobKind, Policy, Priority, Router, Topology, balanced_groups,
+    Beam, Core, CoreClass, Kind as JobKind, Mode, Policy, Priority, Router, Topology,
+    balanced_groups,
 };
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 /// A laid-out page: its boxes and where each one went.
 #[derive(Debug, Default)]
@@ -86,12 +88,15 @@ pub struct Report {
     pub top: usize,
     /// Subtrees below them, each laid out whole on one core.
     pub subtrees: usize,
+    /// How the pass ran: all on the calling thread, or as beams.
+    pub mode: Mode,
 }
 
-/// The router's two kinds of job: measuring whole subtrees, and laying
-/// them out.
+/// The router's kinds of job: measuring whole subtrees, laying them out,
+/// and the whole pass, which the router only picks a mode for.
 const MEASURE: u16 = 0;
 const FLOW: u16 = 1;
+const PASS: u16 = 2;
 
 /// Lays out pages, on one thread or on beams.
 pub struct Layout {
@@ -192,12 +197,23 @@ impl Layout {
                     guess_ns: 50_000.0,
                     gpu: false,
                     run: Arc::new(move |items| measure.run(items, MEASURE)),
+                    simd: None,
                 },
                 JobKind {
                     name: "layout",
                     guess_ns: 100_000.0,
                     gpu: false,
                     run: Arc::new(move |items| flow.run(items, FLOW)),
+                    simd: None,
+                },
+                JobKind {
+                    name: "layout pass",
+                    guess_ns: 700.0,
+                    gpu: false,
+                    // Run by Layout::layout itself, in the mode the router
+                    // chooses; its items are the page's boxes.
+                    run: Arc::new(|_| {}),
+                    simd: None,
                 },
             ];
             Router::with(kinds, policy, &Topology::detect())
@@ -239,17 +255,30 @@ impl Layout {
             let cpu = |c: &&Core| c.class != CoreClass::Gpu;
             r.lanes().iter().filter(cpu).count().max(1)
         });
+        // The router picks whether the pass pays for beams: a small page
+        // or a machine whose lanes are slow at layout runs on this thread.
+        let pass = Beam::new(PASS, Priority::Now, 0..n as u32);
+        let mode = match &mut self.router {
+            Some(router) if lanes > 1 => router.choose(&pass, n as u32),
+            _ => Mode::One,
+        };
         let mut report = Report {
             boxes: n,
+            mode,
             ..Report::default()
         };
-        if lanes == 1 {
+        let started = Instant::now();
+        if mode.beams() {
+            self.run_beams(lanes, &mut report);
+        } else {
             self.on_this_thread(|cx, v| {
                 layout::intrinsic_tree(cx, v, 0);
                 layout::layout_tree(cx, v, 0);
             });
-        } else {
-            self.run_beams(lanes, &mut report);
+        }
+        if let Some(router) = &mut self.router {
+            let ns = started.elapsed().as_nanos() as f64;
+            router.learn(PASS, mode, n as u32, ns);
         }
         self.on_this_thread(place::place);
         let mut st = self.write();
@@ -346,13 +375,13 @@ impl Layout {
         let count = router.lanes().len().max(1) * router.policy().groups_per_lane.max(1) as usize;
         let groups = balanced_groups(subtrees.iter().map(|(_, r)| r.end - r.start), count);
         let beam = Beam::new(kind, Priority::Now, 0..groups.len() as u32);
+        let weight = subtrees.iter().map(|(_, r)| r.end - r.start).sum();
         {
             let mut st = self.shared.state.write().expect("a layout worker panicked");
             st.subtrees = subtrees;
             st.groups = groups;
         }
-        router.submit(beam);
-        router.wait();
+        router.run(beam, weight);
         let done = std::mem::take(&mut *self.shared.done.lock().expect("a layout worker panicked"));
         let stray =
             std::mem::take(&mut *self.shared.stray.lock().expect("a layout worker panicked"));

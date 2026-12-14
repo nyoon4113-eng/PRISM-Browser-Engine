@@ -29,6 +29,7 @@ fn kind(guess_ns: f64, gpu: bool, spin: Duration) -> (Kind, Log) {
             guess_ns,
             gpu,
             run,
+            simd: None,
         },
         log,
     )
@@ -64,6 +65,7 @@ impl Blocker {
                 guess_ns: 1e9,
                 gpu: false,
                 run,
+                simd: None,
             },
             b,
         )
@@ -91,6 +93,7 @@ const WHOLE: Policy = Policy {
     max_split: 1,
     subtree_share: 8,
     groups_per_lane: 4,
+    fork_ns: 20_000.0,
 };
 
 fn sorted(log: &Log) -> Vec<u32> {
@@ -319,4 +322,109 @@ fn the_cost_model_learns_from_runs() {
         router.wait();
     }
     assert!(router.cost_model().per_item(0) < 1000.0);
+}
+
+/// A kind that spins `spin` per item, `slow_lanes` times longer on the
+/// router's lanes than on the calling thread, with a SIMD form that
+/// spins half as long; both log their ranges.
+fn spinner(spin: Duration, slow_lanes: u32, simd: bool) -> (Kind, Log) {
+    let log = Log::default();
+    let handler = |spin: Duration| -> Handler {
+        let seen = log.clone();
+        Arc::new(move |items: Range<u32>| {
+            let on_lane = std::thread::current()
+                .name()
+                .is_some_and(|n| n.starts_with("prism-lane"));
+            let per = if on_lane { spin * slow_lanes } else { spin };
+            let until = Instant::now() + per * items.len() as u32;
+            while Instant::now() < until {}
+            seen.lock().unwrap().push(items);
+        })
+    };
+    let kind = Kind {
+        name: "spinner",
+        guess_ns: spin.as_nanos() as f64,
+        gpu: false,
+        run: handler(spin),
+        simd: simd.then(|| handler(spin / 2)),
+    };
+    (kind, log)
+}
+
+fn four_lanes(kind: Kind) -> Router {
+    Router::with(
+        vec![kind],
+        Policy::default(),
+        &Topology::with_classes(&[P; 4]),
+    )
+}
+
+#[test]
+fn tiny_jobs_run_on_the_calling_thread_and_big_ones_as_beams() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    // 10 µs of work: waking four cores would cost more than the work.
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::One);
+    // 20 ms of work: worth all four.
+    assert_eq!(
+        router.run(Beam::new(0, Now, 0..20_000), 20_000),
+        Mode::Beams
+    );
+    assert_eq!(sorted(&log).len(), 20_010);
+    assert_eq!(router.mode_counts(), [1, 0, 1, 0]);
+}
+
+#[test]
+fn kinds_with_a_simd_form_try_all_four_modes() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, true);
+    let mut router = four_lanes(k);
+    let mut modes: Vec<Mode> = (0..4)
+        .map(|_| router.run(Beam::new(0, Now, 0..4_000), 4_000))
+        .collect();
+    modes.sort_by_key(|&m| m as usize);
+    assert_eq!(modes, Mode::ALL, "each mode is tried once");
+    assert_eq!(sorted(&log).len(), 4 * 4_000);
+}
+
+#[test]
+fn picks_the_mode_its_timings_say_is_fastest_for_the_size() {
+    let (k, _) = spinner(Duration::from_micros(1), 1, true);
+    let mut router = four_lanes(k);
+    // Made-up timings: SIMD halves the cost of each item, beams split it
+    // four ways but cost 40 µs to start.
+    for items in [100, 1_000, 10_000] {
+        let n = f64::from(items);
+        router.learn(0, Mode::One, items, 100.0 * n);
+        router.learn(0, Mode::Simd, items, 50.0 * n);
+        router.learn(0, Mode::Beams, items, 40_000.0 + 25.0 * n);
+        router.learn(0, Mode::SimdBeams, items, 40_000.0 + 12.5 * n);
+    }
+    let mut pick = |items| router.choose(&Beam::new(0, Now, 0..items), items);
+    assert_eq!(pick(200), Mode::Simd);
+    assert_eq!(pick(5_000), Mode::SimdBeams);
+}
+
+#[test]
+fn learns_that_beams_do_not_pay_for_a_kind() {
+    // Three times slower on the lanes: beams lose even with four of them.
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut router = four_lanes(k);
+    let beam = Beam::new(0, Now, 0..2_000);
+    let first = [router.run(beam, 2_000), router.run(beam, 2_000)];
+    assert!(first.contains(&Mode::One) && first.contains(&Mode::Beams));
+    for _ in 0..5 {
+        assert_eq!(router.run(beam, 2_000), Mode::One);
+    }
+}
+
+#[test]
+fn a_forced_mode_runs_whatever_the_predictions() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    router.force(Some(Mode::SimdBeams));
+    // No SIMD form: beams without it.
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::Beams);
+    router.force(None);
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::One);
+    assert_eq!(sorted(&log).len(), 20);
 }
