@@ -207,7 +207,9 @@ impl Router {
         let has_simd = self.kinds[k].simd.is_some();
         Mode::ALL
             .into_iter()
-            .filter(|m| (has_simd || !m.simd()) && (self.cpu_lanes > 1 || !m.beams()))
+            .filter(|m| has_simd || !m.simd())
+            // A job of one item cannot be shared out.
+            .filter(|m| (self.cpu_lanes > 1 && beam.len > 1) || !m.beams())
             .map(|m| (m, timed(m).unwrap_or_else(|| guess(m))))
             .collect()
     }
@@ -217,10 +219,11 @@ impl Router {
     /// how long it took: the mode predicted fastest (see
     /// [`Router::predict`]) or the forced one.
     ///
-    /// Until a kind has run in every mode, a job that is not tiny (its
-    /// fastest guess is above `fork_ns`) gets a mode not yet timed; and
-    /// every 32nd job gets the second-fastest mode when that was
-    /// predicted to be close, so a mode that got faster is noticed.
+    /// Until a kind has run twice in every mode (the first run of a mode
+    /// is a warm-up), a job that is not tiny (its fastest guess is above
+    /// `fork_ns`) gets a mode not yet trusted; and every 32nd job gets the
+    /// second-fastest mode when that was predicted to be close or is not
+    /// yet trusted, so a mode that got faster is noticed.
     pub fn choose(&mut self, beam: &Beam, weight: u32) -> Mode {
         let k = beam.kind as usize;
         let mut modes = self.predict(beam, weight);
@@ -229,7 +232,7 @@ impl Router {
         let fits = &self.fits[k];
         let untried = modes
             .iter()
-            .find(|m| !fits[m.0 as usize].known())
+            .find(|m| !fits[m.0 as usize].trusted())
             .filter(|_| modes[0].1 >= self.policy.fork_ns);
         match (self.force, untried) {
             (Some(forced), _) => modes
@@ -241,7 +244,8 @@ impl Router {
             (None, None)
                 if self.jobs[k].is_multiple_of(RECHECK)
                     && modes.len() > 1
-                    && modes[1].1 < modes[0].1 * RECHECK_WITHIN =>
+                    && (modes[1].1 < modes[0].1 * RECHECK_WITHIN
+                        || !fits[modes[1].0 as usize].trusted()) =>
             {
                 modes[1].0
             }
@@ -297,12 +301,13 @@ impl Router {
     }
 
     /// Puts what this router has timed into `timings`, over what they held
-    /// for the same kinds and modes.
+    /// for the same kinds and modes; a mode timed only once (a warm-up)
+    /// is left out.
     pub fn timings(&self, timings: &mut Timings) {
         for (kind, fits) in self.kinds.iter().zip(&self.fits) {
             for mode in Mode::ALL {
                 let fit = fits[mode as usize];
-                if fit.known() {
+                if fit.trusted() {
                     timings.set(kind.name, mode, fit);
                 }
             }

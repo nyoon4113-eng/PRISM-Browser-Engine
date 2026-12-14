@@ -378,12 +378,13 @@ fn tiny_jobs_run_on_the_calling_thread_and_big_ones_as_beams() {
 fn kinds_with_a_simd_form_try_all_four_modes() {
     let (k, log) = spinner(Duration::from_micros(1), 1, true);
     let mut router = four_lanes(k);
-    let mut modes: Vec<Mode> = (0..4)
+    let mut modes: Vec<Mode> = (0..8)
         .map(|_| router.run(Beam::new(0, Now, 0..4_000), 4_000))
         .collect();
     modes.sort_by_key(|&m| m as usize);
-    assert_eq!(modes, Mode::ALL, "each mode is tried once");
-    assert_eq!(sorted(&log).len(), 4 * 4_000);
+    let twice: Vec<Mode> = Mode::ALL.into_iter().flat_map(|m| [m, m]).collect();
+    assert_eq!(modes, twice, "each mode is tried twice, once to warm up");
+    assert_eq!(sorted(&log).len(), 8 * 4_000);
 }
 
 #[test]
@@ -410,10 +411,20 @@ fn learns_that_beams_do_not_pay_for_a_kind() {
     let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
     let mut router = four_lanes(k);
     let beam = Beam::new(0, Now, 0..2_000);
-    let first = [router.run(beam, 2_000), router.run(beam, 2_000)];
-    assert!(first.contains(&Mode::One) && first.contains(&Mode::Beams));
+    let first: Vec<Mode> = (0..4).map(|_| router.run(beam, 2_000)).collect();
+    let count = |m| first.iter().filter(|&&f| f == m).count();
+    assert_eq!((count(Mode::One), count(Mode::Beams)), (2, 2));
     for _ in 0..5 {
         assert_eq!(router.run(beam, 2_000), Mode::One);
+    }
+}
+
+#[test]
+fn a_job_of_one_item_is_never_shared_out() {
+    let (k, _) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    for _ in 0..3 {
+        assert_eq!(router.run(Beam::new(0, Now, 0..1), 50_000), Mode::One);
     }
 }
 
@@ -434,8 +445,9 @@ fn a_new_router_starts_from_saved_timings() {
     let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
     let mut router = four_lanes(k);
     let beam = Beam::new(0, Now, 0..2_000);
-    router.run(beam, 2_000);
-    router.run(beam, 2_000);
+    for _ in 0..4 {
+        router.run(beam, 2_000);
+    }
     let mut timings = Timings::default();
     router.timings(&mut timings);
     let timings = Timings::parse(&timings.to_text());
