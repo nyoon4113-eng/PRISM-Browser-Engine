@@ -66,5 +66,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Glow with Rainbow typing and Light Trail on and off
         run: cargo bench -p prism-js --bench glow
-      - name: Glow against Boa and QuickJS
-        run: cargo run --release --manifest-path bench/js-compare/Cargo.toml
+      - name: Glow against Boa, QuickJS and V8 (Node, with and without its JIT)
+        run: |
+          node --version
+          cargo run --release --manifest-path bench/js-compare/Cargo.toml

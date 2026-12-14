@@ -1,4 +1,4 @@
-# Gate G4: times PRISM JS (Glow) against Boa and QuickJS.
+# Gate G4: times PRISM JS (Glow) against Boa, QuickJS and V8 (Node).
 # This crate is its own workspace, so prism-js and the main build never
 # depend on other engines. Run it with:
 #     cargo run --release --manifest-path bench/js-compare/Cargo.toml
