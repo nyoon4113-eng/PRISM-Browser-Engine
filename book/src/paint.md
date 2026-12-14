@@ -29,6 +29,6 @@ Layout says where every box and every glyph goes; paint says what to draw there 
 
 - **The paint gate.** A long page is scrolled down in uneven steps and back up: every tile is painted exactly once. Painting the same page again changes no tile, and changing one block's color repaints only the two rows of tiles it covers.
 - **Unit tests** cover the painting order, color spaces, text placement and decorations, borders on inline boxes broken across lines, clipping, see-through and fixed groups, and hidden boxes.
-- **A benchmark** paints a saved Wikipedia article, prints how long the display list and tiles take (the tiles on one thread and in each of the router's four ways), scrolls the whole article down and back up, and fails if any tile is painted twice.
+- **A benchmark** paints a saved Wikipedia article, prints how long the display list and tiles take (the tiles without the router, and in each of the router's four ways), scrolls the whole article down and back up, and fails if any tile is painted twice.
 
 **Done when** the paint gate passes and the article scrolls without repainting.

@@ -76,8 +76,9 @@ fn main() {
         if let Some(router) = tiles.router_mut() {
             router.force(mode);
         }
-        // Each mode once untimed, so the router has timed them all.
-        for _ in 0..4 {
+        // Each mode twice untimed (the first time warms it up), so the
+        // router has timed them all.
+        for _ in 0..8 {
             tiles.update(&list);
         }
         let (ms, _) = best(|| tiles.update(&list));
@@ -111,16 +112,14 @@ fn main() {
         list_ms
     );
     println!(
-        "  tiles: {} of 256 px, {:.2} ms to fingerprint",
+        "  tiles: {} of 256 px, {:.2} ms to fingerprint without the router",
         tiles.len(),
         tiles_ms
     );
+    let one_ms = modes[0].1;
     for (mode, ms) in modes {
         let name = mode.map_or("the router picks", |m| m.name());
-        println!(
-            "    {name:<18} {ms:.2} ms   {:.2}x one thread",
-            tiles_ms / ms
-        );
+        println!("    {name:<18} {ms:.2} ms   {:.2}x one thread", one_ms / ms);
     }
     println!(
         "  scrolling {} px down and back up in {} steps: {} tiles painted going down, {} in all",

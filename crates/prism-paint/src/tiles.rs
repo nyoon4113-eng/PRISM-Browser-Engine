@@ -67,7 +67,7 @@ impl Tiles {
     /// No tiles yet. With `beams`, a prism-core Router picks how the items
     /// of each new display list are worked through (one thread, SIMD,
     /// beams or SIMD in beams), starting from the settings and timings
-    /// saved for this computer; without, one thread does them one by one.
+    /// saved for this computer; without, this thread does them with SIMD.
     pub fn new(beams: bool) -> Tiles {
         let work = Arc::<RwLock<Work>>::default();
         let router = beams.then(|| {
@@ -136,7 +136,9 @@ impl Tiles {
             Some(router) => {
                 router.run(Beam::new(0, Priority::Now, 0..n as u32), n as u32);
             }
-            None => read(&self.work).run(0..n as u32, false),
+            // Without the router, on this thread in the SIMD form, which
+            // is never slower there.
+            None => read(&self.work).run(0..n as u32, true),
         }
 
         // Count each tile's items, then list them, in paint order.
