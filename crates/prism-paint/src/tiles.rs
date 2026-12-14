@@ -164,8 +164,8 @@ impl Tiles {
         self.items.resize(starts[tiles] as usize, 0);
         let seed = mix(SEED, u64::from(u32::from_ne_bytes(list.background)));
         let mut prints = vec![seed; tiles];
-        for i in 0..n {
-            let print = w.print[i].load(Relaxed);
+        for (i, print) in w.print.iter().enumerate().take(n) {
+            let print = print.load(Relaxed);
             for t in spans(i) {
                 prints[t] = mix(prints[t], print);
                 self.items[next[t] as usize] = i as u32;
