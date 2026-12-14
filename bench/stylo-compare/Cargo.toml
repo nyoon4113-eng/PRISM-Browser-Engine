@@ -11,6 +11,7 @@ publish = false
 [workspace]
 
 [dependencies]
+prism-core = { path = "../../crates/prism-core" }
 prism-css = { path = "../../crates/prism-css" }
 prism-dom = { path = "../../crates/prism-dom" }
 # Blitz puts Stylo on a DOM of its own. Pinned so the numbers stay comparable.

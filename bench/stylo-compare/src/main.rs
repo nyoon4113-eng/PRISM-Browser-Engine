@@ -10,6 +10,7 @@
 use blitz_dom::{DocumentConfig, StyleThreading};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
+use prism_core::Mode;
 use prism_css::{Sheet, Styler};
 use prism_dom::{Dom, NodeKind};
 use std::time::Instant;
@@ -45,8 +46,13 @@ fn sheets(dom: &Dom) -> Vec<Sheet> {
         .collect()
 }
 
-fn prism(html: &str, beams: bool) -> (f64, usize, usize) {
-    let mut styler = Styler::new(beams);
+/// PRISM on one thread, or with `Some` mode its router: forced to that
+/// mode, or with `None` picking per job.
+fn prism(html: &str, router: Option<Option<Mode>>) -> (f64, usize, usize) {
+    let mut styler = Styler::new(router.is_some());
+    if let (Some(force), Some(r)) = (router, styler.router_mut()) {
+        r.force(force);
+    }
     let (ms, report) = median(
         || {
             let dom = Dom::from_html(html);
@@ -82,8 +88,9 @@ fn stylo(html: &str, threading: StyleThreading) -> (f64, usize) {
 fn main() {
     let path = std::env::var("PRISM_PAGE").expect("set PRISM_PAGE to a saved HTML page");
     let html = std::fs::read_to_string(&path).expect("could not read PRISM_PAGE");
-    let (one, styled, shared) = prism(&html, false);
-    let (beams, _, _) = prism(&html, true);
+    let (one, styled, shared) = prism(&html, None);
+    let (beams, _, _) = prism(&html, Some(Some(Mode::Beams)));
+    let (picked, _, _) = prism(&html, Some(None));
     let (seq, stylo_styled) = stylo(&html, StyleThreading::Sequential);
     let (par, _) = stylo(&html, StyleThreading::Parallel);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -102,6 +109,7 @@ fn main() {
         ("Stylo, parallel", par, stylo_styled),
         ("PRISM, one thread", one, styled),
         ("PRISM, beams", beams, styled),
+        ("PRISM, router picks", picked, styled),
     ] {
         println!("{name:<26}{ms:>10.2}{n:>10}{:>12.2}", ms * 1e3 / n as f64);
     }

@@ -8,6 +8,7 @@
 //! Set `PRISM_PAGE` to a saved HTML page (CI uses a Wikipedia article);
 //! without it, a made-up article of similar shape is used.
 
+use prism_core::Mode;
 use prism_css::{Report, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::time::Instant;
@@ -64,15 +65,36 @@ fn main() {
         },
         Err(_) => ("a made-up article".to_owned(), made_up_page()),
     };
-    let (mut one, mut beams) = (Styler::new(false), Styler::new(true));
+    let (mut one, mut beams, mut auto) = (Styler::new(false), Styler::new(true), Styler::new(true));
+    if let Some(router) = beams.router_mut() {
+        router.force(Some(Mode::Beams));
+    }
     let (one_ms, report, mut dom) = time(&html, &mut one);
     let (beams_ms, beams_report, beams_dom) = time(&html, &mut beams);
+    // The router times each mode in its first passes; the timed passes
+    // after that show what it settles on.
+    time(&html, &mut auto);
+    let before = auto
+        .router_mut()
+        .map(|r| r.mode_counts())
+        .unwrap_or_default();
+    let (auto_ms, _, auto_dom) = time(&html, &mut auto);
+    let after = auto
+        .router_mut()
+        .map(|r| r.mode_counts())
+        .unwrap_or_default();
     assert_eq!(report.styled, beams_report.styled);
     for n in dom.descendants(Dom::ROOT) {
+        let want = one.style_of(&dom, n);
         assert_eq!(
-            one.style_of(&dom, n),
+            want,
             beams.style_of(&beams_dom, n),
             "beams must give the same styles"
+        );
+        assert_eq!(
+            want,
+            auto.style_of(&auto_dom, n),
+            "every mode must give the same styles"
         );
     }
 
@@ -83,6 +105,16 @@ fn main() {
     println!(
         "beams            {beams_ms:>8.2} ms   {:.2}x",
         one_ms / beams_ms
+    );
+    let ran: Vec<String> = Mode::ALL
+        .into_iter()
+        .filter(|&m| after[m as usize] > before[m as usize])
+        .map(|m| format!("{} {}", after[m as usize] - before[m as usize], m.name()))
+        .collect();
+    println!(
+        "router picks     {auto_ms:>8.2} ms   {:.2}x   jobs ran as {}",
+        one_ms / auto_ms,
+        ran.join(", ")
     );
     println!(
         "style sharing    {} of {elements} elements ({:.0}%) reused a sibling's style",

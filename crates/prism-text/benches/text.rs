@@ -3,11 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How long finding the computer's fonts takes, and laying out a page with
-//! real text, on one thread and with beams. A shaper keeps the words it has
+//! real text, on one thread, with beams, and in whichever of the two the
+//! router picks once it has timed both. A shaper keeps the words it has
 //! shaped, so "fresh" times a shaper that has seen none of the page yet
 //! and the other lines time laying it out again. Set `PRISM_PAGE` to an
 //! HTML file to use it instead of a made-up page in several scripts.
 
+use prism_core::Mode;
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_layout::{Layout, Page};
@@ -16,6 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const RUNS: usize = 5;
+/// Passes the router may spend timing each mode before the timed runs.
+const WARM_UP: usize = 8;
 const VIEWPORT: [f32; 2] = [1280.0, 800.0];
 
 fn made_up_page() -> String {
@@ -27,6 +31,15 @@ fn made_up_page() -> String {
         );
     }
     html
+}
+
+/// A layout engine that always runs as beams.
+fn beams() -> Layout {
+    let mut layout = Layout::new(true);
+    if let Some(router) = layout.router_mut() {
+        router.force(Some(Mode::Beams));
+    }
+    layout
 }
 
 /// The best of a few layouts; with `fresh`, each with a new shaper.
@@ -68,26 +81,33 @@ fn main() {
     styler.style_page(&mut dom);
 
     let shaper = Arc::new(TextShaper::new(fonts.clone()));
-    let mut layouts = [Layout::new(false), Layout::new(true)];
+    let mut layouts = [Layout::new(false), beams(), Layout::new(true)];
     for layout in &mut layouts {
         layout.set_shaper(shaper.clone());
     }
-    let [one, beams] = &mut layouts;
+    let [one, forced, auto] = &mut layouts;
     // The first layout reads the font files it needs; time it on its own.
     let started = Instant::now();
     one.layout(&dom, &styler, VIEWPORT);
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
     let (one_ms, one_page) = time(&dom, &styler, one, None);
-    let (beams_ms, beams_page) = time(&dom, &styler, beams, None);
+    let (beams_ms, beams_page) = time(&dom, &styler, forced, None);
+    for _ in 0..WARM_UP {
+        auto.layout(&dom, &styler, VIEWPORT);
+    }
+    let (auto_ms, auto_page) = time(&dom, &styler, auto, None);
+    let picked = auto.layout(&dom, &styler, VIEWPORT).1.mode;
     let (kept, reused) = shaper.words();
     let (fresh_one_ms, _) = time(&dom, &styler, &mut Layout::new(false), Some(&fonts));
-    let (fresh_beams_ms, _) = time(&dom, &styler, &mut Layout::new(true), Some(&fonts));
-    for (i, (a, b)) in one_page.out.iter().zip(&beams_page.out).enumerate() {
-        let same = |x: f32, y: f32| (x - y).abs() < 0.01 || (x.is_nan() && y.is_nan());
-        assert!(
-            same(a.page[0], b.page[0]) && same(a.page[1], b.page[1]) && same(a.w, b.w),
-            "beams must put box {i} where one thread does"
-        );
+    let (fresh_beams_ms, _) = time(&dom, &styler, &mut beams(), Some(&fonts));
+    for other in [&beams_page, &auto_page] {
+        for (i, (a, b)) in one_page.out.iter().zip(&other.out).enumerate() {
+            let same = |x: f32, y: f32| (x - y).abs() < 0.01 || (x.is_nan() && y.is_nan());
+            assert!(
+                same(a.page[0], b.page[0]) && same(a.page[1], b.page[1]) && same(a.w, b.w),
+                "every way must put box {i} where one thread does"
+            );
+        }
     }
 
     println!("PRISM text: {source}, {} KB of HTML", html.len() / 1024);
@@ -108,5 +128,10 @@ fn main() {
     println!(
         "beams            {beams_ms:>8.2} ms   {:.2}x",
         one_ms / beams_ms
+    );
+    println!(
+        "router picks     {auto_ms:>8.2} ms   {:.2}x   ran as {}",
+        one_ms / auto_ms,
+        picked.name()
     );
 }

@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Lays out a whole page on one thread and on beams, and checks that both
-//! put every box in the same place.
+//! Lays out a whole page on one thread, on beams, and in whichever of the
+//! two the router picks once it has timed both, and checks that every way
+//! puts each box in the same place.
 //!
 //! Set `PRISM_PAGE` to a saved HTML page (CI uses a Wikipedia article);
 //! without it, a made-up article of similar shape is used.
 
+use prism_core::Mode;
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_layout::{Layout, Page, Report};
@@ -15,6 +17,9 @@ use std::time::Instant;
 
 /// Each way of laying out runs this many times; the fastest run counts.
 const RUNS: usize = 5;
+
+/// Passes the router may spend timing each mode before the timed runs.
+const WARM_UP: usize = 8;
 
 const VIEWPORT: [f32; 2] = [1280.0, 800.0];
 
@@ -78,17 +83,28 @@ fn main() {
     styler.style_page(&mut dom);
 
     let (one_ms, one, report) = time(&dom, &styler, &mut Layout::new(false));
-    let (beams_ms, beams, beams_report) = time(&dom, &styler, &mut Layout::new(true));
-    assert_eq!(one.out.len(), beams.out.len());
-    for (i, (a, b)) in one.out.iter().zip(&beams.out).enumerate() {
-        let same = |x: f32, y: f32| (x - y).abs() < 0.01 || (x.is_nan() && y.is_nan());
-        assert!(
-            same(a.page[0], b.page[0])
-                && same(a.page[1], b.page[1])
-                && same(a.w, b.w)
-                && same(a.h, b.h),
-            "beams must put box {i} where one thread does"
-        );
+    let mut forced = Layout::new(true);
+    if let Some(router) = forced.router_mut() {
+        router.force(Some(Mode::Beams));
+    }
+    let (beams_ms, beams, beams_report) = time(&dom, &styler, &mut forced);
+    let mut auto = Layout::new(true);
+    for _ in 0..WARM_UP {
+        auto.layout(&dom, &styler, VIEWPORT);
+    }
+    let (auto_ms, picked, auto_report) = time(&dom, &styler, &mut auto);
+    for other in [&beams, &picked] {
+        assert_eq!(one.out.len(), other.out.len());
+        for (i, (a, b)) in one.out.iter().zip(&other.out).enumerate() {
+            let same = |x: f32, y: f32| (x - y).abs() < 0.01 || (x.is_nan() && y.is_nan());
+            assert!(
+                same(a.page[0], b.page[0])
+                    && same(a.page[1], b.page[1])
+                    && same(a.w, b.w)
+                    && same(a.h, b.h),
+                "every way must put box {i} where one thread does"
+            );
+        }
     }
 
     println!("PRISM layout: {source}, {} KB of HTML", html.len() / 1024);
@@ -102,6 +118,11 @@ fn main() {
     println!(
         "beams            {beams_ms:>8.2} ms   {:.2}x",
         one_ms / beams_ms
+    );
+    println!(
+        "router picks     {auto_ms:>8.2} ms   {:.2}x   ran as {}",
+        one_ms / auto_ms,
+        auto_report.mode.name()
     );
     println!(
         "jobs             {} boxes at the top on one thread, {} subtrees laid out whole",
