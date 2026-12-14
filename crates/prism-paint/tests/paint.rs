@@ -5,17 +5,19 @@
 //! Display lists and tiles of small pages, with the fixed-size test font
 //! (every letter is as wide as the font is tall).
 
+use prism_core::Mode;
 use prism_css::{Styler, select};
 use prism_dom::Dom;
 use prism_layout::Layout;
 use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles};
+use std::sync::Arc;
 
 const VIEW: [f32; 2] = [800.0, 600.0];
 
 struct Painted {
     dom: Dom,
     styler: Styler,
-    list: DisplayList,
+    list: Arc<DisplayList>,
 }
 
 impl Painted {
@@ -53,9 +55,9 @@ impl Painted {
     }
 }
 
-fn paint(dom: &Dom, styler: &Styler) -> DisplayList {
+fn paint(dom: &Dom, styler: &Styler) -> Arc<DisplayList> {
     let (page, _) = Layout::new(false).layout(dom, styler, VIEW);
-    DisplayList::build(dom, &page)
+    Arc::new(DisplayList::build(dom, &page))
 }
 
 const BASE: &str = "<style>body{margin:0;font-size:10px;line-height:10px}</style>";
@@ -81,7 +83,7 @@ fn long_page() -> String {
 #[test]
 fn scrolling_a_static_page_repaints_no_tiles() {
     let p = Painted::new(&long_page());
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     assert_eq!(tiles.update(&p.list), 0);
     let bottom = p.list.size[1] - VIEW[1];
     let mut painted = vec![0; tiles.len()];
@@ -113,9 +115,28 @@ fn scrolling_a_static_page_repaints_no_tiles() {
 }
 
 #[test]
+fn every_mode_lists_the_same_items_in_each_tile() {
+    let p = Painted::new(&long_page());
+    let mut one = Tiles::new(false);
+    one.update(&p.list);
+    for mode in Mode::ALL {
+        let mut tiles = Tiles::new(true);
+        tiles.router_mut().unwrap().force(Some(mode));
+        assert_eq!(tiles.update(&p.list), 0);
+        assert_eq!(tiles.len(), one.len());
+        for t in 0..one.len() as u32 {
+            assert_eq!(tiles.items(t), one.items(t), "tile {t} in {}", mode.name());
+        }
+        // The same fingerprints: painting the page again changes nothing.
+        tiles.to_paint([0.0, 0.0, p.list.size[0], p.list.size[1]]);
+        assert_eq!(tiles.update(&Painted::new(&long_page()).list), 0);
+    }
+}
+
+#[test]
 fn a_forgotten_tile_is_painted_again() {
     let p = Painted::new(&long_page());
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     tiles.update(&p.list);
     let view = [0.0, 0.0, VIEW[0], VIEW[1]];
     let first = tiles.to_paint(view);
@@ -127,7 +148,7 @@ fn a_forgotten_tile_is_painted_again() {
 #[test]
 fn a_change_repaints_only_the_tiles_it_touches() {
     let mut p = Painted::new(&long_page());
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     tiles.update(&p.list);
     tiles.to_paint([0.0, 0.0, p.list.size[0], p.list.size[1]]);
     p.change("#d20", "style", "height:90px;margin:10px;background:red");
@@ -295,7 +316,7 @@ fn opacity_and_fixed_boxes_get_groups() {
     let fixed = &p.list.groups[p.list.items[p.fill(BLUE)].group as usize];
     assert!(fixed.fixed);
     // Fixed boxes are drawn over the tiles, not in them.
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     tiles.update(&p.list);
     assert!(!tiles.items(0).contains(&(p.fill(BLUE) as u32)));
     assert!(tiles.items(0).contains(&(p.fill(GREEN) as u32)));
@@ -378,7 +399,7 @@ fn animations_run_from_the_display_list() {
         .map(|i| i as u32)
         .to_vec();
     assert_eq!(list.lifted, lifted);
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     tiles.update(list);
     assert!(!tiles.items(0).contains(&(p.fill(BLUE) as u32)));
     assert!(tiles.items(1).contains(&(p.fill(TEAL) as u32)));

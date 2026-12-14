@@ -113,7 +113,7 @@ impl Renderer {
             compose: Compose::new(device, format),
             overlay: None,
             list: Arc::new(DisplayList::default()),
-            tiles: Tiles::new(),
+            tiles: Tiles::new(true),
             lifted_scroll: false,
             start: None,
             size,
@@ -151,7 +151,7 @@ impl Renderer {
         let (tile, slots) = atlas_for(size, scale);
         if tile != self.atlas.tile || slots > self.atlas.slots() {
             self.atlas = Atlas::new(&gpu.device, tile, slots);
-            self.tiles = Tiles::new();
+            self.tiles = Tiles::new(true);
             self.tiles.update(&self.list);
         }
         if self.overlay.is_none() || size != self.size {

@@ -12,7 +12,7 @@ Layout says where every box and every glyph goes; paint says what to draw there 
 
 4. **Colors.** Colors written in other color spaces (`lab()`, `lch()`, `oklab()`, `oklch()`, `color(display-p3 ...)` and the rest) become sRGB here, with the formulas of CSS Color 4. Colors outside what sRGB can show are clamped.
 
-5. **Tiles.** The page is cut into 256-pixel squares. Each tile lists the items that touch it and keeps a fingerprint of them: where they are, their colors, their glyphs and their groups. When the page changes, a new display list is built (it takes well under a millisecond for a long article) and only tiles whose fingerprint changed are marked to paint again. Scrolling changes no fingerprint, so it paints only tiles it has never painted. Fixed boxes are not in the tiles; they are drawn over them every frame.
+5. **Tiles.** The page is cut into 256-pixel squares. Each tile lists the items that touch it and keeps a fingerprint of them: where they are, their colors, their glyphs and their groups. When the page changes, a new display list is built (it takes well under a millisecond for a long article) and only tiles whose fingerprint changed are marked to paint again. Scrolling changes no fingerprint, so it paints only tiles it has never painted. Fixed boxes are not in the tiles; they are drawn over them every frame. Each item is fingerprinted and placed on the tiles on its own, so the items are a job the Beam Router runs in whichever of its four ways is fastest for the page: one thread, SIMD, beams, or SIMD in beams. The results go into packed columns, one number per item, and each beam writes only its own run of items, so cores never write the same memory. The tile numbers are worked out eight items at a time from columns of the items' rectangles, which the compiler turns into SIMD instructions. The lists of items per tile are packed into one array as well, so building them makes no small allocations.
 
 **What it supports so far**
 
@@ -29,6 +29,6 @@ Layout says where every box and every glyph goes; paint says what to draw there 
 
 - **The paint gate.** A long page is scrolled down in uneven steps and back up: every tile is painted exactly once. Painting the same page again changes no tile, and changing one block's color repaints only the two rows of tiles it covers.
 - **Unit tests** cover the painting order, color spaces, text placement and decorations, borders on inline boxes broken across lines, clipping, see-through and fixed groups, and hidden boxes.
-- **A benchmark** paints a saved Wikipedia article, prints how long the display list and tiles take, scrolls the whole article down and back up, and fails if any tile is painted twice.
+- **A benchmark** paints a saved Wikipedia article, prints how long the display list and tiles take (the tiles on one thread and in each of the router's four ways), scrolls the whole article down and back up, and fails if any tile is painted twice.
 
 **Done when** the paint gate passes and the article scrolls without repainting.

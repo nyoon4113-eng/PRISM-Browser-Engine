@@ -3,15 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Builds the display list and tiles of a whole page, then scrolls it from
-//! top to bottom and back, counting the tiles painted.
+//! top to bottom and back, counting the tiles painted. The tiles are timed
+//! on one thread and in each mode the router can run their items in.
 //!
 //! Set `PRISM_PAGE` to a saved HTML page (CI uses a Wikipedia article);
 //! without it, a made-up page of colored boxes and text is used.
 
+use prism_core::Mode;
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_layout::Layout;
 use prism_paint::{DisplayList, ItemKind, Tiles};
+use std::sync::Arc;
 use std::time::Instant;
 
 const RUNS: usize = 5;
@@ -60,15 +63,29 @@ fn main() {
     let (page, _) = Layout::new(false).layout(&dom, &styler, VIEWPORT);
 
     let (list_ms, list) = best(|| DisplayList::build(&dom, &page));
+    let list = Arc::new(list);
     let glyph_items = list
         .items
         .iter()
         .filter(|i| matches!(i.kind, ItemKind::Glyphs { .. }))
         .count();
-    let (tiles_ms, _) = best(|| Tiles::new().update(&list));
+    let (tiles_ms, _) = best(|| Tiles::new(false).update(&list));
+    let mut modes = Vec::new();
+    for mode in Mode::ALL.into_iter().map(Some).chain([None]) {
+        let mut tiles = Tiles::new(true);
+        if let Some(router) = tiles.router_mut() {
+            router.force(mode);
+        }
+        // Each mode once untimed, so the router has timed them all.
+        for _ in 0..4 {
+            tiles.update(&list);
+        }
+        let (ms, _) = best(|| tiles.update(&list));
+        modes.push((mode, ms));
+    }
 
     // Scroll down 100 pixels at a time, then back up.
-    let mut tiles = Tiles::new();
+    let mut tiles = Tiles::new(false);
     tiles.update(&list);
     let bottom = (list.size[1] - VIEWPORT[1]).max(0.0);
     let steps = (bottom / 100.0).ceil() as usize;
@@ -83,7 +100,7 @@ fn main() {
             down += painted;
         }
     }
-    let again = tiles.update(&DisplayList::build(&dom, &page));
+    let again = tiles.update(&Arc::new(DisplayList::build(&dom, &page)));
 
     println!("Painting {source}:");
     println!(
@@ -98,6 +115,13 @@ fn main() {
         tiles.len(),
         tiles_ms
     );
+    for (mode, ms) in modes {
+        let name = mode.map_or("the router picks", |m| m.name());
+        println!(
+            "    {name:<18} {ms:.2} ms   {:.2}x one thread",
+            tiles_ms / ms
+        );
+    }
     println!(
         "  scrolling {} px down and back up in {} steps: {} tiles painted going down, {} in all",
         bottom,
