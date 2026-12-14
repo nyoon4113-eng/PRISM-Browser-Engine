@@ -11,9 +11,10 @@
 //! the outer one returns.
 
 use crate::ast::*;
+use crate::feedback::Slot;
 use crate::heap::{Atom, FxMap, Heap};
 use crate::lexer::SyntaxError;
-use crate::ops::{Op, Operand, TABLE};
+use crate::ops::{Op, Operand, TABLE, WINDOW};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -29,7 +30,7 @@ pub struct Handler {
 }
 
 /// A compiled function.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Func {
     /// A number unique within the engine; Rainbow typing and Light Trail use it.
     pub id: u32,
@@ -48,12 +49,11 @@ pub struct Func {
     /// (bytecode offset, line) pairs, in order.
     pub lines: Vec<(u32, u32)>,
     pub handlers: Vec<Handler>,
-    /// Rainbow typing: the color sets each feedback slot has seen
-    /// (first value, second value). Glow fills them while it runs.
-    pub colors: Box<[Cell<[u8; 2]>]>,
-    /// The shape each property-access slot saw last, so the usual case
-    /// (the same shape again) skips the shape list.
-    pub last_shape: Box<[Cell<u32>]>,
+    /// Rainbow typing feedback and inline caches, one per feedback slot.
+    pub slots: Box<[Slot]>,
+    /// Where the global object keeps each name in `atoms` (`u32::MAX` until
+    /// first found). Globals are never deleted, so a place never changes.
+    pub globals: Box<[Cell<u32>]>,
 }
 
 impl Func {
@@ -133,14 +133,10 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
                 walk_stmts(b, d, f);
             }
         }
-        S::Switch(x, cases) => {
+        S::Switch(x, cases, body) => {
             e(x, f);
-            for (t, body) in cases {
-                if let Some(t) = t {
-                    e(t, f);
-                }
-                walk_stmts(body, d, f);
-            }
+            cases.iter().filter_map(|(t, _)| t.as_ref()).for_each(|t| e(t, f));
+            walk_stmts(body, d, f);
         }
         S::Labeled(_, b) => walk_stmt(b, d, f),
         S::Return(None) | S::Break(_) | S::Continue(_) | S::Empty => {}
@@ -246,7 +242,7 @@ fn walk_vars(ss: &[Stmt], funcs: Option<bool>, out: &mut Vec<String>) {
                     collect_vars(b, out);
                 }
             }
-            S::Switch(_, cases) => cases.iter().for_each(|(_, b)| collect_vars(b, out)),
+            S::Switch(_, _, b) => collect_vars(b, out),
             _ => {}
         }
     }
@@ -283,6 +279,10 @@ fn read_early(ss: &[Stmt], names: &[(String, DeclKind)]) -> HashSet<String> {
         }
     }
     early
+}
+
+fn syntax<T>(message: impl Into<String>, line: u32) -> R<T> {
+    Err(SyntaxError { message: message.into(), line, col: 1 })
 }
 
 // ----- the compiler -----
@@ -344,6 +344,7 @@ enum Var {
     Global,
 }
 
+#[derive(Default)]
 struct FnCtx {
     f: Func,
     /// Feedback slots handed out so far.
@@ -384,16 +385,11 @@ impl Compiler<'_> {
                 _ => false,
             })
             .map(|s| s.line);
-        Err(SyntaxError {
-            message: format!("'{name}' has already been declared"),
-            line: line.unwrap_or(1),
-            col: 1,
-        })
+        syntax(format!("'{name}' has already been declared"), line.unwrap_or(1))
     }
 
     fn err<T>(&self, msg: &str) -> R<T> {
-        let line = self.fns.last().map_or(1, |f| f.last_line);
-        Err(SyntaxError { message: msg.into(), line, col: 1 })
+        syntax(msg, self.fns.last().map_or(1, |f| f.last_line))
     }
 
     // ----- emitting code -----
@@ -556,41 +552,17 @@ impl Compiler<'_> {
             }
         });
         if f.params.len() > 255 {
-            return Err(SyntaxError {
-                message: "too many parameters".into(),
-                line: f.line,
-                col: 1,
-            });
+            return syntax("too many parameters", f.line);
         }
+        let (params, arrow, line) = (f.params.len() as u8, f.arrow, f.line);
+        let func = Func { id, name: name.into(), line, params, arrow, ..Func::default() };
+        let regs = params as u16;
         self.fns.push(FnCtx {
-            f: Func {
-                id,
-                name: name.into(),
-                line: f.line,
-                params: f.params.len() as u8,
-                regs: 0,
-                arrow: f.arrow,
-                code: Vec::new(),
-                nums: Vec::new(),
-                atoms: Vec::new(),
-                funcs: Vec::new(),
-                lines: Vec::new(),
-                handlers: Vec::new(),
-                colors: Box::new([]),
-                last_shape: Box::new([]),
-            },
-            fb_len: 0,
+            f: func,
             captured,
-            blocks: Vec::new(),
-            next_reg: f.params.len() as u16,
-            max_reg: f.params.len() as u16,
-            jumps: Vec::new(),
-            finallys: Vec::new(),
-            pending_labels: Vec::new(),
-            annex: Vec::new(),
-            atom_idx: FxMap::default(),
-            num_idx: FxMap::default(),
-            last_line: 0,
+            next_reg: regs,
+            max_reg: regs,
+            ..FnCtx::default()
         });
         self.line(f.line);
         let mut vars = Vec::new();
@@ -658,15 +630,13 @@ impl Compiler<'_> {
         self.emit(Op::Ret, &[r as i64]);
         let mut c = self.fns.pop().expect("function");
         if c.fb_len > u16::MAX as usize + 1 {
-            return Err(SyntaxError {
-                message: "function is too long".into(),
-                line: f.line,
-                col: 1,
-            });
+            return syntax("function is too long", f.line);
         }
         c.f.regs = c.max_reg;
-        c.f.colors = (0..c.fb_len).map(|_| Cell::new([0; 2])).collect();
-        c.f.last_shape = (0..c.fb_len).map(|_| Cell::new(u32::MAX)).collect();
+        c.f.slots = (0..c.fb_len).map(|_| Slot::default()).collect();
+        c.f.globals = c.f.atoms.iter().map(|_| Cell::new(u32::MAX)).collect();
+        c.f.code.extend([0; WINDOW]);
+        crate::ops::check(&c.f);
         Ok(Rc::new(c.f))
     }
 
@@ -999,6 +969,15 @@ impl Compiler<'_> {
     }
 
     fn block(&mut self, ss: &[Stmt], always_check: bool) -> R<()> {
+        let lex = self.block_names(ss)?;
+        self.enter_block(ss, lex, Vec::new(), always_check)?;
+        self.stmts(ss)?;
+        self.exit_block();
+        Ok(())
+    }
+
+    /// The names a block declares, after checking that none clashes.
+    fn block_names(&self, ss: &[Stmt]) -> R<Vec<(String, DeclKind)>> {
         // Inside a block a function is like `let`: it clashes with any other
         // declaration of its name there (but not with another function).
         let lex = lexical(ss);
@@ -1014,14 +993,27 @@ impl Compiler<'_> {
                 }
             }
         }
-        self.enter_block(ss, lex, Vec::new(), always_check)?;
-        self.stmts(ss)?;
-        self.exit_block();
-        Ok(())
+        Ok(lex)
     }
 
     fn cond_jump(&mut self, test: &Expr, if_true: bool) -> R<usize> {
+        if let E::Unary(Unary::Not, e) = &test.kind {
+            return self.cond_jump(e, !if_true);
+        }
         let m = self.mark();
+        // A comparison jumps directly, without making a boolean first.
+        if let E::Binary(op @ (Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge), a, b) = &test.kind {
+            let x = self.operand(a, b.assigns())?;
+            let y = self.expr(b, None)?;
+            self.release(m);
+            let ops = match op {
+                Bin::Lt => [Op::JmpNotLt, Op::JmpLt],
+                Bin::Le => [Op::JmpNotLe, Op::JmpLe],
+                Bin::Gt => [Op::JmpNotGt, Op::JmpGt],
+                _ => [Op::JmpNotGe, Op::JmpGe],
+            };
+            return Ok(self.jump(ops[if_true as usize], &[x as i64, y as i64]));
+        }
         let r = self.expr(test, None)?;
         self.release(m);
         Ok(self.jump(if if_true { Op::JmpTrue } else { Op::JmpFalse }, &[r as i64]))
@@ -1154,7 +1146,7 @@ impl Compiler<'_> {
             S::Try { block, param, catch, finally } => {
                 self.try_stmt(block, param.as_deref(), catch.as_deref(), finally.as_deref())?
             }
-            S::Switch(value, cases) => self.switch(value, cases)?,
+            S::Switch(value, cases, body) => self.switch(value, cases, body)?,
             S::Labeled(label, body) => {
                 self.c().pending_labels.push(label.clone());
                 if matches!(
@@ -1353,25 +1345,13 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn switch(&mut self, value: &Expr, cases: &[(Option<Expr>, Vec<Stmt>)]) -> R<()> {
+    fn switch(&mut self, value: &Expr, cases: &[(Option<Expr>, usize)], body: &[Stmt]) -> R<()> {
         let m = self.mark();
         let d = self.alloc()?;
         self.expr(value, Some(d))?;
-        let mut names = Vec::new();
-        for (_, body) in cases {
-            names.extend(lexical(body));
-        }
-        let flat: Vec<&Stmt> = cases.iter().flat_map(|(_, b)| b.iter()).collect();
-        self.enter_block(&[], names, Vec::new(), true)?;
-        for s in &flat {
-            if let S::Func(f) = &s.kind {
-                let name = f.name.clone().expect("named");
-                let m = self.mark();
-                let r = self.closure(f, &name, false, None)?;
-                self.store_var(&name, r, true)?;
-                self.release(m);
-            }
-        }
+        // All cases share one block.
+        let lex = self.block_names(body)?;
+        self.enter_block(body, lex, Vec::new(), true)?;
         let mut jumps = Vec::new();
         for (test, _) in cases {
             if let Some(t) = test {
@@ -1388,12 +1368,13 @@ impl Compiler<'_> {
         let otherwise = self.jump(Op::Jmp, &[]);
         self.push_jumps(false, true);
         let mut default = None;
-        for ((_, body), j) in cases.iter().zip(jumps) {
+        for (k, ((_, start), j)) in cases.iter().zip(jumps).enumerate() {
             match j {
                 Some(at) => self.patch(at),
                 None => default = Some(self.pc()),
             }
-            self.stmts(body)?;
+            let end = cases.get(k + 1).map_or(body.len(), |c| c.1);
+            self.stmts(&body[*start..end])?;
         }
         match default {
             Some(t) => self.patch_to(otherwise, t),
@@ -1679,8 +1660,8 @@ impl Compiler<'_> {
         let d = self.target(dst)?;
         let m = self.mark();
         let place = self.place(target, value.assigns())?;
-        // Work in a fresh register: `d` may be a variable the value reads.
-        let t = self.alloc()?;
+        // Work in a fresh register: a given `dst` may be a variable the value reads.
+        let t = if dst.is_some() { self.alloc()? } else { d };
         match op {
             AssignOp::Plain => {
                 let hint = if let E::Member(_, n) = &target.kind { n.as_str() } else { "" };

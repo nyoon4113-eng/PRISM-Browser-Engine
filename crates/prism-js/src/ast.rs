@@ -59,8 +59,9 @@ pub enum S {
         catch: Option<Vec<Stmt>>,
         finally: Option<Vec<Stmt>>,
     },
-    /// The value switched on, then each case (`None` is `default`).
-    Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
+    /// The value switched on; each case's test (`None` is `default`) and
+    /// where its statements start in the body all cases share.
+    Switch(Expr, Vec<(Option<Expr>, usize)>, Vec<Stmt>),
     Labeled(String, Box<Stmt>),
     Empty,
 }

@@ -158,7 +158,18 @@ natives! {
     };
     BooleanProto "valueOf" 0 |vm, this, _| unbox(vm, this, Value::is_bool, "Boolean");
     ArrayProto "push" 1 |vm, this, a| {
-        let i = this_array(vm, this)?;
+        let Some(i) = real_array(vm, this) else {
+            let mut len = length_of(vm, this)?;
+            if len + a.len() as f64 > 9007199254740991.0 {
+                return Err(vm.error(ErrKind::Type, "push would make the length too long"));
+            }
+            for &v in a {
+                vm.set_elem(this, Value::num(len), v)?;
+                len += 1.0;
+            }
+            vm.set_named(this, A_LENGTH, Value::num(len))?;
+            return Ok(Value::num(len));
+        };
         vm.heap.bytes += a.len() * 8;
         let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind else { unreachable!() };
         e.extend_from_slice(a);
@@ -170,9 +181,31 @@ natives! {
         Ok(e.pop().filter(|&v| v != Value::HOLE).unwrap_or(Value::UNDEFINED))
     };
     ArrayProto "indexOf" 1 |vm, this, a| {
-        let i = this_array(vm, this)?;
+        let Some(i) = real_array(vm, this) else {
+            // Something array-like: look at each index it has, in order.
+            let len = length_of(vm, this)?;
+            if len == 0.0 {
+                return Ok(Value::num(-1.0));
+            }
+            let mut k = clamp_index(vm.to_number(arg(a, 1))?, len);
+            while k < len {
+                vm.spend(64)?;
+                let key = Value::num(k);
+                if !this.is_obj() || vm.has_property(this, key)? == Value::TRUE {
+                    let v = vm.get_elem(this, key)?;
+                    if vm.strict_equals(v, arg(a, 0)) {
+                        return Ok(key);
+                    }
+                }
+                k += 1.0;
+            }
+            return Ok(Value::num(-1.0));
+        };
         let len = elements(vm, i).len();
-        let from = clamp_index(vm.to_number(arg(a, 1))?, len, 0);
+        if len == 0 {
+            return Ok(Value::num(-1.0));
+        }
+        let from = clamp_index(vm.to_number(arg(a, 1))?, len as f64) as usize;
         vm.spend(len - from.min(len))?;
         for k in from..len {
             let v = elements(vm, i)[k];
@@ -302,6 +335,22 @@ fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw
     flat_string(vm, this)
 }
 
+/// `this` when it is a real array. Methods treat anything else as
+/// array-like, through its `length` and index properties.
+fn real_array(vm: &Engine, this: Value) -> Option<u32> {
+    this.as_obj().filter(|&i| matches!(vm.heap.obj(i).kind, Kind::Array(_)))
+}
+
+/// ToLength of `o.length`: a whole number from 0 to 2^53 - 1.
+fn length_of(vm: &mut Engine, o: Value) -> Result<f64, Throw> {
+    if o.is_nullish() {
+        return Err(vm.error(ErrKind::Type, "an array method was called on null or undefined"));
+    }
+    let n = vm.get_named(o, A_LENGTH)?;
+    let n = vm.to_number(n)?;
+    Ok(if n > 0.0 { n.trunc().min(9007199254740991.0) } else { 0.0 })
+}
+
 fn this_array(vm: &mut Engine, this: Value) -> Result<u32, Throw> {
     match this.as_obj() {
         Some(i) if matches!(vm.heap.obj(i).kind, Kind::Array(_)) => Ok(i),
@@ -324,19 +373,19 @@ fn integer(n: f64) -> f64 {
     if n.is_nan() { 0.0 } else { n.trunc() }
 }
 
-fn clamp_index(n: f64, len: usize, default: usize) -> usize {
-    if n.is_nan() {
-        return default;
-    }
-    let n = n.trunc();
-    let len = len as f64;
-    (if n < 0.0 { (len + n).max(0.0) } else { n.min(len) }) as usize
+fn clamp_index(n: f64, len: f64) -> f64 {
+    let n = if n.is_nan() { 0.0 } else { n.trunc() };
+    if n < 0.0 { (len + n).max(0.0) } else { n.min(len) }
 }
 
 fn slice_range(vm: &mut Engine, a: &[Value], len: usize) -> Result<(usize, usize), Throw> {
-    let start = clamp_index(vm.to_number(arg(a, 0))?, len, 0);
-    let end =
-        if arg(a, 1) == Value::UNDEFINED { len } else { clamp_index(vm.to_number(a[1])?, len, 0) };
+    let n = len as f64;
+    let start = clamp_index(vm.to_number(arg(a, 0))?, n) as usize;
+    let end = if arg(a, 1) == Value::UNDEFINED {
+        len
+    } else {
+        clamp_index(vm.to_number(a[1])?, n) as usize
+    };
     Ok((start, end))
 }
 
@@ -564,9 +613,22 @@ pub(crate) fn install(vm: &mut Engine) {
             vm.heap.add_prop(p, A_MESSAGE, empty);
         }
     }
-    for (k, v) in [("PI", std::f64::consts::PI), ("E", std::f64::consts::E)] {
+    let number = ctors.iter().find(|(n, _)| *n == "Number").expect("Number").1;
+    let consts = [
+        (math, "PI", std::f64::consts::PI),
+        (math, "E", std::f64::consts::E),
+        (number, "NaN", f64::NAN),
+        (number, "POSITIVE_INFINITY", f64::INFINITY),
+        (number, "NEGATIVE_INFINITY", f64::NEG_INFINITY),
+        (number, "MAX_VALUE", f64::MAX),
+        (number, "MIN_VALUE", 5e-324),
+        (number, "EPSILON", f64::EPSILON),
+        (number, "MAX_SAFE_INTEGER", 9007199254740991.0),
+        (number, "MIN_SAFE_INTEGER", -9007199254740991.0),
+    ];
+    for (owner, k, v) in consts {
         let a = vm.heap.atom(k);
-        vm.heap.add_prop(math.as_obj().expect("object"), a, Value::num(v));
+        vm.heap.add_prop(owner.as_obj().expect("object"), a, Value::num(v));
     }
     for (k, v) in [("console", console), ("Math", math), ("globalThis", vm.global)] {
         let a = vm.heap.atom(k);

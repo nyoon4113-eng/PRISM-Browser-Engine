@@ -16,6 +16,7 @@ use crate::host::{Host, LAYOUT_PROPS};
 use crate::trail::{Trail, TrailLevel};
 use crate::value::Value;
 use std::cmp::Ordering;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 /// Why a run was stopped. These cannot be caught by `catch`.
@@ -115,6 +116,19 @@ impl St {
         let f = vm.frames.last().expect("a frame to run");
         St { func: f.func.clone(), pc: f.pc, base: f.base, stop }
     }
+    /// The parts a call needs: `pc`, `base`, and the first free register.
+    pub fn at(&self) -> At {
+        At { pc: self.pc, base: self.base, top: self.base + self.func.regs as usize }
+    }
+}
+
+/// Where Glow is, as plain numbers. Glow passes these, not `St` itself,
+/// so `St` can stay in CPU registers.
+#[derive(Clone, Copy)]
+pub(crate) struct At {
+    pub pc: usize,
+    pub base: usize,
+    pub top: usize,
 }
 
 /// Built-in objects the engine needs to find quickly.
@@ -326,18 +340,19 @@ impl Engine {
         Ok(self.heap.new_obj(proto, Kind::Plain))
     }
 
-    /// The `Call`, `CallMethod` and `New` instructions.
+    /// The `Call`, `CallMethod` and `New` instructions. For a JavaScript
+    /// function, returns the function and the base of its new frame.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_op(
         &mut self,
-        st: &mut St,
+        st: At,
         dst: usize,
         callee: Value,
         this: Value,
         argc: usize,
         args: usize,
         construct: bool,
-    ) -> Result<(), Throw> {
+    ) -> Result<Option<(Rc<Func>, usize)>, Throw> {
         let Some(i) = callee.as_obj() else {
             return Err(self.not_a_function(callee));
         };
@@ -349,7 +364,7 @@ impl Engine {
                         self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
                     );
                 }
-                self.safepoint(st)?;
+                self.safepoint(st.top)?;
                 if self.frames.len() >= self.opts.max_depth {
                     return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
                 }
@@ -360,19 +375,16 @@ impl Engine {
                 } else {
                     this
                 };
-                let base = st.base + st.func.regs as usize;
+                let base = st.top;
                 let need = base + func.regs as usize;
                 if self.regs.len() < need {
                     self.regs.resize(need, Value::UNDEFINED);
                 }
-                let params = func.params as usize;
-                for k in 0..func.regs as usize {
-                    self.regs[base + k] = if k < params && k < argc {
-                        self.regs[st.base + args + k]
-                    } else {
-                        Value::UNDEFINED
-                    };
-                }
+                // Copy the arguments that have a parameter; the rest start undefined.
+                let n = argc.min(func.params as usize);
+                let from = st.base + args;
+                self.regs.copy_within(from..from + n, base);
+                self.regs[base + n..need].fill(Value::UNDEFINED);
                 self.frames.last_mut().expect("caller").pc = st.pc;
                 self.trail_enter(func.id);
                 self.frames.push(Frame {
@@ -384,8 +396,7 @@ impl Engine {
                     ret: dst,
                     construct,
                 });
-                *st = St { func, pc: 0, base, stop: st.stop };
-                Ok(())
+                Ok(Some((func, base)))
             }
             Kind::Native(id) => {
                 let n = &NATIVES[*id as usize];
@@ -400,55 +411,57 @@ impl Engine {
                 self.arg_buf = buf;
                 let r = r?;
                 self.regs[st.base + dst] = if construct && !r.is_obj() { this } else { r };
-                Ok(())
+                Ok(None)
             }
             _ => Err(self.not_a_function(callee)),
         }
     }
 
-    /// The `Ret` instruction. Returns the result when Glow should stop.
-    pub(crate) fn ret_op(&mut self, st: &mut St, v: Value) -> Option<Value> {
+    /// The `Ret` instruction: the caller's state, or `Break` with the
+    /// result when Glow should stop.
+    pub(crate) fn ret_op(&mut self, stop: usize, v: Value) -> ControlFlow<Value, St> {
         let f = self.frames.pop().expect("frame");
         self.trail_leave(f.func.id);
         let v = if f.construct && !v.is_obj() { f.this } else { v };
-        if self.frames.len() == st.stop {
-            return Some(v);
+        if self.frames.len() == stop {
+            return ControlFlow::Break(v);
         }
-        *st = St::load(self, st.stop);
+        let st = St::load(self, stop);
         self.regs[st.base + f.ret] = v;
-        None
+        ControlFlow::Continue(st)
     }
 
-    /// Finds the nearest `catch` or `finally` for a throw. Returns `None`
-    /// when Glow should continue there, or the throw to pass outward.
-    pub(crate) fn catch(&mut self, st: &mut St, err: Throw) -> Option<Throw> {
+    /// Finds the nearest `catch` or `finally` for a throw. Returns where
+    /// Glow should continue, or the throw to pass outward.
+    #[cold]
+    pub(crate) fn catch(&mut self, mut st: St, err: Throw) -> Result<St, Throw> {
         loop {
             if let Throw::Value(v) = err {
                 let pc = st.pc as u32;
                 if let Some(h) = st.func.handlers.iter().find(|h| h.start < pc && pc <= h.end) {
                     self.regs[st.base + h.reg as usize] = v;
                     st.pc = h.target as usize;
-                    return None;
+                    return Ok(st);
                 }
             }
             let f = self.frames.pop().expect("frame");
             self.trail_leave(f.func.id);
             if self.frames.len() == st.stop {
-                return Some(err);
+                return Err(err);
             }
-            *st = St::load(self, st.stop);
+            st = St::load(self, st.stop);
         }
     }
 
     /// Runs at calls and backward jumps: spends fuel, and collects garbage
     /// when the heap has grown.
-    pub(crate) fn safepoint(&mut self, st: &St) -> Result<(), Throw> {
+    pub(crate) fn safepoint(&mut self, top: usize) -> Result<(), Throw> {
         if self.fuel == 0 {
             return Err(Throw::Abort(Abort::OutOfFuel));
         }
         self.fuel -= 1;
         if self.heap.bytes >= self.heap.next_gc {
-            self.collect_garbage(st.base + st.func.regs as usize);
+            self.collect_garbage(top);
             if self.heap.bytes > self.opts.memory_limit {
                 return Err(Throw::Abort(Abort::OutOfMemory));
             }
@@ -552,6 +565,7 @@ impl Engine {
         if t.is_nullish() { self.global } else { t }
     }
 
+    #[inline(never)]
     pub(crate) fn closure(&mut self, func: Rc<Func>) -> Value {
         let env = self.frames.last().expect("frame").env;
         let this = if func.arrow { self.this_value() } else { Value::UNDEFINED };
@@ -560,6 +574,7 @@ impl Engine {
 
     // ----- globals -----
 
+    #[inline(never)]
     pub(crate) fn get_global(&mut self, name: Atom, must_exist: bool) -> Result<Value, Throw> {
         match self.find_prop(self.global.as_obj().expect("global"), name)? {
             Some(v) => Ok(v),
@@ -571,11 +586,13 @@ impl Engine {
         }
     }
 
+    #[inline(never)]
     pub(crate) fn set_global_atom(&mut self, name: Atom, v: Value) {
         let g = self.global;
         let _ = self.set_named(g, name, v);
     }
 
+    #[inline(never)]
     pub(crate) fn def_global(&mut self, name: Atom) {
         let g = self.global.as_obj().expect("global");
         if self.heap.find(self.heap.obj(g), name).is_none() {
@@ -589,6 +606,7 @@ impl Engine {
         self.heap.new_obj(self.intr.object, Kind::Plain)
     }
 
+    #[inline(never)]
     pub(crate) fn new_array(&mut self, items: Vec<Value>) -> Value {
         self.heap.bytes += items.len() * 8;
         self.heap.new_obj(self.intr.array, Kind::Array(items))
@@ -683,6 +701,7 @@ impl Engine {
     }
 
     /// `v.key`
+    #[inline(never)]
     pub(crate) fn get_named(&mut self, v: Value, key: Atom) -> Result<Value, Throw> {
         let i = match v.as_obj() {
             Some(i) => i,
@@ -697,6 +716,7 @@ impl Engine {
     }
 
     /// `v.key = val`
+    #[inline(never)]
     pub(crate) fn set_named(&mut self, v: Value, key: Atom, val: Value) -> Result<(), Throw> {
         let Some(i) = v.as_obj() else {
             if v.is_nullish() {
@@ -764,6 +784,7 @@ impl Engine {
     }
 
     /// `v[k]`
+    #[inline(never)]
     pub(crate) fn get_elem(&mut self, v: Value, k: Value) -> Result<Value, Throw> {
         if v.is_nullish() {
             let what = self.describe(v);
@@ -791,6 +812,7 @@ impl Engine {
     }
 
     /// `v[k] = val`
+    #[inline(never)]
     pub(crate) fn set_elem(&mut self, v: Value, k: Value, val: Value) -> Result<(), Throw> {
         if v.is_nullish() {
             let what = self.describe(v);
@@ -822,6 +844,7 @@ impl Engine {
     }
 
     /// `k in obj`
+    #[inline(never)]
     pub(crate) fn has_property(&mut self, obj: Value, k: Value) -> Result<Value, Throw> {
         let Some(i) = obj.as_obj() else {
             return Err(self.error(ErrKind::Type, "the right side of 'in' must be an object"));
@@ -848,6 +871,7 @@ impl Engine {
     }
 
     /// `a instanceof b`
+    #[inline(never)]
     pub(crate) fn instance_of(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
         if !self.is_callable(b) {
             return Err(
@@ -878,6 +902,7 @@ impl Engine {
         v == Value::TRUE || v.is_obj()
     }
 
+    #[inline(never)]
     pub(crate) fn type_of(&mut self, v: Value) -> Value {
         let t = if v.is_num() {
             3
@@ -934,10 +959,13 @@ impl Engine {
         Err(self.error(ErrKind::Type, "cannot turn this object into a primitive value"))
     }
 
+    #[inline]
     pub(crate) fn to_number(&mut self, v: Value) -> Result<f64, Throw> {
-        if v.is_num() {
-            return Ok(v.as_num());
-        }
+        if v.is_num() { Ok(v.as_num()) } else { self.to_number_slow(v) }
+    }
+
+    #[inline(never)]
+    fn to_number_slow(&mut self, v: Value) -> Result<f64, Throw> {
         if let Some(s) = v.as_str() {
             return Ok(convert::str_to_num(&self.heap.flat(s)));
         }
@@ -952,6 +980,7 @@ impl Engine {
         })
     }
 
+    #[inline(never)]
     pub(crate) fn to_string_value(&mut self, v: Value) -> Result<Value, Throw> {
         if v.is_str() {
             return Ok(v);
@@ -960,17 +989,20 @@ impl Engine {
             let p = self.to_primitive(v, true)?;
             return self.to_string_value(p);
         }
-        let text = if v.is_num() {
-            convert::num_to_string(v.as_num())
-        } else {
-            match v {
-                Value::TRUE => "true".into(),
-                Value::FALSE => "false".into(),
-                Value::NULL => "null".into(),
-                _ => "undefined".into(),
-            }
-        };
-        Ok(self.str_value(&text))
+        if v.is_num() {
+            return Ok(self.str_value(&convert::num_to_string(v.as_num())));
+        }
+        Ok(self.str_value(self.type_text(v)))
+    }
+
+    /// The text of `true`, `false`, `null` or `undefined`.
+    fn type_text(&self, v: Value) -> &'static str {
+        match v {
+            Value::TRUE => "true",
+            Value::FALSE => "false",
+            Value::NULL => "null",
+            _ => "undefined",
+        }
     }
 
     /// `String(v)` as a Rust string.
@@ -1008,6 +1040,23 @@ impl Engine {
         })))
     }
 
+    /// Joins two short primitives into one flat string in a single step,
+    /// without making a string for each side first. `None` when a side is
+    /// a long string, which [`Engine::concat`] joins as a rope instead.
+    fn short_concat(&mut self, a: Value, b: Value) -> Option<Value> {
+        let mut out = Vec::with_capacity(32);
+        for v in [a, b] {
+            match v.as_str() {
+                Some(s) if self.heap.str_len(s) > 24 => return None,
+                Some(s) => out.extend_from_slice(&self.heap.flat(s)),
+                None if v.is_num() => out.extend(convert::num_to_string(v.as_num()).encode_utf16()),
+                None => out.extend(self.type_text(v).encode_utf16()),
+            }
+        }
+        Some(self.heap.string(&out))
+    }
+
+    #[inline(never)]
     pub(crate) fn add_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
         let pa = self.to_primitive(a, false)?;
         self.temp.push(pa);
@@ -1015,6 +1064,9 @@ impl Engine {
         self.temp.pop();
         let pb = pb?;
         if pa.is_str() || pb.is_str() {
+            if let Some(v) = self.short_concat(pa, pb) {
+                return Ok(v);
+            }
             let sa = self.to_string_value(pa)?;
             self.temp.push(sa);
             let sb = self.to_string_value(pb);
@@ -1114,15 +1166,25 @@ impl Engine {
     }
 }
 
-// Slow paths for the arithmetic and comparison instructions.
-macro_rules! num_ops {
-    ($($name:ident: |$x:ident, $y:ident| $e:expr;)*) => {
+// Slow paths for the arithmetic and comparison instructions. They stay
+// out of Glow's loop, which keeps the loop small and fast.
+macro_rules! slow_ops {
+    ($($name:ident: |$vm:ident, $a:ident, $b:ident| $e:expr;)*) => {
         impl Engine {
-            $(pub(crate) fn $name(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-                let ($x, $y) = self.numbers(a, b)?;
-                Ok($e)
+            $(#[inline(never)]
+            pub(crate) fn $name(&mut self, $a: Value, $b: Value) -> Result<Value, Throw> {
+                let $vm = self;
+                $e
             })*
         }
+    };
+}
+macro_rules! num_ops {
+    ($($name:ident: |$x:ident, $y:ident| $e:expr;)*) => {
+        slow_ops! { $($name: |vm, a, b| {
+            let ($x, $y) = vm.numbers(a, b)?;
+            Ok($e)
+        };)* }
     };
 }
 num_ops! {
@@ -1139,29 +1201,13 @@ num_ops! {
     ushr_slow: |x, y| Value::num((convert::to_i32(x) as u32).wrapping_shr(convert::to_i32(y) as u32) as f64);
 }
 
-impl Engine {
-    pub(crate) fn loose_eq(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        self.loose_equals(a, b).map(Value::bool)
-    }
-    pub(crate) fn loose_ne(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        self.loose_equals(a, b).map(|r| Value::bool(!r))
-    }
-    pub(crate) fn strict_eq(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(self.strict_equals(a, b)))
-    }
-    pub(crate) fn strict_ne(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(!self.strict_equals(a, b)))
-    }
-    pub(crate) fn lt_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(self.compare(a, b)? == Some(Ordering::Less)))
-    }
-    pub(crate) fn le_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(matches!(self.compare(a, b)?, Some(Ordering::Less | Ordering::Equal))))
-    }
-    pub(crate) fn gt_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(self.compare(a, b)? == Some(Ordering::Greater)))
-    }
-    pub(crate) fn ge_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        Ok(Value::bool(matches!(self.compare(a, b)?, Some(Ordering::Greater | Ordering::Equal))))
-    }
+slow_ops! {
+    loose_eq: |vm, a, b| vm.loose_equals(a, b).map(Value::bool);
+    loose_ne: |vm, a, b| vm.loose_equals(a, b).map(|r| Value::bool(!r));
+    strict_eq: |vm, a, b| Ok(Value::bool(vm.strict_equals(a, b)));
+    strict_ne: |vm, a, b| Ok(Value::bool(!vm.strict_equals(a, b)));
+    lt_slow: |vm, a, b| Ok(Value::bool(vm.compare(a, b)? == Some(Ordering::Less)));
+    le_slow: |vm, a, b| Ok(Value::bool(matches!(vm.compare(a, b)?, Some(Ordering::Less | Ordering::Equal))));
+    gt_slow: |vm, a, b| Ok(Value::bool(vm.compare(a, b)? == Some(Ordering::Greater)));
+    ge_slow: |vm, a, b| Ok(Value::bool(matches!(vm.compare(a, b)?, Some(Ordering::Greater | Ordering::Equal))));
 }

@@ -7,7 +7,7 @@
 
 use crate::compiler::Func;
 use crate::engine::Engine;
-use crate::ops::{Feedback, Op, Operand, TABLE};
+use crate::ops::{Feedback, Op, Operand, TABLE, WINDOW, read};
 use crate::value::color;
 use std::fmt::Write;
 
@@ -30,35 +30,28 @@ impl Engine {
             f.id, f.line, f.params, f.regs
         );
         let mut pc = 0;
-        while pc < f.code.len() {
+        while pc + WINDOW < f.code.len() {
             let start = pc;
-            let op = f.code[pc];
-            let info = &TABLE[op as usize];
-            pc += 1;
+            let (op, operands, next) = read(&f.code, pc);
+            pc = next;
+            let info = &TABLE[op];
             let mut args = Vec::new();
             let mut slot = None;
-            for kind in info.operands {
-                let b = &f.code[pc..];
-                pc += kind.size();
+            for (kind, n) in operands {
                 match kind {
-                    Operand::Reg => args.push(format!("r{}", b[0])),
-                    Operand::Count => args.push(b[0].to_string()),
-                    Operand::Small => args.push((b[0] as i8).to_string()),
+                    Operand::Reg => args.push(format!("r{n}")),
+                    Operand::Count | Operand::Small => args.push(n.to_string()),
+                    Operand::Idx if op == Op::LoadNum as usize => {
+                        args.push(crate::convert::num_to_string(f.nums[n as usize]))
+                    }
+                    Operand::Idx if op == Op::Closure as usize => {
+                        args.push(format!("<function {}>", f.funcs[n as usize].id))
+                    }
                     Operand::Idx => {
-                        let k = u16::from_le_bytes([b[0], b[1]]) as usize;
-                        args.push(if op == Op::LoadNum as u8 {
-                            crate::convert::num_to_string(f.nums[k])
-                        } else if op == Op::Closure as u8 {
-                            format!("<function {}>", f.funcs[k].id)
-                        } else {
-                            format!("{:?}", self.heap.atom_text(f.atoms[k]))
-                        });
+                        args.push(format!("{:?}", self.heap.atom_text(f.atoms[n as usize])))
                     }
-                    Operand::Fb => slot = Some(u16::from_le_bytes([b[0], b[1]]) as usize),
-                    Operand::Jmp => {
-                        let off = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        args.push(format!("-> {}", start as i64 + off as i64));
-                    }
+                    Operand::Fb => slot = Some(n as usize),
+                    Operand::Jmp => args.push(format!("-> {}", start as i64 + n)),
                 }
             }
             let mut line = format!("  {start:4}  {:<14}{}", info.name, args.join(", "));

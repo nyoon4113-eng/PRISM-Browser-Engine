@@ -15,7 +15,7 @@
 //! Events are written as variable-length integers, so most take two or
 //! three bytes.
 
-use crate::engine::{Engine, St};
+use crate::engine::Engine;
 
 /// How much Light Trail records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,8 +222,8 @@ impl Engine {
         }
     }
 
-    pub(crate) fn trail_step(&mut self, st: &St) {
-        self.trail.push(Event::Step { func: st.func.id, pc: st.pc as u32 });
+    pub(crate) fn trail_step(&mut self, func: u32, pc: usize) {
+        self.trail.push(Event::Step { func, pc: pc as u32 });
     }
 }
 

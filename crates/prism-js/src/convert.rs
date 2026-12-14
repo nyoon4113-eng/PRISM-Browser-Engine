@@ -18,6 +18,10 @@ pub fn num_to_string(n: f64) -> String {
     if n.is_infinite() {
         return if n > 0.0 { "Infinity" } else { "-Infinity" }.into();
     }
+    // Whole numbers below 2^53 print exactly, so integer printing is enough.
+    if n == n.trunc() && n.abs() < 9007199254740992.0 {
+        return (n as i64).to_string();
+    }
     let sign = if n < 0.0 { "-" } else { "" };
     // Rust's `{:e}` gives the shortest round-trip digits, like "1.2345e3".
     let sci = format!("{:e}", n.abs());

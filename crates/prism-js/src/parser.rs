@@ -120,6 +120,7 @@ pub fn parse(source: &str) -> Result<Vec<Stmt>, SyntaxError> {
         nl: false,
         in_function: false,
         no_in: false,
+        bare_logic: None,
         depth: 0,
     };
     p.advance()?;
@@ -142,6 +143,9 @@ struct Parser<'a> {
     no_in: bool,
     /// How deeply statements and expressions are nested right now.
     depth: u32,
+    /// The `&&`, `||` or `??` that the last [`Parser::binary`] built its
+    /// result with, outside parentheses (`??` may not mix with the others).
+    bare_logic: Option<Logic>,
 }
 
 /// The deepest nesting the parser accepts. Deeper code would use up the
@@ -473,7 +477,7 @@ impl Parser<'_> {
         self.advance()?;
         let value = self.paren_expr()?;
         self.expect("{")?;
-        let mut cases = Vec::new();
+        let (mut cases, mut body) = (Vec::new(), Vec::new());
         let mut has_default = false;
         while !self.eat("}")? {
             let test = if self.eat("default")? {
@@ -486,16 +490,15 @@ impl Parser<'_> {
                 Some(self.expression()?)
             };
             self.expect(":")?;
-            let mut body = Vec::new();
+            cases.push((test, body.len()));
             while !self.is("case") && !self.is("default") && !self.is("}") {
                 if self.tok == Tok::Eof {
                     return self.err("missing '}'");
                 }
                 body.push(self.statement()?);
             }
-            cases.push((test, body));
         }
-        Ok(S::Switch(value, cases))
+        Ok(S::Switch(value, cases, body))
     }
 
     /// Parses a function after the `function` keyword (or a method name).
@@ -623,6 +626,7 @@ impl Parser<'_> {
             _ => false,
         };
         let mut left = self.unary()?;
+        let mut bare = None;
         loop {
             let name = match &self.tok {
                 Tok::Punct(p) => *p,
@@ -640,20 +644,29 @@ impl Parser<'_> {
                 self.advance()?;
                 // `**` groups to the right, so its right side may hold another `**`.
                 let right = self.binary(if op == Bin::Exp { prec - 1 } else { prec })?;
+                bare = None;
                 left =
                     Expr { line: left.line, kind: E::Binary(op, Box::new(left), Box::new(right)) };
             } else if let Some(&(_, op, prec)) = LOGIC.iter().find(|(s, ..)| *s == name) {
                 if prec <= min {
                     break;
                 }
+                let at = (self.line, self.col);
                 self.advance()?;
                 let right = self.binary(prec)?;
+                let nullish = |l: &Logic| *l == Logic::Nullish;
+                if [bare, self.bare_logic].iter().flatten().any(|l| nullish(l) != nullish(&op)) {
+                    let message = "put parentheses around '&&' or '||' when mixing it with '??'";
+                    return Err(SyntaxError { message: message.into(), line: at.0, col: at.1 });
+                }
+                bare = Some(op);
                 left =
                     Expr { line: left.line, kind: E::Logical(op, Box::new(left), Box::new(right)) };
             } else {
                 break;
             }
         }
+        self.bare_logic = bare;
         Ok(left)
     }
 

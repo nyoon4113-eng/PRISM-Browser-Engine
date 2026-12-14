@@ -72,6 +72,12 @@ fn syntax_errors_give_line_and_column() {
         ("break;", 1, 1),
         ("class A {}", 1, 1),
         ("/re/", 1, 1),
+        ("a && b ?? c", 1, 8),
+        ("a ?? b || c", 1, 3),
+        ("x = 0_1", 1, 6),
+        ("x = 1__0", 1, 6),
+        ("x = 10._1", 1, 8),
+        ("switch (0) { case 1: function f() {} default: let f }", 1, 1),
     ];
     for (src, line, col) in cases {
         let e = parse(src).err().or_else(|| {
@@ -102,6 +108,9 @@ fn operator_precedence() {
         ("1 < 2 == true", "true"),
         ("1 || 0 && 0", "1"),
         ("null ?? 2 + 3", "5"),
+        ("(0 && 1) ?? 2", "0"),
+        ("null ?? (0 || 3)", "3"),
+        ("1_000.5_5 + 0x1_F", "1031.55"),
         ("!1 + 1", "1"),
         ("typeof 1 + 2", "number2"),
         ("1 ? 2 : 3 ? 4 : 5", "2"),

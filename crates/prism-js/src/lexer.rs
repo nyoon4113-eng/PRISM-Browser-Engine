@@ -150,7 +150,7 @@ impl<'a> Lexer<'a> {
                 }
             } else {
                 return Ok(());
-            }
+            };
         }
     }
 
@@ -200,25 +200,26 @@ impl<'a> Lexer<'a> {
         let mut text = String::new();
         let n = if radix != 10 {
             self.pos += 2;
-            self.digits(radix, &mut text)?;
+            self.digits(radix, &mut text, true)?;
             if text.is_empty() {
                 return Err(self.error("missing digits after number prefix"));
             }
             text.chars()
                 .fold(0.0, |acc, d| acc * radix as f64 + d.to_digit(radix).unwrap_or(0) as f64)
         } else if self.peek(0) == '0' && self.peek(1).is_ascii_digit() {
-            // An old-style octal like 017, or a decimal like 019.
-            self.digits(10, &mut text)?;
+            // An old-style octal like 017, or a decimal like 019 (no `_` in either).
+            self.digits(10, &mut text, false)?;
             if text.chars().all(|c| c < '8') {
                 text.chars().fold(0.0, |acc, d| acc * 8.0 + (d as u8 - b'0') as f64)
             } else {
                 text.parse().unwrap_or(f64::NAN)
             }
         } else {
-            self.digits(10, &mut text)?;
+            // A `_` may not follow a leading 0, as in `0_1`.
+            self.digits(10, &mut text, self.peek(0) != '0')?;
             if self.peek(0) == '.' {
                 text.push(self.bump());
-                self.digits(10, &mut text)?;
+                self.digits(10, &mut text, true)?;
             }
             if matches!(self.peek(0), 'e' | 'E') {
                 text.push(self.bump());
@@ -226,7 +227,7 @@ impl<'a> Lexer<'a> {
                     text.push(self.bump());
                 }
                 let before = text.len();
-                self.digits(10, &mut text)?;
+                self.digits(10, &mut text, true)?;
                 if text.len() == before {
                     return Err(self.error("missing exponent"));
                 }
@@ -242,14 +243,17 @@ impl<'a> Lexer<'a> {
         Ok(Tok::Num(n))
     }
 
-    /// Reads digits in a radix, allowing `_` between digits.
-    fn digits(&mut self, radix: u32, out: &mut String) -> Result<(), SyntaxError> {
+    /// Reads digits in a radix. With `seps`, a `_` may stand between two digits.
+    fn digits(&mut self, radix: u32, out: &mut String, seps: bool) -> Result<(), SyntaxError> {
+        let mut after_digit = false;
         loop {
             let c = self.peek(0);
-            if c.is_digit(radix) {
+            after_digit = if c.is_digit(radix) {
                 out.push(self.bump());
-            } else if c == '_' && !out.is_empty() && self.peek(1).is_digit(radix) {
+                true
+            } else if c == '_' && seps && after_digit && self.peek(1).is_digit(radix) {
                 self.bump();
+                false
             } else if c == '_' {
                 return Err(self.error("misplaced numeric separator"));
             } else {

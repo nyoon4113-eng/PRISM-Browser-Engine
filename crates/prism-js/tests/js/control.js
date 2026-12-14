@@ -17,3 +17,14 @@ switch (1) { case 1: let v = "scoped"; console.log(v); }
 let w = 0; while (true) { w++; if (w === 2) continue; if (w > 4) break; } console.log(w);
 if (0) console.log("no"); else console.log("yes");
 let r = 0; for (let i = 0, j = 10; i < j; i += 2, j -= 2) r += i * j; console.log(r);
+const cmp = [];
+const pairs = [[1, 2], [2, 2], [NaN, 1], ["a", "b"], ["10", 9], [null, 0]];
+for (let i = 0; i < pairs.length; i++) {
+  const a = pairs[i][0], b = pairs[i][1];
+  let s = "";
+  if (a < b) s += "<"; if (a <= b) s += "l"; if (a > b) s += ">"; if (a >= b) s += "g";
+  if (!(a < b)) s += "!<"; if (!(a <= b)) s += "!l"; if (!(a > b)) s += "!>"; if (!(a >= b)) s += "!g";
+  let t = ""; while (a <= b) { t += "w"; break; } while (a >= b) { t += "W"; break; }
+  cmp.push(s + t);
+}
+console.log(cmp.join(" "));

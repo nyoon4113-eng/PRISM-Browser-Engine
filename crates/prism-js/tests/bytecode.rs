@@ -27,17 +27,16 @@ fn a_loop_uses_registers_in_place() {
     assert_eq!(
         bytecode(src, "count"),
         "\
-function count (id 1, line 1): 1 params, 4 registers
+function count (id 1, line 1): 1 params, 3 registers
      0  LoadInt       r1, 0
      3  LoadInt       r2, 0
      6  Jmp           -> 22
     11  Add           r1, r1, r2            ; int, int
     17  Inc           r2, r2                ; int
-    22  Lt            r3, r2, r0            ; int, int
-    28  JmpTrue       r3, -> 11
-    34  Ret           r1
-    36  LoadUndef     r2
-    38  Ret           r2"
+    22  JmpLt         r2, r0, -> 11         ; int, int
+    31  Ret           r1
+    33  LoadUndef     r2
+    35  Ret           r2"
     );
 }
 

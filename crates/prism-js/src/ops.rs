@@ -76,35 +76,103 @@ mod kinds {
     pub const count: Operand = Operand::Count;
     pub const small: Operand = Operand::Small;
 }
+/// Glow reads each instruction as one window of this many bytes (no
+/// instruction is longer), so every function's code ends with this many
+/// spare zero bytes. `check` proves every instruction starts inside the
+/// code, so the window read needs no bounds check.
+pub const WINDOW: usize = 12;
+
+/// Operand readers, one per operand kind. `p` is a position in the window.
 mod decode {
+    type W = [u8; super::WINDOW];
     #[inline(always)]
-    pub fn reg(c: &[u8], p: &mut usize) -> usize {
+    pub fn reg(c: &W, p: &mut usize) -> usize {
         *p += 1;
         c[*p - 1] as usize
     }
     pub use reg as count;
     #[inline(always)]
-    pub fn small(c: &[u8], p: &mut usize) -> i8 {
+    pub fn small(c: &W, p: &mut usize) -> i8 {
         *p += 1;
         c[*p - 1] as i8
     }
     #[inline(always)]
-    pub fn idx(c: &[u8], p: &mut usize) -> usize {
+    pub fn idx(c: &W, p: &mut usize) -> usize {
         *p += 2;
         u16::from_le_bytes([c[*p - 2], c[*p - 1]]) as usize
     }
     pub use idx as fb;
     #[inline(always)]
-    pub fn jmp(c: &[u8], p: &mut usize) -> isize {
+    pub fn jmp(c: &W, p: &mut usize) -> isize {
         *p += 4;
         i32::from_le_bytes([c[*p - 4], c[*p - 3], c[*p - 2], c[*p - 1]]) as isize
+    }
+}
+
+/// Reads the instruction at `pc`: its opcode, its operands as numbers, and
+/// where the next instruction starts. The disassembler and [`check`] use it.
+pub fn read(code: &[u8], pc: usize) -> (usize, Vec<(Operand, i64)>, usize) {
+    let op = code[pc] as usize;
+    let mut at = pc + 1;
+    let args = TABLE[op]
+        .operands
+        .iter()
+        .map(|&kind| {
+            let b = &code[at..];
+            at += kind.size();
+            let n = match kind {
+                Operand::Reg | Operand::Count => b[0] as i64,
+                Operand::Small => b[0] as i8 as i64,
+                Operand::Idx | Operand::Fb => u16::from_le_bytes([b[0], b[1]]) as i64,
+                Operand::Jmp => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i64,
+            };
+            (kind, n)
+        })
+        .collect();
+    (op, args, at)
+}
+
+/// Checks a compiled function before Glow may run it. Glow reads code and
+/// registers without bounds checks, so this proves those reads stay inside:
+/// every register operand is below `regs`, every feedback slot exists,
+/// every jump and `catch` lands on an instruction start, and the last
+/// instruction never falls through into the padding. A failure is a bug in
+/// the compiler, so it panics.
+pub fn check(f: &crate::compiler::Func) {
+    let end = f.code.len() - WINDOW;
+    let mut starts = vec![false; end + 1];
+    let (mut pc, mut last, mut targets) = (0, 0, Vec::new());
+    while pc < end {
+        starts[pc] = true;
+        let (op, args, next) = read(&f.code, pc);
+        let mut count = 1; // A register after a count starts a list that long.
+        for (kind, n) in args {
+            match kind {
+                Operand::Count => count = n,
+                Operand::Reg => assert!(n + count <= f.regs as i64 || count == 0, "bad register"),
+                Operand::Fb => assert!((n as usize) < f.slots.len(), "no such slot"),
+                Operand::Jmp => targets.push(pc as i64 + n),
+                _ => {}
+            }
+        }
+        (last, pc) = (op, next);
+    }
+    let stops = [Op::Ret, Op::Jmp, Op::Throw, Op::ThrowError].map(|o| o as usize);
+    assert!(pc == end && stops.contains(&last), "code runs off the end");
+    targets.extend(f.handlers.iter().map(|h| h.target as i64));
+    for t in targets {
+        assert!((0..end as i64).contains(&t) && starts[t as usize], "bad jump target");
     }
 }
 
 /// A register in the current frame.
 macro_rules! reg {
     ($vm:ident, $st:ident, $r:expr) => {
-        $vm.regs[$st.base + $r]
+        // SAFETY: `check` proved that every register operand is below
+        // `func.regs`, and the engine keeps `regs` at least `base +
+        // func.regs` long for the running frame: calls grow it before a
+        // frame starts, and it only shrinks after Glow has returned.
+        *unsafe { $vm.regs.get_unchecked_mut($st.base + $r) }
     };
 }
 /// Unwraps a result; on an error, jumps to the nearest `catch` (or leaves
@@ -113,9 +181,13 @@ macro_rules! t {
     ($vm:ident, $st:ident, $e:expr) => {
         match $e {
             Ok(v) => v,
-            Err(e) => match $vm.catch(&mut $st, e) {
-                None => continue,
-                Some(e) => return Err(e),
+            // A copy, so `st` itself never leaves this function and can stay in CPU registers.
+            Err(e) => match $vm.catch(St { func: $st.func.clone(), ..$st }, e) {
+                Ok(st) => {
+                    $st = st;
+                    continue;
+                }
+                Err(e) => return Err(e),
             },
         }
     };
@@ -127,13 +199,35 @@ macro_rules! arith {
         reg!($vm, $st, $dst) = if $x.is_num() && $y.is_num() {
             let ($x, $y) = ($x.as_num(), $y.as_num());
             if $vm.feedback_on {
-                $vm.note_nums(&$st, $fb, $x, $y);
+                $vm.note_nums(&$st.func, $fb, $x, $y);
             }
             $fast
         } else {
-            $vm.note2(&$st, $fb, $x, $y);
+            $vm.note2(&$st.func, $fb, $x, $y);
             t!($vm, $st, $vm.$slow($x, $y))
         };
+    }};
+}
+/// A compare-and-jump: jumps when `a <op> b` comes out as `$want`. It
+/// records the same colors as the plain comparison and skips making a
+/// boolean.
+macro_rules! cmp_jump {
+    ($vm:ident, $st:ident, $start:ident, $a:ident, $b:ident, $fb:ident, $off:ident, $want:expr, |$x:ident, $y:ident| $fast:expr, $slow:ident) => {{
+        let ($x, $y) = (reg!($vm, $st, $a), reg!($vm, $st, $b));
+        let c = if $x.is_num() && $y.is_num() {
+            let ($x, $y) = ($x.as_num(), $y.as_num());
+            if $vm.feedback_on {
+                $vm.note_nums(&$st.func, $fb, $x, $y);
+            }
+            $fast
+        } else {
+            $vm.note2(&$st.func, $fb, $x, $y);
+            t!($vm, $st, $vm.$slow($x, $y)) == Value::TRUE
+        };
+        if c == $want {
+            $st.pc = $start;
+            jump!($vm, $st, $off);
+        }
     }};
 }
 /// A jump: moves `pc`, and on a backward jump spends fuel and may collect garbage.
@@ -141,7 +235,7 @@ macro_rules! jump {
     ($vm:ident, $st:ident, $off:ident) => {{
         $st.pc = ($st.pc as isize + $off) as usize;
         if $off < 0 {
-            t!($vm, $st, $vm.safepoint(&$st));
+            t!($vm, $st, $vm.safepoint($st.at().top));
         }
     }};
 }
@@ -155,7 +249,9 @@ macro_rules! instructions {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
         pub enum Op { $($name),* }
-        const ALL: &[Op] = &[$(Op::$name),*];
+        /// The opcodes as plain bytes, so Glow can `match` on a byte.
+        #[allow(non_upper_case_globals)]
+        mod byte { $(pub const $name: u8 = super::Op::$name as u8;)* }
 
         /// The instruction table. Entry `n` describes opcode `n`.
         pub const TABLE: &[OpInfo] = &[$(OpInfo {
@@ -172,17 +268,23 @@ macro_rules! instructions {
                 let mut $st = St::load($vm, stop);
                 loop {
                     if $vm.trail_full {
-                        $vm.trail_step(&$st);
+                        $vm.trail_step($st.func.id, $st.pc);
                     }
                     let $start = $st.pc;
                     $vm.cur_pc = $start;
-                    let mut p = $start + 1;
-                    match ALL[$st.func.code[$start] as usize] {
-                        $(Op::$name => {
-                            $(let $arg = decode::$kind(&$st.func.code, &mut p);)*
-                            $st.pc = p;
+                    // SAFETY: `check` proved that every instruction starts at
+                    // least WINDOW bytes before the end of the code, and `pc`
+                    // only ever holds instruction starts: the next instruction,
+                    // a checked jump or `catch` target, or a saved return point.
+                    let w: [u8; WINDOW] = unsafe { $st.func.code.as_ptr().add($start).cast::<[u8; WINDOW]>().read() };
+                    let mut p = 1;
+                    match w[0] {
+                        $(byte::$name => {
+                            $(let $arg = decode::$kind(&w, &mut p);)*
+                            $st.pc = $start + p;
                             $body
                         })*
+                        _ => unreachable!("the compiler writes only known opcodes"),
                     }
                 }
             }
@@ -219,11 +321,22 @@ instructions! { vm, st, start;
         }
     }
     /// Read a global variable; a missing one is a ReferenceError.
-    GetGlobal(dst: reg, name: idx) Zero { reg!(vm, st, dst) = t!(vm, st, vm.get_global(st.func.atoms[name], true)); }
+    GetGlobal(dst: reg, name: idx) Zero {
+        reg!(vm, st, dst) = match vm.global_slot(&st.func, name) {
+            Some(off) => vm.heap.obj(vm.global.as_obj().expect("global")).slots[off],
+            None => t!(vm, st, vm.get_global(st.func.atoms[name], true)),
+        };
+    }
     /// Read a global variable; a missing one gives `undefined` (for `typeof`).
     GetGlobalSoft(dst: reg, name: idx) Zero { reg!(vm, st, dst) = t!(vm, st, vm.get_global(st.func.atoms[name], false)); }
     /// Write a global variable.
-    SetGlobal(src: reg, name: idx) Zero { let v = reg!(vm, st, src); vm.set_global_atom(st.func.atoms[name], v); }
+    SetGlobal(src: reg, name: idx) Zero {
+        let v = reg!(vm, st, src);
+        match vm.global_slot(&st.func, name) {
+            Some(off) => vm.heap.obj_mut(vm.global.as_obj().expect("global")).slots[off] = v,
+            None => vm.set_global_atom(st.func.atoms[name], v),
+        }
+    }
     /// Declare a global `var`: set it to `undefined` if it does not exist yet.
     DefGlobal(name: idx) Zero { vm.def_global(st.func.atoms[name]); }
     /// Open a new scope with `n` slots for captured variables.
@@ -291,27 +404,43 @@ instructions! { vm, st, start;
         reg!(vm, st, dst) = t!(vm, st, vm.has_property(o, k));
     }
     /// `dst = -a`.
-    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st, f, x); reg!(vm, st, dst) = Value::num(-t!(vm, st, vm.to_number(x))); }
+    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(-t!(vm, st, vm.to_number(x))); }
     /// `dst = +a`: turn `a` into a number.
-    Plus(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x))); }
+    Plus(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x))); }
     /// `dst = a + 1`, after turning `a` into a number.
-    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) + 1.0); }
+    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) + 1.0); }
     /// `dst = a - 1`, after turning `a` into a number.
-    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) - 1.0); }
+    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) - 1.0); }
     /// `dst = ~a`.
-    BitNot(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st, f, x); reg!(vm, st, dst) = Value::num(!crate::convert::to_i32(t!(vm, st, vm.to_number(x))) as f64); }
+    BitNot(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(!crate::convert::to_i32(t!(vm, st, vm.to_number(x))) as f64); }
     /// `dst = !a`.
-    Not(dst: reg, a: reg) Zero { reg!(vm, st, dst) = Value::bool(!vm.truthy(reg!(vm, st, a))); }
+    Not(dst: reg, a: reg) Zero { let x = reg!(vm, st, a); reg!(vm, st, dst) = Value::bool(!vm.truthy(x)); }
     /// `dst = typeof a`.
-    Typeof(dst: reg, a: reg) Zero { reg!(vm, st, dst) = vm.type_of(reg!(vm, st, a)); }
+    Typeof(dst: reg, a: reg) Zero { let x = reg!(vm, st, a); reg!(vm, st, dst) = vm.type_of(x); }
     /// Turn `a` into a string (for template literals).
     ToStr(dst: reg, a: reg) Zero { let x = reg!(vm, st, a); reg!(vm, st, dst) = t!(vm, st, vm.to_string_value(x)); }
     /// Jump by `off` bytes.
     Jmp(off: jmp) Zero { st.pc = start; jump!(vm, st, off); }
     /// Jump if `c` is truthy.
-    JmpTrue(c: reg, off: jmp) Zero { if vm.truthy(reg!(vm, st, c)) { st.pc = start; jump!(vm, st, off); } }
+    JmpTrue(c: reg, off: jmp) Zero { let x = reg!(vm, st, c); if vm.truthy(x) { st.pc = start; jump!(vm, st, off); } }
     /// Jump if `c` is falsy.
-    JmpFalse(c: reg, off: jmp) Zero { if !vm.truthy(reg!(vm, st, c)) { st.pc = start; jump!(vm, st, off); } }
+    JmpFalse(c: reg, off: jmp) Zero { let x = reg!(vm, st, c); if !vm.truthy(x) { st.pc = start; jump!(vm, st, off); } }
+    /// Jump if `a < b`.
+    JmpLt(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x < y, lt_slow) }
+    /// Jump unless `a < b`.
+    JmpNotLt(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, false, |x, y| x < y, lt_slow) }
+    /// Jump if `a <= b`.
+    JmpLe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x <= y, le_slow) }
+    /// Jump unless `a <= b`.
+    JmpNotLe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, false, |x, y| x <= y, le_slow) }
+    /// Jump if `a > b`.
+    JmpGt(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x > y, gt_slow) }
+    /// Jump unless `a > b`.
+    JmpNotGt(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, false, |x, y| x > y, gt_slow) }
+    /// Jump if `a >= b`.
+    JmpGe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x >= y, ge_slow) }
+    /// Jump unless `a >= b`.
+    JmpNotGe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, false, |x, y| x >= y, ge_slow) }
     /// Jump if `c` is neither `null` nor `undefined` (for `??`).
     JmpNotNullish(c: reg, off: jmp) Zero { if !reg!(vm, st, c).is_nullish() { st.pc = start; jump!(vm, st, off); } }
     /// Make an empty object.
@@ -323,14 +452,25 @@ instructions! { vm, st, start;
     /// `dst = obj.name`.
     GetProp(dst: reg, obj: reg, name: idx, f: fb) One {
         let o = reg!(vm, st, obj);
-        vm.note_shape(&st, f, o);
-        reg!(vm, st, dst) = t!(vm, st, vm.get_named(o, st.func.atoms[name]));
+        reg!(vm, st, dst) = match vm.prop_site(&st.func, f, o) {
+            Some((i, off)) => vm.heap.obj(i).slots[off],
+            None => {
+                let v = t!(vm, st, vm.get_named(o, st.func.atoms[name]));
+                vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
+                v
+            }
+        };
     }
     /// `obj.name = v`.
     SetProp(obj: reg, name: idx, v: reg, f: fb) One {
         let (o, v) = (reg!(vm, st, obj), reg!(vm, st, v));
-        vm.note_shape(&st, f, o);
-        t!(vm, st, vm.set_named(o, st.func.atoms[name], v));
+        match vm.prop_site(&st.func, f, o) {
+            Some((i, off)) => vm.heap.obj_mut(i).slots[off] = v,
+            None => {
+                t!(vm, st, vm.set_named(o, st.func.atoms[name], v));
+                vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
+            }
+        }
     }
     /// Define `obj.name = v` in an object literal.
     InitProp(obj: reg, name: idx, v: reg) Zero {
@@ -340,38 +480,45 @@ instructions! { vm, st, start;
     /// `dst = obj[key]`.
     GetElem(dst: reg, obj: reg, key: reg, f: fb) Two {
         let (o, k) = (reg!(vm, st, obj), reg!(vm, st, key));
-        if vm.feedback_on { vm.note2(&st, f, o, k); }
+        if vm.feedback_on { vm.note2(&st.func, f, o, k); }
         reg!(vm, st, dst) = t!(vm, st, vm.get_elem(o, k));
     }
     /// `obj[key] = v`.
     SetElem(obj: reg, key: reg, v: reg, f: fb) Two {
         let (o, k, v) = (reg!(vm, st, obj), reg!(vm, st, key), reg!(vm, st, v));
-        if vm.feedback_on { vm.note2(&st, f, o, k); }
+        if vm.feedback_on { vm.note2(&st.func, f, o, k); }
         t!(vm, st, vm.set_elem(o, k, v));
     }
     /// `dst = f(args...)`, with `argc` arguments in registers from `args`.
     Call(dst: reg, func: reg, argc: count, args: reg, f: fb) One {
         let callee = reg!(vm, st, func);
-        vm.note1(&st, f, callee);
-        t!(vm, st, vm.call_op(&mut st, dst, callee, Value::UNDEFINED, argc, args, false));
+        vm.note1(&st.func, f, callee);
+        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, false)) {
+            st = St { func, pc: 0, base, stop: st.stop };
+        }
     }
     /// `dst = this_.f(args...)`: a call with a `this` value.
     CallMethod(dst: reg, func: reg, this: reg, argc: count, args: reg, f: fb) One {
         let (callee, this) = (reg!(vm, st, func), reg!(vm, st, this));
-        vm.note1(&st, f, callee);
-        t!(vm, st, vm.call_op(&mut st, dst, callee, this, argc, args, false));
+        vm.note1(&st.func, f, callee);
+        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, this, argc, args, false)) {
+            st = St { func, pc: 0, base, stop: st.stop };
+        }
     }
     /// `dst = new f(args...)`.
     New(dst: reg, func: reg, argc: count, args: reg, f: fb) One {
         let callee = reg!(vm, st, func);
-        vm.note1(&st, f, callee);
-        t!(vm, st, vm.call_op(&mut st, dst, callee, Value::UNDEFINED, argc, args, true));
+        vm.note1(&st.func, f, callee);
+        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, true)) {
+            st = St { func, pc: 0, base, stop: st.stop };
+        }
     }
     /// Return `v` from the current function.
     Ret(v: reg) Zero {
         let v = reg!(vm, st, v);
-        if let Some(done) = vm.ret_op(&mut st, v) {
-            return Ok(done);
+        match vm.ret_op(st.stop, v) {
+            std::ops::ControlFlow::Break(done) => return Ok(done),
+            std::ops::ControlFlow::Continue(caller) => st = caller,
         }
     }
     /// Make a closure from inner function `k`, closing over the current scope.
