@@ -178,7 +178,7 @@ jobs:
               echo "=== round $round: $t"
               (cd $t && cargo bench -q -p prism-css --bench style | grep -E "thread|beams|router" \
                 && cargo bench -q -p prism-layout --bench layout | grep -E "thread|beams|router" \
-                && cargo bench -q -p prism-text --bench text | grep -E "thread|beams|router" \\
+                && cargo bench -q -p prism-text --bench text | grep -E "thread|beams|router" \
                 && cargo bench -q -p prism-paint --bench paint | grep -E "tiles|one|simd|beams|router")
             done
           done
