@@ -34,11 +34,7 @@ impl Engine {
     /// The color of one value.
     #[inline]
     pub(crate) fn color(&self, v: Value) -> u8 {
-        if v.is_num() {
-            num_color(v.as_num())
-        } else {
-            self.other_color(v)
-        }
+        if v.is_num() { num_color(v.as_num()) } else { self.other_color(v) }
     }
 
     fn other_color(&self, v: Value) -> u8 {
@@ -133,15 +129,7 @@ impl Engine {
     /// What feedback slot `slot` of function `func` has seen.
     pub fn slot_feedback(&self, func: u32, slot: usize) -> SlotFeedback {
         let [first, second] = self.funcs[func as usize].colors[slot].get();
-        let shapes = self
-            .shapes
-            .get(&(func, slot as u16))
-            .cloned()
-            .unwrap_or_default();
-        SlotFeedback {
-            first,
-            second,
-            shapes,
-        }
+        let shapes = self.shapes.get(&(func, slot as u16)).cloned().unwrap_or_default();
+        SlotFeedback { first, second, shapes }
     }
 }

@@ -28,21 +28,13 @@ pub fn num_to_string(n: f64) -> String {
     let body = if k <= point && point <= 21 {
         format!("{digits}{}", "0".repeat((point - k) as usize))
     } else if 0 < point && point <= 21 {
-        format!(
-            "{}.{}",
-            &digits[..point as usize],
-            &digits[point as usize..]
-        )
+        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
     } else if -6 < point && point <= 0 {
         format!("0.{}{digits}", "0".repeat((-point) as usize))
     } else {
         let e = point - 1;
         let sign = if e < 0 { '-' } else { '+' };
-        let rest = if k > 1 {
-            format!(".{}", &digits[1..])
-        } else {
-            String::new()
-        };
+        let rest = if k > 1 { format!(".{}", &digits[1..]) } else { String::new() };
         format!("{}{rest}e{sign}{}", &digits[..1], e.abs())
     };
     format!("{sign}{body}")
@@ -55,18 +47,13 @@ pub fn is_space(c: u16) -> bool {
 
 fn trim(s: &[u16]) -> &[u16] {
     let start = s.iter().position(|&c| !is_space(c)).unwrap_or(s.len());
-    let end = s
-        .iter()
-        .rposition(|&c| !is_space(c))
-        .map_or(start, |e| e + 1);
+    let end = s.iter().rposition(|&c| !is_space(c)).map_or(start, |e| e + 1);
     &s[start..end]
 }
 
 /// Turns ASCII text into a Rust string, or `None` if it has other characters.
 fn ascii(s: &[u16]) -> Option<String> {
-    s.iter()
-        .map(|&c| (c < 128).then_some(c as u8 as char))
-        .collect()
+    s.iter().map(|&c| (c < 128).then_some(c as u8 as char)).collect()
 }
 
 /// `Number(string)`: the whole string must be a number, apart from spaces.
@@ -76,27 +63,14 @@ pub fn str_to_num(s: &[u16]) -> f64 {
         return 0.0;
     }
     let Some(t) = ascii(s) else { return f64::NAN };
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0o", 8),
-        ("0O", 8),
-        ("0b", 2),
-        ("0B", 2),
-    ] {
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
         if let Some(rest) = t.strip_prefix(prefix) {
-            return digits_value(rest, radix)
-                .filter(|_| !rest.is_empty())
-                .unwrap_or(f64::NAN);
+            return digits_value(rest, radix).filter(|_| !rest.is_empty()).unwrap_or(f64::NAN);
         }
     }
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(&t);
     if unsigned == "Infinity" {
-        return if t.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
+        return if t.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
     }
     match decimal_prefix(&t) {
         Some(len) if len == t.len() => t.parse().unwrap_or(f64::NAN),
@@ -106,9 +80,7 @@ pub fn str_to_num(s: &[u16]) -> f64 {
 
 /// The value of digits in a radix, or `None` if one is not a digit.
 fn digits_value(s: &str, radix: u32) -> Option<f64> {
-    s.chars().try_fold(0.0, |acc, c| {
-        Some(acc * radix as f64 + c.to_digit(radix)? as f64)
-    })
+    s.chars().try_fold(0.0, |acc, c| Some(acc * radix as f64 + c.to_digit(radix)? as f64))
 }
 
 /// The length of the longest decimal number (like `-1.5e3`) at the start
@@ -150,11 +122,7 @@ pub fn parse_float(s: &[u16]) -> f64 {
     let t = ascii(&s[..end]).expect("ascii");
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(&t);
     if unsigned.starts_with("Infinity") {
-        return if t.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
+        return if t.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
     }
     decimal_prefix(&t).map_or(f64::NAN, |len| t[..len].parse().unwrap_or(f64::NAN))
 }
@@ -180,11 +148,7 @@ pub fn parse_int(s: &[u16], radix: i32) -> f64 {
     }
     let n = s
         .iter()
-        .take_while(|&&c| {
-            char::from_u32(c as u32)
-                .and_then(|c| c.to_digit(radix as u32))
-                .is_some()
-        })
+        .take_while(|&&c| char::from_u32(c as u32).and_then(|c| c.to_digit(radix as u32)).is_some())
         .count();
     if n == 0 {
         return f64::NAN;

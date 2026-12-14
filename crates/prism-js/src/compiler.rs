@@ -60,11 +60,7 @@ impl Func {
     /// The source line of the instruction at byte `pc`.
     pub fn line_at(&self, pc: usize) -> u32 {
         let i = self.lines.partition_point(|&(at, _)| at as usize <= pc);
-        if i == 0 {
-            self.line
-        } else {
-            self.lines[i - 1].1
-        }
+        if i == 0 { self.line } else { self.lines[i - 1].1 }
     }
 }
 
@@ -72,18 +68,8 @@ type R<T> = Result<T, SyntaxError>;
 
 /// Compiles a whole script. Function ids start at `first_id`.
 pub(crate) fn compile(heap: &mut Heap, script: &[Stmt], first_id: u32) -> R<Rc<Func>> {
-    let mut c = Compiler {
-        heap,
-        fns: Vec::new(),
-        next_id: first_id,
-    };
-    let main = Function {
-        name: None,
-        params: Vec::new(),
-        body: Vec::new(),
-        arrow: false,
-        line: 1,
-    };
+    let mut c = Compiler { heap, fns: Vec::new(), next_id: first_id };
+    let main = Function { name: None, params: Vec::new(), body: Vec::new(), arrow: false, line: 1 };
     c.function(&main, script, "script", true)
 }
 
@@ -129,12 +115,7 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
             e(c, f);
             walk_stmt(b, d, f);
         }
-        S::For {
-            init,
-            test,
-            update,
-            body,
-        } => {
+        S::For { init, test, update, body } => {
             if let Some(i) = init {
                 walk_stmt(i, d, f);
             }
@@ -143,12 +124,7 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
             }
             walk_stmt(body, d, f);
         }
-        S::Try {
-            block,
-            param,
-            catch,
-            finally,
-        } => {
+        S::Try { block, param, catch, finally } => {
             walk_stmts(block, d, f);
             if let Some(p) = param {
                 f(p, d);
@@ -265,16 +241,8 @@ fn walk_vars(ss: &[Stmt], funcs: Option<bool>, out: &mut Vec<String>) {
                 }
                 collect_vars(std::slice::from_ref(body), out);
             }
-            S::Try {
-                block,
-                catch,
-                finally,
-                ..
-            } => {
-                for b in [Some(block), catch.as_ref(), finally.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
+            S::Try { block, catch, finally, .. } => {
+                for b in [Some(block), catch.as_ref(), finally.as_ref()].into_iter().flatten() {
                     collect_vars(b, out);
                 }
             }
@@ -425,11 +393,7 @@ impl Compiler<'_> {
 
     fn err<T>(&self, msg: &str) -> R<T> {
         let line = self.fns.last().map_or(1, |f| f.last_line);
-        Err(SyntaxError {
-            message: msg.into(),
-            line,
-            col: 1,
-        })
+        Err(SyntaxError { message: msg.into(), line, col: 1 })
     }
 
     // ----- emitting code -----
@@ -641,18 +605,13 @@ impl Compiler<'_> {
         vars.extend(annex.iter().cloned());
         self.c().annex = annex;
         if script {
-            for v in vars.iter().chain(
-                lex.iter()
-                    .filter(|(_, k)| *k == DeclKind::Var)
-                    .map(|(n, _)| n),
-            ) {
+            for v in
+                vars.iter().chain(lex.iter().filter(|(_, k)| *k == DeclKind::Var).map(|(n, _)| n))
+            {
                 let a = self.name(v)?;
                 self.emit(Op::DefGlobal, &[a]);
             }
-            let lex: Vec<_> = lex
-                .into_iter()
-                .filter(|(_, k)| *k != DeclKind::Var)
-                .collect();
+            let lex: Vec<_> = lex.into_iter().filter(|(_, k)| *k != DeclKind::Var).collect();
             self.enter_block(body, lex, Vec::new(), false)?;
         } else {
             if let Some((n, _)) = lex
@@ -682,12 +641,7 @@ impl Compiler<'_> {
         // A script gives back the value of its last statement when that
         // statement is an expression, like `a.length` at the end.
         let (last, rest) = match body.split_last() {
-            Some((
-                s @ Stmt {
-                    kind: S::Expr(e), ..
-                },
-                rest,
-            )) if script => (Some((s, e)), rest),
+            Some((s @ Stmt { kind: S::Expr(e), .. }, rest)) if script => (Some((s, e)), rest),
             _ => (None, body),
         };
         self.stmts(rest)?;
@@ -735,12 +689,7 @@ impl Compiler<'_> {
         }
         let early = read_early(stmts, &names);
         let mark = self.mark();
-        let mut block = Block {
-            bindings: Vec::new(),
-            runtime: false,
-            always_check,
-            mark,
-        };
+        let mut block = Block { bindings: Vec::new(), runtime: false, always_check, mark };
         let mut slots = 0u8;
         let mut copies = Vec::new();
         let all = params
@@ -766,12 +715,7 @@ impl Compiler<'_> {
             {
                 self.emit(Op::LoadHole, &[r as i64]);
             }
-            block.bindings.push(Binding {
-                name,
-                loc,
-                kind,
-                declared: false,
-            });
+            block.bindings.push(Binding { name, loc, kind, declared: false });
         }
         if slots > 0 {
             self.emit(Op::PushScope, &[slots as i64]);
@@ -1080,10 +1024,7 @@ impl Compiler<'_> {
         let m = self.mark();
         let r = self.expr(test, None)?;
         self.release(m);
-        Ok(self.jump(
-            if if_true { Op::JmpTrue } else { Op::JmpFalse },
-            &[r as i64],
-        ))
+        Ok(self.jump(if if_true { Op::JmpTrue } else { Op::JmpFalse }, &[r as i64]))
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
@@ -1160,12 +1101,7 @@ impl Compiler<'_> {
                 self.patch_to(at, top);
                 self.pop_jumps();
             }
-            S::For {
-                init,
-                test,
-                update,
-                body,
-            } => {
+            S::For { init, test, update, body } => {
                 let names = match init.as_deref() {
                     Some(Stmt {
                         kind: S::Decl(k @ (DeclKind::Let | DeclKind::Const), list),
@@ -1215,17 +1151,9 @@ impl Compiler<'_> {
                 self.emit(Op::Throw, &[r as i64]);
                 self.release(m);
             }
-            S::Try {
-                block,
-                param,
-                catch,
-                finally,
-            } => self.try_stmt(
-                block,
-                param.as_deref(),
-                catch.as_deref(),
-                finally.as_deref(),
-            )?,
+            S::Try { block, param, catch, finally } => {
+                self.try_stmt(block, param.as_deref(), catch.as_deref(), finally.as_deref())?
+            }
             S::Switch(value, cases) => self.switch(value, cases)?,
             S::Labeled(label, body) => {
                 self.c().pending_labels.push(label.clone());
@@ -1316,12 +1244,7 @@ impl Compiler<'_> {
             }
             self.emit(Op::LoadInt, &[kind as i64, 2 + k as i64]);
             let at = self.jump(Op::Jmp, &[]);
-            self.c()
-                .finallys
-                .last_mut()
-                .expect("finally")
-                .entries
-                .push(at);
+            self.c().finallys.last_mut().expect("finally").entries.push(at);
             return Ok(());
         }
         match exit {
@@ -1382,9 +1305,7 @@ impl Compiler<'_> {
                 reg,
             });
             self.emit(Op::SetEnv, &[env as i64]);
-            let params = param
-                .map(|p| vec![(p.to_string(), reg)])
-                .unwrap_or_default();
+            let params = param.map(|p| vec![(p.to_string(), reg)]).unwrap_or_default();
             let lex = lexical(body);
             if let Some(p) = param
                 && lex.iter().any(|(n, _)| n == p)
@@ -1562,11 +1483,7 @@ impl Compiler<'_> {
             }
             E::Func(f) => self.closure(f, "", true, dst),
             E::Unary(op, a) => self.unary(*op, a, dst),
-            E::Update {
-                inc,
-                prefix,
-                target,
-            } => self.update(*inc, *prefix, target, dst),
+            E::Update { inc, prefix, target } => self.update(*inc, *prefix, target, dst),
             E::Binary(op, a, b) => {
                 let d = self.target(dst)?;
                 let m = self.mark();
@@ -1766,11 +1683,7 @@ impl Compiler<'_> {
         let t = self.alloc()?;
         match op {
             AssignOp::Plain => {
-                let hint = if let E::Member(_, n) = &target.kind {
-                    n.as_str()
-                } else {
-                    ""
-                };
+                let hint = if let E::Member(_, n) = &target.kind { n.as_str() } else { "" };
                 self.named_expr(value, Some(t), hint)?;
                 self.write_place(&place, t)?;
             }

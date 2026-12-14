@@ -27,12 +27,7 @@ impl Host for Fake {
     }
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect {
         self.calls.borrow_mut().push((node, q));
-        Rect {
-            x: 1.0,
-            y: 2.0,
-            width: 10.0 * node as f64,
-            height: 5.0,
-        }
+        Rect { x: 1.0, y: 2.0, width: 10.0 * node as f64, height: 5.0 }
     }
 }
 
@@ -75,11 +70,8 @@ pub fn corpus() -> Vec<(String, String, String)> {
     files
         .into_iter()
         .map(|p| {
-            let read = |p: &PathBuf| {
-                std::fs::read_to_string(p)
-                    .expect("readable")
-                    .replace("\r\n", "\n")
-            };
+            let read =
+                |p: &PathBuf| std::fs::read_to_string(p).expect("readable").replace("\r\n", "\n");
             let name = p.file_name().expect("name").to_string_lossy().into_owned();
             (name, read(&p), read(&p.with_extension("out")))
         })

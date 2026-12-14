@@ -15,9 +15,8 @@ fn bytecode(src: &str, name: &str) -> String {
     let (mut vm, _) = common::engine(Options::default());
     vm.run(src).expect("runs");
     let all = vm.disassemble();
-    let start = all
-        .find(&format!("function {name} "))
-        .unwrap_or_else(|| panic!("no function {name}"));
+    let start =
+        all.find(&format!("function {name} ")).unwrap_or_else(|| panic!("no function {name}"));
     let rest = &all[start..];
     rest[..rest.find("\n\n").unwrap_or(rest.len())].to_string()
 }

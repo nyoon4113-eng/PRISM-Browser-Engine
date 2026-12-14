@@ -172,9 +172,9 @@ impl Expr {
             E::Assign(..) | E::Update { .. } => true,
             E::Template(_, es) | E::Seq(es) => es.iter().any(Expr::assigns),
             E::Array(es) => es.iter().flatten().any(Expr::assigns),
-            E::Object(ps) => ps
-                .iter()
-                .any(|(k, v)| v.assigns() || matches!(k, Key::Computed(e) if e.assigns())),
+            E::Object(ps) => {
+                ps.iter().any(|(k, v)| v.assigns() || matches!(k, Key::Computed(e) if e.assigns()))
+            }
             E::Unary(_, a) | E::Member(a, _) => a.assigns(),
             E::Binary(_, a, b) | E::Logical(_, a, b) | E::Index(a, b) => a.assigns() || b.assigns(),
             E::Cond(a, b, c) => a.assigns() || b.assigns() || c.assigns(),

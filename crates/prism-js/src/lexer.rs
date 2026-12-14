@@ -19,11 +19,7 @@ pub struct SyntaxError {
 
 impl fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "SyntaxError: {} (line {}, column {})",
-            self.message, self.line, self.col
-        )
+        write!(f, "SyntaxError: {} (line {}, column {})", self.message, self.line, self.col)
     }
 }
 
@@ -118,11 +114,7 @@ impl<'a> Lexer<'a> {
 
     /// Makes an error at the start of the token being read.
     fn error_at_start(&self, message: &str) -> SyntaxError {
-        SyntaxError {
-            message: message.into(),
-            line: self.tok_line,
-            col: self.tok_col,
-        }
+        SyntaxError { message: message.into(), line: self.tok_line, col: self.tok_col }
     }
 
     /// Skips spaces and comments. Notes any line break it crosses.
@@ -212,15 +204,13 @@ impl<'a> Lexer<'a> {
             if text.is_empty() {
                 return Err(self.error("missing digits after number prefix"));
             }
-            text.chars().fold(0.0, |acc, d| {
-                acc * radix as f64 + d.to_digit(radix).unwrap_or(0) as f64
-            })
+            text.chars()
+                .fold(0.0, |acc, d| acc * radix as f64 + d.to_digit(radix).unwrap_or(0) as f64)
         } else if self.peek(0) == '0' && self.peek(1).is_ascii_digit() {
             // An old-style octal like 017, or a decimal like 019.
             self.digits(10, &mut text)?;
             if text.chars().all(|c| c < '8') {
-                text.chars()
-                    .fold(0.0, |acc, d| acc * 8.0 + (d as u8 - b'0') as f64)
+                text.chars().fold(0.0, |acc, d| acc * 8.0 + (d as u8 - b'0') as f64)
             } else {
                 text.parse().unwrap_or(f64::NAN)
             }
@@ -271,10 +261,7 @@ impl<'a> Lexer<'a> {
     fn hex(&mut self, count: usize) -> Result<u32, SyntaxError> {
         let mut v = 0;
         for _ in 0..count {
-            let d = self
-                .peek(0)
-                .to_digit(16)
-                .ok_or_else(|| self.error("bad escape"))?;
+            let d = self.peek(0).to_digit(16).ok_or_else(|| self.error("bad escape"))?;
             self.bump();
             v = v * 16 + d;
         }
@@ -346,10 +333,7 @@ impl<'a> Lexer<'a> {
             let mut v: u32 = 0;
             let mut any = false;
             while self.peek(0) != '}' {
-                let d = self
-                    .peek(0)
-                    .to_digit(16)
-                    .ok_or_else(|| self.error("bad \\u{} escape"))?;
+                let d = self.peek(0).to_digit(16).ok_or_else(|| self.error("bad \\u{} escape"))?;
                 self.bump();
                 v = v.saturating_mul(16).saturating_add(d);
                 any = true;
@@ -399,10 +383,7 @@ impl<'a> Lexer<'a> {
                 '`' => return Ok(Tok::Template { cooked, tail: true }),
                 '$' if self.peek(0) == '{' => {
                     self.bump();
-                    return Ok(Tok::Template {
-                        cooked,
-                        tail: false,
-                    });
+                    return Ok(Tok::Template { cooked, tail: false });
                 }
                 '\\' => self.escape(&mut cooked, true)?,
                 '\r' => {
@@ -431,20 +412,11 @@ impl<'a> Lexer<'a> {
                     return Err(self.error("bad escape in name"));
                 }
                 let cp = self.unicode_escape()?;
-                let ch = char::from_u32(cp).filter(|&ch| {
-                    if s.is_empty() {
-                        is_id_start(ch)
-                    } else {
-                        is_id_part(ch)
-                    }
-                });
+                let ch = char::from_u32(cp)
+                    .filter(|&ch| if s.is_empty() { is_id_start(ch) } else { is_id_part(ch) });
                 s.push(ch.ok_or_else(|| self.error("bad escape in name"))?);
                 escaped = true;
-            } else if if s.is_empty() {
-                is_id_start(c)
-            } else {
-                is_id_part(c)
-            } {
+            } else if if s.is_empty() { is_id_start(c) } else { is_id_part(c) } {
                 s.push(self.bump());
             } else {
                 return Ok(Tok::Name(s, escaped));

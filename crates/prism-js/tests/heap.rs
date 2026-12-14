@@ -25,8 +25,7 @@ fn collector_frees_garbage_and_keeps_what_is_reachable() {
     assert_eq!(vm.live_objects(), before - objs);
     // A second collection finds nothing new to free.
     assert_eq!(vm.collect(), (0, 0));
-    vm.run("console.log(keep.list.length, keep.name, cycle.self === cycle)")
-        .expect("runs");
+    vm.run("console.log(keep.list.length, keep.name, cycle.self === cycle)").expect("runs");
     assert_eq!(*host.out.borrow(), "3 kept true\n");
 }
 
@@ -100,10 +99,7 @@ fn many_properties_still_work() {
 
 #[test]
 fn memory_limit_stops_the_script() {
-    let opts = Options {
-        memory_limit: 1 << 20,
-        ..Options::default()
-    };
+    let opts = Options { memory_limit: 1 << 20, ..Options::default() };
     let (mut vm, _) = common::engine(opts);
     let r = vm.run("const a = []; while (true) a.push({ s: 'grow' + a.length });");
     assert_eq!(r.unwrap_err(), JsError::Aborted(Abort::OutOfMemory));
@@ -113,10 +109,7 @@ fn memory_limit_stops_the_script() {
 
 #[test]
 fn fuel_stops_endless_loops_and_cannot_be_caught() {
-    let opts = Options {
-        fuel: 10_000,
-        ..Options::default()
-    };
+    let opts = Options { fuel: 10_000, ..Options::default() };
     let (mut vm, _) = common::engine(opts);
     let r = vm.run("try { while (true) {} } catch (e) {} finally { console.log('no') }");
     assert_eq!(r.unwrap_err(), JsError::Aborted(Abort::OutOfFuel));
@@ -127,15 +120,9 @@ fn long_built_in_work_spends_fuel() {
     // About 40 loop steps, but 20 searches through 131,072 characters.
     let script = "let s = 'x'; for (let i = 0; i < 17; i++) s += s;
                   for (let i = 0; i < 20; i++) s.indexOf('y');";
-    let small = Options {
-        fuel: 10_000,
-        ..Options::default()
-    };
+    let small = Options { fuel: 10_000, ..Options::default() };
     let (mut vm, _) = common::engine(small);
-    assert_eq!(
-        vm.run(script).unwrap_err(),
-        JsError::Aborted(Abort::OutOfFuel)
-    );
+    assert_eq!(vm.run(script).unwrap_err(), JsError::Aborted(Abort::OutOfFuel));
     let (mut vm, _) = common::engine(Options::default());
     assert!(vm.run(script).is_ok());
 }

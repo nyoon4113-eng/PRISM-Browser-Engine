@@ -102,17 +102,8 @@ impl Gen {
         }
         let d = depth - 1;
         match self.rng.below(16) {
-            0..=2 => format!(
-                "({} {} {})",
-                self.expr(d),
-                self.rng.pick(BINARY),
-                self.expr(d)
-            ),
-            3 => format!(
-                "{}({})",
-                self.rng.pick(&["-", "+", "!", "~", "typeof "]),
-                self.expr(d)
-            ),
+            0..=2 => format!("({} {} {})", self.expr(d), self.rng.pick(BINARY), self.expr(d)),
+            3 => format!("{}({})", self.rng.pick(&["-", "+", "!", "~", "typeof "]), self.expr(d)),
             4 => format!("({} ? {} : {})", self.expr(d), self.expr(d), self.expr(d)),
             5 => format!("{}({})", self.rng.pick(METHODS), self.args(d)),
             6 => format!(
@@ -131,27 +122,16 @@ impl Gen {
             }
             12 => format!("[{}]", self.args(d)),
             13 => format!("{{ x: {}, y: {} }}", self.expr(d), self.expr(d)),
-            14 => format!(
-                "((p) => p {} {})({})",
-                self.rng.pick(BINARY),
-                self.expr(d),
-                self.expr(d)
-            ),
-            _ => format!(
-                "({} {} {})",
-                self.rng.pick(VARS),
-                self.rng.pick(ASSIGN),
-                self.expr(d)
-            ),
+            14 => {
+                format!("((p) => p {} {})({})", self.rng.pick(BINARY), self.expr(d), self.expr(d))
+            }
+            _ => format!("({} {} {})", self.rng.pick(VARS), self.rng.pick(ASSIGN), self.expr(d)),
         }
     }
 
     fn args(&mut self, depth: usize) -> String {
         let n = self.rng.below(3);
-        (0..n)
-            .map(|_| self.expr(depth))
-            .collect::<Vec<_>>()
-            .join(", ")
+        (0..n).map(|_| self.expr(depth)).collect::<Vec<_>>().join(", ")
     }
 
     fn line(&mut self, indent: usize, text: &str) {
@@ -162,16 +142,9 @@ impl Gen {
 
     fn stmt(&mut self, indent: usize, depth: usize) {
         let e = self.expr(3);
-        let (v, field, k) = (
-            self.rng.pick(VARS),
-            self.rng.pick(&["x", "y", "z", "w"]),
-            self.rng.below(5),
-        );
-        let choice = if depth == 0 {
-            self.rng.below(4)
-        } else {
-            self.rng.below(11)
-        };
+        let (v, field, k) =
+            (self.rng.pick(VARS), self.rng.pick(&["x", "y", "z", "w"]), self.rng.below(5));
+        let choice = if depth == 0 { self.rng.below(4) } else { self.rng.below(11) };
         match choice {
             0 => self.line(indent, &format!("console.log({e});")),
             1 => self.line(indent, &format!("{v} = {e};")),
@@ -239,11 +212,8 @@ impl Gen {
 /// Program number `n`. Function declarations are hoisted, so calling
 /// `f3` before its line is fine; recursion is stopped by the fuel limit.
 fn program(n: u64) -> String {
-    let mut g = Gen {
-        rng: Rng(n.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
-        out: String::new(),
-        funcs: 0,
-    };
+    let mut g =
+        Gen { rng: Rng(n.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), out: String::new(), funcs: 0 };
     g.line(0, "var a = 1, b = 'two', c = null, s = 'str';");
     g.line(0, "let o = { x: 1, y: 'y' }, arr = [1, 2, 3];");
     for _ in 0..2 + g.rng.below(6) {
@@ -254,14 +224,7 @@ fn program(n: u64) -> String {
 }
 
 fn limits(trail: TrailLevel, feedback: bool) -> Options {
-    Options {
-        seed: 42,
-        feedback,
-        trail,
-        memory_limit: 16 << 20,
-        fuel: 100_000,
-        max_depth: 200,
-    }
+    Options { seed: 42, feedback, trail, memory_limit: 16 << 20, fuel: 100_000, max_depth: 200 }
 }
 
 /// Runs a program and returns everything it did: output, then result.
@@ -276,17 +239,11 @@ fn outcome(source: &str, opts: Options) -> (String, TrailFile) {
 
 fn check(n: u64) -> Result<(), String> {
     let src = program(n);
-    let level = if n.is_multiple_of(2) {
-        TrailLevel::Summary
-    } else {
-        TrailLevel::Full
-    };
+    let level = if n.is_multiple_of(2) { TrailLevel::Summary } else { TrailLevel::Full };
     let (first, file) = outcome(&src, limits(level, true));
     let (plain, _) = outcome(&src, limits(TrailLevel::Summary, false));
     if plain != first {
-        return Err(format!(
-            "Rainbow typing changed the result:\n{first}\n{plain}"
-        ));
+        return Err(format!("Rainbow typing changed the result:\n{first}\n{plain}"));
     }
     let saved = TrailFile::from_bytes(&file.to_bytes())?;
     if saved != file {
@@ -297,27 +254,20 @@ fn check(n: u64) -> Result<(), String> {
 
 #[test]
 fn random_programs_run_and_replay() {
-    let env = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
+    let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let (start, count) = (env("PRISM_FUZZ_START", 0), env("PRISM_FUZZ_COUNT", 1000));
     // Debug builds use big stack frames, so give the runs room.
-    let worker = std::thread::Builder::new()
-        .stack_size(16 << 20)
-        .spawn(move || {
-            let mut bad = Vec::new();
-            for n in start..start + count {
-                match catch_unwind(AssertUnwindSafe(|| check(n))) {
-                    Ok(Ok(())) => {}
-                    Ok(Err(why)) => bad.push(format!("program {n}: {why}")),
-                    Err(_) => bad.push(format!("program {n}: PANIC\n{}", program(n))),
-                }
+    let worker = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
+        let mut bad = Vec::new();
+        for n in start..start + count {
+            match catch_unwind(AssertUnwindSafe(|| check(n))) {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => bad.push(format!("program {n}: {why}")),
+                Err(_) => bad.push(format!("program {n}: PANIC\n{}", program(n))),
             }
-            bad
-        });
+        }
+        bad
+    });
     let bad = worker.expect("thread").join().expect("worker");
     println!("fuzz: {count} programs, {} problems", bad.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(5)].join("\n\n"));

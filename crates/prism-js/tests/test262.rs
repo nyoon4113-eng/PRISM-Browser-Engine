@@ -153,11 +153,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn engine() -> Engine {
-    let opts = Options {
-        fuel: 50_000_000,
-        memory_limit: 256 << 20,
-        ..Options::default()
-    };
+    let opts = Options { fuel: 50_000_000, memory_limit: 256 << 20, ..Options::default() };
     Engine::new(Box::new(StdHost), opts)
 }
 
@@ -179,11 +175,7 @@ fn run_test(root: &Path, harness: &BTreeMap<String, Option<String>>, src: &str) 
     }
     let mut vm = engine();
     if !m.flags.iter().any(|f| f == "raw") {
-        for name in ["assert.js", "sta.js"]
-            .iter()
-            .map(|s| s.to_string())
-            .chain(m.includes)
-        {
+        for name in ["assert.js", "sta.js"].iter().map(|s| s.to_string()).chain(m.includes) {
             let text = harness
                 .get(&name)
                 .cloned()
@@ -216,10 +208,8 @@ fn test262() {
     let root = PathBuf::from(
         std::env::var("PRISM_TEST262").expect("set PRISM_TEST262 to a test262 checkout"),
     );
-    let show: usize = std::env::var("PRISM_TEST262_SHOW")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let show: usize =
+        std::env::var("PRISM_TEST262_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     // The default harness files are read once.
     let mut harness = BTreeMap::new();
     for name in ["assert.js", "sta.js"] {
@@ -242,11 +232,7 @@ fn test262() {
                 Outcome::Skip(why) => *skips.entry(why).or_default() += 1,
             }
         }
-        println!(
-            "{dir:<40} pass {:>5}  fail {:>5}",
-            pass - p0,
-            fail.len() - f0
-        );
+        println!("{dir:<40} pass {:>5}  fail {:>5}", pass - p0, fail.len() - f0);
     }
     for (path, why) in fail.iter().take(show) {
         println!(
@@ -256,14 +242,8 @@ fn test262() {
         );
     }
     let skipped: usize = skips.values().sum();
-    println!(
-        "test262: {pass} passed, {} failed, {skipped} skipped {skips:?}",
-        fail.len()
-    );
+    println!("test262: {pass} passed, {} failed, {skipped} skipped {skips:?}", fail.len());
     let panics = fail.iter().filter(|(_, w)| w == "PANIC").count();
     assert_eq!(panics, 0, "the engine panicked");
-    assert!(
-        pass >= BASELINE,
-        "pass count fell below the baseline {BASELINE}"
-    );
+    assert!(pass >= BASELINE, "pass count fell below the baseline {BASELINE}");
 }

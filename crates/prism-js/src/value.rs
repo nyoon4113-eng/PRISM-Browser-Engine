@@ -44,11 +44,7 @@ impl Value {
     /// Makes a number. Every NaN becomes the same NaN, so it can never
     /// look like a boxed value.
     pub fn num(n: f64) -> Value {
-        if n.is_nan() {
-            Value(0x7FF8 << 48)
-        } else {
-            Value(n.to_bits())
-        }
+        if n.is_nan() { Value(0x7FF8 << 48) } else { Value(n.to_bits()) }
     }
     /// Makes `true` or `false`.
     pub fn bool(b: bool) -> Value {
@@ -118,15 +114,8 @@ pub mod color {
 
     /// Writes a color set like `int|str`, or `-` when empty.
     pub fn describe(set: u8) -> String {
-        let names: Vec<&str> = (0..8)
-            .filter(|b| set & (1 << b) != 0)
-            .map(|b| NAMES[b])
-            .collect();
-        if names.is_empty() {
-            "-".into()
-        } else {
-            names.join("|")
-        }
+        let names: Vec<&str> = (0..8).filter(|b| set & (1 << b) != 0).map(|b| NAMES[b]).collect();
+        if names.is_empty() { "-".into() } else { names.join("|") }
     }
 }
 
@@ -144,11 +133,7 @@ pub(crate) fn num_color(n: f64) -> u8 {
         0..31 => b << (12 + e) == 0,
         _ => b == (-2147483648f64).to_bits(),
     };
-    if small {
-        color::SMALL_INT
-    } else {
-        color::DECIMAL
-    }
+    if small { color::SMALL_INT } else { color::DECIMAL }
 }
 
 #[cfg(test)]
@@ -167,23 +152,8 @@ mod tests {
             }
         };
         let mut x = 0x1234_5678_9abc_def1u64;
-        let mut values = vec![
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            0.5,
-            f64::NAN,
-            f64::INFINITY,
-            -f64::INFINITY,
-        ];
-        values.extend([
-            2147483647.0,
-            2147483648.0,
-            -2147483648.0,
-            -2147483649.0,
-            1e-300,
-        ]);
+        let mut values = vec![0.0, -0.0, 1.0, -1.0, 0.5, f64::NAN, f64::INFINITY, -f64::INFINITY];
+        values.extend([2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0, 1e-300]);
         for _ in 0..100_000 {
             x ^= x << 13;
             x ^= x >> 7;

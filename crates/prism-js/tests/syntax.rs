@@ -43,14 +43,8 @@ fn lexer_reads_each_kind_of_token() {
             name("$_"),
         ]
     );
-    assert_eq!(
-        tokens("1_000 0b11 0o17 1e-2"),
-        vec![Num(1000.0), Num(3.0), Num(15.0), Num(0.01)]
-    );
-    assert_eq!(
-        tokens("\"\\u{1F600}\\x41\""),
-        vec![Str(utf16("\u{1F600}A"))]
-    );
+    assert_eq!(tokens("1_000 0b11 0o17 1e-2"), vec![Num(1000.0), Num(3.0), Num(15.0), Num(0.01)]);
+    assert_eq!(tokens("\"\\u{1F600}\\x41\""), vec![Str(utf16("\u{1F600}A"))]);
     assert_eq!(tokens("\\u0061b"), vec![Name("ab".into(), true)]);
 }
 
@@ -94,14 +88,8 @@ fn syntax_errors_give_line_and_column() {
 
 #[test]
 fn automatic_semicolons() {
-    assert_eq!(
-        common::run("let a = 1\nlet b = 2\nconsole.log(a + b)"),
-        "3\n"
-    );
-    assert_eq!(
-        common::run("function f() { return\n 1 }\nconsole.log(f())"),
-        "undefined\n"
-    );
+    assert_eq!(common::run("let a = 1\nlet b = 2\nconsole.log(a + b)"), "3\n");
+    assert_eq!(common::run("function f() { return\n 1 }\nconsole.log(f())"), "undefined\n");
     assert_eq!(common::run("let i = 0\ni\n++i\nconsole.log(i)"), "1\n");
 }
 

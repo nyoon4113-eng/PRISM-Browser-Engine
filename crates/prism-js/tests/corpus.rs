@@ -28,10 +28,7 @@ fn every_script_prints_what_node_prints() {
 fn every_instruction_runs() {
     let mut ran = HashSet::new();
     for (_, source, _) in common::corpus() {
-        let opts = Options {
-            trail: TrailLevel::Full,
-            ..Options::default()
-        };
+        let opts = Options { trail: TrailLevel::Full, ..Options::default() };
         let (mut vm, _) = common::engine(opts);
         let _ = vm.run(&source);
         let names: Vec<_> = common::instructions(&vm);
@@ -46,23 +43,14 @@ fn every_instruction_runs() {
             }
         }
     }
-    let missing: Vec<_> = TABLE
-        .iter()
-        .map(|i| i.name)
-        .filter(|n| !ran.contains(*n))
-        .collect();
+    let missing: Vec<_> = TABLE.iter().map(|i| i.name).filter(|n| !ran.contains(*n)).collect();
     assert!(missing.is_empty(), "never ran: {missing:?}");
 }
 
 #[test]
 fn full_trail_has_one_step_per_instruction() {
-    let (_, file) = record(
-        "let a = 1; a = a + 2;",
-        Options {
-            trail: TrailLevel::Full,
-            ..Options::default()
-        },
-    );
+    let (_, file) =
+        record("let a = 1; a = a + 2;", Options { trail: TrailLevel::Full, ..Options::default() });
     let steps = decode(&file.events)
         .expect("decodes")
         .iter()

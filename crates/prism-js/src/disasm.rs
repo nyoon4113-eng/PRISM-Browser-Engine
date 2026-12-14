@@ -23,11 +23,7 @@ impl Engine {
     }
 
     fn disassemble_func(&self, f: &Func, out: &mut String) {
-        let name = if f.name.is_empty() {
-            "(anonymous)"
-        } else {
-            &f.name
-        };
+        let name = if f.name.is_empty() { "(anonymous)" } else { &f.name };
         let _ = writeln!(
             out,
             "function {name} (id {}, line {}): {} params, {} registers",
@@ -84,11 +80,8 @@ impl Engine {
             out.push('\n');
         }
         for h in &f.handlers {
-            let _ = writeln!(
-                out,
-                "  catch {}..{} -> {} (into r{})",
-                h.start, h.end, h.target, h.reg
-            );
+            let _ =
+                writeln!(out, "  catch {}..{} -> {} (into r{})", h.start, h.end, h.target, h.reg);
         }
         out.push('\n');
     }

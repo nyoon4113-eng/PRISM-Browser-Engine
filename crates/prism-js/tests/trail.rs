@@ -10,10 +10,7 @@ use prism_js::trail::{Event, decode, scrub};
 use prism_js::{Options, TrailFile, TrailLevel, record, replay};
 
 fn at(level: TrailLevel) -> Options {
-    Options {
-        trail: level,
-        ..Options::default()
-    }
+    Options { trail: level, ..Options::default() }
 }
 
 #[test]
@@ -33,21 +30,13 @@ fn summary_records_calls_and_new_colors() {
     let src = "function sq(x) { return x * x } sq(2); sq(3); sq(0.5)";
     let (_, file) = record(src, at(TrailLevel::Summary));
     let events = decode(&file.events).expect("decodes");
-    let enters = events
-        .iter()
-        .filter(|e| matches!(e, Event::Enter { .. }))
-        .count();
-    let leaves = events
-        .iter()
-        .filter(|e| matches!(e, Event::Leave { .. }))
-        .count();
+    let enters = events.iter().filter(|e| matches!(e, Event::Enter { .. })).count();
+    let leaves = events.iter().filter(|e| matches!(e, Event::Leave { .. })).count();
     assert_eq!((enters, leaves), (4, 4)); // The script and three calls.
     let colors: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Colors {
-                func: 1, colors, ..
-            } => Some(*colors),
+            Event::Colors { func: 1, colors, .. } => Some(*colors),
             _ => None,
         })
         .collect();
@@ -70,10 +59,7 @@ fn seeded_random_repeats_and_the_seed_is_saved() {
     let (_, a) = record(src, at(TrailLevel::Summary));
     let (_, b) = record(src, at(TrailLevel::Summary));
     assert_eq!(a.output, b.output);
-    let other = Options {
-        seed: 7,
-        ..at(TrailLevel::Summary)
-    };
+    let other = Options { seed: 7, ..at(TrailLevel::Summary) };
     let (_, c) = record(src, other.clone());
     assert_ne!(a.output, c.output);
     // Replaying uses the trail's seed, not the one passed in.
@@ -88,11 +74,7 @@ fn replay_notices_changes() {
     assert!(err.contains("different script"), "{err}");
     let mut wrong = file.clone();
     wrong.output = "3\n".into();
-    assert!(
-        replay(src, &wrong, Options::default())
-            .unwrap_err()
-            .contains("output")
-    );
+    assert!(replay(src, &wrong, Options::default()).unwrap_err().contains("output"));
     let mut wrong = file.clone();
     wrong.events.pop();
     assert!(replay(src, &wrong, Options::default()).is_err());
@@ -105,10 +87,7 @@ fn errors_and_aborts_replay_too() {
         "function f() { throw new Error('x') } try { f() } catch (e) { console.log(e.stack) } f()",
         "let n = 0; while (true) n++",
     ] {
-        let opts = Options {
-            fuel: 5_000,
-            ..at(TrailLevel::Summary)
-        };
+        let opts = Options { fuel: 5_000, ..at(TrailLevel::Summary) };
         let (r, file) = record(src, opts.clone());
         assert!(r.is_err());
         replay(src, &file, opts).expect("same run");

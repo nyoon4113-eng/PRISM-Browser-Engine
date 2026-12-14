@@ -98,11 +98,7 @@ impl Engine {
     }
 
     fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {
-        self.regs.truncate(
-            self.frames
-                .last()
-                .map_or(0, |f| f.base + f.func.regs as usize),
-        );
+        self.regs.truncate(self.frames.last().map_or(0, |f| f.base + f.func.regs as usize));
         match result {
             Ok(v) => Ok(v),
             Err(Throw::Abort(a)) => Err(JsError::Aborted(a)),
@@ -200,12 +196,7 @@ pub fn replay(source: &str, saved: &TrailFile, opts: Options) -> Result<(), Stri
     if saved.source_hash != trail::source_hash(source) {
         return Err("this trail was recorded for a different script".into());
     }
-    let opts = Options {
-        seed: saved.seed,
-        feedback: saved.feedback,
-        trail: saved.level,
-        ..opts
-    };
+    let opts = Options { seed: saved.seed, feedback: saved.feedback, trail: saved.level, ..opts };
     let (_, again) = record(source, opts);
     if again.output != saved.output {
         return Err(format!(
@@ -215,11 +206,7 @@ pub fn replay(source: &str, saved: &TrailFile, opts: Options) -> Result<(), Stri
     }
     if again.events != saved.events {
         let (a, b) = (trail::decode(&saved.events)?, trail::decode(&again.events)?);
-        let at = a
-            .iter()
-            .zip(&b)
-            .position(|(x, y)| x != y)
-            .unwrap_or(a.len().min(b.len()));
+        let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
         return Err(format!(
             "the trail differs at event {at}: recorded {:?}, replayed {:?}",
             a.get(at),

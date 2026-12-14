@@ -75,11 +75,7 @@ fn get(b: &[u8], pos: &mut usize) -> Result<u64, String> {
 
 impl Trail {
     pub fn new(level: TrailLevel) -> Trail {
-        Trail {
-            level,
-            bytes: Vec::new(),
-            output: String::new(),
-        }
+        Trail { level, bytes: Vec::new(), output: String::new() }
     }
 
     #[inline]
@@ -120,29 +116,16 @@ pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
     let byte = |pos: &mut usize| -> Result<u8, String> {
         *pos += 1;
-        b.get(*pos - 1)
-            .copied()
-            .ok_or_else(|| "the trail ends too early".to_string())
+        b.get(*pos - 1).copied().ok_or_else(|| "the trail ends too early".to_string())
     };
     while pos < b.len() {
         let tag = get(b, &mut pos)?;
         let func = get(b, &mut pos)? as u32;
         out.push(match tag {
-            0 => Event::Enter {
-                func,
-                level: byte(&mut pos)?,
-                lane: byte(&mut pos)?,
-            },
+            0 => Event::Enter { func, level: byte(&mut pos)?, lane: byte(&mut pos)? },
             1 => Event::Leave { func },
-            2 => Event::Colors {
-                func,
-                slot: get(b, &mut pos)? as u32,
-                colors: byte(&mut pos)?,
-            },
-            3 => Event::Step {
-                func,
-                pc: get(b, &mut pos)? as u32,
-            },
+            2 => Event::Colors { func, slot: get(b, &mut pos)? as u32, colors: byte(&mut pos)? },
+            3 => Event::Step { func, pc: get(b, &mut pos)? as u32 },
             _ => return Err(format!("unknown trail event {tag}")),
         });
     }
@@ -179,9 +162,7 @@ pub struct TrailFile {
 
 /// A repeatable hash of the script text.
 pub fn source_hash(source: &str) -> u64 {
-    source.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-    })
+    source.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 impl TrailFile {
@@ -215,24 +196,14 @@ impl TrailFile {
         let mut pos = 27;
         let chunk = |pos: &mut usize| -> Result<Vec<u8>, String> {
             let len = get(b, pos)? as usize;
-            let part = b
-                .get(*pos..*pos + len)
-                .ok_or("the trail ends too early")?
-                .to_vec();
+            let part = b.get(*pos..*pos + len).ok_or("the trail ends too early")?.to_vec();
             *pos += len;
             Ok(part)
         };
         let output =
             String::from_utf8(chunk(&mut pos)?).map_err(|_| "the trail output is not UTF-8")?;
         let events = chunk(&mut pos)?;
-        Ok(TrailFile {
-            level,
-            seed,
-            feedback: b[10] != 0,
-            source_hash,
-            output,
-            events,
-        })
+        Ok(TrailFile { level, seed, feedback: b[10] != 0, source_hash, output, events })
     }
 }
 
@@ -240,11 +211,7 @@ impl Engine {
     #[inline]
     pub(crate) fn trail_enter(&mut self, func: u32) {
         if self.trail.on() {
-            self.trail.push(Event::Enter {
-                func,
-                level: 0,
-                lane: 0,
-            });
+            self.trail.push(Event::Enter { func, level: 0, lane: 0 });
         }
     }
 
@@ -256,10 +223,7 @@ impl Engine {
     }
 
     pub(crate) fn trail_step(&mut self, st: &St) {
-        self.trail.push(Event::Step {
-            func: st.func.id,
-            pc: st.pc as u32,
-        });
+        self.trail.push(Event::Step { func: st.func.id, pc: st.pc as u32 });
     }
 }
 
@@ -271,20 +235,9 @@ mod tests {
     fn events_round_trip() {
         let mut t = Trail::new(TrailLevel::Full);
         let events = vec![
-            Event::Enter {
-                func: 0,
-                level: 0,
-                lane: 0,
-            },
-            Event::Colors {
-                func: 300,
-                slot: 5,
-                colors: 0b101,
-            },
-            Event::Step {
-                func: 0,
-                pc: 70_000,
-            },
+            Event::Enter { func: 0, level: 0, lane: 0 },
+            Event::Colors { func: 300, slot: 5, colors: 0b101 },
+            Event::Step { func: 0, pc: 70_000 },
             Event::Leave { func: 0 },
         ];
         for e in &events {

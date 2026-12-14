@@ -151,10 +151,7 @@ impl Heap {
             strs: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
-            shapes: vec![Shape {
-                keys: Box::new([]),
-                next: Vec::new(),
-            }],
+            shapes: vec![Shape { keys: Box::new([]), next: Vec::new() }],
             atom_map: FxMap::default(),
             atoms: Vec::new(),
             bytes: 0,
@@ -205,12 +202,7 @@ impl Heap {
     }
 
     pub fn alloc_str(&mut self, s: Str) -> u32 {
-        self.bytes += 32
-            + if let Str::Flat(u) = &s {
-                u.len() * 2
-            } else {
-                0
-            };
+        self.bytes += 32 + if let Str::Flat(u) = &s { u.len() * 2 } else { 0 };
         if let Some(i) = self.free_strs.pop() {
             self.strs[i as usize] = Some(s);
             i
@@ -271,13 +263,7 @@ impl Heap {
 
     /// Makes a new object with the given prototype and kind.
     pub fn new_obj(&mut self, proto: Value, kind: Kind) -> Value {
-        self.alloc(Obj {
-            proto,
-            shape: 0,
-            slots: Vec::new(),
-            kind,
-            dict: None,
-        })
+        self.alloc(Obj { proto, shape: 0, slots: Vec::new(), kind, dict: None })
     }
 
     pub fn obj(&self, i: u32) -> &Obj {
@@ -291,10 +277,7 @@ impl Heap {
     pub fn find(&self, o: &Obj, key: Atom) -> Option<usize> {
         match &o.dict {
             Some(d) => d.get(&key).map(|&i| i as usize),
-            None => self.shapes[o.shape as usize]
-                .keys
-                .iter()
-                .position(|&k| k == key),
+            None => self.shapes[o.shape as usize].keys.iter().position(|&k| k == key),
         }
     }
 
@@ -308,12 +291,7 @@ impl Heap {
         if shape != DICT_SHAPE && len >= MAX_SHAPE_KEYS {
             let keys = self.shapes[shape as usize].keys.clone();
             let o = self.obj_mut(i);
-            o.dict = Some(Box::new(
-                keys.iter()
-                    .enumerate()
-                    .map(|(n, &k)| (k, n as u32))
-                    .collect(),
-            ));
+            o.dict = Some(Box::new(keys.iter().enumerate().map(|(n, &k)| (k, n as u32)).collect()));
             o.shape = DICT_SHAPE;
         }
         if shape == DICT_SHAPE || len >= MAX_SHAPE_KEYS {
@@ -330,20 +308,13 @@ impl Heap {
 
     /// The shape you get by adding `key` to `shape`, made once and shared.
     fn transition(&mut self, shape: u32, key: Atom) -> u32 {
-        if let Some(&(_, s)) = self.shapes[shape as usize]
-            .next
-            .iter()
-            .find(|(k, _)| *k == key)
-        {
+        if let Some(&(_, s)) = self.shapes[shape as usize].next.iter().find(|(k, _)| *k == key) {
             return s;
         }
         let mut keys = self.shapes[shape as usize].keys.to_vec();
         keys.push(key);
         let id = self.shapes.len() as u32;
-        self.shapes.push(Shape {
-            keys: keys.into(),
-            next: Vec::new(),
-        });
+        self.shapes.push(Shape { keys: keys.into(), next: Vec::new() });
         self.shapes[shape as usize].next.push((key, id));
         id
     }
@@ -407,11 +378,7 @@ impl Heap {
         for (i, slot) in self.objs.iter_mut().enumerate() {
             match slot {
                 Some(o) if obj_mark[i] => {
-                    let elems = if let Kind::Array(e) = &o.kind {
-                        e.capacity()
-                    } else {
-                        0
-                    };
+                    let elems = if let Kind::Array(e) = &o.kind { e.capacity() } else { 0 };
                     bytes += OBJ_BYTES + (o.slots.capacity() + elems) * 8;
                 }
                 Some(_) => {

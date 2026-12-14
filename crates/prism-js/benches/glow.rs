@@ -29,11 +29,7 @@ const SETTINGS: &[(&str, bool, TrailLevel)] = &[
 fn time(source: &str, expect: &str, feedback: bool, trail: TrailLevel) -> Duration {
     (0..5)
         .map(|_| {
-            let opts = Options {
-                feedback,
-                trail,
-                ..Options::default()
-            };
+            let opts = Options { feedback, trail, ..Options::default() };
             let start = Instant::now();
             let mut vm = Engine::new(Box::new(BufferHost::default()), opts);
             let v = vm.run(source).expect("the benchmark runs");
@@ -53,10 +49,7 @@ fn main() {
             .iter()
             .map(|&(_, f, t)| time(source, expect, f, t).as_secs_f64() * 1000.0)
             .collect();
-        println!(
-            "{name:<12}{:>13.1}ms{:>13.1}ms{:>13.1}ms",
-            ms[0], ms[1], ms[2]
-        );
+        println!("{name:<12}{:>13.1}ms{:>13.1}ms{:>13.1}ms", ms[0], ms[1], ms[2]);
     }
     println!("(Light Trail is off in the first two columns.)");
 }

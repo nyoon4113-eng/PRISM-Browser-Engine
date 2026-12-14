@@ -35,10 +35,7 @@ fn refraction_asks_the_host_with_the_right_node_and_question() {
             (3, Layout::OffsetTop),
         ]
     );
-    assert_eq!(
-        *host.out.borrow(),
-        "30 5 30 2\n1 2 80 5 2 1 81 7\n3 object undefined\n"
-    );
+    assert_eq!(*host.out.borrow(), "30 5 30 2\n1 2 80 5 2 1 81 7\n3 object undefined\n");
 }
 
 #[test]
@@ -67,8 +64,7 @@ fn every_layout_property_goes_through_refraction() {
 #[test]
 fn layout_is_not_asked_for_plain_objects() {
     let (mut vm, host) = common::engine(Options::default());
-    vm.run("const o = { offsetWidth: 4 }; o.offsetWidth; o.offsetHeight")
-        .expect("runs");
+    vm.run("const o = { offsetWidth: 4 }; o.offsetWidth; o.offsetHeight").expect("runs");
     assert!(host.calls.borrow().is_empty());
 }
 
@@ -81,16 +77,11 @@ fn rust_can_call_javascript_functions() {
     let r = vm.call(add, Value::UNDEFINED, &[Value::num(2.0), Value::num(40.0)]);
     assert_eq!(r.expect("returns").as_num(), 42.0);
     let s = vm.string("x");
-    let r = vm
-        .call(add, Value::UNDEFINED, &[s, Value::bool(true)])
-        .expect("returns");
+    let r = vm.call(add, Value::UNDEFINED, &[s, Value::bool(true)]).expect("returns");
     assert_eq!(vm.display(r), "xtrue");
     let boom = vm.global("boom");
     let err = vm.call(boom, Value::UNDEFINED, &[]).unwrap_err();
-    assert_eq!(
-        err,
-        JsError::Uncaught("TypeError: bad\n    at boom (line 1)".into())
-    );
+    assert_eq!(err, JsError::Uncaught("TypeError: bad\n    at boom (line 1)".into()));
     let err = vm.call(Value::num(1.0), Value::UNDEFINED, &[]).unwrap_err();
     assert!(err.to_string().contains("is not a function"), "{err}");
 }
@@ -102,10 +93,7 @@ fn globals_and_results() {
     assert_eq!(vm.run("n * 2").expect("runs").as_num(), 10.0);
     assert!(vm.run("var x = 1").expect("runs") == Value::UNDEFINED);
     assert!(vm.global("missing") == Value::UNDEFINED);
-    assert_eq!(
-        common::eval("[1, 'a', { b: null }]"),
-        "[ 1, 'a', { b: null } ]"
-    );
+    assert_eq!(common::eval("[1, 'a', { b: null }]"), "[ 1, 'a', { b: null } ]");
 }
 
 #[test]
@@ -122,17 +110,13 @@ fn uncaught_errors_show_a_stack_of_line_numbers() {
     let stack = common::run(
         "const f = () => { throw new Error('e') }; try { f() } catch (e) { console.log(e.stack) }",
     );
-    assert_eq!(
-        stack,
-        "Error: e\n    at f (line 1)\n    at script (line 1)\n"
-    );
+    assert_eq!(stack, "Error: e\n    at f (line 1)\n    at script (line 1)\n");
 }
 
 #[test]
 fn scripts_share_globals_but_not_lets() {
     let (mut vm, host) = common::engine(Options::default());
-    vm.run("var g = 1; let l = 2; function f() { return g }")
-        .expect("runs");
+    vm.run("var g = 1; let l = 2; function f() { return g }").expect("runs");
     vm.run("console.log(g, typeof l, f())").expect("runs");
     assert_eq!(*host.out.borrow(), "1 undefined 1\n");
 }

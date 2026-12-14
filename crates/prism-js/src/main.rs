@@ -30,10 +30,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let (mut file, mut trail_out, mut replay, mut bytecode) = (None, None, None, false);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        let mut value = || {
-            it.next()
-                .ok_or_else(|| format!("{a} needs a value\n{USAGE}"))
-        };
+        let mut value = || it.next().ok_or_else(|| format!("{a} needs a value\n{USAGE}"));
         match a.as_str() {
             "--bytecode" => bytecode = true,
             "--trail" => {
@@ -59,10 +56,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         let saved = TrailFile::from_bytes(&bytes)?;
         prism_js::replay(&source, &saved, opts)?;
         print!("{}", saved.output);
-        println!(
-            "replay matches: same output and the same {} trail bytes",
-            saved.events.len()
-        );
+        println!("replay matches: same output and the same {} trail bytes", saved.events.len());
         return Ok(ExitCode::SUCCESS);
     }
     let mut vm = Engine::new(Box::new(StdHost), opts);
@@ -76,14 +70,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     if let Some(path) = trail_out {
         let t = vm.trail_file(&source);
         std::fs::write(&path, t.to_bytes()).map_err(|e| format!("cannot write {path}: {e}"))?;
-        eprintln!(
-            "Light Trail: {} event bytes written to {path}",
-            t.events.len()
-        );
+        eprintln!("Light Trail: {} event bytes written to {path}", t.events.len());
     }
-    Ok(if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

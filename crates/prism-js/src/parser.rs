@@ -78,11 +78,8 @@ const BINARY: &[(&str, Bin, u8)] = &[
     ("%", Bin::Mod, 11),
     ("**", Bin::Exp, 12),
 ];
-const LOGIC: &[(&str, Logic, u8)] = &[
-    ("??", Logic::Nullish, 1),
-    ("||", Logic::Or, 2),
-    ("&&", Logic::And, 3),
-];
+const LOGIC: &[(&str, Logic, u8)] =
+    &[("??", Logic::Nullish, 1), ("||", Logic::Or, 2), ("&&", Logic::And, 3)];
 const ASSIGN: &[(&str, AssignOp)] = &[
     ("=", AssignOp::Plain),
     ("+=", AssignOp::Op(Bin::Add)),
@@ -110,9 +107,7 @@ const UNARY: &[(&str, Unary)] = &[
     ("void", Unary::Void),
 ];
 /// Keywords that start a feature PRISM does not support yet.
-const NOT_YET: &[&str] = &[
-    "class", "delete", "with", "debugger", "import", "export", "super",
-];
+const NOT_YET: &[&str] = &["class", "delete", "with", "debugger", "import", "export", "super"];
 
 /// Parses a whole script.
 pub fn parse(source: &str) -> Result<Vec<Stmt>, SyntaxError> {
@@ -165,11 +160,7 @@ impl Parser<'_> {
     }
 
     fn err<T>(&self, msg: impl Into<String>) -> R<T> {
-        Err(SyntaxError {
-            message: msg.into(),
-            line: self.line,
-            col: self.col,
-        })
+        Err(SyntaxError { message: msg.into(), line: self.line, col: self.col })
     }
 
     fn is(&self, p: &str) -> bool {
@@ -303,12 +294,7 @@ impl Parser<'_> {
         };
         match word.as_str() {
             "var" | "const" => self.declaration(),
-            "let"
-                if matches!(
-                    self.peek(),
-                    Tok::Name(..) | Tok::Punct("[") | Tok::Punct("{")
-                ) =>
-            {
+            "let" if matches!(self.peek(), Tok::Name(..) | Tok::Punct("[") | Tok::Punct("{")) => {
                 self.declaration()
             }
             "function" => {
@@ -365,11 +351,7 @@ impl Parser<'_> {
                     _ => None,
                 };
                 self.semicolon()?;
-                Ok(if word == "break" {
-                    S::Break(label)
-                } else {
-                    S::Continue(label)
-                })
+                Ok(if word == "break" { S::Break(label) } else { S::Continue(label) })
             }
             "throw" => {
                 self.advance()?;
@@ -409,11 +391,7 @@ impl Parser<'_> {
         let mut list = Vec::new();
         loop {
             let name = self.binding_name()?;
-            let init = if self.eat("=")? {
-                Some(self.assign()?)
-            } else {
-                None
-            };
+            let init = if self.eat("=")? { Some(self.assign()?) } else { None };
             if init.is_none() && kind == DeclKind::Const && !self.no_in {
                 return self.err("missing value in const declaration");
             }
@@ -449,48 +427,26 @@ impl Parser<'_> {
             || (self.is("let") && matches!(self.peek(), Tok::Name(..)))
         {
             let line = self.line;
-            Some(Box::new(Stmt {
-                line,
-                kind: self.declaration()?,
-            }))
+            Some(Box::new(Stmt { line, kind: self.declaration()? }))
         } else {
             let line = self.line;
-            Some(Box::new(Stmt {
-                line,
-                kind: S::Expr(self.expression()?),
-            }))
+            Some(Box::new(Stmt { line, kind: S::Expr(self.expression()?) }))
         };
         self.no_in = false;
         if self.is("in") || self.is("of") {
             return self.err("for-in and for-of loops are not supported yet");
         }
-        if let Some(Stmt {
-            kind: S::Decl(DeclKind::Const, list),
-            ..
-        }) = init.as_deref()
+        if let Some(Stmt { kind: S::Decl(DeclKind::Const, list), .. }) = init.as_deref()
             && list.iter().any(|(_, v)| v.is_none())
         {
             return self.err("missing value in const declaration");
         }
         self.expect(";")?;
-        let test = if self.is(";") {
-            None
-        } else {
-            Some(self.expression()?)
-        };
+        let test = if self.is(";") { None } else { Some(self.expression()?) };
         self.expect(";")?;
-        let update = if self.is(")") {
-            None
-        } else {
-            Some(self.expression()?)
-        };
+        let update = if self.is(")") { None } else { Some(self.expression()?) };
         self.expect(")")?;
-        Ok(S::For {
-            init,
-            test,
-            update,
-            body: Box::new(self.sub_statement(false)?),
-        })
+        Ok(S::For { init, test, update, body: Box::new(self.sub_statement(false)?) })
     }
 
     fn try_statement(&mut self) -> R<S> {
@@ -510,12 +466,7 @@ impl Parser<'_> {
         if catch.is_none() && finally.is_none() {
             return self.err("'try' needs 'catch' or 'finally'");
         }
-        Ok(S::Try {
-            block,
-            param,
-            catch,
-            finally,
-        })
+        Ok(S::Try { block, param, catch, finally })
     }
 
     fn switch(&mut self) -> R<S> {
@@ -571,13 +522,7 @@ impl Parser<'_> {
             }
         }
         let body = self.function_body()?;
-        Ok(Rc::new(Function {
-            name,
-            params,
-            body,
-            arrow: false,
-            line,
-        }))
+        Ok(Rc::new(Function { name, params, body, arrow: false, line }))
     }
 
     fn function_body(&mut self) -> R<Vec<Stmt>> {
@@ -601,20 +546,11 @@ impl Parser<'_> {
             self.function_body()?
         } else {
             let e = self.assign()?;
-            vec![Stmt {
-                line: e.line,
-                kind: S::Return(Some(e)),
-            }]
+            vec![Stmt { line: e.line, kind: S::Return(Some(e)) }]
         };
         Ok(Expr {
             line,
-            kind: E::Func(Rc::new(Function {
-                name: None,
-                params,
-                body,
-                arrow: true,
-                line,
-            })),
+            kind: E::Func(Rc::new(Function { name: None, params, body, arrow: true, line })),
         })
     }
 
@@ -628,10 +564,7 @@ impl Parser<'_> {
         while self.eat(",")? {
             list.push(self.assign()?);
         }
-        Ok(Expr {
-            line,
-            kind: E::Seq(list),
-        })
+        Ok(Expr { line, kind: E::Seq(list) })
     }
 
     fn assign(&mut self) -> R<Expr> {
@@ -655,10 +588,7 @@ impl Parser<'_> {
         self.check_target(&target)?;
         self.advance()?;
         let value = self.assign()?;
-        Ok(Expr {
-            line: target.line,
-            kind: E::Assign(op, Box::new(target), Box::new(value)),
-        })
+        Ok(Expr { line: target.line, kind: E::Assign(op, Box::new(target), Box::new(value)) })
     }
 
     fn check_target(&self, e: &Expr) -> R<()> {
@@ -681,10 +611,7 @@ impl Parser<'_> {
         self.no_in = no_in;
         self.expect(":")?;
         let other = self.assign()?;
-        Ok(Expr {
-            line: test.line,
-            kind: E::Cond(Box::new(test), Box::new(then), Box::new(other)),
-        })
+        Ok(Expr { line: test.line, kind: E::Cond(Box::new(test), Box::new(then), Box::new(other)) })
     }
 
     /// Precedence climbing over the [`BINARY`] and [`LOGIC`] tables.
@@ -713,20 +640,16 @@ impl Parser<'_> {
                 self.advance()?;
                 // `**` groups to the right, so its right side may hold another `**`.
                 let right = self.binary(if op == Bin::Exp { prec - 1 } else { prec })?;
-                left = Expr {
-                    line: left.line,
-                    kind: E::Binary(op, Box::new(left), Box::new(right)),
-                };
+                left =
+                    Expr { line: left.line, kind: E::Binary(op, Box::new(left), Box::new(right)) };
             } else if let Some(&(_, op, prec)) = LOGIC.iter().find(|(s, ..)| *s == name) {
                 if prec <= min {
                     break;
                 }
                 self.advance()?;
                 let right = self.binary(prec)?;
-                left = Expr {
-                    line: left.line,
-                    kind: E::Logical(op, Box::new(left), Box::new(right)),
-                };
+                left =
+                    Expr { line: left.line, kind: E::Logical(op, Box::new(left), Box::new(right)) };
             } else {
                 break;
             }
@@ -748,10 +671,7 @@ impl Parser<'_> {
         if let Some(&(_, op)) = found {
             self.advance()?;
             let arg = self.unary()?;
-            return Ok(Expr {
-                line,
-                kind: E::Unary(op, Box::new(arg)),
-            });
+            return Ok(Expr { line, kind: E::Unary(op, Box::new(arg)) });
         }
         if self.is("delete") {
             return self.err("'delete' is not supported yet");
@@ -763,11 +683,7 @@ impl Parser<'_> {
             self.check_target(&target)?;
             return Ok(Expr {
                 line,
-                kind: E::Update {
-                    inc,
-                    prefix: true,
-                    target: Box::new(target),
-                },
+                kind: E::Update { inc, prefix: true, target: Box::new(target) },
             });
         }
         let e = self.postfix()?;
@@ -775,14 +691,7 @@ impl Parser<'_> {
             let inc = self.is("++");
             self.check_target(&e)?;
             self.advance()?;
-            return Ok(Expr {
-                line,
-                kind: E::Update {
-                    inc,
-                    prefix: false,
-                    target: Box::new(e),
-                },
-            });
+            return Ok(Expr { line, kind: E::Update { inc, prefix: false, target: Box::new(e) } });
         }
         Ok(e)
     }
@@ -812,15 +721,8 @@ impl Parser<'_> {
                 return self.err("new.target is not supported yet");
             }
             let callee = self.member_only()?;
-            let args = if self.is("(") {
-                self.arguments()?
-            } else {
-                Vec::new()
-            };
-            Expr {
-                line,
-                kind: E::New(Box::new(callee), args),
-            }
+            let args = if self.is("(") { self.arguments()? } else { Vec::new() };
+            Expr { line, kind: E::New(Box::new(callee), args) }
         } else {
             self.primary()?
         };
@@ -828,10 +730,7 @@ impl Parser<'_> {
             let line = self.line;
             if self.is("(") {
                 let args = self.arguments()?;
-                e = Expr {
-                    line: e.line.max(line),
-                    kind: E::Call(Box::new(e), args),
-                };
+                e = Expr { line: e.line.max(line), kind: E::Call(Box::new(e), args) };
             } else if !self.member_step(&mut e)? {
                 return Ok(e);
             }
@@ -840,11 +739,7 @@ impl Parser<'_> {
 
     /// The callee of `new`: a primary expression with `.x` and `[x]` but no calls.
     fn member_only(&mut self) -> R<Expr> {
-        let mut e = if self.is("new") {
-            self.postfix()?
-        } else {
-            self.primary()?
-        };
+        let mut e = if self.is("new") { self.postfix()? } else { self.primary()? };
         while self.member_step(&mut e)? {}
         Ok(e)
     }
@@ -852,19 +747,10 @@ impl Parser<'_> {
     /// Reads one `.name`, `[key]` or tagged template after `e`.
     fn member_step(&mut self, e: &mut Expr) -> R<bool> {
         let line = e.line;
-        let base = std::mem::replace(
-            e,
-            Expr {
-                line,
-                kind: E::Null,
-            },
-        );
+        let base = std::mem::replace(e, Expr { line, kind: E::Null });
         *e = if self.eat(".")? {
             match self.advance()? {
-                Tok::Name(n, _) => Expr {
-                    line,
-                    kind: E::Member(Box::new(base), n),
-                },
+                Tok::Name(n, _) => Expr { line, kind: E::Member(Box::new(base), n) },
                 Tok::Punct("#") => return self.err("private names are not supported yet"),
                 _ => return self.err("expected a property name after '.'"),
             }
@@ -873,10 +759,7 @@ impl Parser<'_> {
             let key = self.expression()?;
             self.no_in = no_in;
             self.expect("]")?;
-            Expr {
-                line,
-                kind: E::Index(Box::new(base), Box::new(key)),
-            }
+            Expr { line, kind: E::Index(Box::new(base), Box::new(key)) }
         } else if self.is("?.") {
             return self.err("optional chaining is not supported yet");
         } else if matches!(self.tok, Tok::Template { .. }) {
@@ -891,13 +774,7 @@ impl Parser<'_> {
     fn primary(&mut self) -> R<Expr> {
         // Errors about the token being read point at its start.
         let (line, col) = (self.line, self.col);
-        let fail = |msg: String| {
-            Err(SyntaxError {
-                message: msg,
-                line,
-                col,
-            })
-        };
+        let fail = |msg: String| Err(SyntaxError { message: msg, line, col });
         let kind = match self.advance()? {
             Tok::Num(n) => E::Num(n),
             Tok::Str(s) => E::Str(s),
@@ -1034,10 +911,7 @@ impl Parser<'_> {
                         }
                         props.push((
                             Key::Name(n.encode_utf16().collect()),
-                            Expr {
-                                line,
-                                kind: E::Ident(n),
-                            },
+                            Expr { line, kind: E::Ident(n) },
                         ));
                         if !self.is("}") {
                             self.expect(",")?;
@@ -1059,10 +933,7 @@ impl Parser<'_> {
             let value = if self.is("(") {
                 // A method: `{ f() { ... } }`.
                 let f = self.function(false, line)?;
-                Expr {
-                    line,
-                    kind: E::Func(f),
-                }
+                Expr { line, kind: E::Func(f) }
             } else {
                 self.expect(":")?;
                 self.assign()?

@@ -38,13 +38,8 @@ pub(crate) struct Native {
     pub f: NativeFn,
 }
 
-pub(crate) const ERROR_NAMES: [&str; 5] = [
-    "Error",
-    "TypeError",
-    "RangeError",
-    "ReferenceError",
-    "SyntaxError",
-];
+pub(crate) const ERROR_NAMES: [&str; 5] =
+    ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError"];
 
 macro_rules! natives {
     ($($owner:ident $name:literal $len:literal $f:expr;)*) => {
@@ -302,10 +297,7 @@ fn unbox(vm: &mut Engine, this: Value, is: fn(Value) -> bool, ty: &str) -> Resul
 
 fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
     if this.is_nullish() {
-        return Err(vm.error(
-            ErrKind::Type,
-            "a string method was called on null or undefined",
-        ));
+        return Err(vm.error(ErrKind::Type, "a string method was called on null or undefined"));
     }
     flat_string(vm, this)
 }
@@ -313,10 +305,9 @@ fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw
 fn this_array(vm: &mut Engine, this: Value) -> Result<u32, Throw> {
     match this.as_obj() {
         Some(i) if matches!(vm.heap.obj(i).kind, Kind::Array(_)) => Ok(i),
-        _ => Err(vm.error(
-            ErrKind::Type,
-            "an array method was called on something that is not an array",
-        )),
+        _ => Err(
+            vm.error(ErrKind::Type, "an array method was called on something that is not an array")
+        ),
     }
 }
 
@@ -339,20 +330,13 @@ fn clamp_index(n: f64, len: usize, default: usize) -> usize {
     }
     let n = n.trunc();
     let len = len as f64;
-    (if n < 0.0 {
-        (len + n).max(0.0)
-    } else {
-        n.min(len)
-    }) as usize
+    (if n < 0.0 { (len + n).max(0.0) } else { n.min(len) }) as usize
 }
 
 fn slice_range(vm: &mut Engine, a: &[Value], len: usize) -> Result<(usize, usize), Throw> {
     let start = clamp_index(vm.to_number(arg(a, 0))?, len, 0);
-    let end = if arg(a, 1) == Value::UNDEFINED {
-        len
-    } else {
-        clamp_index(vm.to_number(a[1])?, len, 0)
-    };
+    let end =
+        if arg(a, 1) == Value::UNDEFINED { len } else { clamp_index(vm.to_number(a[1])?, len, 0) };
     Ok((start, end))
 }
 
@@ -361,11 +345,7 @@ fn math(vm: &mut Engine, a: &[Value], f: fn(f64) -> f64) -> Result<Value, Throw>
 }
 
 fn min_max(vm: &mut Engine, a: &[Value], min: bool) -> Result<Value, Throw> {
-    let mut r = if min {
-        f64::INFINITY
-    } else {
-        f64::NEG_INFINITY
-    };
+    let mut r = if min { f64::INFINITY } else { f64::NEG_INFINITY };
     for &v in a {
         let n = vm.to_number(v)?;
         // NaN wins; and -0 counts as less than +0.
@@ -410,11 +390,7 @@ fn join_elements(vm: &mut Engine, i: u32, sep: &[u16]) -> Result<Value, Throw> {
 }
 
 fn error_ctor(vm: &mut Engine, kind: ErrKind, a: &[Value]) -> Result<Value, Throw> {
-    let msg = if arg(a, 0) == Value::UNDEFINED {
-        String::new()
-    } else {
-        vm.to_rust_string(a[0])?
-    };
+    let msg = if arg(a, 0) == Value::UNDEFINED { String::new() } else { vm.to_rust_string(a[0])? };
     Ok(vm.make_error(kind, &msg))
 }
 
@@ -439,8 +415,7 @@ fn quote(s: &str) -> String {
 
 fn is_identifier(s: &str) -> bool {
     let mut c = s.chars();
-    c.next()
-        .is_some_and(|f| f.is_alphabetic() || f == '_' || f == '$')
+    c.next().is_some_and(|f| f.is_alphabetic() || f == '_' || f == '$')
         && c.all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
 }
 
@@ -498,10 +473,7 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
                 continue;
             }
             if holes > 0 {
-                parts.push(format!(
-                    "<{holes} empty item{}>",
-                    if holes > 1 { "s" } else { "" }
-                ));
+                parts.push(format!("<{holes} empty item{}>", if holes > 1 { "s" } else { "" }));
                 holes = 0;
             }
             if let Some(e) = e {
@@ -517,11 +489,7 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
         let off = vm.heap.find(vm.heap.obj(i), k).expect("own key");
         let val = vm.heap.obj(i).slots[off];
         let name = vm.heap.atom_text(k);
-        let name = if is_identifier(&name) {
-            name
-        } else {
-            quote(&name)
-        };
+        let name = if is_identifier(&name) { name } else { quote(&name) };
         parts.push(format!("{name}: {}", inspect(vm, val, depth + 1, seen)));
     }
     seen.pop();
@@ -532,20 +500,14 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
         (false, false) => format!("{{ {} }}", parts.join(", ")),
     };
     if let Some(l) = label {
-        return if parts.is_empty() {
-            l
-        } else {
-            format!("{l} {body}")
-        };
+        return if parts.is_empty() { l } else { format!("{l} {body}") };
     }
     // Like Node, objects made by `new Point()` print as `Point { ... }`.
     let proto = vm.heap.obj(i).proto;
     if is_array || proto == vm.intr.object || proto.is_nullish() {
         return body;
     }
-    let ctor = vm
-        .get_named(proto, A_CONSTRUCTOR)
-        .unwrap_or(Value::UNDEFINED);
+    let ctor = vm.get_named(proto, A_CONSTRUCTOR).unwrap_or(Value::UNDEFINED);
     let name = vm.get_named(ctor, A_NAME).unwrap_or(Value::UNDEFINED);
     match vm.to_rust_string(name) {
         Ok(n) if name.is_str() && !n.is_empty() => format!("{n} {body}"),
@@ -592,15 +554,8 @@ pub(crate) fn install(vm: &mut Engine) {
     ];
     protos.extend(ERROR_NAMES.iter().zip(i.errors).map(|(n, p)| (*n, p)));
     for (name, proto) in protos {
-        let ctor = ctors
-            .iter()
-            .find(|(n, _)| *n == name)
-            .expect("constructor")
-            .1;
-        let (c, p) = (
-            ctor.as_obj().expect("object"),
-            proto.as_obj().expect("object"),
-        );
+        let ctor = ctors.iter().find(|(n, _)| *n == name).expect("constructor").1;
+        let (c, p) = (ctor.as_obj().expect("object"), proto.as_obj().expect("object"));
         vm.heap.add_prop(c, A_PROTOTYPE, proto);
         vm.heap.add_prop(p, A_CONSTRUCTOR, ctor);
         if ERROR_NAMES.contains(&name) {
@@ -611,14 +566,9 @@ pub(crate) fn install(vm: &mut Engine) {
     }
     for (k, v) in [("PI", std::f64::consts::PI), ("E", std::f64::consts::E)] {
         let a = vm.heap.atom(k);
-        vm.heap
-            .add_prop(math.as_obj().expect("object"), a, Value::num(v));
+        vm.heap.add_prop(math.as_obj().expect("object"), a, Value::num(v));
     }
-    for (k, v) in [
-        ("console", console),
-        ("Math", math),
-        ("globalThis", vm.global),
-    ] {
+    for (k, v) in [("console", console), ("Math", math), ("globalThis", vm.global)] {
         let a = vm.heap.atom(k);
         vm.heap.add_prop(vm.global.as_obj().expect("global"), a, v);
     }
