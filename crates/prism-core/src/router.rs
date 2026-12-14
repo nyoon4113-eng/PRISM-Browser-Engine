@@ -229,9 +229,12 @@ impl Router {
         modes.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.jobs[k] = self.jobs[k].wrapping_add(1);
         let fits = &self.fits[k];
+        // The untrusted mode timed least, so modes take turns warming up
+        // and no mode is timed only on a warmer machine than the others.
         let untried = modes
             .iter()
-            .find(|m| !fits[m.0 as usize].trusted())
+            .filter(|m| !fits[m.0 as usize].trusted())
+            .min_by_key(|m| fits[m.0 as usize].seen())
             .filter(|_| modes[0].1 >= self.policy.fork_ns);
         match (self.force, untried) {
             (Some(forced), _) => modes
@@ -261,6 +264,18 @@ impl Router {
             return Mode::One;
         }
         let mode = self.choose(&beam, weight);
+        self.run_in(beam, weight, mode)
+    }
+
+    /// Runs a job now in `mode`, and learns from how long it took: for a
+    /// job inside work whose mode the caller already chose, like the
+    /// subtrees of a layout pass that runs as beams. A job of one item
+    /// runs on this thread. Gives the mode it ran in.
+    pub fn run_in(&mut self, beam: Beam, weight: u32, mode: Mode) -> Mode {
+        if beam.len == 0 {
+            return Mode::One;
+        }
+        let mode = if beam.len > 1 { mode } else { Mode::One };
         let kind = &self.kinds[beam.kind as usize];
         let handler = match (mode.simd(), &kind.simd) {
             (true, Some(simd)) => simd.clone(),

@@ -108,6 +108,11 @@ impl Fit {
         self.n > 0.0
     }
 
+    /// How many timings it has had, counted up to [`TRUSTED`].
+    pub fn seen(&self) -> u32 {
+        self.seen
+    }
+
     /// Whether it has had enough timings to go by (see [`TRUSTED`]).
     pub fn trusted(&self) -> bool {
         self.seen >= TRUSTED

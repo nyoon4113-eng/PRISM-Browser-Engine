@@ -429,6 +429,22 @@ fn a_job_of_one_item_is_never_shared_out() {
 }
 
 #[test]
+fn a_job_inside_chosen_work_runs_in_the_mode_given() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    assert_eq!(
+        router.run_in(Beam::new(0, Now, 0..10), 10, Mode::Beams),
+        Mode::Beams
+    );
+    assert_eq!(
+        router.run_in(Beam::new(0, Now, 0..1), 1, Mode::Beams),
+        Mode::One
+    );
+    assert_eq!(sorted(&log).len(), 11);
+    assert_eq!(router.mode_counts(), [1, 0, 1, 0]);
+}
+
+#[test]
 fn a_forced_mode_runs_whatever_the_predictions() {
     let (k, log) = spinner(Duration::from_micros(1), 1, false);
     let mut router = four_lanes(k);
