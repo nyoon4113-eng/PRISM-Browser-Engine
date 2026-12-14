@@ -264,7 +264,9 @@ impl Shared {
                 self.run(me, task, stolen);
                 continue;
             }
-            if self.linger(|| self.has_work(me, rule)) {
+            // Only lanes that steal linger: the GPU lane would spin on a
+            // core the CPU lanes need, waiting for work it can't take.
+            if rule.steals && self.linger(|| self.has_work(me, rule)) {
                 continue;
             }
             let guard = lock(&self.sleep);
