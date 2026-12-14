@@ -57,27 +57,36 @@ impl Mode {
 /// unplugged, another program busy).
 const KEEP: f64 = 0.9;
 
-/// A straight line through a kind's timings in one mode, fitted by least
-/// squares with older timings fading: time = `fixed` + `per_item` × items.
+/// A straight line through a kind's timings in one mode, time = `fixed` +
+/// `per_item` × items, with older timings fading.
+///
+/// It is fitted as time per item = `per_item` + `fixed` / items, so every
+/// job counts the same whatever its size. A plain fit of time against
+/// items would follow the big jobs and could miss a fixed cost that small
+/// jobs pay, such as waking the cores, which is just what tells a small
+/// job to stay on one thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Fit {
-    /// The faded sums of 1, x, y, x² and xy, x being items and y time.
+    /// The faded sums of 1, u, z, u² and uz, where u is 1 / items and z
+    /// the time per item.
     n: f64,
-    x: f64,
-    y: f64,
-    xx: f64,
-    xy: f64,
+    u: f64,
+    z: f64,
+    uu: f64,
+    uz: f64,
 }
 
 impl Fit {
     /// Adds a timing: `items` items took `ns` nanoseconds.
     pub fn add(&mut self, items: f64, ns: f64) {
+        let u = 1.0 / items.max(1.0);
+        let z = ns * u;
         let fade = |s: &mut f64, v: f64| *s = *s * KEEP + v;
         fade(&mut self.n, 1.0);
-        fade(&mut self.x, items);
-        fade(&mut self.y, ns);
-        fade(&mut self.xx, items * items);
-        fade(&mut self.xy, items * ns);
+        fade(&mut self.u, u);
+        fade(&mut self.z, z);
+        fade(&mut self.uu, u * u);
+        fade(&mut self.uz, u * z);
     }
 
     /// Whether it has any timing yet.
@@ -92,21 +101,24 @@ impl Fit {
         if !self.known() {
             return None;
         }
-        let (mx, my) = (self.x / self.n, self.y / self.n);
-        let var = self.xx / self.n - mx * mx;
-        let cov = self.xy / self.n - mx * my;
+        let (mu, mz) = (self.u / self.n, self.z / self.n);
+        let var = self.uu / self.n - mu * mu;
+        let cov = self.uz / self.n - mu * mz;
         // Sizes spread by at least a tenth of their average.
-        if var > (0.1 * mx).powi(2) && cov > 0.0 {
-            let per_item = cov / var;
-            let fixed = my - per_item * mx;
-            if fixed >= 0.0 {
-                return Some((fixed, per_item));
-            }
-            // A line through zero fits these best.
-            return Some((0.0, self.xy / self.xx));
+        if var > (0.1 * mu).powi(2) {
+            let fixed = cov / var;
+            let per_item = mz - fixed * mu;
+            return Some(if fixed < 0.0 {
+                (0.0, mz)
+            } else if per_item < 0.0 {
+                // All fixed cost: the line through zero in u.
+                (self.uz / self.uu, 0.0)
+            } else {
+                (fixed, per_item)
+            });
         }
-        let fixed = prior.min(my);
-        Some((fixed, if mx > 0.0 { (my - fixed) / mx } else { 0.0 }))
+        let fixed = prior.min(mz / mu);
+        Some((fixed, (mz - fixed * mu).max(0.0)))
     }
 
     /// The time it predicts for `items` items.
@@ -136,10 +148,30 @@ mod tests {
         let mut fit = Fit::default();
         fit.add(100.0, 10_000.0);
         fit.add(100.0, 10_000.0);
-        assert_eq!(fit.line(4_000.0), Some((4_000.0, 60.0)));
+        let near = |a: Option<(f64, f64)>, b: (f64, f64)| {
+            let (a, b) = (a.unwrap(), b);
+            (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+        };
+        assert!(near(fit.line(4_000.0), (4_000.0, 60.0)));
         // A prior bigger than the whole time is capped by it.
-        assert_eq!(fit.line(50_000.0), Some((10_000.0, 0.0)));
+        assert!(near(fit.line(50_000.0), (10_000.0, 0.0)));
         assert_eq!(Fit::default().predict(5.0, 0.0), None);
+    }
+
+    #[test]
+    fn small_jobs_show_the_fixed_cost_big_jobs_hide() {
+        // Waking the cores costs 20 µs; big jobs also run a little faster
+        // per item, which a plain fit of time against items would take
+        // for a smaller fixed cost.
+        let mut fit = Fit::default();
+        for items in [5.0, 20.0, 80.0] {
+            fit.add(items, 20_000.0 + 50.0 * items);
+        }
+        for items in [2_000.0, 4_000.0] {
+            fit.add(items, 20_000.0 + 40.0 * items);
+        }
+        let small = fit.predict(10.0, 0.0).unwrap();
+        assert!(small > 15_000.0, "{small}");
     }
 
     #[test]
