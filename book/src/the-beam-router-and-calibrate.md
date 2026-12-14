@@ -49,5 +49,6 @@ Every laptop is different, so fixed settings that are fast on one machine are sl
 3. **Times** every kind of beam on P-cores, E-cores and the GPU.
 4. **Adjusts** split sizes, merge sizes, the point where the GPU beats the CPU, and how much memory guessing may use.
 5. **Keeps only real gains:** if the new settings are not faster, they are rolled back. Settings live in one small local file.
+6. **Times each way to run each job:** every kind of job runs on one thread, as beams, and (where it has a SIMD form) with SIMD, and the router's timings are saved in a second small file. Each time Calibrate runs it adds to them, newer timings counting more, and every new style or layout engine starts from them, so it picks the right way from its first job instead of trying each way first.
 
 **What I will use:** the router's cost model, Windows' power and idle-time APIs, and the Beam Visualizer to show before and after. **Size:** about 800 lines, built at the end of Stage 2.

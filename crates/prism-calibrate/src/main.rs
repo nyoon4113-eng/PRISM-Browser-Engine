@@ -20,8 +20,11 @@
 //! 5. Keeps only real gains: new settings are saved to the router's
 //!    settings file only if they are at least 5% faster when timed again
 //!    side by side with the old ones.
+//! 6. Runs every kind of job in each way the router can run it (one
+//!    thread, SIMD, beams, SIMD in beams) and saves the timings, added to
+//!    the ones saved before, so new engines pick well from their first job.
 
-use prism_core::{Core, FIELDS, MIN_GAIN, Map, Policy, Router, power, search};
+use prism_core::{Core, FIELDS, MIN_GAIN, Map, Mode, Policy, Router, Timings, power, search};
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_layout::Layout;
@@ -38,6 +41,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// one run to warm up); the middle time counts.
 const RUNS: usize = 5;
 const VIEWPORT: [f32; 2] = [1280.0, 800.0];
+/// Passes over the pages in each mode, and with the router picking, when
+/// timing the modes.
+const TEACH: usize = 3;
 
 /// The built-in test pages: an article shaped like a long Wikipedia page,
 /// and paragraphs in four scripts.
@@ -127,6 +133,33 @@ impl Workload {
         (styler, layout)
     }
 
+    /// Runs the pages under `policy` in each mode in turn, then with the
+    /// routers picking, starting from the timings saved before; gives the
+    /// timings after.
+    fn teach(&mut self, policy: &Policy) -> Timings {
+        let (mut styler, mut layout) = self.engines(policy);
+        let mut timings = Timings::saved();
+        for router in routers(&mut styler, &mut layout) {
+            router.use_timings(&timings);
+        }
+        for mode in Mode::ALL.into_iter().map(Some).chain([None]) {
+            for router in routers(&mut styler, &mut layout) {
+                router.force(mode);
+            }
+            for _ in 0..TEACH {
+                for html in &self.pages {
+                    let mut dom = Dom::from_html(html);
+                    styler.style_page(&mut dom);
+                    layout.layout(&dom, &styler, VIEWPORT);
+                }
+            }
+        }
+        for router in routers(&mut styler, &mut layout) {
+            router.timings(&mut timings);
+        }
+        timings
+    }
+
     /// Runs every page once under `policy` and prints how long one item
     /// of each kind of beam took on each kind of core.
     fn show_beams(&mut self, policy: &Policy) {
@@ -179,6 +212,15 @@ fn ready(needed: Duration) -> bool {
     p.plugged_in != Some(false) && p.idle.is_none_or(|idle| idle >= needed)
 }
 
+/// The routers of a styler and a layout engine made with a policy.
+fn routers<'a>(styler: &'a mut Styler, layout: &'a mut Layout) -> [&'a mut Router; 2] {
+    let missing = "calibrating runs beams";
+    [
+        styler.router_mut().expect(missing),
+        layout.router_mut().expect(missing),
+    ]
+}
+
 fn main() {
     let mut now = false;
     let mut files = Vec::new();
@@ -229,30 +271,53 @@ fn main() {
         println!("Stopped: the computer was used or unplugged. The settings stay as they were.");
         return;
     }
-    if !out.changed {
+    let policy = if out.changed {
+        println!("  {:<16} {:>10} {:>10}", "setting", "before", "after");
+        for f in FIELDS.iter().filter(|f| f.tune.is_some()) {
+            let (a, b) = ((f.get)(&start), (f.get)(&out.policy));
+            println!("  {:<16} {a:>10} {b:>10}", f.name);
+        }
+        println!(
+            "  {:<16} {:>7.2} ms {:>7.2} ms   {:.2}x faster",
+            "time",
+            out.before,
+            out.after,
+            out.before / out.after
+        );
+        println!("Beams with the new settings:");
+        work.show_beams(&out.policy);
+        match out.policy.save() {
+            Ok(path) => println!("Saved to {}", path.display()),
+            Err(e) => println!("Could not save the settings: {e}"),
+        }
+        out.policy
+    } else {
         println!(
             "No setting was {:.0}% faster. The settings stay as they were ({:.2} ms).",
             MIN_GAIN * 100.0,
             out.before
         );
-        return;
-    }
-    println!("  {:<16} {:>10} {:>10}", "setting", "before", "after");
-    for f in FIELDS.iter().filter(|f| f.tune.is_some()) {
-        let (a, b) = ((f.get)(&start), (f.get)(&out.policy));
-        println!("  {:<16} {a:>10} {b:>10}", f.name);
-    }
+        start
+    };
+
+    println!("Timing each way to run each kind of job:");
+    let timings = work.teach(&policy);
     println!(
-        "  {:<16} {:>7.2} ms {:>7.2} ms   {:.2}x faster",
-        "time",
-        out.before,
-        out.after,
-        out.before / out.after
+        "  {:<16} {:<11} {:>10} {:>12}",
+        "job", "ran as", "fixed us", "ns per item"
     );
-    println!("Beams with the new settings:");
-    work.show_beams(&out.policy);
-    match out.policy.save() {
+    for (kind, mode, fit) in timings.iter() {
+        let prior = if mode.beams() { policy.fork_ns } else { 0.0 };
+        if let Some((fixed, per_item)) = fit.line(prior) {
+            println!(
+                "  {kind:<16} {:<11} {:>10.1} {per_item:>12.1}",
+                mode.name(),
+                fixed / 1e3
+            );
+        }
+    }
+    match timings.save() {
         Ok(path) => println!("Saved to {}", path.display()),
-        Err(e) => println!("Could not save the settings: {e}"),
+        Err(e) => println!("Could not save the timings: {e}"),
     }
 }
