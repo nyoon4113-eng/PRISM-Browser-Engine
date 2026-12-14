@@ -9,7 +9,6 @@ permissions:
 
 jobs:
   check:
-    if: github.ref_name != 'stage-2-faster-beams'
     strategy:
       fail-fast: false
       matrix:
@@ -120,7 +119,6 @@ jobs:
           PRISM_PAGE: ${{ github.workspace }}/page.html
 
   exe:
-    if: github.ref_name != 'stage-2-faster-beams'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,10 +138,3 @@ jobs:
         with:
           name: prism-calibrate
           path: target/release/prism-calibrate.exe
-
-  page:
-    # Prints the article the Stylo comparison uses, packed, for profiling.
-    runs-on: ubuntu-latest
-    steps:
-      - run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
-      - run: echo "PAGE $(gzip -9c page.html | base64 -w0) END"
