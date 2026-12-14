@@ -1,0 +1,15 @@
+console.log(Math.abs(-3), Math.floor(-1.5), Math.ceil(1.2), Math.round(1.5), Math.round(-1.5), Math.round(0.49));
+console.log(Math.min(), Math.max(), Math.min(3, 1, 2), Math.max(1, NaN), Math.sqrt(16), Math.sqrt(-1), Math.PI, Math.E);
+const r = Math.random(); console.log(r >= 0 && r < 1, typeof r);
+console.log(parseInt("  12abc"), parseInt("-0x1A"), parseInt("101", 2), parseInt("z", 36), parseInt(""), parseInt("3.9"), parseInt(15.99, 10));
+console.log(parseFloat("1.5e3x"), parseFloat(".5"), parseFloat("-.5e-1"), parseFloat("Infinityx"), parseFloat("x"));
+console.log(Number(""), Number("12"), Number("1_0"), Number(null), Number(undefined), Number(true), Number([7]), Number("0b101"), Number("0o17"));
+console.log(String(null), String(undefined), String(1.0), String(true), String([1, [2]]), String({}));
+console.log(Boolean(0), Boolean("0"), Boolean([]), Boolean(NaN), Boolean(null));
+console.log(isNaN(NaN), isNaN("12"), isNaN("x"), isNaN(undefined), isFinite(1), isFinite(Infinity));
+const s = "Hello, world";
+console.log(s.length, s.charAt(4), s.charAt(99), s.charCodeAt(0), s.indexOf("o"), s.indexOf("o", 5), s.indexOf("zz"));
+console.log(s.slice(7), s.slice(-5, -1), s.slice(3, 1), s[0], s[100]);
+const a = [3, 1, 2]; console.log(a.push(4), a, a.pop(), a.indexOf(1), a.join(), a.toString());
+console.log((255).toString ? String(255) : "", (0.1 + 0.2).toString === undefined);
+console.log(typeof console.log, typeof Math, typeof parseInt, globalThis.Math === Math);

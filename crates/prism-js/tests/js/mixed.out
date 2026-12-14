@@ -1,0 +1,18 @@
+6765
+01234 5 t2x
+{ a: 1, b: 'x', c: [ 1, <1 empty item>, 3 ], d: { e: null } } [ 1, 2, 3 ] object undefined
+0 1 2
+3
+Cannot read properties of null (reading 'x') true
+fin
+1
+0 0
+1 0
+three
+four
+5 3 -2 42 35 0.30000000000000004 0.3333333333333333 -0 1e+21
+b 2 llo 1 2
+7 true
+12 3 false true 1 1024 -4 15 1 dflt or and
+9 9 11 11
+1,2,3 [object Object] 10 52 3 2 1 NaN true true
