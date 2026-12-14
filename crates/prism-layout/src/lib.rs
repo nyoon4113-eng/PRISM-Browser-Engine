@@ -386,7 +386,9 @@ impl Layout {
             st.subtrees = subtrees;
             st.groups = groups;
         }
-        router.run(beam, weight);
+        // The pass already chose beams; trying other modes here would
+        // make the pass's own timing of beams wrong.
+        router.run_in(beam, weight, Mode::Beams);
         let done = std::mem::take(&mut *self.shared.done.lock().expect("a layout worker panicked"));
         let stray =
             std::mem::take(&mut *self.shared.stray.lock().expect("a layout worker panicked"));
