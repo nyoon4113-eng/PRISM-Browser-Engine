@@ -68,17 +68,16 @@ console.log(count(10), count(2.5));
 Running it with `cargo run -p prism-js -- --bytecode count.js` prints `45 3` and then the bytecode with the colors each instruction saw:
 
 ```text
-function count (id 1, line 1): 1 params, 4 registers
+function count (id 1, line 1): 1 params, 3 registers
      0  LoadInt       r1, 0
      3  LoadInt       r2, 0
      6  Jmp           -> 22
     11  Add           r1, r1, r2            ; int, int
     17  Inc           r2, r2                ; int
-    22  Lt            r3, r2, r0            ; int, int|num
-    28  JmpTrue       r3, -> 11
-    34  Ret           r1
-    36  LoadUndef     r2
-    38  Ret           r2
+    22  JmpLt         r2, r0, -> 11         ; int, int|num
+    31  Ret           r1
+    33  LoadUndef     r2
+    35  Ret           r2
 ```
 
 How to read it:
@@ -87,11 +86,11 @@ How to read it:
 - `n` is in `r0`, `total` in `r1` and `i` in `r2`.
 - The loop test is at the bottom (offset 22), so each round runs one jump fewer.
 - `Add` only ever saw two small whole numbers: `int, int`.
-- `Lt` compares `i` with `n`. The first call passed `10` (an `int`) and the second passed `2.5` (a `num`), so the right side shows both colors: `int|num`.
+- `JmpLt` compares `i` with `n` and jumps back when `i < n`. Comparing and jumping in one instruction saves a register and a trip round the main loop. The first call passed `10` (an `int`) and the second passed `2.5` (a `num`), so the right side shows both colors: `int|num`.
 
-This is the information Ray blocks will use. A block for `Lt` that has only seen `int, int` can be compiled as one machine compare. When `2.5` shows up, Ray adds a second version for `int, num` beside the first, instead of throwing the first away.
+This is the information Ray blocks will use. A block for `JmpLt` that has only seen `int, int` can be compiled as one machine compare. When `2.5` shows up, Ray adds a second version for `int, num` beside the first, instead of throwing the first away.
 
-Recording colors is not free. On the benchmark scripts, Glow with colors on is about 8% slower on `fib(30)` and up to about 25% slower on tight loops than with colors off. That price is measured on every change, and it is the cost Ray blocks will pay back.
+Recording colors is not free. On the benchmark scripts, Glow with colors on is roughly 10% to 20% slower than with colors off (almost nothing on string work). That price is measured on every change, and it is the cost Ray blocks will pay back.
 
 ## Light Trail: runs you can replay
 
@@ -130,6 +129,17 @@ fn refract(&mut self, node: NodeId, q: Layout) -> Rect;
 
 It gets the node and the question, and nothing else. Today the tests answer it with a fake host. Later, PRISM will answer it by laying out only the boxes the answer depends on. (This hook is not the same thing as Refraction, the WebAssembly fast lane, described later in the book. The two names should be told apart before the hook grows up.)
 
+## How Glow stays fast
+
+An interpreter spends most of its time in its main loop, so Glow keeps each trip round it short:
+
+- **The bytecode is checked once.** When a function is compiled, `ops::check` walks its code and proves that every register is inside the frame, every jump lands on the start of an instruction, and the code cannot run off its end. After that, Glow reads instructions and registers without bounds checks. These are the only `unsafe` reads in the loop, and each one says in a comment why the check makes it sound.
+- **Compare and jump are one instruction.** `if (a < b)` and loop tests compile to `JmpLt`, `JmpNotLe` and their friends, not a compare followed by a jump.
+- **Property and global lookups are cached.** Each `GetProp` and `SetProp` remembers the last shape it saw and where the property sat in it. When the next object has the same shape, Glow reads the property straight from that place. Globals get the same shortcut. This is an **inline cache**. It never changes an answer: when the shape is different, Glow takes the slow path and looks the property up properly.
+- **Slow paths are kept out of the way.** Rare work, such as turning an object into a number, lives in separate functions, so the common case stays small.
+
+The benchmark compares Glow with Boa, QuickJS and V8. V8 runs twice: with `--jitless`, which uses only its Ignition interpreter and is the fair match for Glow, and with its compilers on. Glow beats Boa. Against V8 without its JIT, Glow is ahead on string work and takes roughly twice as long on calls, loops and property access, so there is still room to grow. V8 with its JIT is several times faster on calls, loops and property access, as expected: an interpreter cannot match compiled machine code there. That gap is the job of Ray blocks and Focus.
+
 ## What Glow leaves out for now
 
-This first part covers a core subset of JavaScript: variables with block scope, operators, loops, functions and closures, objects and arrays, template strings, and `try`/`catch`/`finally`. Classes, `async`, generators, regular expressions, modules and inline caches all come in later parts.
+This first part covers a core subset of JavaScript: variables with block scope, operators, loops, functions and closures, objects and arrays, template strings, and `try`/`catch`/`finally`. Classes, `async`, generators, regular expressions and modules all come in later parts.
