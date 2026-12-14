@@ -16,7 +16,7 @@
 //! per item × items, for each kind and mode ([`Fit`]).
 
 /// How a job runs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mode {
     /// On the calling thread, one item at a time.
     #[default]
@@ -87,6 +87,16 @@ impl Fit {
         fade(&mut self.z, z);
         fade(&mut self.uu, u * u);
         fade(&mut self.uz, u * z);
+    }
+
+    /// The faded sums, for saving.
+    pub fn sums(&self) -> [f64; 5] {
+        [self.n, self.u, self.z, self.uu, self.uz]
+    }
+
+    /// A fit from saved sums.
+    pub fn from_sums([n, u, z, uu, uz]: [f64; 5]) -> Fit {
+        Fit { n, u, z, uu, uz }
     }
 
     /// Whether it has any timing yet.

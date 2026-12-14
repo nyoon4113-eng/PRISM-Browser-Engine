@@ -26,7 +26,7 @@ use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{
-    Beam, Core, CoreClass, Kind, Policy, Priority, Router, Topology, balanced_groups,
+    Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
 };
 use prism_core::{Fx, Map};
 use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
@@ -179,11 +179,15 @@ struct Styled {
 }
 
 impl Styler {
-    /// A styler. With `beams`, each level is split into beams by a
-    /// prism-core Router with the router settings saved for this
+    /// A styler. With `beams`, a prism-core Router picks how each level
+    /// runs, starting from the settings and timings saved for this
     /// computer; without, everything runs on the calling thread.
     pub fn new(beams: bool) -> Styler {
-        Styler::with_policy(beams.then(Policy::saved))
+        let mut styler = Styler::with_policy(beams.then(Policy::saved));
+        if let Some(router) = &mut styler.router {
+            router.use_timings(&Timings::saved());
+        }
+        styler
     }
 
     /// A styler whose router uses `policy`; `None` runs on the calling

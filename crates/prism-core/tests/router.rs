@@ -428,3 +428,25 @@ fn a_forced_mode_runs_whatever_the_predictions() {
     assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::One);
     assert_eq!(sorted(&log).len(), 20);
 }
+
+#[test]
+fn a_new_router_starts_from_saved_timings() {
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut router = four_lanes(k);
+    let beam = Beam::new(0, Now, 0..2_000);
+    router.run(beam, 2_000);
+    router.run(beam, 2_000);
+    let mut timings = Timings::default();
+    router.timings(&mut timings);
+    let timings = Timings::parse(&timings.to_text());
+
+    // A new router would try beams first: its guess is a quarter of the
+    // time plus waking the lanes. With the saved timings it knows better.
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut fresh = four_lanes(k);
+    assert_eq!(fresh.choose(&beam, 2_000), Mode::Beams);
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut taught = four_lanes(k);
+    taught.use_timings(&timings);
+    assert_eq!(taught.run(beam, 2_000), Mode::One);
+}

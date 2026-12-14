@@ -31,5 +31,5 @@ pub use mode::{Fit, Mode};
 pub use platform::{Power, power};
 pub use pool::{Event, NO_LANE};
 pub use router::{Policy, Router, balanced_groups};
-pub use settings::{FIELDS, Field};
+pub use settings::{FIELDS, Field, Timings};
 pub use topology::{Core, CoreClass, Topology};

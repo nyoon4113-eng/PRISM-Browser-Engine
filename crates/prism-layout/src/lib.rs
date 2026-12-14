@@ -40,7 +40,7 @@ pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
 use prism_core::{
-    Beam, Core, CoreClass, Kind as JobKind, Mode, Policy, Priority, Router, Topology,
+    Beam, Core, CoreClass, Kind as JobKind, Mode, Policy, Priority, Router, Timings, Topology,
     balanced_groups,
 };
 use prism_css::Styler;
@@ -170,13 +170,18 @@ impl Shared {
 }
 
 impl Layout {
-    /// A layout engine. With `beams`, subtrees are laid out across cores
-    /// by a prism-core Router; without, everything runs on the calling
-    /// thread. Text is measured with the [`Fixed`] shaper until
-    /// [`Layout::set_shaper`]. The router uses the settings saved for
-    /// this computer.
+    /// A layout engine. With `beams`, a prism-core Router picks whether
+    /// each pass runs on the calling thread or lays subtrees out across
+    /// cores; without, everything runs on the calling thread. Text is
+    /// measured with the [`Fixed`] shaper until [`Layout::set_shaper`].
+    /// The router starts from the settings and timings saved for this
+    /// computer.
     pub fn new(beams: bool) -> Layout {
-        Layout::with_policy(beams.then(Policy::saved))
+        let mut layout = Layout::with_policy(beams.then(Policy::saved));
+        if let Some(router) = &mut layout.router {
+            router.use_timings(&Timings::saved());
+        }
+        layout
     }
 
     /// A layout engine whose router uses `policy`; `None` runs on the

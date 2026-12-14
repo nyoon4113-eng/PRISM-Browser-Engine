@@ -8,6 +8,7 @@ use crate::beam::{Beam, CACHED, Handler, Kind, OFFSCREEN, Priority, Route};
 use crate::cost::CostModel;
 use crate::mode::{Fit, Mode};
 use crate::pool::{Event, NO_LANE, Pool, Task};
+use crate::settings::Timings;
 use crate::topology::{Core, Topology};
 use std::ops::Range;
 use std::sync::Arc;
@@ -281,6 +282,31 @@ impl Router {
     pub fn learn(&mut self, kind: u16, mode: Mode, weight: u32, ns: f64) {
         self.fits[kind as usize][mode as usize].add(f64::from(weight), ns);
         self.modes[mode as usize] += 1;
+    }
+
+    /// Starts from timings saved earlier, for the kinds and modes they
+    /// hold, in place of what this router has timed so far.
+    pub fn use_timings(&mut self, timings: &Timings) {
+        for (kind, fits) in self.kinds.iter().zip(&mut self.fits) {
+            for mode in Mode::ALL {
+                if let Some(fit) = timings.get(kind.name, mode) {
+                    fits[mode as usize] = *fit;
+                }
+            }
+        }
+    }
+
+    /// Puts what this router has timed into `timings`, over what they held
+    /// for the same kinds and modes.
+    pub fn timings(&self, timings: &mut Timings) {
+        for (kind, fits) in self.kinds.iter().zip(&self.fits) {
+            for mode in Mode::ALL {
+                let fit = fits[mode as usize];
+                if fit.known() {
+                    timings.set(kind.name, mode, fit);
+                }
+            }
+        }
     }
 
     /// Runs every job in `mode` from now on, or with `None` in the mode
