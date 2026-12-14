@@ -55,6 +55,9 @@ pub(crate) struct Cascade {
     /// after it.
     below_rules: Map<u32, Vec<u32>>,
     after_rules: Map<u32, Vec<u32>>,
+    /// The names of both maps in a Bloom filter, which turns down most
+    /// names of an element faster than a lookup in each map.
+    outer: Bloom,
     /// Every name any rule tests, on any element.
     tested_names: Set<u32>,
     /// Whether some rule depends on where elements sit among siblings.
@@ -105,6 +108,7 @@ impl Cascade {
                     rules.push(n);
                 }
             }
+            self.outer.insert(h);
         });
         for compound in &selector.compounds {
             compound.attr_names(&mut |h| {
@@ -218,19 +222,20 @@ impl Cascade {
     pub fn outer_names(&self, el: NodeId, dom: &Dom) -> Box<[u64]> {
         let mut prints = Vec::new();
         let mut add = |h: u32, value: &str| {
-            if self.below_rules.contains_key(&h) || self.after_rules.contains_key(&h) {
+            if self.outer.may_contain(h)
+                && (self.below_rules.contains_key(&h) || self.after_rules.contains_key(&h))
+            {
                 prints.push(u64::from(h) << 32 | u64::from(bloom::hash(bloom::ATTR, value)));
             }
         };
         for (name, value) in dom.attrs(el) {
             add(bloom::hash(bloom::ATTR, name), value);
-            match name {
-                "id" => add(bloom::hash(bloom::ID, value), ""),
-                "class" => value
-                    .split_ascii_whitespace()
-                    .for_each(|c| add(bloom::hash(bloom::CLASS, c), "")),
-                _ => {}
-            }
+        }
+        if let Some(id) = dom.id(el) {
+            add(bloom::hash(bloom::ID, id), "");
+        }
+        for class in dom.classes(el) {
+            add(bloom::hash(bloom::CLASS, class), "");
         }
         prints.sort_unstable();
         prints.dedup();
