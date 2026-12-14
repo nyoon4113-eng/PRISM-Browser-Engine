@@ -4,12 +4,13 @@
 
 //! Lays out a whole page on one thread, on beams, and in whichever of the
 //! two the router picks once it has timed both, and checks that every way
-//! puts each box in the same place.
+//! puts each box in the same place. Then times a new engine's first pass,
+//! with nothing timed yet and with the timings the router saved.
 //!
 //! Set `PRISM_PAGE` to a saved HTML page (CI uses a Wikipedia article);
 //! without it, a made-up article of similar shape is used.
 
-use prism_core::Mode;
+use prism_core::{Mode, Policy, Timings};
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_layout::{Layout, Page, Report};
@@ -106,6 +107,24 @@ fn main() {
             );
         }
     }
+    let mut learned = Timings::default();
+    if let Some(router) = auto.router_mut() {
+        router.timings(&mut learned);
+    }
+    let first = |timings: &Timings| {
+        (0..RUNS)
+            .map(|_| {
+                let mut layout = Layout::with_policy(Some(Policy::saved()));
+                if let Some(router) = layout.router_mut() {
+                    router.use_timings(timings);
+                }
+                let started = Instant::now();
+                layout.layout(&dom, &styler, VIEWPORT);
+                started.elapsed().as_secs_f64() * 1e3
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let (first_cold, first_saved) = (first(&Timings::default()), first(&learned));
 
     println!("PRISM layout: {source}, {} KB of HTML", html.len() / 1024);
     println!(
@@ -124,6 +143,8 @@ fn main() {
         one_ms / auto_ms,
         auto_report.mode.name()
     );
+    println!("first pass of a new engine, nothing timed {first_cold:>8.2} ms");
+    println!("first pass of a new engine, timings saved {first_saved:>8.2} ms");
     println!(
         "jobs             {} boxes at the top on one thread, {} subtrees laid out whole",
         beams_report.top, beams_report.subtrees

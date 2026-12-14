@@ -8,7 +8,7 @@
 //! Set `PRISM_PAGE` to a saved HTML page (CI uses a Wikipedia article);
 //! without it, a made-up article of similar shape is used.
 
-use prism_core::Mode;
+use prism_core::{Mode, Policy, Timings};
 use prism_css::{Report, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::time::Instant;
@@ -98,6 +98,27 @@ fn main() {
         );
     }
 
+    // A new styler's first pass, with nothing timed yet and with the
+    // timings the router saved.
+    let mut learned = Timings::default();
+    if let Some(router) = auto.router_mut() {
+        router.timings(&mut learned);
+    }
+    let first = |timings: &Timings| {
+        let mut styler = Styler::with_policy(Some(Policy::saved()));
+        if let Some(router) = styler.router_mut() {
+            router.use_timings(timings);
+        }
+        let mut dom = Dom::from_html(&html);
+        let started = Instant::now();
+        styler.style_page(&mut dom);
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    let first_cold = (0..RUNS)
+        .map(|_| first(&Timings::default()))
+        .fold(f64::MAX, f64::min);
+    let first_saved = (0..RUNS).map(|_| first(&learned)).fold(f64::MAX, f64::min);
+
     let elements = report.styled;
     println!("PRISM style: {source}, {} KB of HTML", html.len() / 1024);
     println!("elements styled  {elements}");
@@ -116,6 +137,8 @@ fn main() {
         one_ms / auto_ms,
         ran.join(", ")
     );
+    println!("first pass of a new styler, nothing timed {first_cold:>8.2} ms");
+    println!("first pass of a new styler, timings saved {first_saved:>8.2} ms");
     println!(
         "style sharing    {} of {elements} elements ({:.0}%) reused a sibling's style",
         report.shared,
