@@ -62,7 +62,7 @@ jobs:
           PRISM_PAGE: ${{ github.workspace }}/page.html
           PRISM_SHOTS: ${{ github.workspace }}/shots
       - name: Keep the screenshots of that article
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frames-${{ runner.os }}
           path: shots
@@ -84,7 +84,7 @@ jobs:
           PRISM_SHOTS: ${{ github.workspace }}/chrome
       - name: Keep both browsers' pictures of the test pages
         if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: chrome-compare
           path: chrome
@@ -122,20 +122,20 @@ jobs:
   exe:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p prism-visualizer -p prism-viewer -p prism-calibrate
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: prism-visualizer
           path: target/release/prism-visualizer.exe
       - name: Keep the program that opens saved pages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: prism-viewer
           path: target/release/prism-viewer.exe
       - name: Keep the program that tunes the router to a laptop
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: prism-calibrate
           path: target/release/prism-calibrate.exe
