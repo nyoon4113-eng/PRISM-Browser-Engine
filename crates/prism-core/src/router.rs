@@ -7,9 +7,9 @@
 use crate::beam::{Beam, CACHED, Handler, Kind, OFFSCREEN, Priority, Route};
 use crate::cost::CostModel;
 use crate::mode::{Fit, Mode};
-use crate::pool::{Event, NO_LANE, Pool, Task};
+use crate::pool::{Event, NO_LANE, Pool, Ranges, Task};
 use crate::settings::Timings;
-use crate::topology::{Core, Topology};
+use crate::topology::{Core, CoreClass, Topology};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -123,6 +123,11 @@ impl Router {
     }
 
     pub fn with(kinds: Vec<Kind>, policy: Policy, topology: &Topology) -> Self {
+        // A zero split limit means keep the job whole, never divide by zero.
+        let policy = Policy {
+            max_split: policy.max_split.max(1),
+            ..policy
+        };
         let cost = Arc::new(CostModel::new(kinds.iter().map(|k| k.guess_ns)));
         let (trace, events) = sync_channel(TRACE_CAPACITY);
         let empty = || Merging {
@@ -130,12 +135,14 @@ impl Router {
             cost_ns: 0.0,
             priority: Priority::Junk,
         };
+        let pool = Pool::new(topology, cost.clone(), trace.clone());
+        let cpu_lanes = pool.cores().iter().filter(|c| c.class != CoreClass::Gpu);
         Self {
-            cpu_lanes: (topology.cores.len() as u32).max(1),
+            cpu_lanes: cpu_lanes.count() as u32,
             merging: kinds.iter().map(|_| empty()).collect(),
             fits: vec![[Fit::default(); 4]; kinds.len()],
             jobs: vec![0; kinds.len()],
-            pool: Pool::new(topology, cost.clone(), trace.clone()),
+            pool,
             kinds,
             policy,
             cost,
@@ -341,6 +348,13 @@ impl Router {
         self.modes
     }
 
+    /// Discard offscreen work on navigation. Already dispatched work is unaffected.
+    pub fn discard_delayed(&mut self) -> usize {
+        let count = self.delayed.len();
+        self.delayed = Vec::new();
+        count
+    }
+
     /// Runs the delayed beams now, for example once the page scrolls near them.
     pub fn release_delayed(&mut self) -> usize {
         let delayed = std::mem::take(&mut self.delayed);
@@ -364,6 +378,11 @@ impl Router {
     pub fn wait(&mut self) {
         self.flush();
         self.pool.wait();
+    }
+
+    /// Cumulative handler panics, including individual merged ranges.
+    pub fn failed_ranges(&self) -> usize {
+        self.pool.failures()
     }
 
     /// How many beams took each route so far, indexed by `Route as usize`.
@@ -449,14 +468,15 @@ impl Router {
         let job = self.job();
         let end = beam.start + beam.len;
         let tasks = (0..parts).map(|i| {
-            let range = beam.start + i * size..end.min(beam.start + (i + 1) * size);
+            let start = beam.start + i * size;
+            let range = start..end.min(start.saturating_add(size));
             Task {
                 job,
                 kind: beam.kind,
                 priority: beam.priority,
                 route,
                 parts: parts.min(u32::from(u16::MAX)) as u16,
-                ranges: vec![range],
+                ranges: Ranges::Single(range),
                 run: run.clone(),
             }
         });
@@ -464,11 +484,19 @@ impl Router {
     }
 
     fn merge(&mut self, beam: Beam) {
-        let m = &mut self.merging[beam.kind as usize];
+        // Never promote background ranges by mixing them into urgent batches.
+        let index = beam.kind as usize;
+        let pending = &self.merging[index];
+        if !pending.ranges.is_empty() && pending.priority != beam.priority {
+            self.flush_merge(index);
+        }
+        let m = &mut self.merging[index];
         m.ranges.push(beam.items());
         m.cost_ns += self.cost.predict(beam.kind, beam.len);
-        m.priority = m.priority.min(beam.priority);
-        if m.cost_ns >= self.policy.beam_ns {
+        m.priority = beam.priority;
+        // A zero or tiny cost estimate must not grow a batch without limit.
+        let full = m.ranges.len() >= self.policy.max_split as usize;
+        if m.cost_ns >= self.policy.beam_ns || full {
             self.flush_merge(beam.kind as usize);
         }
     }
@@ -489,7 +517,7 @@ impl Router {
             priority,
             route: Route::Merge,
             parts,
-            ranges,
+            ranges: Ranges::Batch(ranges),
             run,
         }]);
     }
