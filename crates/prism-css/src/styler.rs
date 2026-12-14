@@ -129,7 +129,14 @@ struct Candidate {
 /// the same style, so they skip computing it. Each lane keeps its own for
 /// one pass, across all the jobs it runs: no locks, and no copying. An old
 /// pass's cache stays until the lane's next pass, which drops it.
-type Cache = Map<u64, Cached>;
+#[derive(Default)]
+struct Cache {
+    hits: Map<u64, Cached>,
+    /// Each distinct style the lane computed, by its hash. A new style
+    /// equal to one of these is dropped for it, so equal styles are one
+    /// object and later checks compare pointers, not every value.
+    styles: Map<u64, Arc<ComputedStyle>>,
+}
 
 thread_local! {
     /// This thread's cache, and the pass it belongs to.
@@ -140,9 +147,11 @@ thread_local! {
 static PASSES: AtomicU64 = AtomicU64::new(1);
 
 struct Cached {
-    /// The parent style and matched rules, to check that a hit is real.
+    /// The parent style, matched rules and `style=""` text, to check that
+    /// a hit is real.
     parent: Arc<ComputedStyle>,
     matched: Vec<u32>,
+    inline: Box<str>,
     style: Arc<ComputedStyle>,
     hash: u64,
 }
@@ -642,30 +651,39 @@ impl State {
             let hash = hash_of(&style);
             (style, hash)
         };
-        let (style, hash) = match dom.attr(el, "style") {
-            Some(text) => compute(&matched, &Declarations::parse(text).0),
-            // The cache does not tell the root from other elements, and
-            // there is only one root anyway.
-            None if root => compute(&matched, &[]),
-            None => {
-                let key = hash_of(&(parent_hash, &matched));
-                let hit = |c: &&Cached| equal(&c.parent, parent_style) && c.matched == matched;
-                match cache.get(&key).filter(hit) {
-                    Some(c) => (c.style.clone(), c.hash),
-                    None => {
-                        let (style, hash) = compute(&matched, &[]);
-                        // On the rare clash of two keys, the first stays.
-                        cache.entry(key).or_insert_with(|| Cached {
-                            parent: parent_style.clone(),
-                            matched,
-                            style: style.clone(),
-                            hash,
-                        });
-                        (style, hash)
-                    }
-                }
-            }
+        // The cache does not tell the root from other elements, and there
+        // is only one root anyway.
+        if root {
+            let inline = dom.attr(el, "style").map(Declarations::parse);
+            return compute(&matched, inline.as_ref().map_or(&[], |d| &d.0));
+        }
+        // Pages repeat `style=""` texts as much as classes, so they are part
+        // of the key too.
+        let text = dom.attr(el, "style").unwrap_or("");
+        let key = hash_of(&(parent_hash, &matched, text));
+        let hit = |c: &&Cached| {
+            equal(&c.parent, parent_style) && c.matched == matched && *c.inline == *text
         };
+        if let Some(c) = cache.hits.get(&key).filter(hit) {
+            return (c.style.clone(), c.hash);
+        }
+        let (mut style, hash) = match text {
+            "" => compute(&matched, &[]),
+            _ => compute(&matched, &Declarations::parse(text).0),
+        };
+        match cache.styles.get(&hash) {
+            Some(same) if **same == *style => style = same.clone(),
+            Some(_) => {}
+            None => drop(cache.styles.insert(hash, style.clone())),
+        }
+        // On the rare clash of two keys, the first stays.
+        cache.hits.entry(key).or_insert_with(|| Cached {
+            parent: parent_style.clone(),
+            matched,
+            inline: text.into(),
+            style: style.clone(),
+            hash,
+        });
         (style, hash)
     }
 
