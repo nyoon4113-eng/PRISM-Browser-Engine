@@ -1,0 +1,70 @@
+name: PRISM JS
+
+# The heavier PRISM JS gates: test262 (G2), 100,000 random programs (G3)
+# and the speed comparison with Boa and QuickJS (G4). On a push to a
+# prism-js-* branch it also runs the usual checks (G5) on Linux and
+# Windows, since the main CI only runs for pull requests and main.
+
+on:
+  pull_request:
+  push:
+    branches: ["prism-js-*"]
+
+permissions:
+  contents: read
+
+env:
+  # test262 at a fixed commit, so the pass count only moves when PRISM does.
+  TEST262_COMMIT: e4a5a93b463b02653ce963c58c9fabbfaec528d3
+
+jobs:
+  check:
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  test262:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch test262
+        run: |
+          git init -q test262
+          git -C test262 fetch -q --depth 1 https://github.com/tc39/test262 "$TEST262_COMMIT"
+          git -C test262 checkout -q FETCH_HEAD
+      - name: Run the test262 subset
+        run: cargo test -p prism-js --release --test test262 -- --ignored --nocapture
+        env:
+          PRISM_TEST262: ${{ github.workspace }}/test262
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run and replay 100,000 random programs
+        run: cargo test -p prism-js --release --test fuzz -- --nocapture
+        env:
+          PRISM_FUZZ_COUNT: 100000
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Glow with Rainbow typing and Light Trail on and off
+        run: cargo bench -p prism-js --bench glow
+      - name: Glow against Boa and QuickJS
+        run: cargo run --release --manifest-path bench/js-compare/Cargo.toml

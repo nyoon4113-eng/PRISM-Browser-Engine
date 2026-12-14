@@ -1,2 +1,4 @@
 /target
 /book/book
+/bench/js-compare/target
+/bench/js-compare/Cargo.lock
