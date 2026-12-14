@@ -57,6 +57,11 @@ impl Mode {
 /// unplugged, another program busy).
 const KEEP: f64 = 0.9;
 
+/// How many timings a mode needs before its fit is trusted. The first
+/// timing is often a warm-up (cold caches, threads starting), so the
+/// second replaces it.
+const TRUSTED: u32 = 2;
+
 /// A straight line through a kind's timings in one mode, time = `fixed` +
 /// `per_item` × items, with older timings fading.
 ///
@@ -74,11 +79,20 @@ pub struct Fit {
     z: f64,
     uu: f64,
     uz: f64,
+    /// How many timings it has had, up to [`TRUSTED`].
+    seen: u32,
 }
 
 impl Fit {
     /// Adds a timing: `items` items took `ns` nanoseconds.
     pub fn add(&mut self, items: f64, ns: f64) {
+        if self.seen == 1 {
+            *self = Fit {
+                seen: 1,
+                ..Fit::default()
+            };
+        }
+        self.seen = (self.seen + 1).min(TRUSTED);
         let u = 1.0 / items.max(1.0);
         let z = ns * u;
         let fade = |s: &mut f64, v: f64| *s = *s * KEEP + v;
@@ -92,6 +106,11 @@ impl Fit {
     /// Whether it has any timing yet.
     pub fn known(&self) -> bool {
         self.n > 0.0
+    }
+
+    /// Whether it has had enough timings to go by (see [`TRUSTED`]).
+    pub fn trusted(&self) -> bool {
+        self.seen >= TRUSTED
     }
 
     /// The line's fixed cost and cost per item. While the timings were all
@@ -172,6 +191,16 @@ mod tests {
         }
         let small = fit.predict(10.0, 0.0).unwrap();
         assert!(small > 15_000.0, "{small}");
+    }
+
+    #[test]
+    fn a_slow_first_timing_is_a_warm_up() {
+        let mut fit = Fit::default();
+        fit.add(1.0, 3_000_000.0);
+        assert!(fit.known() && !fit.trusted());
+        fit.add(1.0, 2_000.0);
+        assert!(fit.trusted());
+        assert_eq!(fit.predict(1.0, 0.0), Some(2_000.0));
     }
 
     #[test]
