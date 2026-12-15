@@ -108,6 +108,21 @@ fn grid_tracks() {
 }
 
 #[test]
+fn grid_named_areas() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style=\"display:grid;grid-template:'h h' 10px 'm s' 20px / 100px 200px\"><div id=s style='grid-area:s'></div><div id=h style='grid-area:h'></div><div id=m style='grid-row:m;grid-column:m-start'></div><div id=p style='grid-area:2/1;height:50%'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s"), [100.0, 10.0, 200.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#h"), [0.0, 0.0, 300.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#m"), [0.0, 10.0, 100.0, 20.0]);
+    // A percentage height is of the grid area: half of the 20px row.
+    assert_eq!(rect(&dom, &page, "#p")[3], 10.0);
+}
+
+#[test]
 fn table_columns() {
     let (dom, page) = lay_out(
         &format!(

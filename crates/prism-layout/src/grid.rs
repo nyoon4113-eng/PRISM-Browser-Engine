@@ -9,12 +9,12 @@
 //! everything.
 
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, relayout,
-    set_width, used_height,
+    Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, layout_tree,
+    relayout, set_width, used_height,
 };
 use crate::style::{Align, Lp, Size};
 use crate::tree::{ABS, Kind};
-use prism_css::{Breadth, Grid, Line, Repeat, Track, kw};
+use prism_css::{Areas, Breadth, Grid, Line, Repeat, Track, kw};
 use std::sync::Arc;
 
 /// One end of a track's size.
@@ -96,7 +96,16 @@ struct Template {
 impl Template {
     /// Reads a track list; `avail` (NaN if unknown) decides how many
     /// times `auto-fill` and `auto-fit` repeat.
-    fn new(list: Option<&Arc<Grid>>, auto: Option<&Arc<Grid>>, avail: f32, gap: f32) -> Template {
+    /// `areas` adds the lines named areas bring, along `axis` (0 for
+    /// rows, 2 for columns).
+    fn new(
+        list: Option<&Arc<Grid>>,
+        auto: Option<&Arc<Grid>>,
+        areas: Option<&Arc<Grid>>,
+        axis: usize,
+        avail: f32,
+        gap: f32,
+    ) -> Template {
         let mut t = Template {
             names: vec![Vec::new()],
             ..Template::default()
@@ -116,7 +125,31 @@ impl Template {
         if t.auto.is_empty() {
             t.auto.push(AUTO);
         }
+        if let Some(Grid::Areas(a)) = areas.map(|g| &**g) {
+            t.add_areas(a, axis);
+        }
         t
+    }
+
+    /// Grows the explicit grid to fit named areas, sizing new tracks like
+    /// implicit ones, and names the lines `name-start` and `name-end`.
+    fn add_areas(&mut self, a: &Areas, axis: usize) {
+        let count = if axis == 0 {
+            a.rows.len()
+        } else {
+            a.cols as usize
+        };
+        let first = self.defs.len();
+        while self.defs.len() < count {
+            let k = (self.defs.len() - first) % self.auto.len();
+            self.defs.push(self.auto[k]);
+            self.names.push(Vec::new());
+        }
+        for (name, lines) in &a.named {
+            let [start, end] = [lines[axis], lines[axis + 1]].map(|l| l as usize);
+            self.names[start].push(format!("{name}-start").into());
+            self.names[end].push(format!("{name}-end").into());
+        }
     }
 
     fn push(&mut self, track: &Track, avail: f32, gap: f32, all: &[Track]) {
@@ -223,13 +256,19 @@ fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
 
 /// The line a placement names, if it names one rather than a span or
 /// `auto`.
-fn line(t: &Template, l: Option<&Line>) -> Option<i32> {
+fn line(t: &Template, l: Option<&Line>, end: bool) -> Option<i32> {
     let l = l?;
     if l.span {
         return None;
     }
     match (&l.name, l.number) {
-        (Some(name), n) => Some(t.named(name, if n == 0 { 1 } else { n })),
+        // A lone name first means the edge of the area it names.
+        (Some(name), 0) => {
+            let edge = format!("{name}-{}", if end { "end" } else { "start" });
+            let has = |n: &str| t.names.iter().any(|ns| ns.iter().any(|x| &**x == n));
+            Some(t.named(if has(&edge) { &edge } else { name }, 1))
+        }
+        (Some(name), n) => Some(t.named(name, n)),
         (None, 0) => None,
         (None, n) if n > 0 => Some(n - 1),
         (None, n) => Some(t.defs.len() as i32 + 1 + n),
@@ -242,7 +281,7 @@ fn span(l: Option<&Line>) -> Option<i32> {
 
 /// Where an item goes along one axis: a line, a span, or nothing yet.
 fn resolve(t: &Template, start: Option<&Line>, end: Option<&Line>) -> (Option<i32>, i32) {
-    match (line(t, start), line(t, end)) {
+    match (line(t, start, false), line(t, end, true)) {
         (Some(s), Some(e)) if e < s => (Some(e), s - e),
         (Some(s), Some(e)) => (Some(s), (e - s).max(1)),
         (Some(s), None) => (Some(s), span(end).unwrap_or(1)),
@@ -264,7 +303,7 @@ fn grid_line(g: &Option<Arc<Grid>>) -> Option<&Line> {
 /// The lines an absolute child's area runs between along one axis;
 /// `None` is the container's padding edge.
 fn abs_lines(t: &Template, start: Option<&Line>, end: Option<&Line>) -> [Option<i32>; 2] {
-    match (line(t, start), line(t, end)) {
+    match (line(t, start, false), line(t, end, true)) {
         (Some(s), Some(e)) if e < s => [Some(e), Some(s)],
         (Some(s), Some(e)) => [Some(s), Some(e.max(s + 1))],
         (Some(s), None) => [Some(s), span(end).map(|n| s + n)],
@@ -311,12 +350,16 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
     let cols_t = Template::new(
         s.grid_columns.as_ref(),
         s.grid_auto_columns.as_ref(),
+        s.grid_areas.as_ref(),
+        2,
         w,
         gap(s.column_gap, w),
     );
     let rows_t = Template::new(
         s.grid_rows.as_ref(),
         s.grid_auto_rows.as_ref(),
+        s.grid_areas.as_ref(),
+        0,
         h,
         gap(s.row_gap, h),
     );
@@ -959,6 +1002,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let area_w = span_size(&d.col_at, a.col, a.cols);
         let area_h = span_size(&d.row_at, a.row, a.rows);
         let al = self_align(s.align_items, st.align_self);
+        // A percentage height is of the grid area, known only now.
+        let pct = |size: Size| matches!(size, Size::Lp(lp) if lp.has_pct());
+        if pct(st.height) || pct(st.min_height) || pct(st.max_height) {
+            v.set(c).avail_h = area_h;
+            layout_tree(cx, v, c);
+        }
         let o = v.get(c).clone();
         let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
         if stretches(al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {

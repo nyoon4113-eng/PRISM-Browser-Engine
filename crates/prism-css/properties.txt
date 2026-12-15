@@ -29,6 +29,7 @@
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
+#   areas                     none, or rows of named cells as strings
 #   list T ...                values of type T separated by commas
 #   time [min0]               a time, like 2s or 150ms
 #   easing                    linear, ease, cubic-bezier(), steps() and so on
@@ -127,6 +128,7 @@ row-gap             | no  | normal       | length min0 percent normal
 column-gap          | no  | normal       | length min0 percent normal
 grid-template-columns | no | none        | tracks
 grid-template-rows  | no  | none         | tracks
+grid-template-areas | no  | none         | areas
 grid-auto-columns   | no  | auto         | auto-tracks
 grid-auto-rows      | no  | auto         | auto-tracks
 grid-auto-flow      | no  | row          | keywords row column dense column+dense row+dense=dense
@@ -167,6 +169,12 @@ flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
 grid-column         | shorthand | slash  | grid-column-start grid-column-end
+grid-area           | shorthand | area   | grid-row-start grid-column-start grid-row-end grid-column-end
+grid-template       | shorthand | template | grid-template-rows grid-template-columns grid-template-areas
+grid                | shorthand | grid   | grid-template-rows grid-template-columns grid-template-areas grid-auto-rows grid-auto-columns grid-auto-flow
+place-content       | shorthand | place  | align-content justify-content
+place-items         | shorthand | place  | align-items justify-items
+place-self          | shorthand | place  | align-self justify-self
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
 background          | shorthand | background | background-color
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color

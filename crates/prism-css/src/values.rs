@@ -223,6 +223,8 @@ pub(crate) enum Type {
     AutoTracks,
     /// `grid-row-start` and friends.
     GridLine,
+    /// `grid-template-areas`.
+    Areas,
     /// Values of the inner type, separated by commas, like the
     /// `animation-*` properties take.
     List(&'static Type),
@@ -295,7 +297,7 @@ impl Type {
             Type::FontWeight => &FONT_WEIGHTS,
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
-            Type::Tracks | Type::Transform | Type::Names => &["none"],
+            Type::Tracks | Type::Areas | Type::Transform | Type::Names => &["none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
@@ -392,6 +394,7 @@ impl Type {
             Type::Tracks => grid::tracks(input, true),
             Type::AutoTracks => grid::tracks(input, false),
             Type::GridLine => grid::line(input),
+            Type::Areas => grid::areas(input),
             Type::Length { min0, percent, .. } => length(input, *min0, *percent),
             Type::LineWidth => length(input, true, false),
             Type::FontSize => length(input, true, true),

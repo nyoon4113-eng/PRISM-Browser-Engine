@@ -188,6 +188,49 @@ fn shorthands_split_and_join() {
 }
 
 #[test]
+fn grid_shorthands_split_and_join() {
+    let d = declared;
+    assert_eq!(d("place-items: center", "justify-items"), "center");
+    assert_eq!(d("place-items: end start", "justify-items"), "start");
+    assert_eq!(d("place-items: center", "place-items"), "center");
+    assert_eq!(d("place-content: end start", "place-content"), "end start");
+    assert_eq!(d("grid-area: a", "grid-column-end"), "a");
+    assert_eq!(d("grid-area: 2 / 3", "grid-row-end"), "auto");
+    assert_eq!(d("grid-area: 1 / 2 / 3 / 4", "grid-area"), "1 / 2 / 3 / 4");
+    let areas = "grid-template-areas: 'a a' '. b'";
+    assert_eq!(d(areas, "grid-template-areas"), "\"a a\" \". b\"");
+    assert_eq!(
+        d("grid-template-areas: 'a b' 'b a'", "grid-template-areas"),
+        ""
+    );
+    assert_eq!(
+        d("grid-template-areas: 'a' 'b b'", "grid-template-areas"),
+        ""
+    );
+    let t = "grid-template: 'a a' 10px 'b c' / 1fr 2fr";
+    assert_eq!(d(t, "grid-template-rows"), "10px auto");
+    assert_eq!(d(t, "grid-template-columns"), "1fr 2fr");
+    assert_eq!(
+        d("grid-template: 10px / 20px", "grid-template"),
+        "10px / 20px"
+    );
+    assert_eq!(d("grid: auto-flow / 10px 20px", "grid-auto-flow"), "row");
+    assert_eq!(
+        d("grid: auto-flow / 10px 20px", "grid-template-columns"),
+        "10px 20px"
+    );
+    assert_eq!(
+        d("grid: 10px / auto-flow dense 5px", "grid-auto-flow"),
+        "column dense"
+    );
+    assert_eq!(
+        d("grid: 10px / auto-flow dense 5px", "grid-auto-columns"),
+        "5px"
+    );
+    assert_eq!(d("grid: 10px / 20px", "grid-auto-flow"), "row");
+}
+
+#[test]
 fn important_and_bad_declarations() {
     let d = Declarations::parse("color: red !important; width: ; bogus: 1; height: 5px");
     assert_eq!(d.value("color"), "red");
