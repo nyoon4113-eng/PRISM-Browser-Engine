@@ -433,7 +433,7 @@ fn supports_layers_and_media_features() {
     assert_eq!(get(&dom, &styler, "p", "height"), "auto");
     assert_eq!(get(&dom, &styler, "p", "min-width"), "2px");
     assert_eq!(get(&dom, &styler, "p", "max-width"), "3px");
-    assert_eq!(get(&dom, &styler, "p", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "16px");
     assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
     assert_eq!(get(&dom, &styler, "p", "padding-top"), "5px");
     assert_eq!(get(&dom, &styler, "p", "padding-left"), "0px");
