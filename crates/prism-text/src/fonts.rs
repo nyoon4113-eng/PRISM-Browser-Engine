@@ -58,7 +58,7 @@ impl Face {
             (u32::from(g.0), f32::from(advance) * scale)
         });
         let ascii = (0..128u8)
-            .filter(|&b| t.glyph_index(char::from(b)).is_some())
+            .filter(|&b| t.glyph_index(char::from(b)).is_some_and(|g| g.0 != 0))
             .fold(0, |bits, b| bits | 1u128 << b);
         Some(Face {
             data,
@@ -105,8 +105,10 @@ impl Face {
         if ch.is_ascii() {
             return self.ascii >> (ch as u32) & 1 == 1;
         }
+        // Some fonts list a letter but point it at glyph 0, the box drawn
+        // for missing letters, so that counts as not having it.
         let t: &ttf_parser::Face = &self.hb;
-        t.glyph_index(ch).is_some()
+        t.glyph_index(ch).is_some_and(|g| g.0 != 0)
     }
 }
 
