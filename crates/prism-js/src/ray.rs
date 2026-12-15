@@ -22,6 +22,7 @@
 //! other systems Glow runs everything.
 
 use crate::compiler::Func;
+use crate::engine::Engine;
 use crate::ops::{Op, Operand, TABLE, WINDOW, read};
 use crate::value::Value;
 
@@ -52,15 +53,23 @@ impl Ray {
     /// `regs` must point at the frame's first register, with at least
     /// `func.regs` registers after it that nothing else uses during the
     /// call: Ray reads and writes the registers the bytecode names, and
-    /// `check` proved those are below `func.regs`.
-    pub unsafe fn run(&self, regs: *mut Value, fuel: &mut u64, pc: usize) -> usize {
+    /// `check` proved those are below `func.regs`. `fuel` and `vm` must
+    /// be valid, and nothing else may use the engine during the call:
+    /// property access calls back into it through `vm`.
+    pub unsafe fn run(
+        &self,
+        regs: *mut Value,
+        fuel: *mut u64,
+        pc: usize,
+        vm: *mut Engine,
+    ) -> usize {
         // SAFETY: the code was written by `compile` for exactly this
-        // signature (System V: regs in rdi, fuel in rsi, pc in edx, the
-        // result in eax), and the caller vouches for `regs`.
+        // signature (System V: regs in rdi, fuel in rsi, pc in edx, vm in
+        // rcx, the result in eax), and the caller vouches for the rest.
         unsafe {
-            let f: extern "C" fn(*mut Value, *mut u64, u32) -> u32 =
+            let f: extern "C" fn(*mut Value, *mut u64, u32, *mut Engine) -> u32 =
                 std::mem::transmute(self.code.ptr());
-            f(regs, fuel, pc as u32) as usize
+            f(regs, fuel, pc as u32, vm) as usize
         }
     }
 }
@@ -85,6 +94,9 @@ pub fn compile(func: &Func) -> Option<Ray> {
         return None;
     }
     let mut a = Asm::default();
+    // rbx keeps the engine for property access; it is saved here and put
+    // back at every exit.
+    a.bytes(&[0x53, 0x48, 0x89, 0xCB]); // push rbx; mov rbx, rcx
     // r8 holds the first non-number value: a value is a number when it
     // is below r8 (see `Value::is_num`).
     a.bytes(&[0x49, 0xB8]);
@@ -94,7 +106,7 @@ pub fn compile(func: &Func) -> Option<Ray> {
         a.u32(e);
         a.jcc(0x84, Target::Pc(e as usize)); // je
     }
-    a.bytes(&[0x89, 0xD0, 0xC3]); // mov eax, edx; ret
+    a.bytes(&[0x5B, 0x89, 0xD0, 0xC3]); // pop rbx; mov eax, edx; ret
     for i in &insts {
         a.label(i.pc);
         a.inst(func, i);
@@ -168,6 +180,9 @@ fn knows(i: &Inst) -> bool {
             | JmpGe
             | JmpNotGe
             | IncJmpLt
+            | GetProp
+            | SetProp
+            | GetElem
     )
 }
 
@@ -344,6 +359,13 @@ impl Asm {
                 self.here(done);
                 self.store_num(a[0]);
             }
+            // Property access goes through the inline caches, in Rust.
+            GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
+                self.helper(get_length as *const () as u64, func, [a[0], a[1], 0], pc)
+            }
+            GetProp => self.helper(get_prop as *const () as u64, func, [a[0], a[1], a[3]], pc),
+            SetProp => self.helper(set_prop as *const () as u64, func, [a[0], a[2], a[3]], pc),
+            GetElem => self.helper(get_elem as *const () as u64, func, [a[0], a[1], a[2]], pc),
             // Anything else: Glow runs it.
             _ => self.exit(pc),
         }
@@ -372,8 +394,33 @@ impl Asm {
         self.fixups[k].1 = Target::At(self.out.len());
     }
 
+    /// Calls a property helper `f(vm, func, regs, x, y, z)`, then leaves
+    /// to Glow at `pc` if it could not do the fast case.
+    fn helper(&mut self, f: u64, func: &Func, [x, y, z]: [i64; 3], pc: usize) {
+        self.bytes(&[0x48, 0x89, 0xFA]); // mov rdx, rdi: the registers
+        self.bytes(&[0x57, 0x56, 0x41, 0x50]); // push rdi; push rsi; push r8
+        self.bytes(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8: keeps the stack 16-aligned
+        self.bytes(&[0x48, 0x89, 0xDF]); // mov rdi, rbx: the engine
+        self.bytes(&[0x48, 0xBE]);
+        self.u64(func as *const Func as u64); // mov rsi, func
+        self.bytes(&[0xB9]);
+        self.u32(x as u32); // mov ecx, x
+        self.bytes(&[0x41, 0xB8]);
+        self.u32(y as u32); // mov r8d, y
+        self.bytes(&[0x41, 0xB9]);
+        self.u32(z as u32); // mov r9d, z
+        self.bytes(&[0x48, 0xB8]);
+        self.u64(f); // mov rax, f
+        self.bytes(&[0xFF, 0xD0]); // call rax
+        self.bytes(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
+        self.bytes(&[0x41, 0x58, 0x5E, 0x5F]); // pop r8; pop rsi; pop rdi
+        self.bytes(&[0x85, 0xC0]); // test eax, eax
+        self.jcc(0x85, Target::Exit(pc)); // jnz: Glow does it
+    }
+
     /// Hands bytecode offset `pc` back to Glow.
     fn exit(&mut self, pc: usize) {
+        self.bytes(&[0x5B]); // pop rbx
         self.bytes(&[0xB8]);
         self.u32(pc as u32); // mov eax, pc
         self.bytes(&[0xC3]); // ret
@@ -403,6 +450,81 @@ impl Asm {
         }
         self.out
     }
+}
+
+// The fast cases of property instructions, called from Ray code with
+// (engine, function, registers, operands). Each returns 0 when done, or 1
+// when Glow must run the instruction; then nothing has changed.
+//
+// SAFETY (all four): Ray code calls these only from `Ray::run`, whose
+// caller vouches that `vm` is valid and unused during the call; `func` is
+// the function whose Ray code this is (alive, since it owns that code);
+// `regs` are its `func.regs` registers, and every operand is a register
+// below `func.regs` (proved by `check`) or a feedback slot it owns.
+
+/// `regs[dst] = regs[obj].name`, when the inline cache answers.
+extern "C" fn get_prop(
+    vm: *mut Engine,
+    f: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    obj: u32,
+    slot: u32,
+) -> u32 {
+    let (vm, f) = unsafe { (&mut *vm, &*f) };
+    let Some((i, off)) = vm.prop_site(f, slot as usize, unsafe { *regs.add(obj as usize) }) else {
+        return 1;
+    };
+    unsafe { *regs.add(dst as usize) = vm.heap.obj(i).slots[off] };
+    0
+}
+
+/// `regs[obj].name = regs[v]`, when the inline cache answers.
+extern "C" fn set_prop(
+    vm: *mut Engine,
+    f: *const Func,
+    regs: *mut Value,
+    obj: u32,
+    v: u32,
+    slot: u32,
+) -> u32 {
+    let (vm, f) = unsafe { (&mut *vm, &*f) };
+    let Some((i, off)) = vm.prop_site(f, slot as usize, unsafe { *regs.add(obj as usize) }) else {
+        return 1;
+    };
+    vm.heap.obj_mut(i).slots[off] = unsafe { *regs.add(v as usize) };
+    0
+}
+
+/// `regs[dst] = regs[arr][regs[key]]` for an array and a whole number.
+extern "C" fn get_elem(
+    vm: *mut Engine,
+    _: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    arr: u32,
+    key: u32,
+) -> u32 {
+    let vm = unsafe { &*vm };
+    let (a, k) = unsafe { (*regs.add(arr as usize), *regs.add(key as usize)) };
+    let Some(x) = vm.array_get(a, k) else { return 1 };
+    unsafe { *regs.add(dst as usize) = x };
+    0
+}
+
+/// `regs[dst] = regs[arr].length` for a real array.
+extern "C" fn get_length(
+    vm: *mut Engine,
+    _: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    arr: u32,
+    _: u32,
+) -> u32 {
+    let vm = unsafe { &*vm };
+    let Some(n) = vm.array_length(unsafe { *regs.add(arr as usize) }) else { return 1 };
+    unsafe { *regs.add(dst as usize) = n };
+    0
 }
 
 /// Memory that can hold and run machine code.

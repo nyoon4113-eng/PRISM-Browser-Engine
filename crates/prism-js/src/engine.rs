@@ -391,12 +391,14 @@ impl Engine {
             return None;
         }
         self.ray_runs += 1;
-        let frame = &mut self.regs[st.base..st.base + st.func.regs as usize];
-        // SAFETY: `frame` is this function's own registers, exactly
-        // `func.regs` long, and nothing else touches them while Ray runs.
-        // Ray code does not allocate, so the collector cannot run either
-        // (and it was checked above that none is due).
-        Some(unsafe { code.run(frame.as_mut_ptr(), &mut self.fuel, st.pc) })
+        let regs = self.regs[st.base..st.base + st.func.regs as usize].as_mut_ptr();
+        let vm: *mut Engine = self;
+        // SAFETY: `regs` is this function's own registers, exactly
+        // `func.regs` long. From here until Ray returns the engine is used
+        // only through `vm` (Ray's property access calls back through it),
+        // and nothing Ray does allocates or resizes the registers, so the
+        // collector cannot run (and none was due, checked above).
+        Some(unsafe { code.run(regs, &raw mut (*vm).fuel, st.pc, vm) })
     }
 
     /// Rainbow typing records colors only while the running function is

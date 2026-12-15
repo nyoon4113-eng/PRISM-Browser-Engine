@@ -12,8 +12,14 @@ reaches the top of a loop in that function, it builds Ray code for the
 whole function, once.
 
 Ray only offers a loop if it knows every instruction in it. Today that is
-moves, constants, `+ - * /`, `++`, `--`, jumps and number comparisons, so
-number loops qualify. A loop that reads properties stays in Glow for now.
+moves, constants, `+ - * /`, `++`, `--`, jumps, number comparisons, and
+property reads and writes (`p.x`, `p.x = v`, `arr[i]`, `arr.length`).
+
+Property access works like V8's Sparkplug calling small built-in
+functions: Ray calls a tiny Rust helper that asks the same inline cache
+Glow uses. If the cache knows the object's shape, the helper reads or
+writes the slot and Ray carries on. If not, Ray hands the instruction
+back to Glow, which does the full lookup and fills the cache.
 
 ## How Ray stays exactly right
 
@@ -36,4 +42,5 @@ not know.
 
 On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
-instructions.
+instructions. On the `properties` benchmark (reading and writing fields of
+1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 81 ms.

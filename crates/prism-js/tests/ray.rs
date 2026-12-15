@@ -114,3 +114,35 @@ fn ray_is_off_with_a_full_trail() {
     vm.run("for (let i = 0; i < 100; i++);").expect("runs");
     assert_eq!(vm.ray_runs(), 0);
 }
+
+#[test]
+fn property_loops_match_glow() {
+    let cases = [
+        // One shape: the inline caches answer every time.
+        "const ps = []; for (let i = 0; i < 50; i++) ps.push({ x: i, y: 2 * i });
+         let s = 0; for (let r = 0; r < 20; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.x = p.x + 1; s = s + p.x + p.y; }
+         console.log(s)",
+        // Shapes change halfway: Ray must hand back to Glow.
+        "const ps = []; for (let i = 0; i < 40; i++) ps.push(i % 2 ? { x: i } : { y: 1, x: i });
+         let s = 0; for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x; }
+         console.log(s)",
+        // A hole, a string and a missing property in the array.
+        "const a = [1, 2, , 4, 'x', 6]; let s = ''; for (let i = 0; i < a.length; i++) s = s + a[i]; console.log(s)",
+        "const a = [{ v: 1 }, { v: 2 }, { w: 3 }]; let s = 0; for (let i = 0; i < a.length; i++) s = s + a[i].v; console.log(s)",
+        // The array grows while the loop reads its length.
+        "const a = [1, 2, 3]; let n = 0; for (let i = 0; i < a.length && i < 10; i++) { if (i < 5) a.push(i); n++; } console.log(n, a.length)",
+        // `length` on things that are not arrays.
+        "const o = { length: 3 }; let n = 0; for (let i = 0; i < o.length; i++) n++; console.log(n)",
+        "const s = 'abcd'; let n = 0; for (let i = 0; i < s.length; i++) n++; console.log(n)",
+    ];
+    for src in cases {
+        let (glow, _) = run(src, false, u64::MAX);
+        let (ray, _) = run(src, true, u64::MAX);
+        assert_eq!(ray, glow, "{src}");
+        // And both match Node.
+        let expected = std::process::Command::new("node").arg("-e").arg(src).output();
+        if let Ok(out) = expected {
+            assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
+        }
+    }
+}
