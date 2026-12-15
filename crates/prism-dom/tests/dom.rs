@@ -344,8 +344,27 @@ fn elements_are_found_by_id_and_by_row() {
 
 #[test]
 fn removed_elements_are_not_found_by_id() {
-    let mut dom = Dom::from_html("<p id=a>1</p>");
+    let mut dom = Dom::from_html("<p id=a>1</p><div id=b><i id=c></i></div>");
     let a = dom.element_by_id("a").expect("a");
     dom.remove(a);
     assert_eq!(dom.element_by_id("a"), None);
+    let b = dom.element_by_id("b").expect("b");
+    dom.remove(b);
+    assert_eq!(dom.element_by_id("c"), None, "its parent left the page");
+}
+
+#[test]
+fn the_same_id_twice_finds_the_first_in_document_order() {
+    let mut dom = Dom::from_html("<p id=a>1</p><p id=b>2</p>");
+    let late = dom.create_element("i");
+    dom.set_attr(late, "id", "b");
+    dom.insert(Dom::ROOT, late, dom.first_child(Dom::ROOT));
+    assert_eq!(
+        dom.element_by_id("b"),
+        Some(late),
+        "made last, but first in the page"
+    );
+    let unattached = dom.create_element("u");
+    dom.set_attr(unattached, "id", "a");
+    assert_eq!(dom.name(dom.element_by_id("a").expect("a")), "p");
 }
