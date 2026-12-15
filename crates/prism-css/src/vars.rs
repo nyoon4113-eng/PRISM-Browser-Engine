@@ -68,21 +68,62 @@ impl Hash for Pending {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Vars(pub Option<Arc<Shared>>);
 
-/// A table of custom properties and its fingerprint: the sum of one hash
-/// per entry. Pages like GitHub's set thousands of them at the root, so
-/// two tables are first told apart by their fingerprints, without
-/// comparing every entry; a child's fingerprint is its parent's with the
-/// changed entries taken out and put back in.
+/// An element's own custom properties on top of its parent's, and a
+/// fingerprint of them all: the sum of one hash per property. Pages like
+/// GitHub's set thousands at the root, so a child keeps only what it
+/// changes (`None` for one it unsets) and points up to its parent's,
+/// instead of copying them all, and two lists are first told apart by
+/// their fingerprints. A child's fingerprint is its parent's with the
+/// changed properties taken out and put back in.
 #[derive(Debug)]
 pub(crate) struct Shared {
-    table: Table,
+    own: Map<Arc<str>, Option<Toks>>,
+    up: Option<Arc<Shared>>,
     print: u64,
+    /// How many lists, this one included, a look-up may walk through.
+    depth: u8,
+}
+
+/// Past this many levels, a new list copies everything into one, so a
+/// look-up never walks far.
+const MAX_LEVELS: u8 = 8;
+
+impl Shared {
+    fn get(&self, name: &str) -> Option<&Toks> {
+        let mut at = self;
+        loop {
+            if let Some(found) = at.own.get(name) {
+                return found.as_ref();
+            }
+            at = at.up.as_deref()?;
+        }
+    }
+
+    /// Every property, flattened into one table.
+    fn flat(&self) -> Table {
+        let mut out = self.up.as_ref().map(|u| u.flat()).unwrap_or_default();
+        for (name, toks) in &self.own {
+            match toks {
+                Some(t) => out.insert(name.clone(), t.clone()),
+                None => out.remove(name),
+            };
+        }
+        out
+    }
 }
 
 impl PartialEq for Vars {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (a.print == b.print && a.table == b.table),
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(a, b)
+                    || (a.print == b.print
+                        && match (&a.up, &b.up) {
+                            // Siblings that set the same properties.
+                            (Some(x), Some(y)) if Arc::ptr_eq(x, y) => a.own == b.own,
+                            _ => a.flat() == b.flat(),
+                        })
+            }
             (a, b) => a.is_none() && b.is_none(),
         }
     }
@@ -93,10 +134,10 @@ impl Eq for Vars {}
 
 impl Vars {
     pub fn get(&self, name: &str) -> Option<&Arc<[Tok]>> {
-        self.0.as_ref()?.table.get(name)
+        self.0.as_ref()?.get(name)
     }
 
-    /// The fingerprint of the table (0 for none), which equal tables share.
+    /// The fingerprint of the list (0 for none), which equal lists share.
     pub fn print(&self) -> u64 {
         self.0.as_ref().map_or(0, |s| s.print)
     }
@@ -113,27 +154,44 @@ impl Vars {
         for v in declared {
             raw.insert(v.name.clone(), v.toks.clone());
         }
-        let mut map = parent
-            .0
-            .as_ref()
-            .map(|s| s.table.clone())
-            .unwrap_or_default();
+        let mut own: Map<Arc<str>, Option<Toks>> = Map::default();
         let mut print = parent.print();
         for name in raw.keys() {
-            let old = match resolve(name, &raw, parent, 0) {
-                Some(toks) => {
-                    print = print.wrapping_add(entry_print(name, &toks));
-                    map.insert(name.clone(), toks)
-                }
-                // Invalid at computed-value time: the property is unset,
-                // which for a custom property means it is not there.
-                None => map.remove(name),
-            };
-            if let Some(old) = old {
-                print = print.wrapping_sub(entry_print(name, &old));
+            // Invalid at computed-value time: the property is unset,
+            // which for a custom property means it is not there.
+            let new = resolve(name, &raw, parent, 0);
+            if let Some(old) = parent.get(name) {
+                print = print.wrapping_sub(entry_print(name, old));
             }
+            if let Some(t) = &new {
+                print = print.wrapping_add(entry_print(name, t));
+            }
+            own.insert(name.clone(), new);
         }
-        Vars(Some(Arc::new(Shared { table: map, print })))
+        let shared = match &parent.0 {
+            Some(up) if up.depth < MAX_LEVELS => Shared {
+                own,
+                up: Some(up.clone()),
+                print,
+                depth: up.depth + 1,
+            },
+            up => {
+                let mut flat = up.as_ref().map(|u| u.flat()).unwrap_or_default();
+                for (name, toks) in own {
+                    match toks {
+                        Some(t) => flat.insert(name, t),
+                        None => flat.remove(&name),
+                    };
+                }
+                Shared {
+                    own: flat.into_iter().map(|(n, t)| (n, Some(t))).collect(),
+                    up: None,
+                    print,
+                    depth: 1,
+                }
+            }
+        };
+        Vars(Some(Arc::new(shared)))
     }
 }
 

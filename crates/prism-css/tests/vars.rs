@@ -84,3 +84,22 @@ fn declarations_read_back_as_written() {
     assert_eq!(d.value("margin"), "var(--m)");
     assert_eq!(d.value("--y"), "");
 }
+
+#[test]
+fn deep_pages_keep_every_level_of_custom_properties() {
+    // Twelve nested boxes, each setting its own property: more levels
+    // than a list keeps before it copies them into one.
+    let mut html = String::from("<style>:root { --top: 1px }</style>");
+    for i in 0..12 {
+        html += &format!("<div id=d{i} style='--l{i}: {i}px'>");
+    }
+    html += "<p id=p style='--l3: var(--nothing); --top: 7px'></p>";
+    let (dom, s) = styled(&html);
+    assert_eq!(value(&dom, &s, "d11", "--l0"), "0px");
+    assert_eq!(value(&dom, &s, "d11", "--l11"), "11px");
+    assert_eq!(value(&dom, &s, "d11", "--top"), "1px");
+    assert_eq!(value(&dom, &s, "p", "--l5"), "5px");
+    assert_eq!(value(&dom, &s, "p", "--top"), "7px");
+    // Invalid: the property is not there at all, not the parent's.
+    assert_eq!(value(&dom, &s, "p", "--l3"), "");
+}
