@@ -279,10 +279,10 @@ fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32, area: Option<
             let wrap_reverse = ps.flex_wrap == kw::flex_wrap::WRAP_REVERSE;
             let (main, rev) = (ps.justify_content, ps.main_reverse());
             let factor = match (ps.column(), axis) {
-                (false, 0) => edge(main, true, rev ^ ps.rtl),
-                (false, _) => edge(cross, false, wrap_reverse),
-                (true, 0) => edge(cross, true, wrap_reverse ^ ps.rtl),
-                (true, _) => edge(main, false, rev),
+                (false, 0) => flex_edge(main, true, rev ^ ps.rtl, ps.rtl),
+                (false, _) => flex_edge(cross, false, wrap_reverse, false),
+                (true, 0) => flex_edge(cross, true, wrap_reverse ^ ps.rtl, ps.rtl),
+                (true, _) => flex_edge(main, false, rev, false),
             };
             let room = [po.content_w(), po.content_h()][axis];
             (factor, room)
@@ -315,6 +315,17 @@ fn edge(a: Align, horizontal: bool, flipped: bool) -> f32 {
         _ => 0.0,
     };
     if flipped { 1.0 - end } else { end }
+}
+
+/// Like [`edge`] in a flex container, where the flex values (`flex-start`,
+/// `normal`, ...) follow the flex direction (`flex_flip`) but `start`,
+/// `end` and the baselines only the text direction (`text_flip`).
+fn flex_edge(a: Align, horizontal: bool, flex_flip: bool, text_flip: bool) -> f32 {
+    match a {
+        Align::Start | Align::Baseline | Align::Legacy => edge(Align::Start, horizontal, text_flip),
+        Align::End | Align::LastBaseline => edge(Align::End, horizontal, text_flip),
+        a => edge(a, horizontal, flex_flip),
+    }
 }
 
 /// How far `position: relative` moves a box.

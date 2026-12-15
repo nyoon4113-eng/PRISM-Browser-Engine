@@ -309,3 +309,19 @@ fn grid_auto_margins_merged_columns_and_keyword_limits() {
     // A float sizes to fit a child whose `min-width` is a content size.
     assert_eq!(rect(&dom, &page, "#d")[2], 20.0);
 }
+
+#[test]
+fn flex_right_to_left_and_wrap_reverse() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;direction:rtl;width:16px'><div id=a style='width:8px;height:6px'></div></div><div style='display:flex;flex-wrap:wrap-reverse;height:10px;width:16px'><div id=b style='width:8px;height:6px;align-self:start'></div><div id=c style='width:8px;height:6px'></div></div><div style='display:flex;flex-wrap:wrap-reverse;position:relative;height:10px;width:16px'><div id=d style='position:absolute;width:8px;height:6px;align-self:start'></div></div>"
+        ),
+        false,
+    );
+    // A right-to-left row starts at the right.
+    assert_eq!(rect(&dom, &page, "#a")[0], 8.0);
+    // `wrap-reverse` turns `flex-start` (the default) over, but not `start`.
+    assert_eq!(rect(&dom, &page, "#b")[1], 6.0);
+    assert_eq!(rect(&dom, &page, "#c")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#d")[1], 16.0);
+}

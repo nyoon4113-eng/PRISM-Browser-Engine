@@ -83,6 +83,19 @@ fn cross_align(container: &BoxStyle, item: &BoxStyle) -> Align {
     }
 }
 
+/// Whether the item's cross alignment is one that follows the flex
+/// direction (`flex-start`, `stretch`, ...) rather than the text's.
+fn flex_relative(container: &BoxStyle, item: &BoxStyle) -> bool {
+    let a = match item.align_self {
+        Align::Auto => container.align_items,
+        a => a,
+    };
+    !matches!(
+        a,
+        Align::Start | Align::End | Align::Baseline | Align::LastBaseline | Align::Legacy
+    )
+}
+
 /// One item while its main size is worked out. Sizes are of the content
 /// box; `extra` is its margins, border and padding along the main axis.
 #[derive(Debug, Clone)]
@@ -481,6 +494,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let wrap_reverse = s.flex_wrap == kw::flex_wrap::WRAP_REVERSE;
     let main_size = if column { cbh } else { cbw };
     let reverse = s.main_reverse();
+    // Right-to-left text starts a row at the right and a column's cross
+    // axis at the right too.
+    let flip_main = if column { reverse } else { reverse ^ s.rtl };
+    let flip_cross = wrap_reverse ^ (column && s.rtl);
     let mut cross_pos = cross_start;
     let (mut baseline, mut last_baseline) = (f32::NAN, f32::NAN);
     let order: Vec<usize> = (0..d.lines.len()).collect();
@@ -546,10 +563,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let jc = match s.justify_content {
             Align::Normal | Align::Stretch => Align::FlexStart,
-            Align::Start | Align::Left if reverse => Align::FlexEnd,
-            Align::End | Align::Right if reverse => Align::FlexStart,
-            Align::Left if column => Align::FlexStart,
-            Align::Right if column => Align::FlexStart,
+            Align::Start if reverse => Align::FlexEnd,
+            Align::End if reverse => Align::FlexStart,
+            Align::Left | Align::Right if column => Align::FlexStart,
+            Align::Left if flip_main => Align::FlexEnd,
+            Align::Left => Align::FlexStart,
+            Align::Right if flip_main => Align::FlexStart,
+            Align::Right => Align::FlexEnd,
             a => a,
         };
         let (start, between) = distribute(jc, free, line_items.len());
@@ -558,7 +578,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             let st = cx.style(c);
             let o = v.get(c).clone();
             // Reversed lines fill from the end, so the end margin leads.
-            let (m_before, m_after) = match (column, reverse) {
+            let (m_before, m_after) = match (column, flip_main) {
                 (true, false) => (0, 2),
                 (true, true) => (2, 0),
                 (false, false) => (3, 1),
@@ -577,15 +597,20 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             let size = if column { o.h } else { o.w };
             let lead = o.margin[m_before] + before;
             let mut main_at = pos + lead;
-            if reverse {
+            if flip_main {
                 main_at = main_size - main_at - size;
             }
             pos += outer(v, c) + before + after + main_gap + between;
             // Cross axis.
-            let (c_before, c_after) = if column { (3, 1) } else { (0, 2) };
+            let (c_before, c_after) = match (column, s.rtl) {
+                (true, false) => (3, 1),
+                (true, true) => (1, 3),
+                (false, _) => (0, 2),
+            };
             let csize = if column { o.w } else { o.h };
             let cfree = lc - csize - o.margin[c_before] - o.margin[c_after];
-            let cross_at = match (st.margin[c_before].is_none(), st.margin[c_after].is_none()) {
+            let auto = (st.margin[c_before].is_none(), st.margin[c_after].is_none());
+            let at = match auto {
                 (true, true) => cfree.max(0.0) / 2.0,
                 (true, false) => cfree.max(0.0),
                 (false, true) => 0.0,
@@ -597,9 +622,18 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                     }
                     _ => 0.0,
                 },
-            } + o.margin[c_before];
+            };
+            // `wrap-reverse` turns the lines and the flex values over, but
+            // not auto margins, `start`, `end` or the baselines.
+            let fixed = auto != (false, false) || !flex_relative(s, st);
+            let at = if wrap_reverse && fixed {
+                cfree - at
+            } else {
+                at
+            };
+            let cross_at = at + o.margin[c_before];
             let mut cross_at = cross_pos + cross_at;
-            if wrap_reverse {
+            if flip_cross {
                 let total = if cross_avail.is_nan() {
                     total_cross
                 } else {
