@@ -305,6 +305,20 @@ fn a_stable_scrollbar_gutter_narrows_the_page() {
 }
 
 #[test]
+fn an_image_that_did_not_load_shows_its_alt_text() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p><img id=a alt='hello' width=200 height=100 src=x></p>\
+             <img id=b alt='hello' width=200 height=100 src=x style='display:block'>"
+        ),
+        false,
+    );
+    let a = rect(&dom, &page, "#a");
+    assert!(a[2] > 0.0 && a[2] < 100.0 && a[3] <= 12.0, "{a:?}");
+    assert_eq!(rect(&dom, &page, "#b")[2..], [200.0, 100.0]);
+}
+
+#[test]
 fn room_left_in_a_table_goes_to_columns_without_a_width() {
     let (dom, page) = lay_out(
         &format!(

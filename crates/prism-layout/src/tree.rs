@@ -341,6 +341,18 @@ impl Builder<'_> {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
+        // Pictures do not load yet. Like Chrome with an image that did not
+        // load, an inline <img> with alt text shows the text in its place,
+        // and its width and height no longer apply.
+        let alt = dom.attr(node, "alt").filter(|a| !a.trim().is_empty());
+        if let (Some(alt), "img", Display::Inline) = (alt, name, style.display) {
+            let b = self.add(Kind::Inline, Some(node), style.clone(), parent);
+            let range = self.text(alt);
+            let t = self.add(Kind::Text, None, style, b);
+            self.boxes.list[t as usize].text = range;
+            self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+            return;
+        }
         if let Some(natural) = replaced(dom, node, name) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             let d = &mut self.boxes.list[b as usize];
