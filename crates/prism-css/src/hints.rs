@@ -17,6 +17,30 @@
 use prism_dom::{Dom, NodeId};
 use std::fmt::Write;
 
+/// The attributes hints read on the element itself. Two elements that
+/// differ in one of them can differ in style, so they cannot share one.
+const READ: [&str; 14] = [
+    "align",
+    "bgcolor",
+    "border",
+    "cellspacing",
+    "color",
+    "face",
+    "height",
+    "hspace",
+    "nowrap",
+    "size",
+    "text",
+    "valign",
+    "vspace",
+    "width",
+];
+
+/// Whether hints read attribute `name`.
+pub(crate) fn reads(name: &str) -> bool {
+    READ.contains(&name)
+}
+
 /// The CSS text of `el`'s presentational hints, empty if it has none.
 /// `quirks` says the page has no `<!DOCTYPE>`.
 pub(crate) fn hints(dom: &Dom, el: NodeId, quirks: bool) -> String {

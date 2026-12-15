@@ -639,15 +639,15 @@ impl State {
     /// Style sharing: `el` can take a recent element's style if both have
     /// the same parent and tag, and the same values for every attribute a
     /// rule could test (`id`, `class`, `style` and those named in
-    /// attribute selectors). Then every rule matches both the same way,
-    /// except rules that look at siblings or children, so those few are
-    /// tried again on `el`.
+    /// attribute selectors) or a presentational hint reads (`align`).
+    /// Then every rule matches both the same way, except rules that look
+    /// at siblings or children, so those few are tried again on `el`.
     fn can_share(&self, c: &Candidate, el: NodeId, ancestors: &Bloom) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let tested = |n: NodeId| {
             dom.attrs(n)
-                .filter(|(name, _)| self.cascade.tests_attr(name))
+                .filter(|(name, _)| self.cascade.tests_attr(name) || crate::hints::reads(name))
         };
         dom.parent(c.node) == Some(parent)
             && dom.name(c.node) == dom.name(el)

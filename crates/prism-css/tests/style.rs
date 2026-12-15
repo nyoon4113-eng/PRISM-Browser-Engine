@@ -907,3 +907,12 @@ fn noscript_is_hidden() {
     let (dom, styler) = page("<p>Hello</p><noscript id=n><p>Turn on JavaScript</p></noscript>");
     assert_eq!(get(&dom, &styler, "n", "display"), "none");
 }
+
+#[test]
+fn siblings_with_different_hints_keep_their_own_style() {
+    let (dom, styler) = page(
+        "<table><tr><td id=r class=t align=right>1.</td><td id=l class=t>title</td></tr></table>",
+    );
+    assert_eq!(get(&dom, &styler, "r", "text-align"), "right");
+    assert_eq!(get(&dom, &styler, "l", "text-align"), "start");
+}
