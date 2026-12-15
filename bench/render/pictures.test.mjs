@@ -26,24 +26,32 @@ test('a PNG reads back as the pixels written', () => {
 test('the same picture matches fully', () => {
   const img = box(blank(), 0, 0, 8, 8, [0, 0, 0]);
   const s = compare(img, Buffer.from(img), W, H);
-  assert.equal(s.ink, 1);
+  assert.equal(s.content, 1);
   assert.equal(s.pixels, 1);
   assert.equal(s.squares, 1);
 });
 
-test('a missing box costs ink match but blank areas do not count', () => {
+test('a missing box costs content match but blank areas do not count', () => {
   const chrome = box(blank(), 0, 0, 8, 8, [0, 0, 0]);
   const s = compare(blank(), chrome, W, H);
-  assert.equal(s.ink, 0);
+  assert.equal(s.content, 0);
   assert.equal(s.pixels, 0.75);
-  assert.equal(s.inkShare, 0.25);
+  assert.equal(s.contentShare, 0.25);
 });
 
-test('a pale tint is not ink, so a blank picture cannot match it', () => {
+test('grey text a pixel off still matches its square', () => {
+  const chrome = box(blank(), 0, 0, 8, 8, [128, 128, 128]);
+  const ours = box(blank(), 1, 0, 9, 8, [128, 128, 128]);
+  const s = compare(ours, chrome, W, H);
+  assert.equal(s.content, 1);
+  assert.ok(s.pixels < 1);
+});
+
+test('a pale tint is not content, so a blank picture cannot match it', () => {
   const chrome = box(box(blank(), 0, 0, 16, 8, [240, 240, 240]), 0, 8, 4, 12, [0, 0, 0]);
   const s = compare(blank(), chrome, W, H);
-  assert.equal(s.ink, 0);
-  assert.equal(s.inkShare, 1 / 16);
+  assert.equal(s.content, 0);
+  assert.equal(s.contentShare, 0.25);
 });
 
 test('small colour differences still match', () => {

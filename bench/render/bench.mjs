@@ -15,22 +15,20 @@
 // from the network, so both browsers draw the pages without images or
 // web fonts. Needs Node 22 (for its built-in WebSocket) and no packages.
 //
-// How the pictures are compared. "Ink" is every pixel that is not the
-// page's background colour in either picture (the background is the most
-// common colour of Chrome's picture). A pixel matches when each of its
-// colour channels is within 32 of Chrome's. The ink match, the share of
-// ink pixels that match, is the page's score: blank areas, which match
-// for free, don't count. The square match compares 8x8 squares by their
-// average colour, which forgives small differences in letter shapes.
+// How the pictures are compared (see compare() in pictures.mjs): the
+// page's score is its content match, the share of the 8x8 squares showing
+// something in either browser that look the same in both. Blank areas,
+// which match for free, don't count; text a pixel or two off still does.
+// The pixel and square matches over the whole picture are shown beside it.
 //
 // How the times are compared. PRISM's time is its first full frame: the
 // page's bytes parsed, styled, laid out, painted and drawn on the GPU.
 // Chrome's is from the page's bytes being read (responseEnd) to the
 // frame after its load event, read inside the page; its own stage times
-// come from the DevTools protocol's performance counters. Both are the middle of --runs runs after a
-// warm-up run, in an already running browser.
+// come from the DevTools protocol's performance counters. Both are the
+// middle of --runs runs after a warm-up run, in an already running browser.
 //
-// The 1-10 score: 10 x (0.6 x the average ink match + 0.4 x the speed
+// The 1-10 score: 10 x (0.6 x the average content match + 0.4 x the speed
 // share), where the speed share is Chrome's time over PRISM's, as a
 // geometric mean over the pages, capped at 1 (as fast as Chrome or
 // faster).
@@ -245,7 +243,7 @@ for (const file of names) {
     for (let i = 0; i * 4000 < b64.length; i++) console.log(`PIC ${name} ${i} ${b64.slice(i * 4000, (i + 1) * 4000)}`);
   }
   rows.push({ name, kb: p.bytes / 1024, nodes: p.nodes, prism: p, chrome: c, score });
-  console.error(`${name}: ink ${pct(score.ink)}, PRISM ${f1(p.total)} ms, Chrome ${f1(c.work)} ms`);
+  console.error(`${name}: content ${pct(score.content)}, PRISM ${f1(p.total)} ms, Chrome ${f1(c.work)} ms`);
 }
 browser.close();
 
@@ -253,21 +251,21 @@ browser.close();
 const ok = rows.filter((r) => !r.failed);
 const avg = (f) => ok.reduce((s, r) => s + f(r), 0) / Math.max(ok.length, 1);
 const geo = (f) => Math.exp(ok.reduce((s, r) => s + Math.log(f(r)), 0) / Math.max(ok.length, 1));
-const inkAvg = rows.reduce((s, r) => s + (r.failed ? 0 : r.score.ink), 0) / Math.max(rows.length, 1);
+const contentAvg = rows.reduce((s, r) => s + (r.failed ? 0 : r.score.content), 0) / Math.max(rows.length, 1);
 const speed = geo((r) => r.chrome.work / r.prism.total);
-const overall = 10 * (0.6 * inkAvg + 0.4 * Math.min(1, speed));
+const overall = 10 * (0.6 * contentAvg + 0.4 * Math.min(1, speed));
 const gpu = ok[0]?.prism.gpu ?? 'unknown';
 let md = `Chrome: ${browser.version}. PRISM drew on: ${gpu}. ${W}x${H}, median of ${RUNS} runs.\n\n`;
-md += '| Page | KB | Nodes | Ink match | Pixel match | Square match | PRISM ms | Chrome ms | Chrome / PRISM |\n';
+md += '| Page | KB | Nodes | Content match | Pixel match | Square match | PRISM ms | Chrome ms | Chrome / PRISM |\n';
 md += '|---|--:|--:|--:|--:|--:|--:|--:|--:|\n';
 for (const r of rows) {
   if (r.failed) {
     md += `| ${r.name} | | | failed | | | | ${f1(r.chrome.work)} | |\n`;
     continue;
   }
-  md += `| ${r.name} | ${r.kb.toFixed(0)} | ${r.nodes} | ${pct(r.score.ink)} | ${pct(r.score.pixels)} | ${pct(r.score.squares)} | ${f1(r.prism.total)} | ${f1(r.chrome.work)} | ${(r.chrome.work / r.prism.total).toFixed(2)}x |\n`;
+  md += `| ${r.name} | ${r.kb.toFixed(0)} | ${r.nodes} | ${pct(r.score.content)} | ${pct(r.score.pixels)} | ${pct(r.score.squares)} | ${f1(r.prism.total)} | ${f1(r.chrome.work)} | ${(r.chrome.work / r.prism.total).toFixed(2)}x |\n`;
 }
-md += `\nAverage ink match ${pct(inkAvg)}; speed share (Chrome / PRISM, geometric mean) ${speed.toFixed(2)}x; score ${overall.toFixed(1)} / 10.\n\n`;
+md += `\nAverage content match ${pct(contentAvg)}; speed share (Chrome / PRISM, geometric mean) ${speed.toFixed(2)}x; score ${overall.toFixed(1)} / 10.\n\n`;
 md += 'Stages in ms (PRISM: parse, style, layout, paint, raster | Chrome: style, layout, script, all tasks, then from navigation start: first contentful paint and the first full frame):\n\n';
 md += '| Page | P parse | P style | P layout | P paint | P raster | C style | C layout | C script | C tasks | C FCP | C frame |\n';
 md += '|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\n';
@@ -278,7 +276,7 @@ for (const r of ok) {
 console.log(md);
 writeFileSync(join(OUT, 'report.md'), md);
 const now = Object.fromEntries(
-  rows.map((r) => [r.name, r.failed ? { ink: 0, ms: null } : { ink: +r.score.ink.toFixed(4), ms: +r.prism.total.toFixed(2) }]),
+  rows.map((r) => [r.name, r.failed ? { content: 0, ms: null } : { content: +r.score.content.toFixed(4), ms: +r.prism.total.toFixed(2) }]),
 );
 writeFileSync(join(OUT, 'scores.json'), JSON.stringify({ score: +overall.toFixed(2), pages: now }, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `## Render benchmark\n\n${md}`, { flag: 'a' });
@@ -292,7 +290,7 @@ if (flag('--save-baseline')) {
   for (const [name, b] of Object.entries(base)) {
     const n = now[name];
     if (!n) worse.push(`${name}: missing`);
-    else if (n.ink < b.ink - 0.005) worse.push(`${name}: ink match ${pct(b.ink)} -> ${pct(n.ink)}`);
+    else if (n.content < b.content - 0.005) worse.push(`${name}: content match ${pct(b.content)} -> ${pct(n.content)}`);
     // Times on shared CI machines wander, so only a clear slowdown fails.
     else if (b.ms && n.ms > b.ms * 1.5 + 5) worse.push(`${name}: ${b.ms} ms -> ${n.ms} ms`);
   }

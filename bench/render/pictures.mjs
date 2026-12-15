@@ -10,6 +10,8 @@ import { inflateSync, deflateSync } from 'node:zlib';
 
 /** How far apart two colour channels may be and still match. */
 export const NEAR = 32;
+/** How far a square's average colour may be from another and still look the same. */
+export const SHOW = 24;
 
 // ---- PNG: just enough to read Chrome's screenshots and write pictures ----
 export function readPng(buf) {
@@ -101,6 +103,18 @@ export function writePng(width, height, rgba) {
 }
 
 // ---- comparing pictures ----
+
+/** Compares PRISM's picture with Chrome's, both `W` x `H` RGBA.
+ *
+ * - `pixels`: the share of pixels whose colour is within `NEAR` of Chrome's.
+ * - `squares`: the same for the average colour of each 8x8 square.
+ * - `content`: the page's score. Of the 8x8 squares that clearly show
+ *   something in either browser (their average is more than `SHOW` from the
+ *   background), the share that look the same. A blank page scores 0, text
+ *   a pixel or two off still counts, and a block in the wrong place does not.
+ * - `contentShare`: how much of the page those squares are.
+ *
+ * The background is Chrome's most common colour. */
 export function compare(ours, theirs, W, H) {
   const n = W * H;
   const counts = new Map();
@@ -110,29 +124,18 @@ export function compare(ours, theirs, W, H) {
   }
   const bg = [...counts].sort((a, b) => b[1] - a[1])[0][0];
   const bgRgb = [(bg >>> 24) & 255, (bg >>> 16) & 255, (bg >>> 8) & 255];
-  // Ink is a pixel that clearly stands out from the background in either
-  // picture. A pale tint does not count, or a blank picture would "match" it.
-  const stands = (img, o) => bgRgb.some((v, c) => Math.abs(img[o + c] - v) > NEAR);
-  let same = 0, ink = 0, inkSame = 0;
-  for (let i = 0; i < n; i++) {
-    const o = i * 4;
-    const match =
-      Math.abs(ours[o] - theirs[o]) <= NEAR &&
-      Math.abs(ours[o + 1] - theirs[o + 1]) <= NEAR &&
-      Math.abs(ours[o + 2] - theirs[o + 2]) <= NEAR;
-    if (match) same++;
-    if (stands(theirs, o) || stands(ours, o)) {
-      ink++;
-      if (match) inkSame++;
-    }
+  let same = 0;
+  for (let o = 0; o < n * 4; o += 4) {
+    if ([0, 1, 2].every((c) => Math.abs(ours[o + c] - theirs[o + c]) <= NEAR)) same++;
   }
   const sq = 8;
-  let squares = 0, sqSame = 0;
+  let squares = 0, sqSame = 0, content = 0, contentSame = 0;
   for (let sy = 0; sy < H / sq; sy++) {
     for (let sx = 0; sx < W / sq; sx++) {
       const a = [0, 0, 0], b = [0, 0, 0];
-      for (let y = sy * sq; y < (sy + 1) * sq; y++) {
-        for (let x = sx * sq; x < (sx + 1) * sq; x++) {
+      let k = 0;
+      for (let y = sy * sq; y < Math.min((sy + 1) * sq, H); y++) {
+        for (let x = sx * sq; x < Math.min((sx + 1) * sq, W); x++, k++) {
           const o = (y * W + x) * 4;
           for (let c = 0; c < 3; c++) {
             a[c] += ours[o + c];
@@ -140,15 +143,20 @@ export function compare(ours, theirs, W, H) {
           }
         }
       }
+      const match = a.every((v, c) => Math.abs(v - b[c]) / k <= SHOW);
+      const shows = (s) => s.some((v, c) => Math.abs(v / k - bgRgb[c]) > SHOW);
       squares++;
-      if (a.every((v, c) => Math.abs(v - b[c]) / (sq * sq) <= 24)) sqSame++;
+      if (match) sqSame++;
+      if (shows(a) || shows(b)) {
+        content++;
+        if (match) contentSame++;
+      }
     }
   }
   return {
     pixels: same / n,
-    ink: ink ? inkSame / ink : 1,
-    inkShare: ink / n,
     squares: sqSame / squares,
+    content: content ? contentSame / content : 1,
+    contentShare: content / squares,
   };
 }
-
