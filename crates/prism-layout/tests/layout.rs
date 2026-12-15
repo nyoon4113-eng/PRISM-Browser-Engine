@@ -934,3 +934,17 @@ fn normal_lines_grow_to_fit_fallback_fonts() {
     // from the X.
     assert_eq!(h("#d"), 20.0);
 }
+
+#[test]
+fn check_boxes_and_radio_buttons_are_small_squares() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<input type=checkbox id=c><input type=Radio id=r><input id=t>"),
+        false,
+    );
+    let [_, _, cw, ch] = rect(&dom, &page, "#c");
+    assert_eq!([cw, ch], [13.0, 13.0]);
+    let [_, _, rw, rh] = rect(&dom, &page, "#r");
+    assert_eq!([rw, rh], [13.0, 13.0]);
+    // A text field keeps its own size.
+    assert_eq!(rect(&dom, &page, "#t")[3], 20.0);
+}

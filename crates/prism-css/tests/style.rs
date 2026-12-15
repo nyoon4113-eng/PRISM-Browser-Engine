@@ -805,3 +805,13 @@ fn values_compute_the_way_the_specs_say() {
         "oblique"
     );
 }
+
+#[test]
+fn check_boxes_and_radio_buttons_get_chromes_margins() {
+    let (dom, styler) = page("<input type=checkbox id=c><input type=RADIO id=r><input id=t>");
+    assert_eq!(get(&dom, &styler, "c", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "c", "margin-bottom"), "3px");
+    assert_eq!(get(&dom, &styler, "r", "margin-left"), "5px");
+    assert_eq!(get(&dom, &styler, "r", "margin-bottom"), "0px");
+    assert_eq!(get(&dom, &styler, "t", "margin-left"), "0px");
+}

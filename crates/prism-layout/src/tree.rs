@@ -708,6 +708,17 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
             if w.is_nan() { 300.0 } else { w },
             if h.is_nan() { 150.0 } else { h },
         ],
+        // Check boxes and radio buttons are 13px squares, as in Chrome.
+        "input"
+            if dom.attr(node, "type").is_some_and(|t| {
+                t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
+            }) =>
+        {
+            [
+                if w.is_nan() { 13.0 } else { w },
+                if h.is_nan() { 13.0 } else { h },
+            ]
+        }
         "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
