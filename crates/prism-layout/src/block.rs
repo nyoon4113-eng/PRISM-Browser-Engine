@@ -177,6 +177,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f
         }
         None => stack(cx, v, b, None),
     };
+    v.set(b).natural_h = content;
     let out = v.get(b);
     let dy = content_shift(cx, b, out.h - out.bp()[1], content);
     if dy != 0.0 && !cx.has(b, IFC) {
@@ -284,14 +285,15 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
         }
         let co = v.get(c).clone();
         if co.through && d.style.clear == 0 {
-            pending = pending.join(co.mt).join(co.mb);
-            // Margins that collapse into the parent's leave the empty box
-            // at the parent's content top.
+            // The empty box sits where its top border would be if it had
+            // a bottom border: below the margins above it and its own top
+            // one. Margins that join the parent's leave it at the top.
             let off = if first && top_collapses {
                 0.0
             } else {
-                cursor + pending.value()
+                cursor + pending.join(co.mt).value()
             };
+            pending = pending.join(co.mb);
             let (x, y) = (cx0 + co.margin[3], cy0 + off);
             let o = v.set(c);
             o.x = x;
@@ -373,10 +375,14 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     let empty_box = out.padding[0] + out.padding[2] + out.border[0] + out.border[2] == 0.0;
     let min_zero =
         matches!(s.min_height, Size::Auto) || s.min_height == Size::Lp(crate::style::Lp::ZERO);
-    let mut content = if first && !bfc && empty_box && auto_height && min_zero {
+    // A box with no height and nothing in it lets margins collapse through.
+    let no_height = auto_height || definite_height(cx, v, b) == Some(0.0);
+    let mut content = if first && !bfc && empty_box && no_height && min_zero {
+        // `mt` keeps the margins down to (not past) the box's own bottom
+        // one, which says where its border box sits; `mb` holds them all.
         through = true;
-        mt = mt.join(pending).join(own_mb);
-        mb = mt;
+        mt = mt.join(pending);
+        mb = mt.join(own_mb);
         0.0
     } else if first && top_collapses {
         mt = mt.join(pending);

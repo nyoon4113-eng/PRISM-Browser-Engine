@@ -79,7 +79,8 @@ pub struct Out {
     pub baseline: f32,
     pub last_baseline: f32,
     /// The top and bottom margins as the parent sees them, after any
-    /// collapsing with children.
+    /// collapsing with children. For a box margins collapse through,
+    /// `mt` stops short of its own bottom margin and `mb` holds them all.
     pub mt: Collapse,
     pub mb: Collapse,
     /// An empty block its own margins collapse through.
@@ -97,6 +98,9 @@ pub struct Out {
     pub static_pos: [f32; 2],
     /// The extra results of some kinds of box.
     pub extra: Option<Arc<Extra>>,
+    /// How tall a block's content is, whatever its `height` says (NaN
+    /// for other boxes): flex columns size items from it.
+    pub natural_h: f32,
 }
 
 impl Default for Out {
@@ -117,6 +121,7 @@ impl Default for Out {
             last_baseline: f32::NAN,
             mt: Collapse::default(),
             mb: Collapse::default(),
+            natural_h: f32::NAN,
             through: false,
             lp: NONE,
             shift: 0.0,

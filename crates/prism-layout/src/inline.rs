@@ -661,13 +661,14 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let baseline = lines.lines.first().map_or(f32::NAN, |l| l.y + l.baseline);
     let last_baseline = lines.lines.last().map_or(f32::NAN, |l| l.y + l.baseline);
     let empty = lines.lines.iter().all(|l| l.h == 0.0);
-    let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
+    let height = definite_height(cx, v, b);
+    let no_height = (out.fixed_h.is_nan() && height.is_none()) || height == Some(0.0);
     let through = empty
         && content == 0.0
         && !cx.has(b, BFC)
-        && auto_height
+        && no_height
         && out.padding[0] + out.padding[2] + out.border[0] + out.border[2] == 0.0
-        && matches!(s.min_height, Size::Auto);
+        && (matches!(s.min_height, Size::Auto) || s.min_height == Size::Lp(crate::style::Lp::ZERO));
     let para_arc = match &*e {
         Extra::Lines(_, _) => e.clone(),
         _ => unreachable!(),
@@ -680,8 +681,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     o.mb = Collapse::of(o.margin[2]);
     o.through = through;
     if through {
-        o.mt = o.mt.join(o.mb);
-        o.mb = o.mt;
+        o.mb = o.mt.join(o.mb);
     }
     // Keep the paragraph and add its lines.
     let Extra::Lines(_, _) = &*para_arc else {

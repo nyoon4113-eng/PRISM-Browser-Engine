@@ -270,3 +270,24 @@ fn floats_side_by_side() {
     assert_eq!(rect(&dom, &page, "#b"), [22.0, 0.0, 20.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#c"), [780.0, 0.0, 20.0, 10.0]);
 }
+
+#[test]
+fn empty_boxes_and_reversed_flex_margins() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='border-top:1px solid'><div id=a style='height:0px;margin:10px 0 -5px'></div><div id=b style='height:5px'></div></div><div style='border-top:1px solid'><div id=c style='margin:10px 0 -5px'></div></div><div style='display:flex;flex-direction:column-reverse'><div id=d style='height:90px;margin:10px 0 12px'></div></div><div style='display:flex;flex-direction:column;width:50px'><div id=e style='height:34px;flex:1 1 0'></div></div>"
+        ),
+        false,
+    );
+    // Both margins of an empty box join, and the next box sits below them.
+    let (a, b) = (rect(&dom, &page, "#a"), rect(&dom, &page, "#b"));
+    assert_eq!(a[1], 11.0);
+    assert_eq!(b[1], 6.0);
+    // An empty box sits below its top margin, not its bottom one.
+    assert_eq!(rect(&dom, &page, "#c")[1], 22.0);
+    // Its margins carry on below its parent, so the flex box starts at 17.
+    // Reversed, the bottom margin is the one that leads.
+    assert_eq!(rect(&dom, &page, "#d")[1], 27.0);
+    // A column with no height sizes an item from its flex basis.
+    assert_eq!(rect(&dom, &page, "#e")[3], 0.0);
+}

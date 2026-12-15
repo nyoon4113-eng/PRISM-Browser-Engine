@@ -117,7 +117,12 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
     } else {
         o.margin[1] + o.margin[3]
     };
-    let content = if column { (o.h - bp).max(0.0) } else { o.max };
+    // A column item's content height, not counting a `height` it sets.
+    let natural = match o.natural_h.is_nan() || s.height == Size::Auto {
+        true => o.h - bp,
+        false => o.natural_h,
+    };
+    let content = if column { natural.max(0.0) } else { o.max };
     let content_min = if column { content } else { o.min };
     let border_box = |x: f32| if s.border_box { (x - bp).max(0.0) } else { x };
     let (size, min_size, max_size) = if column {
@@ -552,7 +557,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         for &c in &line_items {
             let st = cx.style(c);
             let o = v.get(c).clone();
-            let (m_before, m_after) = if column { (0, 2) } else { (3, 1) };
+            // Reversed lines fill from the end, so the end margin leads.
+            let (m_before, m_after) = match (column, reverse) {
+                (true, false) => (0, 2),
+                (true, true) => (2, 0),
+                (false, false) => (3, 1),
+                (false, true) => (1, 3),
+            };
             let before = if st.margin[m_before].is_none() {
                 auto_each
             } else {
