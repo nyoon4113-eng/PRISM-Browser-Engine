@@ -292,8 +292,7 @@ impl FontDb {
                 let family = system::fallback(ch)
                     .into_iter()
                     .chain(system::FALLBACK.iter().map(|&n| n.to_owned()))
-                    .find(covers)
-                    .or_else(|| script_family(ch).filter(covers));
+                    .find(covers);
                 self.fallbacks
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -308,42 +307,6 @@ impl FontDb {
             self.families[&family].first().copied()
         }
     }
-}
-
-/// Unicode blocks of scripts the fallback list leaves out, with the name
-/// Noto gives its font for each, like "bengali" for Noto Sans Bengali.
-const SCRIPTS: &[(u32, u32, &str)] = &[
-    (0x0530, 0x058F, "armenian"),
-    (0x0700, 0x074F, "syriac"),
-    (0x0780, 0x07BF, "thaana"),
-    (0x0980, 0x09FF, "bengali"),
-    (0x0A00, 0x0A7F, "gurmukhi"),
-    (0x0A80, 0x0AFF, "gujarati"),
-    (0x0B00, 0x0B7F, "oriya"),
-    (0x0B80, 0x0BFF, "tamil"),
-    (0x0C00, 0x0C7F, "telugu"),
-    (0x0C80, 0x0CFF, "kannada"),
-    (0x0D00, 0x0D7F, "malayalam"),
-    (0x0D80, 0x0DFF, "sinhala"),
-    (0x0E80, 0x0EFF, "lao"),
-    (0x0F00, 0x0FFF, "tibetan"),
-    (0x1000, 0x109F, "myanmar"),
-    (0x10A0, 0x10FF, "georgian"),
-    (0x1200, 0x139F, "ethiopic"),
-    (0x13A0, 0x13FF, "cherokee"),
-    (0x1780, 0x17FF, "khmer"),
-    (0x1800, 0x18AF, "mongolian"),
-];
-
-/// The one Noto family made for `ch`'s script, if the fallback list leaves
-/// that script out. Looking it up by block means only that one font is
-/// opened, not every font on the system.
-fn script_family(ch: char) -> Option<String> {
-    let c = ch as u32;
-    let &(_, _, name) = SCRIPTS
-        .iter()
-        .find(|&&(lo, hi, _)| (lo..=hi).contains(&c))?;
-    Some(format!("noto sans {name}"))
 }
 
 /// A font file's bytes, kept for as long as PRISM runs. The file is mapped
@@ -365,19 +328,6 @@ fn read(path: &Path) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_script_the_list_leaves_out_gets_its_own_noto_font() {
-        assert_eq!(
-            script_family('\u{0985}').as_deref(),
-            Some("noto sans bengali")
-        );
-        assert_eq!(
-            script_family('\u{0B95}').as_deref(),
-            Some("noto sans tamil")
-        );
-        assert_eq!(script_family('a'), None);
-    }
 
     fn info(name: &str, weight: u16, italic: bool) -> Info {
         Info {
