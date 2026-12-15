@@ -109,3 +109,16 @@ jobs:
           timeout 300 env PRISM_PAGE=bench/pages/github.html $bin || echo "bench stopped: $?"
           PRISM_PAGE=bench/pages/github.html timeout 300 perf record -F 999 -o perf.data $bin > /dev/null || true
           perf report -i perf.data --no-children --stdio --percent-limit 0.7 2>/dev/null | grep -v '^$' | head -70
+      - name: Old and new styling of GitHub's page, side by side
+        timeout-minutes: 20
+        env:
+          BASE: 2002d43
+        run: |
+          git worktree add /tmp/base "$BASE"
+          (cd /tmp/base && git checkout origin/render-bench -- bench/pages && cargo bench -p prism-css --bench style --no-run -q 2>/dev/null)
+          old=$(cd /tmp/base && cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
+          new=$(cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
+          for i in 1 2 3; do
+            echo "== old ($BASE), round $i"; (cd /tmp/base && PRISM_PAGE=bench/pages/github.html timeout 200 $old | grep -E '^(one thread|beams|router)')
+            echo "== new, round $i"; PRISM_PAGE=bench/pages/github.html timeout 200 $new | grep -E '^(one thread|beams|router)'
+          done
