@@ -108,6 +108,7 @@ overflow-wrap       | yes | normal       | keywords normal break-word anywhere
 word-break          | yes | normal       | keywords normal break-all keep-all break-word
 list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
 list-style-position | yes | outside      | keywords outside inside
+list-style-image    | yes | none         | image
 text-decoration-line | no | none         | flags none underline overline line-through blink
 text-decoration-thickness | no | auto    | length percent auto from-font
 text-decoration-style | no | solid       | keywords solid double dotted dashed wavy
@@ -182,6 +183,7 @@ flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
 grid-column         | shorthand | slash  | grid-column-start grid-column-end
+list-style          | shorthand | any  | list-style-position list-style-type list-style-image
 grid-area           | shorthand | area   | grid-row-start grid-column-start grid-row-end grid-column-end
 grid-template       | shorthand | template | grid-template-rows grid-template-columns grid-template-areas
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
