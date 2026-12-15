@@ -1,0 +1,27 @@
+# Temporary: fetches data files. This branch is deleted after one run.
+name: Probe
+on:
+  push:
+    branches: [probe-data]
+permissions:
+  contents: read
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - run: |
+          curl -sSfL --retry 3 -o entities.json https://html.spec.whatwg.org/entities.json
+          ls -l entities.json
+          xz -9 -k entities.json
+          echo "@@ENT-BEGIN"; base64 -w 76 entities.json.xz; echo "@@ENT-END"
+      - run: |
+          cargo new -q --bin h5 && cd h5
+          cargo add -q html5ever markup5ever_rcdom
+          cargo build -q 2>&1 | tail -5
+          grep -A1 'name = "html5ever"\|name = "markup5ever_rcdom"' Cargo.lock
+          cargo vendor -q vendor > /dev/null
+          du -sh vendor
+          tar -cJf ../h5.tar.xz vendor Cargo.lock Cargo.toml
+          ls -l ../h5.tar.xz
+          echo "@@H5-BEGIN"; base64 -w 76 ../h5.tar.xz; echo "@@H5-END"
