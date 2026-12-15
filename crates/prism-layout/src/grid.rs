@@ -1224,12 +1224,33 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         row_baseline[r] = row_baseline[r].max(first_baseline(a.item));
     }
+    // Items aligned to their last baseline likewise move up from the end
+    // of their area, so the room below their last baselines matches.
+    let below_last = |c: u32| {
+        let o = v.get(c);
+        let lb = if o.last_baseline.is_nan() {
+            o.h
+        } else {
+            o.last_baseline
+        };
+        o.h - lb + o.margin[2]
+    };
+    let by_last = |c: u32| self_align(s.align_items, cx.style(c).align_self) == Align::LastBaseline;
+    let mut row_below: Vec<f32> = Vec::new();
+    for a in d.areas.iter().filter(|a| by_last(a.item)) {
+        let r = (a.row + a.rows - 1) as usize;
+        if row_below.len() <= r {
+            row_below.resize(r + 1, f32::NAN);
+        }
+        row_below[r] = row_below[r].max(below_last(a.item));
+    }
     let shim: Vec<f32> = d
         .areas
         .iter()
-        .map(|a| match by_baseline(a.item) {
-            true => row_baseline[a.row as usize] - first_baseline(a.item),
-            false => 0.0,
+        .map(|a| match (by_baseline(a.item), by_last(a.item)) {
+            (true, _) => row_baseline[a.row as usize] - first_baseline(a.item),
+            (_, true) => row_below[(a.row + a.rows - 1) as usize] - below_last(a.item),
+            _ => 0.0,
         })
         .collect();
     let asks: Vec<Ask> = d
@@ -1318,6 +1339,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 Align::End | Align::FlexEnd => free_h,
                 Align::Center => free_h / 2.0,
                 Align::Baseline => shim[i],
+                Align::LastBaseline => free_h - shim[i],
                 _ => 0.0,
             },
         };
@@ -1389,6 +1411,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let o = v.set(b);
     o.h = h;
     o.baseline = baseline;
+    // Chrome gives a grid's first baseline as its last one too, which is
+    // what a block around it, like an inline-block, lines up by.
     o.last_baseline = baseline;
     o.mt = Collapse::of(o.margin[0]);
     o.mb = Collapse::of(o.margin[2]);

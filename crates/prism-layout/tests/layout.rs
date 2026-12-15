@@ -775,3 +775,24 @@ fn grid_tracks_align_safely_and_within_a_clamped_height() {
     let grid_top = r("#b")[1] + 20.0;
     assert_eq!(r("#c")[1] - grid_top, -60.0);
 }
+
+#[test]
+fn grid_items_line_up_by_their_last_baselines() {
+    // #a has 20px below its last line and #b none, so #b moves up from the
+    // end of the row by 20px and the two last baselines meet.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-flow:column;align-items:last baseline;\
+             font-size:0;line-height:0}}span{{display:inline-block;width:10px}}</style>\
+             <div class=g id=g><div id=a style='padding-bottom:20px'>\
+             <span style='height:10px'></span></div>\
+             <div id=b><span style='height:30px'></span></div></div>"
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, "#g")[1];
+    assert_eq!(
+        [y("#a"), y("#b"), rect(&dom, &page, "#g")[3]],
+        [20.0, 0.0, 50.0]
+    );
+}
