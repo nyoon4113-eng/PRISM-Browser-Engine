@@ -111,7 +111,7 @@ fn grid_tracks() {
 fn table_columns() {
     let (dom, page) = lay_out(
         &format!(
-            "{BASE}<table style='border-spacing:0'><tr><td id=a>xx</td><td id=b>xxxx</td></tr><tr><td id=c colspan=2>x</td></tr></table>"
+            "<!DOCTYPE html>{BASE}<table style='border-spacing:0'><tr><td id=a>xx</td><td id=b>xxxx</td></tr><tr><td id=c colspan=2>x</td></tr></table>"
         ),
         false,
     );
