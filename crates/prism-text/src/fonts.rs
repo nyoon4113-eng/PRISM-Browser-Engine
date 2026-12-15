@@ -125,6 +125,9 @@ pub struct FontDb {
     picked: RwLock<HashMap<Key, Arc<[u32]>>>,
     /// The family each letter no page font had fell back to.
     fallbacks: RwLock<HashMap<char, Option<String>>>,
+    /// Every Noto family for one script, tried in order after the fallback
+    /// list (see [`FontDb::scripts`]).
+    scripts: OnceLock<Vec<String>>,
 }
 
 impl std::fmt::Debug for FontDb {
@@ -162,6 +165,7 @@ impl FontDb {
             files: Mutex::default(),
             picked: RwLock::default(),
             fallbacks: RwLock::default(),
+            scripts: OnceLock::new(),
         }
     }
 
@@ -292,7 +296,8 @@ impl FontDb {
                 let family = system::fallback(ch)
                     .into_iter()
                     .chain(system::FALLBACK.iter().map(|&n| n.to_owned()))
-                    .find(covers);
+                    .find(covers)
+                    .or_else(|| self.scripts().iter().find(|n| covers(n)).cloned());
                 self.fallbacks
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -307,6 +312,28 @@ impl FontDb {
             self.families[&family].first().copied()
         }
     }
+}
+
+impl FontDb {
+    /// The Noto families made for one script each, like Noto Sans Bengali,
+    /// sans before serif and A to Z, as Linux's own font matching picks
+    /// them for a script the fallback list leaves out. The compact "UI"
+    /// cuts come after the others, as browsers prefer the full ones.
+    fn scripts(&self) -> &[String] {
+        self.scripts
+            .get_or_init(|| script_families(self.families.keys()))
+    }
+}
+
+/// The single-script Noto families among `names`, in the order
+/// [`FontDb::scripts`] tries them.
+fn script_families<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .filter(|n| n.starts_with("noto sans ") || n.starts_with("noto serif "))
+        .cloned()
+        .collect();
+    names.sort_by_key(|n| (n.ends_with(" ui"), n.starts_with("noto serif "), n.clone()));
+    names
 }
 
 /// A font file's bytes, kept for as long as PRISM runs. The file is mapped
@@ -328,6 +355,27 @@ fn read(path: &Path) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_noto_sans_cuts_come_first() {
+        let names = [
+            "noto serif bengali",
+            "noto sans bengali ui",
+            "dejavu sans",
+            "noto sans bengali",
+            "noto sans tamil",
+        ]
+        .map(String::from);
+        assert_eq!(
+            script_families(names.iter()),
+            [
+                "noto sans bengali",
+                "noto sans tamil",
+                "noto serif bengali",
+                "noto sans bengali ui"
+            ]
+        );
+    }
 
     fn info(name: &str, weight: u16, italic: bool) -> Info {
         Info {
