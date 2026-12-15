@@ -211,6 +211,12 @@ macro_rules! t {
         }
     };
 }
+/// `x` as a number: free when it already is one, else the full conversion.
+macro_rules! num {
+    ($vm:ident, $st:ident, $x:expr) => {
+        if $x.is_num() { $x.as_num() } else { t!($vm, $st, $vm.to_number($x)) }
+    };
+}
 /// A binary operator with a fast path for two numbers.
 macro_rules! arith {
     ($vm:ident, $st:ident, $dst:ident, $a:ident, $b:ident, $fb:ident, |$x:ident, $y:ident| $fast:expr, $slow:ident) => {{
@@ -426,13 +432,13 @@ instructions! { vm, st, start;
         reg!(vm, st, dst) = t!(vm, st, vm.has_property(o, k));
     }
     /// `dst = -a`.
-    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(-t!(vm, st, vm.to_number(x))); }
+    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(-num!(vm, st, x)); }
     /// `dst = +a`: turn `a` into a number.
     Plus(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x))); }
     /// `dst = a + 1`, after turning `a` into a number.
-    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) + 1.0); }
+    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(num!(vm, st, x) + 1.0); }
     /// `dst = a - 1`, after turning `a` into a number.
-    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x)) - 1.0); }
+    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(num!(vm, st, x) - 1.0); }
     /// `dst = ~a`.
     BitNot(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(!crate::convert::to_i32(t!(vm, st, vm.to_number(x))) as f64); }
     /// `dst = !a`.

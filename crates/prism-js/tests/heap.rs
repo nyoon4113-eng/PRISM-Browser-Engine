@@ -177,3 +177,21 @@ fn a_native_called_inside_a_constructor_is_not_constructing() {
     );
     assert_eq!(out, "[] [object Object]\n");
 }
+
+#[test]
+fn old_values_in_temporary_registers_are_harmless() {
+    // `fill` leaves objects in its temporaries. They are freed while no
+    // call is using those registers. `churn` then reuses the same
+    // registers, collects before writing them, and returns normally.
+    let out = printed(
+        "function fill() { return [[[[[[{}]]]]]].length }
+         function churn() {
+           for (var i = 0; i < 200000; i++) { var o = {}; }
+           return [[[[[[1]]]]]].length;
+         }
+         fill();
+         for (var j = 0; j < 200000; j++) { var g = {}; }
+         console.log(churn());",
+    );
+    assert_eq!(out, "1\n");
+}

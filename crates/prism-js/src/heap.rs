@@ -362,7 +362,10 @@ impl Heap {
                 if std::mem::replace(&mut obj_mark[i as usize], true) {
                     continue;
                 }
-                let o = self.obj(i);
+                // A temporary register can still hold an old value whose
+                // object is gone (see `Func::vars_end`). It is never read,
+                // so it is skipped here.
+                let Some(o) = self.objs[i as usize].as_ref() else { continue };
                 work.push(o.proto);
                 work.extend_from_slice(&o.slots);
                 match &o.kind {

@@ -52,6 +52,10 @@ pub struct Func {
     /// Number constants, kept in the registers right after the parameters.
     /// A call copies them in when it starts.
     pub consts: Vec<Value>,
+    /// Registers below this hold parameters, constants and variables and
+    /// start as `undefined`; the rest are temporaries, always written
+    /// before they are read, so a call leaves them as they are.
+    pub vars_end: u16,
     /// How many registers a call needs.
     pub regs: u16,
     pub arrow: bool,
@@ -674,6 +678,7 @@ impl Compiler<'_> {
             Some((s @ Stmt { kind: S::Expr(e), .. }, rest)) if script => (Some((s, e)), rest),
             _ => (None, body),
         };
+        self.c().f.vars_end = self.c().next_reg;
         self.stmts(rest)?;
         let r = self.alloc()?;
         match last {

@@ -497,11 +497,16 @@ impl Engine {
                 for j in 0..n {
                     self.regs[base + j] = self.regs[from + j];
                 }
-                self.regs[base + n..need].fill(Value::UNDEFINED);
+                // Missing arguments and variables start undefined. The
+                // temporaries above them keep old values: each is written
+                // before it is read, and the collector allows for them.
                 let k = base + func.params as usize;
+                self.regs[base + n..k].fill(Value::UNDEFINED);
                 for (j, &c) in func.consts.iter().enumerate() {
                     self.regs[k + j] = c;
                 }
+                self.regs[k + func.consts.len()..base + func.vars_end as usize]
+                    .fill(Value::UNDEFINED);
                 self.frames.last_mut().expect("caller").pc = st.pc;
                 self.push_frame(func.clone(), base, env, this, dst, construct);
                 self.warm_tick(&func);
