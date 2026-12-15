@@ -838,3 +838,24 @@ fn transforms_hold_fixed_boxes_and_grid_children_start_at_the_content_corner() {
         [150.0, 20.0, 15.0]
     );
 }
+
+#[test]
+fn flexible_rows_count_small_factors_as_one_and_obey_max_height() {
+    // #g has no height, so 1fr is the largest base / factor with factors
+    // under 1 counting as 1: 10, giving rows of 10 and 20. #h would be 10
+    // and 40 tall but its max-height is 37, so the rows share 37 instead.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-rows:minmax(10px,.5fr) minmax(10px,2fr)}}\
+             .h{{display:grid;grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);max-height:37px}}\
+             </style><div class=g><div id=a></div><div id=b></div></div>\
+             <div class=h><div id=c></div><div id=d></div></div>"
+        ),
+        false,
+    );
+    let h = |id: &str| rect(&dom, &page, id)[3];
+    assert_eq!(
+        [h("#a"), h("#b"), h("#c"), h("#d")],
+        [10.0, 20.0, 10.0, 27.0]
+    );
+}

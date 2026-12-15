@@ -1004,8 +1004,10 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
             }
             _ => {
                 let mut unit = 0.0f32;
+                // A track's own size asks base / factor, with factors below
+                // 1 counting as 1 (CSS Grid 12.7.1).
                 for &i in &frs {
-                    unit = unit.max(base[i] / fr(i).max(1.0).min(fr(i).max(f32::MIN_POSITIVE)));
+                    unit = unit.max(base[i] / fr(i).max(1.0));
                 }
                 for a in asks {
                     let span = a.at as usize..(a.at + a.span) as usize;
@@ -1314,10 +1316,14 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         cbh - used
     };
     // With an unknown height, percentage rows and gaps count as auto and
-    // 0 to find the height, then take their share of it.
+    // 0 to find the height, then take their share of it. Flexible rows that
+    // would make the grid shorter than its `min-height` or taller than its
+    // `max-height` share that height instead (CSS Grid 12.7.1).
     let pct = |br: Br| matches!(br, Br::Fixed(lp) if lp.has_pct());
     let pct_rows = d.row_defs.iter().any(|t| pct(t.min) || pct(t.max));
-    if cbh.is_nan() && (pct_rows || s.row_gap.is_some_and(|g| g.has_pct())) {
+    let fr_rows = d.row_defs.iter().any(|t| matches!(t.max, Br::Fr(_)));
+    let clamped = fr_rows && (h - out.bp()[1] - used).abs() > 0.01;
+    if cbh.is_nan() && (pct_rows || clamped || s.row_gap.is_some_and(|g| g.has_pct())) {
         let content = h - out.bp()[1];
         g = gap(s.row_gap, content);
         sizes = size_tracks(&d.row_defs, &asks, Room::Definite(content), g, stretch);
