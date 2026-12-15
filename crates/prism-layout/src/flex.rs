@@ -78,7 +78,6 @@ fn cross_align(container: &BoxStyle, item: &BoxStyle) -> Align {
         Align::Normal | Align::Auto => Align::Stretch,
         Align::FlexStart | Align::Legacy | Align::Left => Align::Start,
         Align::FlexEnd | Align::Right => Align::End,
-        Align::LastBaseline => Align::End,
         a => a,
     }
 }
@@ -457,22 +456,31 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     // Cross sizes of lines.
     let mut line_cross = Vec::with_capacity(d.lines.len());
     let mut line_base = Vec::with_capacity(d.lines.len());
+    // How far below the shared last baseline each line reaches.
+    let mut line_last = Vec::with_capacity(d.lines.len());
     for line in &d.lines {
         let (mut size, mut above, mut below) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut last_above, mut last_below) = (0.0f32, 0.0f32);
         for &c in &d.items[line.start as usize..line.end as usize] {
             let o = v.get(c);
             let st = cx.style(c);
-            if !column && cross_align(s, st) == Align::Baseline && !o.baseline.is_nan() {
+            let align = cross_align(s, st);
+            if !column && align == Align::Baseline && !o.baseline.is_nan() {
                 let a = o.margin[0] + o.baseline;
                 above = above.max(a);
                 below = below.max(o.outer_h() - a);
+            } else if !column && align == Align::LastBaseline && !o.last_baseline.is_nan() {
+                let a = o.margin[0] + o.last_baseline;
+                last_above = last_above.max(a);
+                last_below = last_below.max(o.outer_h() - a);
             } else if column {
                 size = size.max(o.outer_w());
             } else {
                 size = size.max(o.outer_h());
             }
         }
-        line_cross.push(size.max(above + below));
+        line_cross.push(size.max(above + below).max(last_above + last_below));
+        line_last.push(last_below);
         line_base.push(above);
     }
     let cross_avail = if column { cbw } else { cbh };
@@ -517,7 +525,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let flip_main = if column { reverse } else { reverse ^ s.rtl };
     let flip_cross = wrap_reverse ^ (column && s.rtl);
     let mut cross_pos = cross_start;
+    // The container's baselines: those its first (last) line's items share
+    // by baseline alignment, else the start-most (end-most) item's. The
+    // first line is the one that ends up first on the page.
     let (mut baseline, mut last_baseline) = (f32::NAN, f32::NAN);
+    let (mut shared_first, mut shared_last) = (f32::NAN, f32::NAN);
+    let n_lines = d.lines.len();
+    let (first_line, last_line) = match flip_cross {
+        true => (n_lines.saturating_sub(1), 0),
+        false => (0, n_lines.saturating_sub(1)),
+    };
     let order: Vec<usize> = (0..d.lines.len()).collect();
     for &li in &order {
         let line = d.lines[li].clone();
@@ -646,7 +663,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 (true, false) => cfree.max(0.0),
                 (false, true) => 0.0,
                 (false, false) => match cross_align(s, st) {
-                    Align::End => cfree,
+                    Align::LastBaseline if !column && !o.last_baseline.is_nan() => {
+                        lc - line_last[li] - o.margin[0] - o.last_baseline
+                    }
+                    Align::End | Align::LastBaseline => cfree,
                     Align::Center => cfree / 2.0,
                     Align::Baseline if !column && !o.baseline.is_nan() => {
                         line_base[li] - o.margin[0] - o.baseline
@@ -678,16 +698,29 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             } else {
                 (x0 + main_at, y0 + cross_at)
             };
-            let o2 = v.get(c).clone();
-            if baseline.is_nan() && li == 0 {
-                baseline = y + if o2.baseline.is_nan() {
-                    o2.h
-                } else {
-                    o2.baseline
-                };
+            let o2 = v.get(c);
+            let first = y + if o2.baseline.is_nan() {
+                o2.h
+            } else {
+                o2.baseline
+            };
+            let last = y + o2.last_baseline;
+            let align = cross_align(s, st);
+            if li == first_line {
+                if !column && align == Align::Baseline && !o2.baseline.is_nan() {
+                    shared_first = first;
+                }
+                if reverse || baseline.is_nan() {
+                    baseline = first;
+                }
             }
-            if !o2.last_baseline.is_nan() {
-                last_baseline = y + o2.last_baseline;
+            if li == last_line {
+                if !column && align == Align::LastBaseline && !o2.last_baseline.is_nan() {
+                    shared_last = last;
+                }
+                if !last.is_nan() && (!reverse || last_baseline.is_nan()) {
+                    last_baseline = last;
+                }
             }
             let w = v.set(c);
             w.x = x;
@@ -707,12 +740,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let h = used_height(cx, v, b, content.max(0.0));
     let o = v.set(b);
     o.h = h;
-    o.baseline = baseline;
-    o.last_baseline = if last_baseline.is_nan() {
-        baseline
-    } else {
-        last_baseline
-    };
+    let pick = |shared: f32, item: f32| if shared.is_nan() { item } else { shared };
+    o.baseline = pick(shared_first, baseline);
+    o.last_baseline = pick(shared_last, pick(last_baseline, o.baseline));
     o.mt = Collapse::of(o.margin[0]);
     o.mb = Collapse::of(o.margin[2]);
     o.through = false;

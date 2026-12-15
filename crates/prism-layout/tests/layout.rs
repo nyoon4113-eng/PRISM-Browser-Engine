@@ -640,3 +640,26 @@ fn fixed_tables_give_percent_columns_their_padding() {
     assert_eq!([w("#a"), w("#b"), w("#c")], [60.0, 42.0, 33.0]);
     assert_eq!([w("#z"), w("#p")], [0.0, 100.0]);
 }
+
+#[test]
+fn flex_items_line_up_by_first_and_last_baselines() {
+    // The inner row-reverse container's first baseline is its leftmost
+    // item's (30px down) and its last baseline its rightmost item's (10px
+    // down). `last baseline` lines the 20px item up with the 10px one.
+    let inner = "<div class=i id=IN><div style='font-size:10px'><span></span></div>\
+                 <div style='font-size:30px'><span></span></div></div>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.t{{display:flex;line-height:0;font-size:20px}}\
+             .i{{display:flex;flex-direction:row-reverse}}\
+             span{{display:inline-block;width:1em;height:1em}}</style>\
+             <div class=t style='align-items:baseline'><div id=a><span></span></div>{}</div>\
+             <div class=t style='align-items:last baseline'><div id=b><span></span></div>{}</div>",
+            inner.replace("IN", "i1"),
+            inner.replace("IN", "i2")
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1];
+    assert_eq!([y("#a") - y("#i1"), y("#i2") - y("#b")], [10.0, 10.0]);
+}
