@@ -333,6 +333,17 @@ fn read(path: &Path) -> Option<&'static [u8]> {
         Err(_) => std::fs::read(path).ok().map(|b| &*b.leak()),
     }
 }
+/// Families with free twins drawn to the same widths, so text set in
+/// them breaks lines at the same places.
+const TWINS: [(&str, &[&str]); 6] = [
+    ("arial", &["liberation sans", "arimo"]),
+    ("helvetica", &["liberation sans", "arimo"]),
+    ("times new roman", &["liberation serif", "tinos"]),
+    ("times", &["liberation serif", "tinos"]),
+    ("courier new", &["liberation mono", "cousine"]),
+    ("courier", &["liberation mono", "cousine"]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,14 +374,3 @@ mod tests {
         assert_eq!(db.best("b", 400, false), None);
     }
 }
-
-/// Families with free twins drawn to the same widths, so text set in
-/// them breaks lines at the same places.
-const TWINS: [(&str, &[&str]); 6] = [
-    ("arial", &["liberation sans", "arimo"]),
-    ("helvetica", &["liberation sans", "arimo"]),
-    ("times new roman", &["liberation serif", "tinos"]),
-    ("times", &["liberation serif", "tinos"]),
-    ("courier new", &["liberation mono", "cousine"]),
-    ("courier", &["liberation mono", "cousine"]),
-];
