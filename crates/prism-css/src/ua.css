@@ -10,11 +10,16 @@ dl, dt, menu, ol, ul, fieldset, details, summary, optgroup, frameset, frame {
 }
 
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param,
-rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
+noscript, rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
   display: none;
 }
 
 li { display: list-item; }
+
+/* A closed <details> shows only its summary, which wears a triangle. */
+summary { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details:not([open]) > :not(summary:first-of-type) { display: none; }
 table {
   display: table;
   box-sizing: border-box;
