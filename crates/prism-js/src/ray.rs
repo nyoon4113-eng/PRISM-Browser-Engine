@@ -165,7 +165,14 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
     let sites: Box<[CallSite]> = (0..if direct { calls } else { 0 })
         .map(|_| CallSite { callee: Cell::new(EMPTY), ..CallSite::default() })
         .collect();
-    let mut a = Asm { direct, global, sites: sites.as_ptr(), ..Asm::default() };
+    let params = func.params as i64;
+    let consts = func.consts.iter().enumerate();
+    let consts = consts.filter(|(_, c)| c.is_num()).map(|(j, c)| (params + j as i64, c.0));
+    let consts = consts.collect();
+    let mut a = Asm { direct, global, sites: sites.as_ptr(), consts, ..Asm::default() };
+    // Where jumps land, what is known about registers starts over.
+    let landings: Vec<usize> =
+        insts.iter().filter_map(|i| i.target).chain(entries.iter().map(|&e| e as usize)).collect();
     // rbx keeps the engine for property access; it is saved here and put
     // back at every exit.
     a.bytes(&[0x53, 0x48, 0x89, 0xCB]); // push rbx; mov rbx, rcx
@@ -186,7 +193,6 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
     let direct = entries.contains(&0).then(|| {
         let at = a.out.len();
         a.bytes(&[0x53]); // push rbx
-        let params = func.params as i64;
         for (j, c) in func.consts.iter().enumerate() {
             a.imm64(0, c.0);
             a.store(7, 8 * (params + j as i64), 0);
@@ -197,11 +203,64 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
         a.jmp(Target::Pc(0));
         at
     });
+    a.reuse = reused_objects(func, &insts, &landings);
     for i in &insts {
+        if landings.contains(&i.pc) {
+            a.nums.clear();
+            a.shapes.clear();
+        }
         a.label(i.pc);
         a.inst(func, i);
+        a.written(i);
+        if a.rejoined || i.op == Op::Call {
+            a.shapes.clear();
+            a.rejoined = false;
+        }
     }
     exec::Code::new(&a.finish()).map(|code| Ray { code, entries, sites, direct })
+}
+
+/// The object register of a property instruction Ray reads in machine
+/// code (not `.length`).
+fn prop_object(func: &Func, i: &Inst) -> Option<i64> {
+    match i.op {
+        Op::GetProp if func.atoms[i.args[2] as usize] != crate::heap::A_LENGTH => Some(i.args[1]),
+        Op::SetProp => Some(i.args[0]),
+        _ => None,
+    }
+}
+
+/// The register an instruction overwrites, if any.
+fn writes(i: &Inst) -> Option<i64> {
+    use Op::*;
+    match i.op {
+        Jmp | JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe
+        | SetProp | Ret => None,
+        _ => i.args.first().copied(),
+    }
+}
+
+/// The pcs of property instructions whose object register is used again
+/// by a later property instruction before a landing, a call, a jump away
+/// or a write to that register.
+fn reused_objects(func: &Func, insts: &[Inst], landings: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (k, i) in insts.iter().enumerate() {
+        let Some(obj) = prop_object(func, i) else { continue };
+        for j in &insts[k + 1..] {
+            if landings.contains(&j.pc) || matches!(j.op, Op::Call | Op::Jmp | Op::Ret) {
+                break;
+            }
+            if prop_object(func, j) == Some(obj) {
+                out.push(i.pc);
+                break;
+            }
+            if writes(j) == Some(obj) || !knows(j) {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// One decoded instruction.
@@ -304,6 +363,25 @@ struct Asm {
     labels: std::collections::HashMap<usize, usize>,
     /// rel32 fields to fill in, and where they jump.
     fixups: Vec<(usize, Target)>,
+    /// Constant registers holding numbers, and their bits: these are
+    /// written into the code instead of read and checked.
+    consts: Vec<(i64, u64)>,
+    /// Registers already checked to hold numbers since the last place a
+    /// jump can land (like Maglev's known types). Only this function's own
+    /// instructions write its registers, so a check holds until one does.
+    nums: Vec<i64>,
+    /// Registers whose object's shape was checked since the last landing,
+    /// with no call or helper since (only those can change a shape).
+    shapes: Vec<(i64, u32)>,
+    /// A helper was called in the instruction just written, so known
+    /// shapes are forgotten. Today no helper moves a property that is
+    /// already found (even a dictionary keeps every value in its place),
+    /// but getters, setters and proxies will run JavaScript there.
+    rejoined: bool,
+    /// Property instructions whose object a later one in the same straight
+    /// stretch uses again: their misses go back to Glow, so the shape is
+    /// certain after them.
+    reuse: Vec<usize>,
 }
 
 impl Asm {
@@ -341,11 +419,45 @@ impl Asm {
     /// rax (`x` = 0) or rcx (`x` = 1) = register `r`, leaving to Glow at
     /// `pc` unless it holds a number.
     fn load_num(&mut self, x: u8, r: i64, pc: usize) {
+        if let Some(&(_, bits)) = self.consts.iter().find(|c| c.0 == r) {
+            self.imm64(x, bits); // mov rax/rcx, the constant
+            self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC0 | x << 3 | x]); // movq xmm0/xmm1, rax/rcx
+            return;
+        }
+        if self.nums.contains(&r) {
+            self.bytes(&[0xF2, 0x0F, 0x10]);
+            self.slot(x, r); // movsd xmm0/xmm1, [rdi + 8r]
+            return;
+        }
+        self.nums.push(r);
         self.bytes(&[0x48, 0x8B]);
         self.slot(x, r); // mov rax/rcx, [rdi + 8r]
         self.bytes(&[0x4C, 0x39, 0xC0 | x]); // cmp rax/rcx, r8
         self.jcc(0x83, Target::Exit(pc)); // jae: not a number
         self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC0 | x << 3 | x]); // movq xmm0/xmm1, rax/rcx
+    }
+    /// After instruction `i`: forget what it overwrote, and remember a
+    /// number it wrote.
+    fn written(&mut self, i: &Inst) {
+        use Op::*;
+        let a = &i.args;
+        let number = match i.op {
+            Add | Sub | Mul | Div | Inc | Dec | IncJmpLt | LoadInt | LoadNum => true,
+            Mov => self.nums.contains(&a[1]),
+            LoadUndef | LoadNull | LoadTrue | LoadFalse | GetProp | GetElem | GetGlobal | Call => {
+                false
+            }
+            // These write no register.
+            Jmp | JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe
+            | SetProp | Ret => return,
+            // Glow runs anything else, so this point is never reached in Ray.
+            _ => return self.nums.clear(),
+        };
+        self.nums.retain(|&r| r != a[0]);
+        self.shapes.retain(|s| s.0 != a[0]);
+        if number {
+            self.nums.push(a[0]);
+        }
     }
     /// Register `r` = the number in xmm0, as `Value::num` stores it.
     fn store_num(&mut self, r: i64) {
@@ -628,12 +740,14 @@ impl Asm {
             self.load(0, 7, 8 * (args + j));
             self.store(2, 8 * j, 0);
         }
-        // Into the callee's Ray code.
-        self.bytes(&[0x57, 0x56, 0x41, 0x50, 0x48, 0x83, 0xEC, 0x08]); // push rdi, rsi, r8; keep 16-aligned
+        // Into the callee's Ray code. Ray code never changes rsi or r8,
+        // and leaves rdi as it found it, so nothing needs saving: the
+        // caller's registers are rdi - 8 * regs again afterwards. The
+        // return address and the callee's `push rbx` keep rsp 16-aligned.
         self.bytes(&[0x48, 0x89, 0xD7]); // mov rdi, rdx
         self.bytes(&[0x41, 0xFF, 0x92]); // call [r10 + entry]
         self.u32(std::mem::offset_of!(CallSite, entry) as u32);
-        self.bytes(&[0x48, 0x83, 0xC4, 0x08, 0x41, 0x58, 0x5E, 0x5F]); // pop them back
+        self.lea(7, 7, -8 * func.regs as i64); // lea rdi, [rdi - 8 * regs]
         self.bytes(&[0x3D]);
         self.u32(RET as u32); // cmp eax, RET
         let other = self.forward(Some(0x85));
@@ -780,13 +894,65 @@ impl Asm {
         pc: usize,
     ) {
         let ic = func.slots[slot as usize].ic.as_ptr() as u64;
-        let mut miss = Vec::new();
-        self.fast_entry(obj, &mut miss);
         // The colors have settled, so the shape the cache holds now is the
         // one this instruction meets: bet on it, written into the machine
         // code (like V8's optimizing tiers). Another shape takes the miss
         // path, which asks the cache as it is then.
         let (shape, off) = func.slots[slot as usize].ic.get();
+        if shape != crate::feedback::NO_SHAPE && self.shapes.contains(&(obj, shape)) {
+            // Already checked in this stretch, and nothing since could
+            // change it: no checks and no miss path at all.
+            self.bytes(&[0x8B]);
+            self.slot(0, obj); // mov eax, [rdi + 8obj]: the object's index
+            self.bytes(&[0x48, 0xC1, 0xE0, L::FAST_SIZE.trailing_zeros() as u8]); // shl rax, log2(FAST_SIZE)
+            self.rex(true, 0, 3);
+            self.bytes(&[0x03]);
+            self.mem(0, 3, L::FAST_PTR as i64); // rax = its fast entry
+            self.load(1, 0, L::FAST_SLOTS as i64); // rcx = the values
+            match (get, set) {
+                (Some(dst), _) => {
+                    self.load(0, 1, 8 * off as i64);
+                    self.store(7, 8 * dst, 0);
+                }
+                (_, Some(v)) => {
+                    self.load(2, 7, 8 * v);
+                    self.store(1, 8 * off as i64, 2);
+                }
+                _ => unreachable!("a get or a set"),
+            }
+            return;
+        }
+        let mut miss = Vec::new();
+        self.fast_entry(obj, &mut miss);
+        if shape != crate::feedback::NO_SHAPE && self.reuse.contains(&pc) {
+            // A later instruction relies on this shape, so a miss goes back
+            // to Glow (which redoes this instruction) instead of a helper
+            // that could run JavaScript and come back.
+            self.bytes(&[0x81]);
+            self.mem(7, 1, L::FAST_SHAPE as i64);
+            self.u32(shape); // cmp dword [rcx + shape], the shape
+            miss.push(self.forward(Some(0x85)));
+            self.load(1, 1, L::FAST_SLOTS as i64); // rcx = the values
+            match (get, set) {
+                (Some(dst), _) => {
+                    self.load(0, 1, 8 * off as i64);
+                    self.store(7, 8 * dst, 0);
+                }
+                (_, Some(v)) => {
+                    self.load(2, 7, 8 * v);
+                    self.store(1, 8 * off as i64, 2);
+                }
+                _ => unreachable!("a get or a set"),
+            }
+            let done = self.forward(None);
+            for m in miss {
+                self.here(m);
+            }
+            self.exit(pc);
+            self.here(done);
+            self.shapes.push((obj, shape));
+            return;
+        }
         if shape != crate::feedback::NO_SHAPE {
             self.bytes(&[0x81]);
             self.mem(7, 1, L::FAST_SHAPE as i64);
@@ -869,6 +1035,7 @@ impl Asm {
     /// Calls a property helper `f(vm, func, regs, x, y, z)`, then leaves
     /// to Glow at `pc` if it could not do the fast case.
     fn helper(&mut self, f: u64, func: &Func, [x, y, z]: [i64; 3], pc: usize) {
+        self.rejoined = true;
         self.bytes(&[0x48, 0x89, 0xFA]); // mov rdx, rdi: the registers
         self.bytes(&[0x57, 0x56, 0x41, 0x50]); // push rdi; push rsi; push r8
         self.bytes(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8: keeps the stack 16-aligned

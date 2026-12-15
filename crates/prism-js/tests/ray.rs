@@ -323,3 +323,19 @@ fn ray_after_a_warm_up_matches_glow() {
         }
     }
 }
+
+#[test]
+fn known_numbers_start_over_where_jumps_land() {
+    // Ray stops re-checking a register it has seen hold a number, but only
+    // until a jump can land: here the jump brings null or true, the path
+    // that falls through brings a number.
+    let cases = [
+        "let s = 0; for (let i = 0; i < 3000; i++) { let v = null; if (i > 1000) v = i - 1; s = s + v } console.log(s)",
+        "let s = 0; for (let i = 0; i < 3000; i++) { let v = true; if (i % 3 > 0) v = i * 2; s = s - v; s = s + v + v } console.log(s)",
+        "const o = { a: true }; let s = 0; for (let i = 0; i < 3000; i++) { let v = i - 1; s = s + v; v = o.a; s = s + v; v = i * 2; s = s - v; v = null; s = s + v } console.log(s)",
+        "function f(n) { let v = n + 0; if (n > 5) { v = undefined } return v * 2 } let s = 0; for (let i = 0; i < 50; i++) s = s + f(i % 9); console.log(s)",
+    ];
+    for src in cases {
+        same(src);
+    }
+}
