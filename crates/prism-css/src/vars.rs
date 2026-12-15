@@ -84,9 +84,13 @@ pub(crate) struct Shared {
     depth: u8,
 }
 
-/// Past this many levels, a new list copies everything into one, so a
-/// look-up never walks far.
-const MAX_LEVELS: u8 = 8;
+/// Past this many levels, a new list folds the small ones above it into
+/// one, so a look-up never walks far.
+const MAX_LEVELS: u8 = 24;
+
+/// A list with more properties than this (like a page's `:root`) is
+/// never folded into another: it stays shared by everything below it.
+const BIG: usize = 64;
 
 impl Shared {
     fn get(&self, name: &str) -> Option<&Toks> {
@@ -110,20 +114,63 @@ impl Shared {
         }
         out
     }
+
+    /// Whether both were built the same way from equal parts: a quick
+    /// check that is enough, but not needed, for equal lists.
+    fn built_alike(&self, other: &Shared) -> bool {
+        std::ptr::eq(self, other)
+            || (self.print == other.print
+                && self.own == other.own
+                && match (&self.up, &other.up) {
+                    (Some(a), Some(b)) => a.built_alike(b),
+                    (a, b) => a.is_none() && b.is_none(),
+                })
+    }
+
+    /// A new level `own` on top of `up`. When the chain gets long, the
+    /// small levels above the nearest big one are folded into `own`.
+    fn on_top(own: Map<Arc<str>, Option<Toks>>, up: &Arc<Shared>, print: u64) -> Shared {
+        if up.depth < MAX_LEVELS {
+            return Shared {
+                own,
+                up: Some(up.clone()),
+                print,
+                depth: up.depth + 1,
+            };
+        }
+        let mut small = Vec::new();
+        let mut base = up;
+        while base.own.len() <= BIG {
+            small.push(base);
+            match &base.up {
+                Some(next) => base = next,
+                None => break,
+            }
+        }
+        let mut merged: Map<Arc<str>, Option<Toks>> = Map::default();
+        let base = if base.own.len() <= BIG && base.up.is_none() {
+            None
+        } else {
+            Some(base.clone())
+        };
+        for level in small.iter().rev() {
+            merged.extend(level.own.iter().map(|(n, t)| (n.clone(), t.clone())));
+        }
+        merged.extend(own);
+        let depth = base.as_ref().map_or(1, |b| b.depth + 1);
+        Shared {
+            own: merged,
+            up: base,
+            print,
+            depth,
+        }
+    }
 }
 
 impl PartialEq for Vars {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(a), Some(b)) => {
-                Arc::ptr_eq(a, b)
-                    || (a.print == b.print
-                        && match (&a.up, &b.up) {
-                            // Siblings that set the same properties.
-                            (Some(x), Some(y)) if Arc::ptr_eq(x, y) => a.own == b.own,
-                            _ => a.flat() == b.flat(),
-                        })
-            }
+            (Some(a), Some(b)) => a.print == b.print && (a.built_alike(b) || a.flat() == b.flat()),
             (a, b) => a.is_none() && b.is_none(),
         }
     }
@@ -169,27 +216,13 @@ impl Vars {
             own.insert(name.clone(), new);
         }
         let shared = match &parent.0 {
-            Some(up) if up.depth < MAX_LEVELS => Shared {
+            Some(up) => Shared::on_top(own, up, print),
+            None => Shared {
                 own,
-                up: Some(up.clone()),
+                up: None,
                 print,
-                depth: up.depth + 1,
+                depth: 1,
             },
-            up => {
-                let mut flat = up.as_ref().map(|u| u.flat()).unwrap_or_default();
-                for (name, toks) in own {
-                    match toks {
-                        Some(t) => flat.insert(name, t),
-                        None => flat.remove(&name),
-                    };
-                }
-                Shared {
-                    own: flat.into_iter().map(|(n, t)| (n, Some(t))).collect(),
-                    up: None,
-                    print,
-                    depth: 1,
-                }
-            }
         };
         Vars(Some(Arc::new(shared)))
     }
