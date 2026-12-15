@@ -255,6 +255,7 @@ macro_rules! jump {
         $st.pc = ($st.pc as isize + $off) as usize;
         if $off < 0 {
             t!($vm, $st, $vm.safepoint($st.at().top));
+            $vm.warm_tick(&$st.func);
         }
     }};
 }
@@ -285,6 +286,7 @@ macro_rules! instructions {
             pub(crate) fn glow(&mut self, stop: usize) -> Result<Value, Throw> {
                 let $vm = self;
                 let mut $st = St::load($vm, stop);
+                $vm.watch(&$st.func);
                 loop {
                     if $vm.trail_full {
                         $vm.trail_step($st.func.id, $st.pc);

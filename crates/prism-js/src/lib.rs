@@ -178,7 +178,7 @@ impl Engine {
         TrailFile {
             level: self.trail.level,
             seed: self.opts.seed,
-            feedback: self.feedback_on,
+            feedback: self.feedback_wanted,
             source_hash: trail::source_hash(source),
             fuel: self.opts.fuel,
             memory_limit: self.opts.memory_limit as u64,

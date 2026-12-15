@@ -226,7 +226,10 @@ pub struct Engine {
     /// Rainbow typing shapes per (function, slot), at most
     /// [`crate::feedback::MAX_SHAPES`] each.
     pub(crate) shapes: FxMap<(u32, u16), Vec<u32>>,
+    /// Record Rainbow typing colors in the running function now.
     pub(crate) feedback_on: bool,
+    /// Whether Rainbow typing is on at all.
+    pub(crate) feedback_wanted: bool,
     pub(crate) trail: Trail,
     /// Layout answers to give back while replaying a Light Trail.
     pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
@@ -293,6 +296,7 @@ impl Engine {
             funcs: Vec::new(),
             shapes: FxMap::default(),
             feedback_on: opts.feedback,
+            feedback_wanted: opts.feedback,
             trail: Trail::new(opts.trail),
             replaying: None,
             trail_full: opts.trail == TrailLevel::Full,
@@ -358,6 +362,23 @@ impl Engine {
         let r = self.glow(stop);
         self.nested -= 1;
         r
+    }
+
+    /// Rainbow typing records colors only while the running function is
+    /// still warming up.
+    #[inline(always)]
+    pub(crate) fn watch(&mut self, f: &Func) {
+        self.feedback_on = self.feedback_wanted && f.warm.get() > 0;
+    }
+
+    /// One more call or loop turn of `f`: counts down its warm-up.
+    #[inline(always)]
+    pub(crate) fn warm_tick(&mut self, f: &Func) {
+        let w = f.warm.get();
+        if w > 0 {
+            f.warm.set(w - 1);
+        }
+        self.feedback_on = self.feedback_wanted && w > 1;
     }
 
     /// Starts a call's frame.
@@ -471,12 +492,19 @@ impl Engine {
                 // Copy the arguments that have a parameter; the rest start undefined.
                 let n = argc.min(func.params as usize);
                 let from = st.base + args;
-                self.regs.copy_within(from..from + n, base);
+                // One value at a time: calls pass few values, and a library
+                // copy costs more than the copying itself.
+                for j in 0..n {
+                    self.regs[base + j] = self.regs[from + j];
+                }
                 self.regs[base + n..need].fill(Value::UNDEFINED);
                 let k = base + func.params as usize;
-                self.regs[k..k + func.consts.len()].copy_from_slice(&func.consts);
+                for (j, &c) in func.consts.iter().enumerate() {
+                    self.regs[k + j] = c;
+                }
                 self.frames.last_mut().expect("caller").pc = st.pc;
                 self.push_frame(func.clone(), base, env, this, dst, construct);
+                self.warm_tick(&func);
                 Ok(Some((func, base)))
             }
             Kind::Native(id) => {
@@ -521,6 +549,7 @@ impl Engine {
             return Some(v);
         }
         st.resume(self);
+        self.watch(&st.func);
         self.regs[st.base + ret] = v;
         None
     }
@@ -544,6 +573,7 @@ impl Engine {
                 return Err(err);
             }
             st = St::load(self, st.stop);
+            self.watch(&st.func);
         }
     }
 

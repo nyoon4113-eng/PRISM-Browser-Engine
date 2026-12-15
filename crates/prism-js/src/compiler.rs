@@ -20,6 +20,13 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// How many calls and loop turns a function records Rainbow typing colors
+/// for. By then its colors have settled: code that ran this often has
+/// shown its types, and recording them on every instruction after that
+/// would cost a third of Glow's time in hot loops. Colors never change a
+/// result, so this only changes what is recorded, not what a script does.
+pub const WARM_UP: u32 = 10_000;
+
 /// Most number literals one function keeps in registers (see `Func::consts`).
 const MAX_CONSTS: usize = 16;
 
@@ -58,6 +65,9 @@ pub struct Func {
     pub handlers: Vec<Handler>,
     /// Rainbow typing feedback and inline caches, one per feedback slot.
     pub slots: Box<[Slot]>,
+    /// Calls and loop turns left before this function's colors settle and
+    /// Glow stops recording them (see [`WARM_UP`]).
+    pub warm: Cell<u32>,
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,
@@ -601,6 +611,7 @@ impl Compiler<'_> {
             params,
             arrow,
             consts: consts.iter().map(|&n| Value::num(n)).collect(),
+            warm: Cell::new(WARM_UP),
             ..Func::default()
         };
         let regs = params as u16 + consts.len() as u16;

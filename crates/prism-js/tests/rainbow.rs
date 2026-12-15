@@ -138,3 +138,28 @@ fn small_int_and_decimal_are_told_apart() {
         assert_eq!(colors_of(&vm, "Neg"), want, "{n}");
     }
 }
+
+#[test]
+fn colors_settle_after_warm_up() {
+    let warm = prism_js::compiler::WARM_UP;
+    // A decimal seen while `t` warms up is recorded.
+    let (mut vm, _) = common::engine(Options::default());
+    vm.run("function t(a) { return a - 1 } t(0.5); for (let i = 0; i < 20000; i++) t(i)")
+        .expect("runs");
+    assert_eq!(colors_of(&vm, "Sub"), "int|num, int");
+    // One seen only after `t` has run WARM_UP times is not: by then Glow
+    // has stopped recording, so hot code skips the work.
+    let (mut vm, _) = common::engine(Options::default());
+    vm.run(&format!(
+        "function t(a) {{ return a - 1 }} for (let i = 0; i < {warm}; i++) t(i); t(0.5)"
+    ))
+    .expect("runs");
+    assert_eq!(colors_of(&vm, "Sub"), "int, int");
+    // The same goes for loop turns inside one call.
+    let (mut vm, _) = common::engine(Options::default());
+    vm.run(&format!(
+        "function t() {{ let s = 0; for (let i = 0; i < {warm} + 5; i++) s = s - (i < {warm} ? 1 : 0.5); return s }} t()"
+    ))
+    .expect("runs");
+    assert_eq!(colors_of(&vm, "Sub"), "int, int");
+}
