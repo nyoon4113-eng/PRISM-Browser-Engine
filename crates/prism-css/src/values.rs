@@ -14,6 +14,7 @@ use crate::anim::{self, Easing, Frames, Func};
 use crate::color::Color;
 use crate::decor::{self, Image, Shadow};
 use crate::grid::{self, Grid};
+use crate::layers;
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
 use crate::vars::Pending;
@@ -352,7 +353,26 @@ pub(crate) enum Type {
     Shadow,
     /// One `background-image` layer, or `none`.
     Image,
+    /// Where a background or mask picture sits: an x part and a y part
+    /// (see `layers.rs`). `three` takes the three-piece forms, like
+    /// `right 10px top`, which `background-position` takes and
+    /// `mask-position` does not.
+    Position {
+        three: bool,
+    },
+    /// How big a background or mask picture is drawn: `cover`, `contain`
+    /// or a width and a height.
+    BgSize,
+    /// Whether a background or mask picture repeats, across and down.
+    Repeat,
 }
+
+/// A length or percentage, for writing back the parts of other types.
+const LENGTH: Type = Type::Length {
+    min0: false,
+    percent: true,
+    words: &[],
+};
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
 pub const SAFE: u8 = 64;
@@ -418,7 +438,10 @@ impl Type {
             | Type::AutoTracks
             | Type::Time { .. }
             | Type::Easing
-            | Type::Origin => &[],
+            | Type::Origin
+            | Type::Position { .. }
+            | Type::BgSize
+            | Type::Repeat => &[],
         }
     }
 
@@ -436,8 +459,12 @@ impl Type {
             }
             return Some(Value::List(items.into()));
         }
-        if let Type::Origin = self {
-            return origin(input);
+        match self {
+            Type::Origin => return origin(input),
+            Type::Position { three } => return layers::position(input, *three),
+            Type::BgSize => return layers::size(input),
+            Type::Repeat => return layers::repeat(input),
+            _ => {}
         }
         if let Type::Ratio = self {
             return ratio(input);
@@ -460,6 +487,7 @@ impl Type {
         match self {
             Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
             Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin | Type::Ratio => None,
+            Type::Position { .. } | Type::BgSize | Type::Repeat => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
                 Tok::Str(text)
@@ -530,6 +558,19 @@ impl Type {
             }
             (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
             (Type::Shadow | Type::Image, v) => decor::compute(v, cx),
+            (Type::Position { .. }, v) => layers::compute_position(v, cx),
+            (Type::BgSize, Value::List(wh)) => {
+                let side = Type::Length {
+                    min0: true,
+                    percent: true,
+                    words: &[],
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(_) => v.clone(),
+                    _ => side.compute(v, cx),
+                };
+                Value::List(wh.iter().map(at).collect())
+            }
             (Type::Ratio, Value::List(parts)) => {
                 let side = Type::Number {
                     min0: true,
@@ -667,6 +708,16 @@ impl Type {
                 return parts.join(" ");
             }
             (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Position { .. }, v) => return layers::position_css(v, |v| LENGTH.to_css(v)),
+            (Type::BgSize, Value::Keyword(k)) => return layers::SIZES[*k as usize].into(),
+            (Type::BgSize, Value::List(wh)) => {
+                let side = |v: &Value| match v {
+                    Value::Keyword(_) => "auto".to_owned(),
+                    _ => LENGTH.to_css(v),
+                };
+                return format!("{} {}", side(&wh[0]), side(&wh[1]));
+            }
+            (Type::Repeat, Value::Keyword(k)) => return layers::repeat_css(*k),
             (Type::Content, Value::List(parts)) => return crate::content::to_css(parts),
             (Type::Ratio, Value::List(parts)) => {
                 let n = parts.len();

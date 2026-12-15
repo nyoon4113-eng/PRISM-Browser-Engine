@@ -173,9 +173,11 @@ fn shorthands_split_and_join() {
         "italic bold 12px serif"
     );
     assert_eq!(declared("font: 12px", "font"), "");
-    // Only the color of `background` is kept so far.
     let bg = "background: url(a.png) no-repeat 0 0 / 10px #f8f9fa";
     assert_eq!(declared(bg, "background-color"), "rgb(248, 249, 250)");
+    assert_eq!(declared(bg, "background-repeat"), "no-repeat");
+    assert_eq!(declared(bg, "background-position"), "0px 0px");
+    assert_eq!(declared(bg, "background-size"), "10px auto");
     assert_eq!(
         declared("background: none", "background-color"),
         "transparent"
@@ -1053,4 +1055,71 @@ fn form_controls_match_their_state() {
     assert_eq!(get(&dom, &s, "d", "padding-left"), "3px");
     // Only form controls are enabled or disabled.
     assert_eq!(get(&dom, &s, "e", "padding-top"), "0px");
+}
+
+#[test]
+fn positions_sizes_and_repeats_read_back_as_browsers_write_them() {
+    let read = |prop: &str, value: &str| declared(&format!("{prop}: {value}"), prop);
+    for (value, want) in [
+        ("1px", "1px center"),
+        ("center left", "left center"),
+        ("bottom", "center bottom"),
+        ("right 11% bottom", "right 11% bottom"),
+        ("bottom 16% left", "left bottom 16%"),
+        ("top 17px right 18px", "right 18px top 17px"),
+        ("top left", "left top"),
+        (
+            "left 12px top 13px, center",
+            "left 12px top 13px, center center",
+        ),
+    ] {
+        assert_eq!(read("background-position", value), want, "{value}");
+    }
+    for bad in [
+        "left right",
+        "top bottom",
+        "1% center 2px",
+        "50% top 8px",
+        "right 7% 50%",
+    ] {
+        assert_eq!(read("background-position", bad), "", "{bad}");
+    }
+    // Masks take no three-piece positions.
+    assert_eq!(read("mask-position", "left 10px center"), "");
+    assert_eq!(
+        read("mask-position", "right 30% top 60px"),
+        "right 30% top 60px"
+    );
+    assert_eq!(read("background-size", "1px"), "1px auto");
+    assert_eq!(read("background-size", "auto auto"), "auto");
+    assert_eq!(
+        read("background-size", "auto 1px, 2% 3%, contain"),
+        "auto 1px, 2% 3%, contain"
+    );
+    assert_eq!(read("background-size", "-1px"), "");
+    assert_eq!(read("background-repeat", "repeat no-repeat"), "repeat-x");
+    assert_eq!(read("background-repeat", "round round"), "round");
+    assert_eq!(read("background-repeat", "space repeat"), "space repeat");
+    assert_eq!(read("background-repeat", "repeat repeat-x"), "");
+    let (dom, styler) = page(
+        "<p id=p style='font-size: 40px; background-position: right 7% bottom, top 17px right -18px, \
+         calc(10px + 0.5em) center; background-size: calc(10px - 0.5em) 3%'>hi</p>",
+    );
+    assert_eq!(
+        get(&dom, &styler, "p", "background-position"),
+        "93% 100%, calc(100% + 18px) 17px, 30px 50%"
+    );
+    assert_eq!(get(&dom, &styler, "p", "background-size"), "0px 3%");
+}
+
+#[test]
+fn the_mask_shorthand_sets_each_layer() {
+    let mask = "-webkit-mask: url(a.svg) 0 0/contain no-repeat, url(b.svg) center";
+    assert_eq!(declared(mask, "mask-size"), "contain, auto");
+    assert_eq!(declared(mask, "mask-repeat"), "no-repeat, repeat");
+    assert_eq!(declared(mask, "mask-position"), "0px 0px, center center");
+    assert_eq!(declared("mask: url(a.svg) red", "mask-image"), "");
+    let bg = "background: rgba(0,0,0,0.8) url(a.svg) center no-repeat";
+    assert_eq!(declared(bg, "background-position"), "center center");
+    assert_eq!(declared(bg, "background-repeat"), "no-repeat");
 }
