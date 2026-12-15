@@ -12,7 +12,10 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, layout_tree,
     relayout, set_width, used_height,
 };
-use crate::style::{Align, Lp, SAFE_CONTENT, SAFE_JUSTIFY_CONTENT, Size};
+use crate::style::{
+    Align, BoxStyle, Lp, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY_CONTENT, SAFE_JUSTIFY_ITEMS,
+    SAFE_JUSTIFY_SELF, SAFE_SELF, SELF_JUSTIFY_ITEMS, SELF_JUSTIFY_SELF, Size,
+};
 use crate::tree::{ABS, Kind};
 use prism_css::{Areas, Breadth, Grid, Line, Repeat, Track, kw};
 use std::sync::Arc;
@@ -1149,6 +1152,30 @@ pub(crate) fn self_align(container: Align, item: Align) -> Align {
     }
 }
 
+/// An item's `justify-self`, with `self-start` and `self-end`, which follow
+/// the item's own direction, swapped when it runs the other way from the grid.
+fn justify_self(s: &BoxStyle, st: &BoxStyle) -> Align {
+    let js = self_align(s.justify_items, st.justify_self);
+    let says_self = match st.justify_self {
+        Align::Auto => s.unsafe_align & SELF_JUSTIFY_ITEMS != 0,
+        _ => st.unsafe_align & SELF_JUSTIFY_SELF != 0,
+    };
+    match js {
+        Align::Start if says_self && st.rtl != s.rtl => Align::End,
+        Align::End if says_self && st.rtl != s.rtl => Align::Start,
+        other => other,
+    }
+}
+
+/// Whether an item's self-alignment says `safe`: by its own `*-self`
+/// (`own`, with flag `own_bit`), or by the grid's `*-items` when that is `auto`.
+fn safe_self(s: &BoxStyle, st: &BoxStyle, own: Align, items_bit: u16, own_bit: u16) -> bool {
+    match own {
+        Align::Auto => s.unsafe_align & items_bit != 0,
+        _ => st.unsafe_align & own_bit != 0,
+    }
+}
+
 /// Step 2: places the items, sizes the columns and sets item widths.
 pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let s = cx.style(b);
@@ -1331,6 +1358,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let o = v.get(c).clone();
         let free_h = area_h - o.outer_h();
+        // A `safe` item too tall for its area keeps to the start.
+        let al = match free_h < 0.0 && safe_self(s, st, st.align_self, SAFE_ITEMS, SAFE_SELF) {
+            true => Align::Start,
+            false => al,
+        };
         let dy = match (st.margin[0].is_none(), st.margin[2].is_none()) {
             (true, true) => free_h.max(0.0) / 2.0,
             (true, false) => free_h.max(0.0),
@@ -1344,7 +1376,17 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             },
         };
         let free_w = area_w - o.outer_w();
-        let js = self_align(s.justify_items, st.justify_self);
+        let js = match free_w < 0.0
+            && safe_self(
+                s,
+                st,
+                st.justify_self,
+                SAFE_JUSTIFY_ITEMS,
+                SAFE_JUSTIFY_SELF,
+            ) {
+            true => Align::Start,
+            false => justify_self(s, st),
+        };
         // How far from the area's start edge, which is its right edge in
         // right-to-left text.
         let from_start = match js {

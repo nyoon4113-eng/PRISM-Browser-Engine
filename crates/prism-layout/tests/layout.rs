@@ -796,3 +796,23 @@ fn grid_items_line_up_by_their_last_baselines() {
         [20.0, 0.0, 50.0]
     );
 }
+
+#[test]
+fn grid_self_start_follows_the_item_and_safe_keeps_to_the_start() {
+    // #a runs right to left, so its self-start is the right edge of its
+    // 100px column. #b is 150px wide in a 100px column: plain center
+    // spills 25px past both edges, safe center keeps it at the start.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-columns:100px 100px;width:200px}}\
+             .g div{{height:10px}}</style>\
+             <div class=g id=g><div id=a style='direction:rtl;width:20px;justify-self:self-start'></div>\
+             <div style='width:20px'></div>\
+             <div id=b style='width:150px;justify-self:center'></div><div></div>\
+             <div id=c style='width:150px;justify-self:safe center'></div></div>"
+        ),
+        false,
+    );
+    let x = |id: &str| rect(&dom, &page, id)[0] - rect(&dom, &page, "#g")[0];
+    assert_eq!([x("#a"), x("#b"), x("#c")], [80.0, -25.0, 0.0]);
+}

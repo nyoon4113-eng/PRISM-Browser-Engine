@@ -156,29 +156,60 @@ pub enum Align {
     /// `flex-start` and `flex-end`: follow `flex-direction`.
     FlexStart,
     FlexEnd,
-    /// `self-start` and `self-end`: follow the item's own direction. Same
-    /// as start and end here, where everything is horizontal.
+    /// `legacy`, the starting `justify-items`. (`self-start` and `self-end`
+    /// read as start and end; a grid flips them for an item whose direction
+    /// differs, see [`SELF_JUSTIFY_SELF`].)
     Legacy,
 }
 
 /// `align-content` says `unsafe`.
-pub const UNSAFE_CONTENT: u8 = 1;
+pub const UNSAFE_CONTENT: u16 = 1;
 /// `align-self` says `unsafe`.
-pub const UNSAFE_SELF: u8 = 2;
+pub const UNSAFE_SELF: u16 = 2;
 /// `justify-self` says `unsafe`.
-pub const UNSAFE_JUSTIFY: u8 = 4;
+pub const UNSAFE_JUSTIFY: u16 = 4;
 /// `align-content` says `safe`.
-pub const SAFE_CONTENT: u8 = 8;
+pub const SAFE_CONTENT: u16 = 8;
 /// `justify-content` says `safe`.
-pub const SAFE_JUSTIFY_CONTENT: u8 = 16;
+pub const SAFE_JUSTIFY_CONTENT: u16 = 16;
+/// `justify-items` says `self-start` or `self-end`, which follow each
+/// item's own direction rather than the container's.
+pub const SELF_JUSTIFY_ITEMS: u16 = 32;
+/// `justify-self` says `self-start` or `self-end`.
+pub const SELF_JUSTIFY_SELF: u16 = 64;
+/// `align-items` says `safe`: an item too big for its area keeps to the
+/// start instead of spilling over both edges.
+pub const SAFE_ITEMS: u16 = 128;
+/// `align-self` says `safe`.
+pub const SAFE_SELF: u16 = 256;
+/// `justify-items` says `safe`.
+pub const SAFE_JUSTIFY_ITEMS: u16 = 512;
+/// `justify-self` says `safe`.
+pub const SAFE_JUSTIFY_SELF: u16 = 1024;
+
+/// `bit` if the alignment value `v` is `self-start` or `self-end` by the
+/// property's keyword names `words`, else 0.
+fn self_bit(v: &Value, words: &[&str], bit: u16) -> u16 {
+    match v {
+        Value::Keyword(k)
+            if matches!(
+                words.get((*k & 63) as usize),
+                Some(&("self-start" | "self-end"))
+            ) =>
+        {
+            bit
+        }
+        _ => 0,
+    }
+}
 
 /// `bit` if the alignment value `v` says `unsafe`, else 0.
-fn unsafe_bit(v: &Value, bit: u8) -> u8 {
+fn unsafe_bit(v: &Value, bit: u16) -> u16 {
     flag_bit(v, prism_css::UNSAFE, bit)
 }
 
 /// `bit` if the alignment value `v` has the keyword flag `flag`, else 0.
-fn flag_bit(v: &Value, flag: u8, bit: u8) -> u8 {
+fn flag_bit(v: &Value, flag: u8, bit: u16) -> u16 {
     match v {
         Value::Keyword(k) if k & flag != 0 => bit,
         _ => 0,
@@ -412,7 +443,7 @@ pub struct BoxStyle {
     pub align_content: Align,
     /// Which alignments say `unsafe`, so content may move past the start
     /// edge: [`UNSAFE_CONTENT`], [`UNSAFE_SELF`] and [`UNSAFE_JUSTIFY`].
-    pub unsafe_align: u8,
+    pub unsafe_align: u16,
     pub align_items: Align,
     pub align_self: Align,
     pub justify_items: Align,
@@ -660,7 +691,13 @@ impl BoxStyle {
                 | unsafe_bit(c.align_self(), UNSAFE_SELF)
                 | unsafe_bit(c.justify_self(), UNSAFE_JUSTIFY)
                 | flag_bit(c.align_content(), prism_css::SAFE, SAFE_CONTENT)
-                | flag_bit(c.justify_content(), prism_css::SAFE, SAFE_JUSTIFY_CONTENT),
+                | flag_bit(c.justify_content(), prism_css::SAFE, SAFE_JUSTIFY_CONTENT)
+                | self_bit(c.justify_items(), &JUSTIFY_ITEMS, SELF_JUSTIFY_ITEMS)
+                | self_bit(c.justify_self(), &JUSTIFY_SELF, SELF_JUSTIFY_SELF)
+                | flag_bit(c.align_items(), prism_css::SAFE, SAFE_ITEMS)
+                | flag_bit(c.align_self(), prism_css::SAFE, SAFE_SELF)
+                | flag_bit(c.justify_items(), prism_css::SAFE, SAFE_JUSTIFY_ITEMS)
+                | flag_bit(c.justify_self(), prism_css::SAFE, SAFE_JUSTIFY_SELF),
             align_items: align(c.align_items(), &ITEMS),
             align_self: align(c.align_self(), &SELF),
             justify_items: align(c.justify_items(), &JUSTIFY_ITEMS),
