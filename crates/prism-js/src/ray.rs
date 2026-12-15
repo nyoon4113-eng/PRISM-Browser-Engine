@@ -204,13 +204,26 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
         at
     });
     a.reuse = reused_objects(func, &insts, &landings);
+    let range = (params + func.consts.len() as i64, params + func.consts.len() as i64);
+    let mut regions = regions(&insts, &a.consts, (params, range.1));
+    regions.reverse();
     for i in &insts {
+        if let Some(region) = regions.pop_if(|r| r.start == i.pc) {
+            a.enter_region(region, &insts, &landings);
+        }
         if landings.contains(&i.pc) {
             a.nums.clear();
             a.shapes.clear();
         }
-        a.label(i.pc);
+        if a.region.is_some() {
+            a.inner.insert(i.pc, a.out.len());
+        } else {
+            a.label(i.pc);
+        }
         a.inst(func, i);
+        if a.region.as_ref().is_some_and(|r| r.end == i.pc) {
+            a.leave_region();
+        }
         a.written(i);
         if a.rejoined || i.op == Op::Call {
             a.shapes.clear();
@@ -345,6 +358,92 @@ enum Target {
     Pc(usize),
     Exit(usize),
     At(usize),
+    /// A bytecode instruction inside the loop being compiled with its
+    /// values in CPU registers (see `Region`).
+    In(usize),
+}
+
+/// A loop of plain number math whose registers live in xmm3..xmm15 while
+/// it runs, like the register allocation of V8's optimizing compilers:
+/// no memory traffic and no checks inside. Every way in loads and checks
+/// them; every way out writes them back first.
+struct Region {
+    start: usize,
+    end: usize,
+    /// The bytecode registers kept in xmm3, xmm4 ..., with the bits of
+    /// those that are number constants (loaded once, never written back).
+    regs: Vec<(i64, Option<u64>)>,
+    /// Jumps leaving the loop: fixup index and where they really go.
+    stubs: Vec<(usize, Target)>,
+}
+
+/// Most registers one loop keeps in xmm registers (xmm3..xmm15).
+const REGION_REGS: usize = 13;
+
+/// Instructions that only do number math on registers (or jump).
+fn pure(i: &Inst) -> bool {
+    use Op::*;
+    matches!(
+        i.op,
+        Mov | LoadInt
+            | LoadNum
+            | Add
+            | Sub
+            | Mul
+            | Div
+            | Inc
+            | Dec
+            | Jmp
+            | JmpLt
+            | JmpNotLt
+            | JmpLe
+            | JmpNotLe
+            | JmpGt
+            | JmpNotGt
+            | JmpGe
+            | JmpNotGe
+            | IncJmpLt
+    )
+}
+
+/// The outermost loops made only of pure instructions, with at most
+/// `REGION_REGS` registers (number constants are written into the code
+/// and need none).
+fn regions(insts: &[Inst], consts: &[(i64, u64)], nconsts: (i64, i64)) -> Vec<Region> {
+    let mut out: Vec<Region> = Vec::new();
+    let mut loops: Vec<(usize, usize)> =
+        insts.iter().filter_map(|i| i.target.filter(|&t| t < i.pc).map(|t| (t, i.pc))).collect();
+    loops.sort_by_key(|&(top, end)| (top, std::cmp::Reverse(end)));
+    for (start, end) in loops {
+        if out.iter().any(|r| r.start <= start && end <= r.end) {
+            continue;
+        }
+        let body: Vec<&Inst> = insts.iter().filter(|i| (start..=end).contains(&i.pc)).collect();
+        if !body.iter().all(|i| pure(i)) {
+            continue;
+        }
+        let mut regs: Vec<(i64, Option<u64>)> = Vec::new();
+        let mut ok = true;
+        for i in &body {
+            let n = match i.op {
+                Op::LoadInt | Op::LoadNum => 1,
+                Op::Jmp => 0,
+                _ => i.args.len(),
+            };
+            for &r in &i.args[..n] {
+                let bits = consts.iter().find(|c| c.0 == r).map(|c| c.1);
+                // A constant that is not a number cannot live in a number register.
+                ok &= bits.is_some() || !(nconsts.0..nconsts.1).contains(&r);
+                if !regs.iter().any(|x| x.0 == r) {
+                    regs.push((r, bits));
+                }
+            }
+        }
+        if ok && regs.len() <= REGION_REGS {
+            out.push(Region { start, end, regs, stubs: Vec::new() });
+        }
+    }
+    out
 }
 
 /// A tiny x86-64 assembler: exactly the instructions Ray writes.
@@ -382,6 +481,10 @@ struct Asm {
     /// stretch uses again: their misses go back to Glow, so the shape is
     /// certain after them.
     reuse: Vec<usize>,
+    /// The register loop being compiled, if any.
+    region: Option<Region>,
+    /// Machine code offsets of instructions inside register loops.
+    inner: std::collections::HashMap<usize, usize>,
 }
 
 impl Asm {
@@ -399,8 +502,197 @@ impl Asm {
     }
     /// A jump with a 32-bit distance, filled in by `finish`.
     fn rel32(&mut self, t: Target) {
+        let t = match (&mut self.region, t) {
+            (Some(g), Target::Pc(p)) if (g.start..=g.end).contains(&p) => Target::In(p),
+            // Leaving the register loop: through a stub that writes the
+            // registers back first (placed by `leave_region`).
+            (Some(g), Target::Pc(_) | Target::Exit(_)) => {
+                g.stubs.push((self.fixups.len(), t));
+                Target::At(0)
+            }
+            _ => t,
+        };
         self.fixups.push((self.out.len(), t));
         self.u32(0);
+    }
+    /// The xmm register holding bytecode register `r` in the current
+    /// register loop.
+    fn xmm(&self, r: i64) -> Option<u8> {
+        let g = self.region.as_ref()?;
+        g.regs.iter().position(|x| x.0 == r).map(|k| 3 + k as u8)
+    }
+    /// One instruction inside a register loop: every value is a number in
+    /// an xmm register, so math is a single SSE instruction.
+    fn region_inst(&mut self, func: &Func, i: &Inst) {
+        use Op::*;
+        let (a, pc) = (&i.args, i.pc);
+        let x = |s: &Self, r: i64| s.xmm(r).expect("a loop register");
+        match i.op {
+            Mov => {
+                let (d, s) = (x(self, a[0]), x(self, a[1]));
+                if d != s {
+                    self.movapd(d, s);
+                }
+            }
+            LoadInt | LoadNum => {
+                let n = if i.op == LoadInt { a[1] as f64 } else { func.nums[a[1] as usize] };
+                self.imm64(0, Value::num(n).0);
+                self.rax_to_xmm(x(self, a[0]));
+            }
+            Add | Sub | Mul | Div => {
+                let op = match i.op {
+                    Add => 0x58,
+                    Sub => 0x5C,
+                    Mul => 0x59,
+                    _ => 0x5E,
+                };
+                let (d, l, r) = (x(self, a[0]), x(self, a[1]), x(self, a[2]));
+                if d == l {
+                    self.sse(op, d, r);
+                } else if d == r && matches!(i.op, Add | Mul) {
+                    self.sse(op, d, l); // the order does not change + or *
+                } else if d == r {
+                    self.movapd(0, l);
+                    self.sse(op, 0, r);
+                    self.movapd(d, 0);
+                } else {
+                    self.movapd(d, l);
+                    self.sse(op, d, r);
+                }
+            }
+            Inc | Dec => {
+                let (d, s) = (x(self, a[0]), x(self, a[1]));
+                if d != s {
+                    self.movapd(d, s);
+                }
+                self.sse(if i.op == Inc { 0x58 } else { 0x5C }, d, 2); // xmm2 is 1.0
+            }
+            Jmp => self.jump_from(pc, i.target.expect("target")),
+            JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe => {
+                // As in `inst`: a < b is b > a, and "above" fails on NaN.
+                let (first, ok) = match i.op {
+                    JmpLt | JmpNotLt => (a[1], 0x87),
+                    JmpLe | JmpNotLe => (a[1], 0x83),
+                    JmpGt | JmpNotGt => (a[0], 0x87),
+                    _ => (a[0], 0x83),
+                };
+                let second = if first == a[0] { a[1] } else { a[0] };
+                let (f, s) = (x(self, first), x(self, second));
+                self.ucomisd(f, s);
+                let want = matches!(i.op, JmpLt | JmpLe | JmpGt | JmpGe);
+                self.branch(if want { ok } else { ok ^ 1 }, pc, i.target.expect("target"));
+            }
+            IncJmpLt => {
+                let (va, vb) = (x(self, a[0]), x(self, a[1]));
+                // The new a goes to xmm0 first: running out of fuel leaves
+                // to Glow with a unchanged, and Glow redoes the instruction.
+                self.movapd(0, va);
+                self.sse(0x58, 0, 2);
+                self.ucomisd(vb, 0);
+                self.jcc(0x86, Target::At(0)); // jbe: done, set below
+                let done = self.fixups.len() - 1;
+                self.fuel(pc);
+                self.movapd(va, 0);
+                self.jmp(Target::Pc(i.target.expect("target")));
+                self.here(done);
+                self.movapd(va, 0);
+            }
+            _ => unreachable!("register loops hold only pure instructions"),
+        }
+    }
+    /// An SSE2 instruction F2 0F `op` on xmm`d`, xmm`s` (addsd, mulsd ...).
+    fn sse(&mut self, op: u8, d: u8, s: u8) {
+        self.bytes(&[0xF2]);
+        if d > 7 || s > 7 {
+            self.bytes(&[0x40 | (d >> 3) << 2 | (s >> 3)]);
+        }
+        self.bytes(&[0x0F, op, 0xC0 | (d & 7) << 3 | (s & 7)]);
+    }
+    /// ucomisd xmm`a`, xmm`b`.
+    fn ucomisd(&mut self, a: u8, b: u8) {
+        self.bytes(&[0x66]);
+        if a > 7 || b > 7 {
+            self.bytes(&[0x40 | (a >> 3) << 2 | (b >> 3)]);
+        }
+        self.bytes(&[0x0F, 0x2E, 0xC0 | (a & 7) << 3 | (b & 7)]);
+    }
+    /// movapd xmm`d`, xmm`s`.
+    fn movapd(&mut self, d: u8, s: u8) {
+        self.bytes(&[0x66]);
+        if d > 7 || s > 7 {
+            self.bytes(&[0x40 | (d >> 3) << 2 | (s >> 3)]);
+        }
+        self.bytes(&[0x0F, 0x28, 0xC0 | (d & 7) << 3 | (s & 7)]);
+    }
+    /// movq xmm`x`, rax.
+    fn rax_to_xmm(&mut self, x: u8) {
+        self.bytes(&[0x66, 0x48 | (x >> 3) << 2, 0x0F, 0x6E, 0xC0 | (x & 7) << 3]);
+    }
+    /// Writes every register of the register loop, and the fuel, back to
+    /// memory.
+    /// A NaN made inside the loop keeps the processor's form. That form
+    /// already reads as a number (it is below the tags), but values are
+    /// stored in `Value::num`'s one form everywhere else, so it is put in
+    /// that form here, on the way out, never inside the loop.
+    fn flush(&mut self, regs: &[(i64, Option<u64>)]) {
+        self.bytes(&[0x4C, 0x89, 0x0E]); // mov [rsi], r9: the fuel
+        for (k, &(r, bits)) in regs.iter().enumerate() {
+            if bits.is_some() {
+                continue;
+            }
+            let x = 3 + k as u8;
+            self.ucomisd(x, x);
+            self.bytes(&[0x7B, 0x0F]); // jnp +15: not NaN
+            self.imm64(0, Value::num(f64::NAN).0);
+            self.rax_to_xmm(x);
+            self.bytes(&[0xF2]);
+            if x > 7 {
+                self.bytes(&[0x44]);
+            }
+            self.bytes(&[0x0F, 0x11]);
+            self.slot(x & 7, r); // movsd [rdi + 8r], xmmx
+        }
+    }
+    /// Starts a register loop. Each place a jump or an entry can land in
+    /// it gets a way in that loads and checks every register (leaving to
+    /// Glow there if one holds no number) and then jumps inside.
+    fn enter_region(&mut self, g: Region, insts: &[Inst], landings: &[usize]) {
+        self.jmp(Target::Pc(g.start)); // falling in goes through the way in too
+        for i in insts.iter().filter(|i| (g.start..=g.end).contains(&i.pc)) {
+            if !landings.contains(&i.pc) {
+                continue;
+            }
+            self.label(i.pc);
+            for (k, &(r, bits)) in g.regs.iter().enumerate() {
+                if let Some(bits) = bits {
+                    self.imm64(0, bits);
+                } else {
+                    self.load(0, 7, 8 * r);
+                    self.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
+                    self.jcc(0x83, Target::Exit(i.pc)); // jae: not a number
+                }
+                self.rax_to_xmm(3 + k as u8);
+            }
+            self.bytes(&[0x4C, 0x8B, 0x0E]); // mov r9, [rsi]: the fuel
+            self.one_into_xmm2(); // xmm2 = 1.0 for the whole loop
+            self.jmp(Target::In(i.pc));
+        }
+        self.region = Some(g);
+    }
+    /// Ends the register loop: falling out writes the registers back, and
+    /// so does each stub that a jump out of the loop goes through.
+    fn leave_region(&mut self) {
+        let g = self.region.take().expect("in a register loop");
+        self.flush(&g.regs);
+        let done = self.forward(None);
+        for &(k, t) in &g.stubs {
+            self.fixups[k].1 = Target::At(self.out.len());
+            self.flush(&g.regs);
+            self.jmp(t);
+        }
+        self.here(done);
+        self.nums.clear();
+        self.shapes.clear();
     }
     fn jmp(&mut self, t: Target) {
         self.bytes(&[0xE9]);
@@ -487,6 +779,13 @@ impl Asm {
     /// A loop turn: spends one unit of fuel the way Glow's safepoint does,
     /// or leaves to Glow at `pc` when none is left (Glow then stops).
     fn fuel(&mut self, pc: usize) {
+        if self.region.is_some() {
+            // In a register loop the fuel is in r9 (written back on the way out).
+            self.bytes(&[0x4D, 0x85, 0xC9]); // test r9, r9
+            self.jcc(0x84, Target::Exit(pc)); // je
+            self.bytes(&[0x49, 0xFF, 0xC9]); // dec r9
+            return;
+        }
         self.bytes(&[0x48, 0x83, 0x3E, 0x00]); // cmp qword [rsi], 0
         self.jcc(0x84, Target::Exit(pc)); // je
         self.bytes(&[0x48, 0xFF, 0x0E]); // dec qword [rsi]
@@ -503,6 +802,9 @@ impl Asm {
     fn inst(&mut self, func: &Func, i: &Inst) {
         use Op::*;
         let (a, pc) = (&i.args, i.pc);
+        if self.region.is_some() {
+            return self.region_inst(func, i);
+        }
         match i.op {
             Mov => {
                 self.bytes(&[0x48, 0x8B]);
@@ -1085,6 +1387,7 @@ impl Asm {
             let dest = match t {
                 Target::At(x) => x,
                 Target::Pc(pc) => self.labels[&pc],
+                Target::In(pc) => self.inner[&pc],
                 Target::Exit(_) => unreachable!("exits were placed above"),
             };
             let rel = dest as i64 - (at as i64 + 4);

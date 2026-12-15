@@ -339,3 +339,26 @@ fn known_numbers_start_over_where_jumps_land() {
         same(src);
     }
 }
+
+#[test]
+fn register_loops_keep_fuel_and_numbers_exact() {
+    // Loops of plain number math keep their values and the fuel in CPU
+    // registers. Every way out must put both back exactly: the printing
+    // loop at the end runs until the fuel is gone, so a fuel slip shows.
+    let tail = " let n = 0; while (true) { n = n + 1; console.log(n) }";
+    let loops = [
+        "let s = 0; for (let i = 0; i < 3000; i++) { s = s + i * 2 } console.log(s);",
+        "let s = 0; for (let i = 0; i < 3000; i++) { if (s > 100000) break; s = s + i } console.log(s);",
+        "let s = 0; let z = 0; for (let i = 0; i < 3000; i++) { s = (i - i) / z }
+         console.log(s, Object.is(s, NaN), [s].includes(NaN), s === s);",
+        "let a = 1; let b = 0; for (let i = 0; i < 3000; i++) { const t = a; a = b; b = t + b; b = b - a * 0.5 } console.log(a, b);",
+    ];
+    for l in loops {
+        let src = l.to_string() + tail;
+        for fuel in [1, 2, 500, 2999, 3001, 3020, 3100, 6050] {
+            let (ray, runs) = run(&src, true, fuel);
+            assert_eq!(ray, run(&src, false, fuel).0, "fuel {fuel}: {src}");
+            assert!(fuel < 3000 || runs > 0, "Ray never ran: {src}");
+        }
+    }
+}

@@ -49,6 +49,33 @@ jumps into the callee's Ray code. Anything unusual (a different
 function, a Light Trail recording calls, no fuel left) takes the careful
 path through Rust instead, which also fills the cache.
 
+## What Ray remembers
+
+Glow checks every value every time it uses one. Ray is allowed to remember,
+the way V8's Maglev compiler does, as long as it forgets at the right moments:
+
+- **Checked numbers.** Once a register has been checked and holds a number,
+  Ray reads it again without checking, until an instruction writes to that
+  register or a jump can land (code from somewhere else may arrive with
+  anything in it). Number constants are written straight into the machine
+  code.
+- **Checked shapes.** When the same object is read several times in a row
+  (`p.x`, `p.y`, `p.hits`), only the first read checks its shape. If that
+  check fails, Ray hands the rest back to Glow instead of calling a helper,
+  so after it the shape is certain. Calls, helpers and landing jumps make Ray
+  forget.
+
+## Register loops
+
+A loop of plain number math (only `+ - * /`, moves, number constants and
+compares) is compiled with its variables in the processor's xmm registers
+instead of memory. Every way into the loop loads and checks them once; inside,
+`total += x` is a single `addsd` instruction with no checks. Every way out
+(the end of the loop, a `break`, running out of fuel) first writes them back,
+so Glow always finds memory exactly as it would have left it. The fuel counter
+lives in a register too. This is what V8's optimizing compilers call register
+allocation, kept to the simplest case.
+
 ## How Ray stays exactly right
 
 Ray code works on Glow's own registers. Values are still NaN-boxed, so a
