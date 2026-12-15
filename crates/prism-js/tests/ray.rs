@@ -28,6 +28,12 @@ fn run_warm(src: &str, ray: bool, fuel: u64, warm_up: u32) -> (String, u64) {
     (out, vm.ray_runs())
 }
 
+/// Did Ray run? Ray makes machine code only on x86-64 Linux; elsewhere
+/// every script runs in Glow, and these tests only check the output.
+fn ran(runs: u64) -> bool {
+    runs > 0 || !cfg!(all(target_arch = "x86_64", target_os = "linux"))
+}
+
 /// Ray on and off print the same; returns the output.
 fn same(src: &str) -> String {
     let (glow, _) = run(src, false, u64::MAX);
@@ -49,7 +55,7 @@ fn number_loops_run_as_machine_code() {
     let src = "let t = 0; for (let i = 0; i < 1000; i++) { t = t + i * 2 - 1; } console.log(t)";
     let (out, runs) = run(src, true, u64::MAX);
     assert_eq!(out, "998000\n");
-    assert!(runs > 0, "Ray never ran");
+    assert!(ran(runs), "Ray never ran");
 }
 
 #[test]
@@ -178,7 +184,7 @@ fn calls_from_ray_match_glow() {
         let (glow, _) = run(src, false, u64::MAX);
         let (ray, runs) = run(src, true, u64::MAX);
         assert_eq!(ray, glow, "{src}");
-        assert!(runs > 0, "Ray never ran for:\n{src}");
+        assert!(ran(runs), "Ray never ran for:\n{src}");
     }
 }
 
@@ -227,7 +233,7 @@ fn direct_calls_keep_the_frames_exact() {
     let (glow, _) = run(src, false, u64::MAX);
     let (ray, runs) = run(src, true, u64::MAX);
     assert_eq!(ray, glow);
-    assert!(runs > 0);
+    assert!(ran(runs));
 }
 
 #[test]
@@ -258,7 +264,7 @@ fn inline_caches_in_machine_code_stay_exact() {
         let (glow, _) = run(src, false, u64::MAX);
         let (ray, runs) = run(src, true, u64::MAX);
         assert_eq!(ray, glow, "{src}");
-        assert!(runs > 0, "{src}");
+        assert!(ran(runs), "{src}");
         let node = std::process::Command::new("node").arg("-e").arg(src).output();
         if let Ok(out) = node {
             assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
@@ -290,7 +296,7 @@ fn array_reads_in_machine_code_match() {
         let (glow, _) = run(src, false, u64::MAX);
         let (ray, runs) = run(src, true, u64::MAX);
         assert_eq!(ray, glow, "{src}");
-        assert!(runs > 0, "{src}");
+        assert!(ran(runs), "{src}");
         let node = std::process::Command::new("node").arg("-e").arg(src).output();
         if let Ok(out) = node {
             assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
@@ -319,7 +325,7 @@ fn ray_after_a_warm_up_matches_glow() {
         for warm in [50, 200] {
             let (ray, runs) = run_warm(src, true, u64::MAX, warm);
             assert_eq!(ray, glow, "warm_up {warm}: {src}");
-            assert!(runs > 0, "Ray never ran (warm_up {warm}): {src}");
+            assert!(ran(runs), "Ray never ran (warm_up {warm}): {src}");
         }
     }
 }
@@ -358,7 +364,7 @@ fn register_loops_keep_fuel_and_numbers_exact() {
         for fuel in [1, 2, 500, 2999, 3001, 3020, 3100, 6050] {
             let (ray, runs) = run(&src, true, fuel);
             assert_eq!(ray, run(&src, false, fuel).0, "fuel {fuel}: {src}");
-            assert!(fuel < 3000 || runs > 0, "Ray never ran: {src}");
+            assert!(fuel < 3000 || ran(runs), "Ray never ran: {src}");
         }
     }
 }
@@ -418,7 +424,7 @@ fn register_loops_over_properties_stay_exact() {
         let (glow, _) = run(&src, false, u64::MAX);
         let (ray, runs) = run_warm(&src, true, u64::MAX, WARM);
         assert_eq!(ray, glow, "{src}");
-        assert!(runs > 0, "Ray never ran: {src}");
+        assert!(ran(runs), "Ray never ran: {src}");
         if let Ok(out) = std::process::Command::new("node").arg("-e").arg(&src).output() {
             assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
         }
@@ -455,6 +461,6 @@ fn register_loops_store_one_nan() {
         let (mut vm, _) = common::engine(opts);
         let v = vm.run(&format!("{src}; {end}")).expect("runs");
         assert_eq!(v, Value::num(f64::NAN), "{end}");
-        assert!(vm.ray_runs() > 0);
+        assert!(ran(vm.ray_runs()));
     }
 }
