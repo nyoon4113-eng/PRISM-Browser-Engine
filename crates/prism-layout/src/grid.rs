@@ -1003,7 +1003,9 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);
         let js = self_align(s.justify_items, st.justify_self);
-        let fill = stretches(js) && cx.kind(a.item) != Kind::Replaced;
+        // Auto margins take the free room, so the item keeps its own width.
+        let auto_h = st.margin[1].is_none() || st.margin[3].is_none();
+        let fill = stretches(js) && !auto_h && cx.kind(a.item) != Kind::Replaced;
         set_width(
             cx,
             v,
@@ -1151,10 +1153,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             Align::Left if s.rtl => free_w,
             _ => 0.0,
         };
-        let dx = match st.margin[1].is_none() || st.margin[3].is_none() {
-            true => 0.0,
-            false if s.rtl => free_w - from_start,
-            false => from_start,
+        // Auto margins share the free room (never less than none).
+        let dx = match (st.margin[3].is_none(), st.margin[1].is_none()) {
+            (true, true) => free_w.max(0.0) / 2.0,
+            (true, false) => free_w.max(0.0),
+            (false, true) => 0.0,
+            _ if s.rtl => free_w - from_start,
+            _ => from_start,
         };
         let start = d.col_at.get(a.col as usize).map_or(0.0, |t| t[0]);
         let left = if s.rtl { cbw - start - area_w } else { start };

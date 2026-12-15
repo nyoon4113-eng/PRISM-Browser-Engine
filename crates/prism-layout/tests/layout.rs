@@ -291,3 +291,21 @@ fn empty_boxes_and_reversed_flex_margins() {
     // A column with no height sizes an item from its flex basis.
     assert_eq!(rect(&dom, &page, "#e")[3], 0.0);
 }
+
+#[test]
+fn grid_auto_margins_merged_columns_and_keyword_limits() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:100px'><div id=a style='height:10px;margin:0 auto'><div style='width:30px'></div></div></div><table id=b style='border-spacing:9px'><tr><td colspan=2 style='padding:0'></td></tr></table><canvas id=c width=100 height=100 style='width:0px;min-width:min-content'></canvas><div style='float:left'><div id=d style='width:0px;min-width:max-content'>xx</div></div>"
+        ),
+        false,
+    );
+    // Auto margins keep a grid item at its own width and centre it.
+    let a = rect(&dom, &page, "#a");
+    assert_eq!((a[0], a[2]), (35.0, 30.0));
+    // Columns that no cell starts in merge, so one column holds the cell.
+    assert_eq!(rect(&dom, &page, "#b")[2], 18.0);
+    assert_eq!(rect(&dom, &page, "#c")[2], 100.0);
+    // A float sizes to fit a child whose `min-width` is a content size.
+    assert_eq!(rect(&dom, &page, "#d")[2], 20.0);
+}

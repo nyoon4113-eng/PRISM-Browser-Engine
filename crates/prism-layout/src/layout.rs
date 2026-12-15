@@ -680,19 +680,39 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
             .map(|x| if s.border_box { (x - bp).max(0.0) } else { x })
     };
     let natural_w = width == f32::INFINITY;
-    let width_limit = |limit: Size| size(limit, cbw, bpx).filter(|_| !natural_w);
-    let min_w = width_limit(s.min_width).unwrap_or(0.0);
-    let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
-    let min_h = size(s.min_height, cbh, bpy).unwrap_or(0.0);
-    let max_h = size(s.max_height, cbh, bpy).map_or(f32::INFINITY, |m| m.max(min_h));
-    let width = if width.is_nan() || natural_w {
-        size(s.width, cbw, bpx)
-    } else {
-        Some(width)
+    // Its own min-content and max-content width (asked for with an
+    // infinite `width`) leave out its `width`, which its contribution adds.
+    let width = match (natural_w, width.is_nan()) {
+        (true, _) => None,
+        (false, true) => size(s.width, cbw, bpx),
+        (false, false) => Some(width),
     };
     let height = size(s.height, cbh, bpy);
     let fallback_w = if nw.is_nan() { 300.0 } else { nw };
     let fallback_h = if nh.is_nan() { 150.0 } else { nh };
+    // A replaced box is as wide at its min-content size as at its
+    // max-content one: the size it would have with no limits, which is
+    // what `min-content`, `max-content` and `fit-content` limits mean.
+    let own_w = match (height, ratio) {
+        (Some(h), Some(r)) => to_w(h, r),
+        _ if nw.is_nan() && !nh.is_nan() => ratio.map_or(fallback_w, |r| to_w(nh, r)),
+        _ => fallback_w,
+    };
+    let own_h = match (width, ratio) {
+        (Some(w), Some(r)) => to_h(w, r),
+        _ if nh.is_nan() && !nw.is_nan() => ratio.map_or(fallback_h, |r| to_h(nw, r)),
+        _ => fallback_h,
+    };
+    let keyword = |l: Size| matches!(l, Size::MinContent | Size::MaxContent | Size::FitContent);
+    let limit = |l: Size, base: f32, bp: f32, own: f32| match keyword(l) {
+        true => Some(own),
+        false => size(l, base, bp),
+    };
+    let width_limit = |l: Size| limit(l, cbw, bpx, own_w).filter(|_| !natural_w);
+    let min_w = width_limit(s.min_width).unwrap_or(0.0);
+    let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
+    let min_h = limit(s.min_height, cbh, bpy, own_h).unwrap_or(0.0);
+    let max_h = limit(s.max_height, cbh, bpy, own_h).map_or(f32::INFINITY, |m| m.max(min_h));
     match (width, height, ratio) {
         (Some(w), Some(h), _) => [w, h],
         (Some(w), None, Some(r)) => [w, to_h(w, r).clamp(min_h, max_h)],
@@ -769,13 +789,16 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
         _ if max => out.max,
         _ => out.min,
     };
-    let content = match s.max_width {
-        Size::Lp(lp) if !lp.has_pct() => content.min(if s.border_box { lp.px - bp } else { lp.px }),
-        _ => content,
+    // A limit that is a length or a content keyword; `fit-content` is the
+    // content size being asked for.
+    let limit = |size: Size| match size {
+        Size::Lp(lp) if !lp.has_pct() => Some(if s.border_box { lp.px - bp } else { lp.px }),
+        Size::MinContent => Some(out.min),
+        Size::MaxContent => Some(out.max),
+        Size::FitContent => Some(if max { out.max } else { out.min }),
+        _ => None,
     };
-    let content = match s.min_width {
-        Size::Lp(lp) if !lp.has_pct() => content.max(if s.border_box { lp.px - bp } else { lp.px }),
-        _ => content,
-    };
+    let content = limit(s.max_width).map_or(content, |m| content.min(m));
+    let content = limit(s.min_width).map_or(content, |m| content.max(m));
     content.max(0.0) + bp + margins
 }

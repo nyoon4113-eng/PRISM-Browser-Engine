@@ -133,7 +133,38 @@ fn build(cx: &Cx, b: u32) -> TableData {
             }
         }
     }
+    // In auto layout, columns that no cell starts in (and no `<col>`
+    // makes) merge into the one before them (CSS Tables 3, "track
+    // merging"): a lone `colspan=2` cell makes one column, not two.
     let n = d.cells.iter().map(|c| c.col + c.cols).max().unwrap_or(0) as usize;
+    let mut starts = vec![false; n + 1];
+    let made: u32 = cx
+        .boxes
+        .columns
+        .iter()
+        .filter(|c| c.table == b)
+        .map(|c| u32::from(c.span))
+        .sum();
+    starts
+        .iter_mut()
+        .take(made as usize)
+        .for_each(|s| *s = true);
+    d.cells.iter().for_each(|c| starts[c.col as usize] = true);
+    if fixed_layout(cx, b) {
+        starts.fill(true);
+    }
+    starts[n] = true;
+    let mut at = vec![0u32; n + 1];
+    for k in 1..=n {
+        at[k] = at[k - 1] + u32::from(starts[k - 1]);
+    }
+    for c in &mut d.cells {
+        (c.col, c.cols) = (
+            at[c.col as usize],
+            at[(c.col + c.cols) as usize] - at[c.col as usize],
+        );
+    }
+    let n = at[n] as usize;
     d.col_min = vec![0.0; n];
     d.col_max = vec![0.0; n];
     d.col_pct = vec![0.0; n];
