@@ -45,3 +45,30 @@ jobs:
       - run: cargo build --release -p prism-viewer
       - name: Render benchmark
         run: node bench/render/bench.mjs --print-pictures --runs 5
+
+  profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git checkout origin/render-bench -- bench/pages
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq linux-tools-common linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-azure
+      - name: Build the style bench with symbols
+        env:
+          CARGO_PROFILE_BENCH_DEBUG: "true"
+          RUSTFLAGS: -C force-frame-pointers=yes
+        run: cargo bench -p prism-css --bench style --no-run
+      - name: Where styling GitHub's page spends its time
+        env:
+          CARGO_PROFILE_BENCH_DEBUG: "true"
+          RUSTFLAGS: -C force-frame-pointers=yes
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          bin=$(ls -t target/release/deps/style-* | grep -v '\.d$' | head -1)
+          PRISM_PAGE=bench/pages/github.html $bin
+          PRISM_PAGE=bench/pages/github.html perf record -F 4000 -g -o perf.data $bin > /dev/null
+          perf report -i perf.data --no-children --stdio --percent-limit 0.7 -g none | grep -v '^$' | head -70
+          echo ---- callers ----
+          perf report -i perf.data --children --stdio --percent-limit 3 -g none | grep -v '^$' | head -60
