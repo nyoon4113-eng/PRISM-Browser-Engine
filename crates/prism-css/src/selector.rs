@@ -69,6 +69,12 @@ enum Pseudo {
     Link,
     /// `:not(...)`.
     Not(Vec<Selector>),
+    /// `:is(...)` (old names `:matches()` and `:-webkit-any()`), and
+    /// `:where(...)`, which is the same but adds nothing to specificity.
+    Is {
+        list: Vec<Selector>,
+        counts: bool,
+    },
     /// Pseudo-classes for states PRISM does not have yet, like `:hover`.
     Never,
 }
@@ -126,6 +132,21 @@ pub(crate) fn parse_list(toks: &[Tok]) -> Option<Vec<Selector>> {
         list.push(parse(&rest[..end])?);
         if end == rest.len() {
             return Some(list);
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
+/// Reads the list inside `:is()` or `:where()`, which forgives: a bad
+/// selector is dropped and the others still count.
+fn parse_forgiving(toks: &[Tok]) -> Vec<Selector> {
+    let mut list = Vec::new();
+    let mut rest = toks;
+    loop {
+        let end = top_level(rest, |t| t == &Tok::Comma);
+        list.extend(parse(&rest[..end]));
+        if end == rest.len() {
+            return list;
         }
         rest = &rest[end + 1..];
     }
@@ -287,9 +308,19 @@ fn plain_pseudo(name: &str, never: &mut bool) -> Option<Pseudo> {
 
 fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
-    if name == "not" {
-        let list = parse_list(args)?;
-        return Some(Pseudo::Not(list));
+    match name.as_str() {
+        "not" => return Some(Pseudo::Not(parse_list(args)?)),
+        "is" | "matches" | "-webkit-any" | "where" => {
+            let list = parse_forgiving(args);
+            let counts = name != "where";
+            return Some(Pseudo::Is { list, counts });
+        }
+        // States and relations PRISM does not track yet: the selector
+        // stays valid, so the rest of its list still applies.
+        "has" | "lang" | "dir" | "host" | "host-context" | "state" => {
+            return Some(Pseudo::Never);
+        }
+        _ => {}
     }
     let (from_end, of_type) = match name.as_str() {
         "nth-child" => (false, false),
@@ -384,7 +415,7 @@ fn attr_test(toks: &[Tok]) -> Option<AttrTest> {
 impl Compound {
     /// (ids, classes, tags) packed as `ids << 20 | classes << 10 | tags`.
     /// Attributes and pseudo-classes count as classes, and `:not()` counts
-    /// as its most specific argument.
+    /// as its most specific argument, like `:is()`; `:where()` counts nothing.
     fn specificity(&self) -> u32 {
         let ids = u32::from(self.id.is_some());
         let tags = u32::from(self.tag.is_some());
@@ -392,7 +423,10 @@ impl Compound {
         let mut total = (ids << 20) + ((classes as u32) << 10) + tags;
         for pseudo in &self.pseudos {
             total += match pseudo {
-                Pseudo::Not(list) => list.iter().map(|s| s.specificity).max().unwrap_or(0),
+                Pseudo::Not(list) | Pseudo::Is { list, counts: true } => {
+                    list.iter().map(|s| s.specificity).max().unwrap_or(0)
+                }
+                Pseudo::Is { counts: false, .. } => 0,
                 _ => 1 << 10,
             };
         }
@@ -428,7 +462,7 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
-                Pseudo::Not(list) => {
+                Pseudo::Not(list) | Pseudo::Is { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
                     }
@@ -442,7 +476,7 @@ impl Compound {
     pub fn structural(&self) -> bool {
         self.pseudos.iter().any(|p| match p {
             Pseudo::Nth { .. } | Pseudo::Only { .. } | Pseudo::Empty => true,
-            Pseudo::Not(list) => list.iter().any(Selector::structural),
+            Pseudo::Not(list) | Pseudo::Is { list, .. } => list.iter().any(Selector::structural),
             _ => false,
         })
     }
@@ -527,6 +561,7 @@ impl Pseudo {
             Pseudo::Empty => dom.first_child(el).is_none(),
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
+            Pseudo::Is { ref list, .. } => list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Never => false,
         }
     }
@@ -573,7 +608,7 @@ impl Selector {
         }
         // `p:not(.a p)` tests ancestors too.
         for pseudo in &self.compounds[0].pseudos {
-            if let Pseudo::Not(list) = pseudo {
+            if let Pseudo::Not(list) | Pseudo::Is { list, .. } = pseudo {
                 list.iter().for_each(|s| s.outer_names(f));
             }
         }
