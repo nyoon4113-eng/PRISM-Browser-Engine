@@ -1241,12 +1241,9 @@ impl LineBuilder<'_> {
                         h: m.a + m.d,
                         baseline: base_y + sh,
                     });
-                    let first = !v.get(tb).lp.eq(&self.b)
-                        || self
-                            .lines
-                            .frags
-                            .iter()
-                            .all(|f| !matches!(f.kind, FragKind::Text { b, .. } if b == tb));
+                    // A text box seen first in this paragraph starts its
+                    // rectangle afresh (grow marks the boxes it has seen).
+                    let first = v.get(tb).lp != self.b;
                     grow(
                         v,
                         tb,
