@@ -1,4 +1,4 @@
-# Temporary: checks this branch while it is worked on. Removed before merging.
+# Temporary scratch check, not for merging.
 name: Preview
 
 on:
@@ -9,149 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  css:
+  wpt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Install the fonts the text tests use, as the main CI does
-        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu -p prism-layout -p prism-dom -p prism-text --all-targets -- -D warnings
-      - run: cargo test -p prism-css -p prism-paint -p prism-layout -p prism-dom -p prism-text -p prism-gpu
-
-  render:
-    needs: css
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Bring in the render benchmark from its own branch
-        run: |
-          git checkout origin/render-bench -- bench crates/prism-viewer
-          git diff origin/main origin/render-bench -- crates/prism-layout | git apply
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
-      - name: Which fonts the system picks (for comparing with Chrome)
-        run: |
-          for f in sans-serif serif monospace Arial Helvetica Verdana "Times New Roman" system-ui; do echo "$f -> $(fc-match "$f")"; done
-          fc-list : family | grep -ci liberation || true
-      - run: cargo build --release -p prism-viewer
-      - name: Render benchmark
-        run: node bench/render/bench.mjs --print-pictures --runs 5
-      - name: Where the boxes go, in PRISM and in Chrome
-        run: |
-          mkdir -p crates/prism-viewer/examples /tmp/boxes
-          cat > crates/prism-viewer/examples/boxes.rs <<'RS'
-          use prism_css::Styler;
-          use prism_dom::{Dom, NodeId, NodeKind};
-          use prism_layout::{Layout, Page};
-          use prism_text::TextShaper;
-          use std::sync::Arc;
-          fn walk(dom: &Dom, page: &Page, n: NodeId) {
-              if dom.kind(n) == NodeKind::Element {
-                  if let Some(r) = page.rect(n) {
-                      let id = dom.attr(n, "id").map(|v| format!("#{v}")).unwrap_or_default();
-                      let class = dom.attr(n, "class").and_then(|v| v.split_whitespace().next()).map(|v| format!(".{v}")).unwrap_or_default();
-                      println!("{}{}{} {:.2} {:.2} {:.2} {:.2}", dom.name(n), id, class, r[0], r[1], r[2], r[3]);
-                  }
-              }
-              for c in dom.children(n) { walk(dom, page, c); }
-          }
-          fn main() {
-              let html = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
-              let mut dom = Dom::from_html(&html);
-              let mut styler = Styler::new(false);
-              styler.set_viewport(1280.0, 800.0);
-              styler.style_page(&mut dom);
-              let mut layout = Layout::new(false);
-              layout.set_shaper(Arc::new(TextShaper::default()));
-              let (page, _) = layout.layout(&dom, &styler, [1280.0, 800.0]);
-              let body = dom.children(Dom::ROOT).find(|&c| dom.name(c) == "html").and_then(|h| dom.children(h).find(|&c| dom.name(c) == "body")).unwrap();
-              walk(&dom, &page, body);
-          }
-          RS
-          cat > /tmp/boxes/rects.js <<'JS'
-          addEventListener('load', () => {
-            const out = [];
-            const walk = (e) => {
-              if (e.getClientRects().length) {
-                const r = e.getBoundingClientRect();
-                const id = e.id ? '#' + e.id : '';
-                const c = (e.getAttribute('class') || '').trim().split(/\s+/)[0];
-                out.push(`${e.localName}${id}${c ? '.' + c : ''} ${r.x.toFixed(2)} ${r.y.toFixed(2)} ${r.width.toFixed(2)} ${r.height.toFixed(2)}`);
-              }
-              for (const c of e.children) if (c.localName !== 'script') walk(c);
-            };
-            walk(document.body);
-            document.documentElement.innerHTML = '<body><pre id=rects></pre></body>';
-            document.getElementById('rects').textContent = out.join('\n');
-          });
-          JS
-          cat > bench/pages/probe.html <<'HTML'
-          <!doctype html><html><head><style>body{margin:0;font-family:sans-serif} div{font-size:14px;line-height:1.6} img{vertical-align:middle} .b img{vertical-align:baseline}</style></head><body>
-          <div id=d1>From <img id=i1 src="x.png" alt="Page semi-protected" width=20 height=20></div>
-          <div id=d2 class=b>From <img id=i2 src="x.png" alt="Page semi-protected" width=20 height=20></div>
-          <div id=d3>From <img id=i3 src="x.png" alt="Page semi-protected"></div>
-          <div id=d4>From <img id=i4 src="x.png" alt="Page" width=10 height=10></div>
-          <div id=d5 style="font-size:16px;line-height:normal">From <img id=i5 src="x.png" alt="Page semi" width=20 height=20></div>
-          <div id=d6>From text</div>
-          <div id=d7>x<span id=m0 style="display:inline-block;width:10px;height:0;vertical-align:middle"></span><span id=bl style="display:inline-block;width:10px;height:0"></span></div>
-          <div id=d8>x<span id=ib style="display:inline-block;vertical-align:middle">ab</span></div>
-          <div id=d9 style="font-size:16px">x<span id=m1 style="display:inline-block;width:10px;height:0;vertical-align:middle"></span><span id=b1 style="display:inline-block;width:10px;height:0"></span></div>
-          </body></html>
-          HTML
-          for p in probe wikipedia github mdn bbc-news hacker-news; do
-            cp bench/pages/$p.html /tmp/boxes/$p.html
-            echo "<script src=rects.js></script>" >> /tmp/boxes/$p.html
-            cargo run -q --release -p prism-viewer --example boxes -- bench/pages/$p.html > /tmp/boxes/$p.prism
-            timeout 60 google-chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1280,800 --host-resolver-rules='MAP * ~NOTFOUND , EXCLUDE localhost' --allow-file-access-from-files --dump-dom file:///tmp/boxes/$p.html 2>/dev/null | sed -n '/<pre id="rects">/,/<\/pre>/p' | sed 's/<[^>]*>//g;s/&amp;/\&/g' > /tmp/boxes/$p.chrome
-            wc -l /tmp/boxes/$p.prism /tmp/boxes/$p.chrome
-          done
-          tar czf - -C /tmp/boxes $(cd /tmp/boxes && ls *.prism *.chrome) | base64 -w0 | fold -w 20000 | nl -nln | sed 's/^/BOXES /'
-
-  profile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - run: git checkout origin/render-bench -- bench/pages
-      - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update -q && sudo apt-get install -yq linux-tools-common linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-azure
-      - name: Build the style bench with symbols
-        env:
-          CARGO_PROFILE_BENCH_DEBUG: "true"
-          RUSTFLAGS: -C force-frame-pointers=yes
-        run: cargo bench -p prism-css --bench style --no-run
-      - name: Where styling GitHub's page spends its time
-        timeout-minutes: 15
-        env:
-          CARGO_PROFILE_BENCH_DEBUG: "true"
-          RUSTFLAGS: -C force-frame-pointers=yes
-        run: |
-          sudo sysctl -w kernel.perf_event_paranoid=-1
-          bin=$(cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
-          echo "bench binary: $bin"
-          timeout 300 env PRISM_PAGE=bench/pages/github.html $bin || echo "bench stopped: $?"
-          PRISM_PAGE=bench/pages/github.html timeout 300 perf record -F 999 -o perf.data $bin > /dev/null || true
-          perf report -i perf.data --no-children --stdio --percent-limit 0.7 2>/dev/null | grep -v '^$' | head -70
-      - name: Old and new styling of GitHub's page, side by side
-        timeout-minutes: 20
-        env:
-          BASE: 2002d43
-        run: |
-          git worktree add /tmp/base "$BASE"
-          (cd /tmp/base && git checkout origin/render-bench -- bench/pages && cargo bench -p prism-css --bench style --no-run -q 2>/dev/null)
-          old=$(cd /tmp/base && cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
-          new=$(cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
-          for i in 1 2 3; do
-            echo "== old ($BASE), round $i"; (cd /tmp/base && PRISM_PAGE=bench/pages/github.html timeout 200 $old | grep -E '^(one thread|beams|router)')
-            echo "== new, round $i"; PRISM_PAGE=bench/pages/github.html timeout 200 $new | grep -E '^(one thread|beams|router)'
+      - run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
+          git -C wpt sparse-checkout set --no-cone 'css/css-backgrounds/parsing/*' 'css/css-masking/parsing/*'
+          cd wpt/css
+          for f in css-backgrounds/parsing/background* css-masking/parsing/mask*; do
+            echo "== $f"
+            grep -hE "test_(valid|invalid|computed)_value|test_shorthand" "$f" | sed 's/^ *//'
           done
