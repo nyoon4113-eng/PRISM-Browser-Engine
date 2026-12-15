@@ -103,3 +103,24 @@ fn deep_pages_keep_every_level_of_custom_properties() {
     // Invalid: the property is not there at all, not the parent's.
     assert_eq!(value(&dom, &s, "p", "--l3"), "");
 }
+
+#[test]
+fn min_max_and_clamp_pick_a_length() {
+    let mut dom = Dom::from_html(
+        "<style>:root { --side: 1rem }
+         #a { padding-left: max(var(--side), calc(50vw - 720px + 1rem));
+              width: min(0.5 * 200px, 5rem); margin-left: clamp(10px, 50vw, 30px);
+              margin-right: max(1px, min(2px, 3px)) }
+         #b { width: min(100%, 50px) }</style>
+         <div id=a></div><div id=b></div>",
+    );
+    let mut s = Styler::new(false);
+    s.set_viewport(1280.0, 800.0);
+    s.style_page(&mut dom);
+    assert_eq!(value(&dom, &s, "a", "padding-left"), "16px");
+    assert_eq!(value(&dom, &s, "a", "width"), "80px");
+    assert_eq!(value(&dom, &s, "a", "margin-left"), "30px");
+    assert_eq!(value(&dom, &s, "a", "margin-right"), "2px");
+    // Percentages need layout, which these do not read yet.
+    assert_eq!(value(&dom, &s, "b", "width"), "auto");
+}

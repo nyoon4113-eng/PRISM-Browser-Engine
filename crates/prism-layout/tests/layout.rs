@@ -284,6 +284,31 @@ fn svg_takes_its_shape_from_the_view_box() {
 }
 
 #[test]
+fn flex_items_center_inside_a_min_height() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;align-items:center;min-height:68px'>\
+             <div id=a style='height:32px;width:10px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 18.0);
+}
+
+#[test]
+fn room_left_in_a_table_goes_to_columns_without_a_width() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='width:100%' cellspacing=0 cellpadding=0><tr>\
+             <td id=a style='width:18px'>x</td><td id=b>y</td></tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 18.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 782.0);
+}
+
+#[test]
 fn center_centers_the_table_inside() {
     let (dom, page) = lay_out(
         &format!(

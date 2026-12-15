@@ -112,6 +112,48 @@ pub struct Sum {
 
 const NUMBER: usize = 16;
 
+/// A `min()`, `max()` or `clamp()` of lengths with no percentages, worked
+/// out to pixels once the element's font size and the window are known.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Math {
+    Sum(Sum),
+    Min(Vec<Math>),
+    Max(Vec<Math>),
+}
+
+impl Math {
+    fn px(&self, cx: &Cx, for_font: bool) -> f32 {
+        let all = |list: &[Math]| list.iter().map(|m| m.px(cx, for_font)).collect::<Vec<_>>();
+        match self {
+            Math::Sum(sum) => cx.px(&Value::Calc(Box::new(sum.clone())), for_font),
+            Math::Min(list) => all(list).into_iter().fold(f32::INFINITY, f32::min),
+            Math::Max(list) => all(list).into_iter().fold(f32::NEG_INFINITY, f32::max),
+        }
+    }
+
+    fn to_css(&self) -> String {
+        let all = |name: &str, list: &[Math]| {
+            let parts: Vec<String> = list.iter().map(Math::to_css).collect();
+            format!("{name}({})", parts.join(", "))
+        };
+        match self {
+            Math::Sum(sum) => sum.to_css(),
+            Math::Min(list) => all("min", list),
+            Math::Max(list) => all("max", list),
+        }
+    }
+
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match self {
+            Math::Sum(sum) => (0u8, sum.amounts.map(f32::to_bits)).hash(h),
+            Math::Min(list) | Math::Max(list) => {
+                (matches!(self, Math::Min(_)) as u8 + 1, list.len()).hash(h);
+                list.iter().for_each(|m| m.hash(h));
+            }
+        }
+    }
+}
+
 /// One CSS value, specified or computed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -123,6 +165,8 @@ pub enum Value {
     Length(f32, Unit),
     /// A `calc()` as written.
     Calc(Box<Sum>),
+    /// A `min()`, `max()` or `clamp()` as written.
+    Math(Box<Math>),
     /// A length worked out to pixels.
     Px(f32),
     /// A computed percentage, which layout resolves later.
@@ -170,6 +214,7 @@ impl Hash for Value {
             Value::Number(n) | Value::Px(n) | Value::Percent(n) => n.to_bits().hash(h),
             Value::Length(n, unit) => (n.to_bits(), unit).hash(h),
             Value::Calc(sum) => sum.amounts.map(f32::to_bits).hash(h),
+            Value::Math(m) => m.hash(h),
             Value::PxPercent(a, b) => (a.to_bits(), b.to_bits()).hash(h),
             Value::Angle(n, unit) => (n.to_bits(), unit).hash(h),
             Value::Color(c) => c.hash(h),
@@ -527,6 +572,13 @@ impl Type {
             (_, Value::Grid(g)) => Value::Grid(Arc::new(g.compute(cx))),
             (_, Value::Length(n, Unit::Percent)) => Value::Percent(*n),
             (_, Value::Length(..)) => Value::Px(cx.px(value, false)),
+            (_, Value::Math(_)) => {
+                let px = cx.px(value, false);
+                match self {
+                    Type::Length { min0: true, .. } => Value::Px(px.max(0.0)),
+                    _ => Value::Px(px),
+                }
+            }
             (_, Value::Calc(sum)) => {
                 let px = cx.px_with_percent(sum, 0.0);
                 let min0 = matches!(self, Type::Length { min0: true, .. });
@@ -586,6 +638,7 @@ impl Type {
             Value::Number(n) => num(*n),
             Value::Length(n, unit) => format!("{}{}", num(*n), unit.name()),
             Value::Calc(sum) => sum.to_css(),
+            Value::Math(m) => m.to_css(),
             Value::Px(n) => format!("{}px", num(*n)),
             Value::Percent(n) => format!("{}%", num(*n)),
             Value::PxPercent(px, pct) => {
@@ -797,6 +850,7 @@ impl Cx<'_> {
                 .map(|u| sum.amounts[u] * self.unit_px(UNITS[u].0, for_font))
                 .sum(),
             Value::Px(n) => *n,
+            Value::Math(m) => m.px(self, for_font),
             _ => 0.0,
         }
     }
@@ -849,6 +903,10 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
             Tok::Dimension { value, unit } => Value::Length(*value, Unit::from_name(unit)?),
             Tok::Percent(n) if percent => Value::Length(*n, Unit::Percent),
             Tok::Number { value, .. } if *value == 0.0 => Value::Length(0.0, Unit::Px),
+            Tok::Function(name) if math_kind(name).is_some() => {
+                let kind = math_kind(name)?;
+                return math(&mut input.block(), kind).map(|m| Value::Math(Box::new(m)));
+            }
             Tok::Function(name) if is_calc(name) => {
                 let sum = calc(&mut input.block())?;
                 let percent_ok = percent || sum.used & 1 == 0;
@@ -1018,6 +1076,54 @@ fn number(input: &mut Input) -> Option<Value> {
         }
         _ => None,
     })
+}
+
+/// Which of `min`, `max` and `clamp` a function is: 0, 1 or 2.
+fn math_kind(name: &str) -> Option<u8> {
+    ["min", "max", "clamp"]
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .map(|k| k as u8)
+}
+
+/// Reads the inside of `min()`, `max()` or `clamp()`: lengths split by
+/// commas. Percentages need layout, so a function with one is refused
+/// for now (and the declaration with it, as before).
+fn math(input: &mut Input, kind: u8) -> Option<Math> {
+    let mut args = Vec::new();
+    loop {
+        let arg = match input.peek()? {
+            Tok::Function(name) if math_kind(name).is_some() => {
+                let k = math_kind(name)?;
+                input.next();
+                math(&mut input.block(), k)?
+            }
+            _ => {
+                let sum = calc_sum(input)?;
+                let length = sum.used & 1 == 0 && sum.used & 1 << NUMBER == 0;
+                let zero = sum.used == 1 << NUMBER && sum.amounts[NUMBER] == 0.0;
+                if !(length || zero) || !sum.amounts.iter().all(|a| a.is_finite()) {
+                    return None;
+                }
+                Math::Sum(sum)
+            }
+        };
+        args.push(arg);
+        match input.next() {
+            None => break,
+            Some(Tok::Comma) => {}
+            Some(_) => return None,
+        }
+    }
+    match (kind, args.len()) {
+        (0, 1..) => Some(Math::Min(args)),
+        (1, 1..) => Some(Math::Max(args)),
+        (2, 3) => {
+            let [lo, mid, hi]: [Math; 3] = args.try_into().ok()?;
+            Some(Math::Max(vec![lo, Math::Min(vec![mid, hi])]))
+        }
+        _ => None,
+    }
 }
 
 fn is_calc(name: &str) -> bool {

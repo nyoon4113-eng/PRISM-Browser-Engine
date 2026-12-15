@@ -38,6 +38,9 @@ pub struct TableData {
     pub rows: Vec<(u32, u32)>,
     pub col_min: Vec<f32>,
     pub col_max: Vec<f32>,
+    /// Columns with a cell of their own that sets a width: they take no
+    /// share of the room left over while other columns can.
+    pub col_sized: Vec<bool>,
     /// Where each column starts and how wide it is, from the content box.
     pub col_at: Vec<f32>,
     pub col_w: Vec<f32>,
@@ -132,6 +135,7 @@ fn build(cx: &Cx, b: u32) -> TableData {
     let n = d.cells.iter().map(|c| c.col + c.cols).max().unwrap_or(0) as usize;
     d.col_min = vec![0.0; n];
     d.col_max = vec![0.0; n];
+    d.col_sized = vec![false; n];
     d
 }
 
@@ -157,6 +161,9 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
         let (min, max) = cell_widths(cx, v, at.cell);
         let span = at.col as usize..(at.col + at.cols) as usize;
         if at.cols == 1 {
+            if matches!(cx.style(at.cell).width, Size::Lp(_)) {
+                d.col_sized[at.col as usize] = true;
+            }
             d.col_min[at.col as usize] = d.col_min[at.col as usize].max(min);
             d.col_max[at.col as usize] = d.col_max[at.col as usize].max(max);
             continue;
@@ -230,14 +237,19 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     d.col_w = if s.fixed_table && s.width != Size::Auto {
         fixed_widths(cx, &d, avail, cw)
     } else if avail >= sum_max {
+        // Room left over goes to the columns that set no width, by how
+        // wide they would like to be; to every column if all set one.
         let extra = avail - sum_max;
-        d.col_max
-            .iter()
-            .map(|&m| {
-                m + if sum_max > 0.0 {
-                    extra * m / sum_max
-                } else {
-                    extra / n as f32
+        let free = |k: usize| !d.col_sized[k] || d.col_sized.iter().all(|&s| s);
+        let weight: f32 = (0..n).filter(|&k| free(k)).map(|k| d.col_max[k]).sum();
+        let count = (0..n).filter(|&k| free(k)).count() as f32;
+        (0..n)
+            .map(|k| {
+                let m = d.col_max[k];
+                m + match (free(k), weight > 0.0) {
+                    (false, _) => 0.0,
+                    (true, true) => extra * m / weight,
+                    (true, false) => extra / count,
                 }
             })
             .collect()

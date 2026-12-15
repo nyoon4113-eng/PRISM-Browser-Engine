@@ -454,6 +454,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let single = d.lines.len() == 1 && !wraps(s);
     if single && !cross_avail.is_nan() {
         line_cross[0] = cross_avail;
+    } else if single {
+        // With no height set, a single line is still as tall as
+        // min-height and max-height allow (step 15 of the spec), so
+        // `align-items: center` centers inside a min-height.
+        line_cross[0] = clamp_height(cx, v, b, line_cross[0], line_cross[0]);
     }
     let total_cross: f32 =
         line_cross.iter().sum::<f32>() + cross_gap * d.lines.len().saturating_sub(1) as f32;
