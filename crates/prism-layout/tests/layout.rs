@@ -386,3 +386,19 @@ fn line_heights_are_in_64ths_and_the_leading_above_is_rounded_down() {
     let y = rect(&dom, &page, "#s")[1];
     assert!((y - 15.2).abs() < 1e-4, "{y}");
 }
+
+#[test]
+fn a_text_field_shows_its_placeholder_on_one_line_of_its_width() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p><input id=a placeholder='Find a page' style='border:1px solid;padding:2px'>\
+             <input id=b></p>\
+             <input id=c value=x style='display:block;width:50%;box-sizing:border-box;padding:0 5px'>"
+        ),
+        false,
+    );
+    // As wide as an empty field, and one line tall.
+    assert_eq!(rect(&dom, &page, "#a")[2..], [156.0, 16.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [150.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [400.0, 10.0]);
+}

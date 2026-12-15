@@ -8,8 +8,8 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{BoxStyle, Display, LEFT, Lp, Position, Size};
-use prism_css::{Styler, kw};
+use crate::style::{BoxStyle, Display, LEFT, Lp, Position, Size, Space};
+use prism_css::{Color, Prop, Styler, Value, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
 use std::sync::Arc;
@@ -355,6 +355,13 @@ impl Builder<'_> {
             self.alt_text(node, alt, &style, parent);
             return;
         }
+        if name == "input"
+            && let Some((text, placeholder)) = field_text(dom, node)
+            && let Some(natural) = replaced(dom, node, name)
+        {
+            self.field(node, (text, placeholder), &style, natural[0], parent);
+            return;
+        }
         if let Some(natural) = replaced(dom, node, name) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             let d = &mut self.boxes.list[b as usize];
@@ -390,6 +397,45 @@ impl Builder<'_> {
             self.node(child, b);
         }
         self.pseudo(node, b, prism_css::AFTER);
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// A text field that shows its value, or else its placeholder in
+    /// Chrome's gray: a block (an inline-block if the field is inline) of
+    /// the field's width, holding one line of text cut off at its edges.
+    fn field(
+        &mut self,
+        node: NodeId,
+        (text, placeholder): (&str, bool),
+        style: &Arc<BoxStyle>,
+        width: f32,
+        parent: u32,
+    ) {
+        let mut s = (**style).clone();
+        if s.display == Display::Inline {
+            (s.inline, s.display) = (true, Display::Block);
+        }
+        if s.width == Size::Auto {
+            let edges = s.border[1] + s.border[3] + s.padding[1].px + s.padding[3].px;
+            s.width = Size::Lp(Lp::px(width + if s.border_box { edges } else { 0.0 }));
+        }
+        s.clips = true;
+        s.space = Space {
+            collapse: true,
+            join_lines: true,
+            wrap: false,
+        };
+        let b = self.add(Kind::Block, Some(node), Arc::new(s), parent);
+        self.flag_out_of_flow(b);
+        let mut t = BoxStyle::anonymous(&self.boxes.list[b as usize].style, Display::Inline);
+        if placeholder {
+            let gray = Value::Color(Color::Rgba([117, 117, 117, 255]));
+            t.css = Arc::new(t.css.with(Prop::Color, gray));
+        }
+        let range = self.text(text);
+        let tb = self.add(Kind::Text, None, Arc::new(t), b);
+        self.boxes.list[tb as usize].text = range;
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
     }
@@ -772,6 +818,23 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
         "input" => [0.0, 0.0],
         _ => return None,
     })
+}
+
+/// The text a text field shows: its value, or else its placeholder (then
+/// `true`). `None` for other kinds of `<input>` and for empty fields.
+fn field_text(dom: &Dom, node: NodeId) -> Option<(&str, bool)> {
+    let kind = dom
+        .attr(node, "type")
+        .unwrap_or("text")
+        .to_ascii_lowercase();
+    if !["text", "search", "email", "url", "tel", "number", ""].contains(&kind.as_str()) {
+        return None;
+    }
+    let shown = |a: &str| dom.attr(node, a).filter(|v| !v.is_empty());
+    match shown("value") {
+        Some(value) => Some((value, false)),
+        None => shown("placeholder").map(|p| (p, true)),
+    }
 }
 
 /// A list marker's text, like "• " or "3. ".

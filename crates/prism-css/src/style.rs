@@ -49,6 +49,14 @@ impl ComputedStyle {
         &self.values[prop as usize]
     }
 
+    /// A copy with one property changed, for boxes the page cannot style,
+    /// like the gray placeholder text in an empty field.
+    pub fn with(&self, prop: Prop, value: Value) -> ComputedStyle {
+        let mut copy = self.clone();
+        copy.values[prop as usize] = value;
+        copy
+    }
+
     /// A property's computed value as CSS text, like `16px`.
     pub fn to_css(&self, prop: Prop) -> String {
         prop.info().ty.to_css(self.get(prop))
