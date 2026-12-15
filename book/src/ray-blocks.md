@@ -91,6 +91,13 @@ load. Anything unexpected (another shape, a hole, an index that is not a
 whole number, a field that is not a number) leaves to Glow at that
 instruction, after writing every register back.
 
+A few small habits keep the loop short. A value just stored to memory is
+still in a processor register, so the next instruction uses it from there.
+`const p = points[i]` skips its own hole check when `p.x` comes right after:
+a hole is no object, so the shape check catches it and sends Glow back to the
+element read. A field written and then read again in the same stretch
+(`p.hits += 1; ... - p.hits`) is read from a spare register, not memory.
+
 ## How Ray stays exactly right
 
 Ray code works on Glow's own registers. Values are still NaN-boxed, so a
@@ -113,7 +120,7 @@ not know.
 On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
-1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 13 ms
+1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 10.5 ms
 (about 28 ms before property loops became register loops).
 On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
 29 ms, because Ray makes the calls itself.

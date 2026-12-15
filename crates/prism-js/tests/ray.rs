@@ -420,6 +420,29 @@ fn register_loops_over_properties_stay_exact() {
         // Leaving in the middle with break, and the array swapped between rounds.
         "let s = 0; let b = ps; for (let r = 0; r < 40; r++) { if (r == 20) { b = []; for (let i = 5; i < 200; i++) b.push(ps[i]) }
            for (let i = 0; i < b.length; i++) { const p = b[i]; if (p.x > 290) if (r > 30) break; s = s + p.x - p.hits } } console.log(s)",
+        // A hole read and then used as an object: Glow reads it again and throws.
+        "const q2 = []; for (let i = 0; i < 50; i++) q2.push(ps[i]); q2[51] = ps[7]; let s = 0;
+         try { for (let r = 0; r < 40; r++) { const n = r < 35 ? 50 : 52; for (let i = 0; i < n; i++) { const p = q2[i]; s = s + p.x } } }
+         catch (e) { console.log(e instanceof TypeError) } console.log(s)",
+        "const q2 = []; for (let i = 0; i < 50; i++) q2.push(ps[i]); q2[51] = ps[7]; let s = 0;
+         try { for (let r = 0; r < 40; r++) { const n = r < 35 ? 50 : 52; for (let i = 0; i < n; i++) { q2[i].hits = r; s = s + 1 } } }
+         catch (e) { console.log(e instanceof TypeError) } console.log(s, ps[3].hits)",
+        // ... kept in a variable that is still read after the throw.
+        "const q2 = []; for (let i = 0; i < 50; i++) q2.push(ps[i]); q2[51] = ps[7]; let s = 0; let p = 0;
+         try { for (let r = 0; r < 40; r++) { const n = r < 35 ? 50 : 52; for (let i = 0; i < n; i++) { p = q2[i]; s = s + p.y } } }
+         catch (e) { console.log(e instanceof TypeError) } console.log(s, p === undefined, typeof p, [p])",
+        // ... and an element read that another way skips, joining just before the use.
+        "const q2 = []; for (let i = 0; i < 50; i++) q2.push(ps[i]); q2[51] = ps[7]; let s = 0; let p = 0; const o0 = ps[0];
+         try { for (let r = 0; r < 40; r++) { const n = r < 35 ? 50 : 52; for (let i = 0; i < n; i++) { p = o0; if (i < 51) p = q2[i]; s = s + p.y } } }
+         catch (e) { console.log(e instanceof TypeError) } console.log(s, p === undefined, typeof p, [p])",
+        // A register used as an object that is then given the length.
+        "let t = 0; for (let r = 0; r < 40; r++) { let o = ps[r]; for (let i = 0; i < a.length; i++) { if (o.x < 1000) t = t + 1; o = a.length } } console.log(t)",
+        // A field written and read back, then the register given another object.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { let p = ps[i]; p.hits = i + r; s = s + p.hits; p = ps[299 - i]; s = s + p.hits } console.log(s)",
+        // ... or the same object written through another register.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; const q = ps[i]; p.hits = 1; s = s + p.hits; q.hits = r; s = s + p.hits } console.log(s)",
+        // A register that held the length, then something else.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < a.length; i++) { let n = a.length; n = n - i; s = s + n } console.log(s)",
     ];
     // Ray compiles the script after this many loop turns: after the 300
     // pushes, once the loops below have filled their inline caches.

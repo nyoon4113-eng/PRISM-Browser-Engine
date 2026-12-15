@@ -204,6 +204,13 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
         at
     });
     a.reuse = reused_objects(func, &insts, &landings);
+    a.elem_objs = insts
+        .windows(2)
+        .filter(|w| w[0].op == Op::GetElem && !landings.contains(&w[1].pc))
+        .filter(|w| prop_object(func, &w[1]) == Some(w[0].args[0]))
+        .map(|w| w[0].pc)
+        .collect();
+    a.rereads = rereads(&insts, &landings);
     let mut regions = regions(func, &insts, &a.consts, &landings);
     regions.reverse();
     // Where only forward jumps land (not a loop top or an entry), the
@@ -226,6 +233,7 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
             }
             a.shapes.clear();
             a.slots = None;
+            a.forget_regs();
         }
         if a.region.is_some() {
             a.inner.insert(i.pc, a.out.len());
@@ -289,6 +297,28 @@ fn reused_objects(func: &Func, insts: &[Inst], landings: &[usize]) -> Vec<usize>
                 break;
             }
             if writes(j) == Some(obj) || !knows(j) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Property writes whose value a later read of the same property of the
+/// same object in the same straight stretch reads back, with no other
+/// property write between.
+fn rereads(insts: &[Inst], landings: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (k, i) in insts.iter().enumerate().filter(|(_, i)| i.op == Op::SetProp) {
+        for j in &insts[k + 1..] {
+            if landings.contains(&j.pc) || j.op == Op::SetProp || !knows(j) {
+                break;
+            }
+            if j.op == Op::GetProp && j.args[1] == i.args[0] && j.args[2] == i.args[1] {
+                out.push(i.pc);
+                break;
+            }
+            if writes(j) == Some(i.args[0]) || matches!(j.op, Op::Call | Op::Jmp | Op::Ret) {
                 break;
             }
         }
@@ -596,6 +626,25 @@ struct Asm {
     slots: Option<(i64, u32)>,
     /// The instruction just written stored a number in memory.
     wrote_num: bool,
+    /// In a register loop: this register holds the array's length, which
+    /// is also in the length's xmm register, so comparisons use that.
+    mirror: Option<i64>,
+    /// In a register loop, right after an instruction stored this register:
+    /// rax still holds its value.
+    rax_is: Option<i64>,
+    rax_next: Option<i64>,
+    /// Element reads whose very next instruction uses the element as an
+    /// object: that one's object check also catches a hole.
+    elem_objs: Vec<usize>,
+    /// Set right after such an element read: where Glow starts again if
+    /// the element is no object (it reads the element again itself).
+    redo: Option<usize>,
+    redo_next: Option<usize>,
+    /// Property writes that a later read reads back (see [`rereads`]).
+    rereads: Vec<usize>,
+    /// In a register loop: the last value written to this object's slot
+    /// (register, slot offset), kept in this spare xmm register.
+    kept: Option<(i64, u32, u8)>,
 }
 
 impl Asm {
@@ -635,6 +684,9 @@ impl Asm {
     /// The xmm register with the number in register `r`: its own in a
     /// register loop, or xmm`tmp` loaded (and checked) from memory.
     fn num_in(&mut self, r: i64, tmp: u8, pc: usize) -> u8 {
+        if self.mirror == Some(r) {
+            return 3 + self.region.as_ref().map_or(0, |g| g.regs.len() as u8);
+        }
         self.xmm(r).unwrap_or_else(|| {
             self.load_num(tmp, r, pc);
             tmp
@@ -749,7 +801,13 @@ impl Asm {
             }
             GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
                 let len = 3 + self.region.as_ref().map_or(0, |g| g.regs.len() as u8);
-                self.num_out(a[0], len);
+                if self.xmm(a[0]).is_some() {
+                    self.num_out(a[0], len);
+                } else {
+                    // A length is a whole number, never NaN: stored as it is.
+                    self.movq_rax(len);
+                    self.store(7, 8 * a[0], 0);
+                }
                 self.wrote_num = true;
             }
             GetElem => {
@@ -762,9 +820,15 @@ impl Asm {
                 self.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13: below the length (and not negative)?
                 self.jcc(0x83, Target::Exit(pc));
                 self.bytes(&[0x49, 0x8B, 0x04, 0xC4]); // mov rax, [r12 + rax*8]
-                self.imm64(2, Value::HOLE.0);
-                self.bytes(&[0x48, 0x39, 0xD0]); // cmp rax, rdx: a hole reads the prototype
-                self.jcc(0x84, Target::Exit(pc));
+                if self.elem_objs.contains(&pc) && self.xmm(a[0]).is_none() {
+                    // A hole is no object, so the next instruction's check
+                    // sends it back here, where Glow reads the prototype.
+                    self.redo_next = Some(pc);
+                } else {
+                    self.imm64(2, Value::HOLE.0);
+                    self.bytes(&[0x48, 0x39, 0xD0]); // cmp rax, rdx: a hole reads the prototype
+                    self.jcc(0x84, Target::Exit(pc));
+                }
                 self.value_out(a[0], pc);
             }
             GetProp | SetProp => {
@@ -773,28 +837,39 @@ impl Asm {
                 if self.slots != Some((obj, shape)) {
                     // The object's shape, checked once per straight stretch;
                     // its values pointer then stays in r10.
-                    let mut miss = Vec::new();
-                    self.fast_entry(obj, &mut miss);
+                    if self.rax_is != Some(obj) {
+                        self.load(0, 7, 8 * obj); // rax = the value
+                    }
+                    self.obj_tag();
+                    self.jcc(0x85, Target::Exit(self.redo.unwrap_or(pc)));
+                    self.fast_index();
                     self.bytes(&[0x81]);
                     self.mem(7, 1, L::FAST_SHAPE as i64);
                     self.u32(shape); // cmp dword [rcx + shape], the shape
-                    miss.push(self.forward(Some(0x85)));
-                    let ok = self.forward(None);
-                    for m in miss {
-                        self.here(m);
-                    }
-                    self.jmp(Target::Exit(pc));
-                    self.here(ok);
+                    self.jcc(0x85, Target::Exit(pc));
                     self.load(10, 1, L::FAST_SLOTS as i64);
                     self.slots = Some((obj, shape));
                 }
+                let kept = if i.op == SetProp { self.kept.take() } else { self.kept };
                 if i.op == GetProp {
-                    self.load(0, 10, 8 * off as i64);
-                    self.value_out(a[0], pc);
+                    match (kept, self.xmm(a[0])) {
+                        // The value just written is still in a spare register.
+                        (Some((o, k, x)), Some(d)) if o == obj && k == off => self.movapd(d, x),
+                        _ => {
+                            self.load(0, 10, 8 * off as i64);
+                            self.value_out(a[0], pc);
+                        }
+                    }
                 } else if let Some(x) = self.xmm(a[2]) {
                     self.movq_rax(x);
                     self.canonical_nan(x, false);
                     self.store(10, 8 * off as i64, 0);
+                    let g = self.region.as_ref().expect("in a register loop");
+                    let spare = 3 + g.regs.len() as u8 + g.array.is_some() as u8;
+                    if self.rereads.contains(&pc) && spare <= 15 {
+                        self.movapd(spare, x);
+                        self.kept = Some((obj, off, spare));
+                    }
                 } else {
                     self.load(0, 7, 8 * a[2]);
                     self.store(10, 8 * off as i64, 0);
@@ -812,7 +887,10 @@ impl Asm {
                 self.jcc(0x83, Target::Exit(pc)); // jae: not a number
                 self.rax_to_xmm(d);
             }
-            None => self.store(7, 8 * r, 0),
+            None => {
+                self.store(7, 8 * r, 0);
+                self.rax_next = Some(r);
+            }
         }
     }
     /// An SSE2 instruction F2 0F `op` on xmm`d`, xmm`s` (addsd, mulsd ...).
@@ -904,11 +982,19 @@ impl Asm {
             self.jmp(Target::In(*pc));
         }
         self.region = Some(g);
+        self.forget_regs();
+    }
+    /// Forgets what the register loop knew about rax and the length, where
+    /// other code runs or jumps land.
+    fn forget_regs(&mut self) {
+        (self.mirror, self.rax_is, self.rax_next) = (None, None, None);
+        (self.redo, self.redo_next, self.kept) = (None, None, None);
     }
     /// Ends the register loop: falling out writes the registers back, and
     /// so does each stub that a jump out of the loop goes through.
     fn leave_region(&mut self) {
         let g = self.region.take().expect("in a register loop");
+        self.forget_regs();
         self.flush(&g);
         let done = self.forward(None);
         for &(k, t) in &g.stubs {
@@ -960,6 +1046,8 @@ impl Asm {
     fn written(&mut self, i: &Inst) {
         use Op::*;
         let a = &i.args;
+        self.rax_is = self.rax_next.take();
+        self.redo = self.redo_next.take();
         let number = match i.op {
             Add | Sub | Mul | Div | Inc | Dec | IncJmpLt | LoadInt | LoadNum => true,
             Mov => self.nums.contains(&a[1]),
@@ -970,12 +1058,18 @@ impl Asm {
             Jmp | JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe
             | SetProp | Ret => return,
             // Glow runs anything else, so this point is never reached in Ray.
-            _ => return self.nums.clear(),
+            _ => {
+                self.mirror = None;
+                return self.nums.clear();
+            }
         };
-        let number = number || std::mem::take(&mut self.wrote_num);
+        let from_len = std::mem::take(&mut self.wrote_num);
+        let number = number || from_len;
+        self.mirror = if from_len { Some(a[0]) } else { self.mirror.filter(|&r| r != a[0]) };
         self.nums.retain(|&r| r != a[0]);
         self.shapes.retain(|s| s.0 != a[0]);
         self.slots = self.slots.filter(|s| s.0 != a[0]);
+        self.kept = self.kept.filter(|k| k.0 != a[0]);
         if number {
             self.nums.push(a[0]);
         }
@@ -1321,10 +1415,19 @@ impl Asm {
     /// to the misses in `miss` when it holds no object.
     fn fast_entry(&mut self, r: i64, miss: &mut Vec<usize>) {
         self.load(0, 7, 8 * r); // rax = the value
+        self.obj_tag();
+        miss.push(self.forward(Some(0x85)));
+        self.fast_index();
+    }
+    /// Compares the tag of the value in rax with the object tag (jne after
+    /// it: not an object).
+    fn obj_tag(&mut self) {
         self.bytes(&[0x48, 0x89, 0xC1, 0x48, 0xC1, 0xE9, 0x30]); // rcx = its tag
         self.bytes(&[0x81, 0xF9]);
         self.u32((Value::obj(0).0 >> 48) as u32); // cmp ecx, the object tag
-        miss.push(self.forward(Some(0x85)));
+    }
+    /// rcx = the fast entry of the object in rax.
+    fn fast_index(&mut self) {
         self.bytes(&[0x89, 0xC1, 0x48, 0xC1, 0xE1]); // ecx = its index; rcx <<= log2(FAST_SIZE)
         self.bytes(&[L::FAST_SIZE.trailing_zeros() as u8]);
         self.rex(true, 1, 3);
