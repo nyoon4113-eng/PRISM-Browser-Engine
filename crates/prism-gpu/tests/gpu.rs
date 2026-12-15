@@ -229,6 +229,23 @@ fn borders_take_each_sides_color() {
 }
 
 #[test]
+fn a_shadow_shows_only_outside_its_box() {
+    let _turn = turn();
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='margin:10px;width:60px;height:20px;box-shadow:0 4px red'></div>\
+         <div style='margin:10px;width:60px;height:40px;border-radius:12px;\
+         box-shadow:0 0 6px 4px blue'></div>"
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    // The box has no background, so the page shows through it.
+    assert_pixel(&p, 40, 20, WHITE);
+    assert_pixel(&p, 40, 32, RED);
+    assert_pixel(&p, 40, 60, WHITE);
+    assert_pixel(&p, 12, 50, WHITE);
+}
+
+#[test]
 fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
     let _turn = turn();
     let mut s = Screen::with(list(

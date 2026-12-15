@@ -94,12 +94,15 @@ pub enum ItemKind {
     },
     /// A shadow under a box (`box-shadow`): the rounded rectangle `shape`
     /// in `color`, blurred by `blur` pixels. The item's rectangle takes in
-    /// the blur.
+    /// the blur. Nothing is drawn inside `hole`, the box's own border box
+    /// with corners `hole_radii`: an outer shadow only shows outside it.
     Shadow {
         color: Rgba,
         shape: [f32; 4],
         radii: [f32; 4],
         blur: f32,
+        hole: [f32; 4],
+        hole_radii: [f32; 4],
     },
     /// A gradient filling the rectangle, with rounded corners.
     Gradient { blend: Arc<Blend>, radii: [f32; 4] },

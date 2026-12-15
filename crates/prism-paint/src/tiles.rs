@@ -382,8 +382,13 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
             shape,
             radii,
             blur,
+            hole,
+            hole_radii,
         } => {
-            let h = mix_f32s(mix_f32s(h, shape), radii);
+            let h = mix_f32s(
+                mix_f32s(mix_f32s(mix_f32s(h, shape), radii), hole),
+                hole_radii,
+            );
             mix(mix_f32s(h, &[*blur]), u64::from(u32::from_ne_bytes(*color)))
         }
         ItemKind::Gradient { blend, radii } => {

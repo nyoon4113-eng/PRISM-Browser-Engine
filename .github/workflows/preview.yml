@@ -17,10 +17,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Install the fonts the text tests use, as the main CI does
-        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu -p prism-layout -p prism-dom -p prism-text --all-targets -- -D warnings
-      - run: cargo test -p prism-css -p prism-paint -p prism-layout -p prism-dom -p prism-text
+      - run: cargo test -p prism-css -p prism-paint -p prism-layout -p prism-dom -p prism-text -p prism-gpu
 
   render:
     needs: css

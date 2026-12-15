@@ -487,10 +487,15 @@ fn shadows_go_under_and_gradients_over_the_background() {
     // item takes in the blur.
     assert!(matches!(kinds[shadow], ItemKind::Shadow { color: RED, .. }));
     let item = &p.list.items[shadow + 1];
-    let ItemKind::Shadow { shape, color, .. } = item.kind else {
+    let ItemKind::Shadow {
+        shape, color, hole, ..
+    } = item.kind
+    else {
         unreachable!()
     };
     assert_eq!((shape, color), ([21.0, 22.0, 42.0, 22.0], BLUE));
+    // Nothing of it shows inside the box itself.
+    assert_eq!(hole, [20.0, 20.0, 40.0, 20.0]);
     assert_eq!(item.rect, [15.0, 16.0, 54.0, 34.0]);
     let ItemKind::Gradient { blend, .. } = kinds[gradient] else {
         unreachable!()

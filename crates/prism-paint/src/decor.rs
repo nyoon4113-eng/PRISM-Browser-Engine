@@ -60,14 +60,16 @@ pub fn shadows(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<([f3
             shape[2] + 2.0 * reach,
             shape[3] + 2.0 * reach,
         ];
-        let radii = radii.map(|r| if r > 0.0 { (r + spread).max(0.0) } else { 0.0 });
+        let shadow_radii = radii.map(|r| if r > 0.0 { (r + spread).max(0.0) } else { 0.0 });
         out.push((
             covers,
             ItemKind::Shadow {
                 color,
                 shape,
-                radii,
+                radii: shadow_radii,
                 blur,
+                hole: rect,
+                hole_radii: radii,
             },
         ));
     }

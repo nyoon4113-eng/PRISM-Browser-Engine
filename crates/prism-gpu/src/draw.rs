@@ -83,7 +83,10 @@ impl Painter {
                     shape,
                     radii,
                     blur,
+                    hole,
+                    hole_radii,
                 } => {
+                    scene.push_layer(Mix::Clip, 1.0, to, &outside(rect, hole, hole_radii));
                     let [x, y, w, h] = shape.map(f64::from);
                     let shape = Rect::new(x, y, x + w, y + h);
                     let radius = f64::from(radii.iter().copied().fold(0.0, f32::max));
@@ -98,6 +101,7 @@ impl Painter {
                         ),
                         false => rounded(scene, to, shape, *c, radii, 0.0, [0; 4]),
                     }
+                    scene.pop_layer();
                 }
                 ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
                 ItemKind::Shape(shape) => outline(scene, to, shape),
@@ -268,6 +272,20 @@ fn gradient(scene: &mut Scene, to: Affine, rect: Rect, blend: &Blend, radii: &[f
 
 /// A rounded rectangle, filled, with its border drawn as the ring between
 /// its edge and the same shape `border` pixels further in.
+/// The area `rect` less the rounded box `hole`, as a path to clip to: an
+/// outer shadow only shows outside its box. The clip fills by the
+/// nonzero rule, so the hole is drawn turning the other way: built with
+/// its corners swapped left for right, then mirrored.
+fn outside(rect: Rect, hole: &[f32; 4], radii: &[f32; 4]) -> BezPath {
+    let [x, y, w, h] = hole.map(f64::from);
+    let [tl, tr, br, bl] = radii.map(f64::from);
+    let mirrored = RoundedRect::new(x, y, x + w, y + h, (tr, tl, bl, br));
+    let flip = Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x + w, 0.0]);
+    let mut path = rect.inflate(1.0, 1.0).to_path(0.1);
+    path.extend(flip * mirrored.to_path(0.1));
+    path
+}
+
 fn rounded(
     scene: &mut Scene,
     to: Affine,
