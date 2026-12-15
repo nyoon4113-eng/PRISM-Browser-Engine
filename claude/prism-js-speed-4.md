@@ -99,7 +99,7 @@ lines), which more than halved fib.
 
 - Light Trail: allow Focus and direct calls while recording by logging calls in
   the trail. Needs a rule change.
-- props: it is the only script still behind V8 JIT's median. The array read in its
-  inner loop still reloads the elements pointer each turn.
+- props: it is the only script still behind V8 JIT's median, so its inner loop is
+  the next place to profile.
 - Short strings stored inline in the value instead of on the heap (the garbage
   collector is 8% of strings).
