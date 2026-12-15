@@ -440,11 +440,7 @@ pub fn sides(cx: &Cx, b: u32, cbw: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
     let s = cx.style(b);
     let margin = std::array::from_fn(|i| s.margin[i].map_or(0.0, |m| m.of(cbw)));
     let padding = std::array::from_fn(|i| s.padding[i].of(cbw).max(0.0));
-    let mut border = s.border;
-    if cx.kind(b) == Kind::Cell || cx.kind(b) == Kind::Table {
-        table::collapsed_border(cx, b, &mut border);
-    }
-    (margin, padding, border)
+    (margin, padding, s.border)
 }
 
 /// Whether `b`'s parent, which lines up its children by its own text

@@ -9,15 +9,14 @@
 //! 17.5.2, auto and fixed layout); step 3 works out the row heights, lines
 //! the cells up by `vertical-align` and places rows and captions.
 //!
-//! Captions go inside the table box, above or below the grid. With
-//! collapsed borders, each box keeps half of its own border, which is
-//! right when neighbouring borders match.
+//! Captions go inside the table box, above or below the grid. Collapsed
+//! borders are worked out once, on the box tree ([`collapse_borders`]).
 
 use crate::layout::{
     Collapse, Cx, Extra, Fit, View, contribution, definite_height, set_width, sides, used_height,
 };
 use crate::style::{Size, VAlign};
-use crate::tree::{ABS, Kind};
+use crate::tree::{ABS, Boxes, Kind};
 use std::sync::Arc;
 
 /// A cell's place in the grid.
@@ -49,20 +48,91 @@ pub struct TableData {
     pub row_h: Vec<f32>,
 }
 
-/// With collapsed borders, a table or cell keeps half of each border.
-pub fn collapsed_border(cx: &Cx, b: u32, border: &mut [f32; 4]) {
-    let table = if cx.kind(b) == Kind::Table {
-        b
-    } else {
-        let mut t = cx.boxes.get(b).parent;
-        while t != crate::tree::NONE && cx.kind(t) != Kind::Table {
-            t = cx.boxes.get(t).parent;
+/// With `border-collapse: collapse`, neighbouring borders become one
+/// (CSS 2.1, 17.6.2): on each edge of the grid the widest border of the
+/// cells, rows, row groups and table that meet there wins. Each cell keeps
+/// half of the edges around it, and the table half of its outer edges, so
+/// the halves of one edge add up to it. Rows and row groups keep none, and
+/// the table keeps no padding. Done once on the box tree, so layout sees
+/// the borders as they are drawn.
+pub fn collapse_borders(boxes: &mut Boxes, table: u32) {
+    let (cells, rows) = place(boxes, table);
+    let (nr, nc) = (
+        rows.len(),
+        cells.iter().map(|c| c.col + c.cols).max().unwrap_or(0) as usize,
+    );
+    let border = |b: u32| boxes.get(b).style.border;
+    let own = border(table);
+    // `h[r * nc + c]`: the edge above row `r` in column `c`; `v[r * (nc +
+    // 1) + c]`: the edge left of column `c` in row `r`.
+    let mut h = vec![0.0f32; (nr + 1) * nc];
+    let mut v = vec![0.0f32; nr * (nc + 1)];
+    let widen = |edges: &mut [f32], i: usize, w: f32| edges[i] = edges[i].max(w);
+    for c in 0..nc {
+        widen(&mut h, c, own[0]);
+        widen(&mut h, nr * nc + c, own[2]);
+    }
+    for (r, &(row, group)) in rows.iter().enumerate() {
+        let (rb, gb) = (border(row), border(group));
+        let first = r == 0 || rows[r - 1].1 != group;
+        let last = r + 1 == nr || rows[r + 1].1 != group;
+        let top = if first { rb[0].max(gb[0]) } else { rb[0] };
+        let bottom = if last { rb[2].max(gb[2]) } else { rb[2] };
+        for c in 0..nc {
+            widen(&mut h, r * nc + c, top);
+            widen(&mut h, (r + 1) * nc + c, bottom);
         }
-        t
+        let at = r * (nc + 1);
+        widen(&mut v, at, own[3].max(rb[3]).max(gb[3]));
+        widen(&mut v, at + nc, own[1].max(rb[1]).max(gb[1]));
+    }
+    let span = |c: &CellAt| {
+        let (r, c0) = (c.row as usize, c.col as usize);
+        (r, r + c.rows as usize, c0, c0 + c.cols as usize)
     };
-    if table != crate::tree::NONE && cx.style(table).border_collapse {
-        for side in border.iter_mut() {
-            *side /= 2.0;
+    for c in &cells {
+        let (b, (r0, r1, c0, c1)) = (border(c.cell), span(c));
+        for col in c0..c1 {
+            widen(&mut h, r0 * nc + col, b[0]);
+            widen(&mut h, r1 * nc + col, b[2]);
+        }
+        for row in r0..r1 {
+            widen(&mut v, row * (nc + 1) + c0, b[3]);
+            widen(&mut v, row * (nc + 1) + c1, b[1]);
+        }
+    }
+    let widest = |it: &mut dyn Iterator<Item = f32>| it.fold(0.0f32, f32::max);
+    let mut halves = Vec::with_capacity(cells.len());
+    for c in &cells {
+        let (r0, r1, c0, c1) = span(c);
+        let side = [
+            widest(&mut (c0..c1).map(|col| h[r0 * nc + col])),
+            widest(&mut (r0..r1).map(|row| v[row * (nc + 1) + c1])),
+            widest(&mut (c0..c1).map(|col| h[r1 * nc + col])),
+            widest(&mut (r0..r1).map(|row| v[row * (nc + 1) + c0])),
+        ];
+        halves.push((c.cell, side.map(|w| w / 2.0)));
+    }
+    for &(row, group) in &rows {
+        halves.push((row, [0.0; 4]));
+        halves.push((group, [0.0; 4]));
+    }
+    let outer = if nr == 0 || nc == 0 {
+        own
+    } else {
+        [
+            widest(&mut h[..nc].iter().copied()),
+            widest(&mut (0..nr).map(|r| v[r * (nc + 1) + nc])),
+            widest(&mut h[nr * nc..].iter().copied()),
+            widest(&mut (0..nr).map(|r| v[r * (nc + 1)])),
+        ]
+    };
+    halves.push((table, outer.map(|w| w / 2.0)));
+    for (b, half) in halves {
+        let style = Arc::make_mut(&mut boxes.list[b as usize].style);
+        style.border = half;
+        if b == table {
+            style.padding = [crate::style::Lp::ZERO; 4];
         }
     }
 }
@@ -76,20 +146,19 @@ fn spacing(cx: &Cx, b: u32) -> [f32; 2] {
     }
 }
 
-/// Places the cells of table `b` in its grid.
-fn build(cx: &Cx, b: u32) -> TableData {
+/// Places the cells of table `b` in its grid: the cells, and the rows
+/// with the row group each is in.
+fn place(boxes: &Boxes, b: u32) -> (Vec<CellAt>, Vec<(u32, u32)>) {
     let mut d = TableData::default();
     let mut taken: Vec<Vec<bool>> = Vec::new();
-    for group in cx
-        .boxes
+    for group in boxes
         .children(b)
-        .filter(|&c| cx.kind(c) == Kind::RowGroup)
+        .filter(|&c| boxes.get(c).kind == Kind::RowGroup)
     {
         let first = d.rows.len();
-        let group_rows: Vec<u32> = cx
-            .boxes
+        let group_rows: Vec<u32> = boxes
             .children(group)
-            .filter(|&r| cx.kind(r) == Kind::Row)
+            .filter(|&r| boxes.get(r).kind == Kind::Row)
             .collect();
         for &row in &group_rows {
             let r = d.rows.len();
@@ -98,11 +167,14 @@ fn build(cx: &Cx, b: u32) -> TableData {
                 taken.resize(r + 1, Vec::new());
             }
             let mut col = 0usize;
-            for cell in cx.boxes.children(row).filter(|&c| cx.kind(c) == Kind::Cell) {
+            for cell in boxes
+                .children(row)
+                .filter(|&c| boxes.get(c).kind == Kind::Cell)
+            {
                 while taken[r].get(col).copied().unwrap_or(false) {
                     col += 1;
                 }
-                let [cols, rows] = cx.boxes.get(cell).span;
+                let [cols, rows] = boxes.get(cell).span;
                 let cols = cols.max(1) as usize;
                 let left = first + group_rows.len() - r;
                 let rows = if rows == 0 {
@@ -133,6 +205,17 @@ fn build(cx: &Cx, b: u32) -> TableData {
             }
         }
     }
+    (d.cells, d.rows)
+}
+
+/// Places the cells of table `b` in its grid.
+fn build(cx: &Cx, b: u32) -> TableData {
+    let (cells, rows) = place(cx.boxes, b);
+    let mut d = TableData {
+        cells,
+        rows,
+        ..TableData::default()
+    };
     // In auto layout, columns that no cell starts in (and no `<col>`
     // makes) merge into the one before them (CSS Tables 3, "track
     // merging"): a lone `colspan=2` cell makes one column, not two.
@@ -661,6 +744,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             o.fixed_h = f32::NAN;
             o.w = w;
             crate::layout::layout_tree(cx, v, at.cell);
+        }
+        // A cell's `height` is the least it takes: taller content wins.
+        let o = v.get(at.cell);
+        let content = o.natural_h + o.bp()[1];
+        if content > o.h {
+            v.set(at.cell).h = content;
         }
     }
     let mut row_h = vec![0.0f32; n_rows];

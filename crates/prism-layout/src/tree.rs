@@ -210,8 +210,15 @@ impl Boxes {
         boxes
     }
 
-    /// Sets the float flags, once the tree is built.
+    /// Sets the float flags and collapses table borders, once the tree is
+    /// built.
     fn finish(&mut self) {
+        for t in 0..self.list.len() as u32 {
+            let d = &self.list[t as usize];
+            if d.kind == Kind::Table && d.style.border_collapse {
+                crate::table::collapse_borders(self, t);
+            }
+        }
         // Floats mark every box up to their formatting context's root.
         for i in 0..self.list.len() {
             if !self.list[i].has(FLOAT) {

@@ -346,3 +346,24 @@ fn images_take_the_sizes_they_are_given() {
     assert_eq!(size("#b"), [32.0, 16.0]);
     assert_eq!(size("#c"), [60.0, 30.0]);
 }
+
+#[test]
+fn collapsed_borders_split_and_cells_grow_past_their_height() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table id=t style='border-collapse:collapse;border:1px solid'>\
+             <tr><td id=a style='padding:1px;border:3px solid'></td>\
+             <td id=b style='padding:0;height:6px'><div style='height:50px'></div></td></tr></table>"
+        ),
+        false,
+    );
+    // Every edge is 3px wide (the widest border on it): the table keeps
+    // half of its outer edges and each cell half of the edges around it.
+    // So cell a starts 1.5px in and is 1.5 + 1 + 1 + 1.5 = 5px wide.
+    assert_eq!(rect(&dom, &page, "#a")[..3], [1.5, 1.5, 5.0]);
+    // A cell's height is the least it takes: cell b asks for 6px but its
+    // content is 50px tall, plus half of its 1px top and bottom edges.
+    assert_eq!(rect(&dom, &page, "#b")[3], 51.0);
+    // The table keeps half of its widest outer edges: 1.5 + 5 + 2 + 0.5.
+    assert_eq!(rect(&dom, &page, "#t"), [0.0, 0.0, 9.0, 54.0]);
+}
