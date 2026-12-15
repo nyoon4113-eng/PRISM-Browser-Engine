@@ -296,7 +296,11 @@ impl Builder<'_> {
                 self.boxes.list[b as usize].text = range;
                 return;
             }
-            NodeKind::Document | NodeKind::Comment | NodeKind::Doctype | NodeKind::Fragment => {
+            NodeKind::Document
+            | NodeKind::Comment
+            | NodeKind::Doctype
+            | NodeKind::Fragment
+            | NodeKind::ProcessingInstruction => {
                 return;
             }
             NodeKind::Element => {}

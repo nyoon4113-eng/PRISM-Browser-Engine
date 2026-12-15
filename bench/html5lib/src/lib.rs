@@ -50,31 +50,21 @@ pub struct Test {
     pub scripting: Option<bool>,
 }
 
-/// Why a test can't run against PRISM yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Skip {
-    /// It needs scripting on, and PRISM reads pages with scripting off.
-    ScriptOn,
-    /// It reads a fragment, as `innerHTML` does; PRISM has no way to yet.
-    Fragment,
-}
-
-impl Skip {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ScriptOn => "need scripting on",
-            Self::Fragment => "read a fragment",
-        }
-    }
-}
-
 impl Test {
-    /// Why this test can't run against PRISM yet, if it can't.
-    pub fn skip(&self) -> Option<Skip> {
-        if self.scripting == Some(true) {
-            return Some(Skip::ScriptOn);
-        }
-        self.fragment.is_some().then_some(Skip::Fragment)
+    /// Reads the test's page with PRISM and writes the tree it built.
+    pub fn read(&self) -> String {
+        // A test for both runs with scripting off.
+        let on = self.scripting == Some(true);
+        let Some(context) = &self.fragment else {
+            return dump(&Dom::from_html_scripting(&self.data, on), Dom::ROOT);
+        };
+        let (ns, name) = match context.split_once(' ') {
+            Some(("svg", name)) => (Namespace::Svg, name),
+            Some(("math", name)) => (Namespace::MathMl, name),
+            _ => (Namespace::Html, context.as_str()),
+        };
+        let (dom, root) = Dom::from_html_fragment(&self.data, name, ns, on);
+        dump(&dom, root)
     }
 }
 
@@ -97,7 +87,7 @@ pub fn parse(file: &str, text: &str) -> Vec<Test> {
         }
         let Some(t) = test.as_mut() else { continue };
         match line {
-            "#errors" | "#new-errors" | "#document" | "#document-fragment" => {
+            "#errors" | "#new-errors" | "#document" | "#document-fragment" | "#description" => {
                 section = line;
                 continue;
             }
@@ -135,10 +125,10 @@ pub fn parse(file: &str, text: &str) -> Vec<Test> {
     tests
 }
 
-/// Writes a page's tree in the html5lib format, without the `| `.
-pub fn dump(dom: &Dom) -> String {
+/// Writes the tree under `root` in the html5lib format, without the `| `.
+pub fn dump(dom: &Dom, root: NodeId) -> String {
     let mut out = String::new();
-    for child in dom.children(Dom::ROOT) {
+    for child in dom.children(root) {
         write_node(dom, child, 0, &mut out);
     }
     out.pop();
@@ -152,6 +142,10 @@ fn write_node(dom: &Dom, node: NodeId, depth: usize, out: &mut String) {
             out.push_str(&format!("{indent}\"{}\"\n", dom.name(node)));
         }
         NodeKind::Comment => out.push_str(&format!("{indent}<!-- {} -->\n", dom.name(node))),
+        NodeKind::ProcessingInstruction => {
+            let (target, data) = (dom.name(node), dom.pi_data(node));
+            out.push_str(&format!("{indent}<?{target} {data}?>\n"));
+        }
         NodeKind::Doctype => {
             let name = dom.name(node);
             match dom.doctype_ids(node) {
@@ -234,21 +228,19 @@ mod tests {
         assert_eq!(tests[0].name, "sample.dat #1");
         assert_eq!(tests[0].data, "<p>One<p>Two");
         assert!(tests[0].document.ends_with("    <p>\n      \"Two\""));
-        assert_eq!(tests[0].skip(), None);
         assert_eq!(tests[1].data, "<b id=x class=y>a\nb");
         assert_eq!(tests[1].fragment.as_deref(), Some("td"));
-        assert_eq!(tests[1].skip(), Some(Skip::Fragment));
-        assert_eq!(tests[2].skip(), Some(Skip::ScriptOn));
+        assert_eq!(tests[2].scripting, Some(true));
     }
 
     #[test]
     fn writes_the_same_format() {
         let tests = parse("sample.dat", SAMPLE);
         let dom = Dom::from_html(&tests[0].data);
-        assert_eq!(dump(&dom), tests[0].document);
+        assert_eq!(dump(&dom, Dom::ROOT), tests[0].document);
         let dom = Dom::from_html("<p b=2 a=1>x\ny");
         assert_eq!(
-            dump(&dom),
+            dump(&dom, Dom::ROOT),
             "<html>\n  <head>\n  <body>\n    <p>\n      a=\"1\"\n      b=\"2\"\n      \"x\ny\""
         );
     }
@@ -259,9 +251,10 @@ mod tests {
             "<!DOCTYPE html><!--a--><svg viewbox=1><path/></svg><template>t</template>",
         );
         assert_eq!(
-            dump(&dom),
+            dump(&dom, Dom::ROOT),
             "<!DOCTYPE html>\n<!-- a -->\n<html>\n  <head>\n  <body>\n    <svg svg>\n      \
              viewBox=\"1\"\n      <svg path>\n    <template>\n      content\n        \"t\""
         );
     }
 }
+

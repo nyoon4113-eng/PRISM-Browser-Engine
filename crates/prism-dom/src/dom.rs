@@ -57,6 +57,9 @@ pub enum NodeKind {
     Doctype,
     /// A `<template>`'s contents: parsed, but not part of the page.
     Fragment,
+    /// `<?target data>`: a note for tools, kept like a comment. The name is
+    /// the target; [`Dom::pi_data`] gives the rest.
+    ProcessingInstruction,
 }
 
 /// The family an element's tag belongs to. Almost every element is HTML,
@@ -119,7 +122,7 @@ pub struct Dom {
     /// Rare things, in side tables sorted by node so a lookup is a binary
     /// search, and pages without them pay nothing: SVG and MathML
     /// elements, each `<template>`'s contents, and the doctype's public
-    /// and system ids.
+    /// and system ids (or a processing instruction's data, as the first).
     foreign: Vec<(NodeId, Namespace)>,
     templates: Vec<(NodeId, NodeId)>,
     doctype_ids: Vec<(NodeId, Option<Atom>, Option<Atom>)>,
@@ -159,7 +162,25 @@ impl Dom {
 
     /// Reads an HTML page. See the `html` module for what it understands.
     pub fn from_html(html: &str) -> Self {
-        crate::html::load(html)
+        crate::html::load(html, false)
+    }
+
+    /// Reads an HTML page as a browser with scripts on or off would: with
+    /// scripts on, `<noscript>` holds plain text.
+    pub fn from_html_scripting(html: &str, scripting: bool) -> Self {
+        crate::html::load(html, scripting)
+    }
+
+    /// Reads `html` as the contents of a `context` element, the way
+    /// `innerHTML` does: `<td>` text is read as table cell contents, for
+    /// example. Returns the page and the element holding the result.
+    pub fn from_html_fragment(
+        html: &str,
+        context: &str,
+        namespace: Namespace,
+        scripting: bool,
+    ) -> (Self, NodeId) {
+        crate::html::load_fragment(html, context, namespace, scripting)
     }
 
     // Reading.
@@ -201,6 +222,11 @@ impl Dom {
     pub fn template_content(&self, node: NodeId) -> Option<NodeId> {
         let i = self.templates.binary_search_by_key(&node, |e| e.0).ok()?;
         Some(self.templates[i].1)
+    }
+
+    /// A processing instruction's data, after its target.
+    pub fn pi_data(&self, node: NodeId) -> &str {
+        self.doctype_ids(node).0.unwrap_or("")
     }
 
     /// A doctype's public and system ids, each `None` when not given.
@@ -328,6 +354,13 @@ impl Dom {
 
     pub fn create_comment(&mut self, text: &str) -> NodeId {
         self.add(NodeKind::Comment, text)
+    }
+
+    pub fn create_pi(&mut self, target: &str, data: &str) -> NodeId {
+        let node = self.add(NodeKind::ProcessingInstruction, target);
+        let data = self.words.add(data);
+        self.doctype_ids.push((node, Some(data), None));
+        node
     }
 
     pub fn create_doctype(
@@ -500,8 +533,11 @@ impl Dom {
             self.parent(child).is_none(),
             "the child is still in the page"
         );
+        // Only a node with children can hold `parent`, so a leaf skips the
+        // walk up the tree.
         assert!(
-            std::iter::successors(Some(parent), |&p| self.parent(p)).all(|p| p != child),
+            self.links[child.index()].first == NONE
+                || std::iter::successors(Some(parent), |&p| self.parent(p)).all(|p| p != child),
             "a node cannot go inside itself"
         );
         let next = before.map_or(NONE, |b| b.0);
@@ -525,6 +561,14 @@ impl Dom {
         match some(next) {
             None => self.links[parent.index()].last = child.0,
             Some(n) => self.links[n.index()].prev = child.0,
+        }
+    }
+
+    /// Takes `node` out of its parent, if it has one, untracked, while
+    /// loading.
+    pub(crate) fn detach(&mut self, node: NodeId) {
+        if self.parent(node).is_some() {
+            self.unlink(node);
         }
     }
 
