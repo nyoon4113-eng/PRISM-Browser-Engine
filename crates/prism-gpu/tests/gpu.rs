@@ -233,7 +233,7 @@ fn a_shadow_shows_only_outside_its_box() {
     let _turn = turn();
     let mut s = Screen::new(&format!(
         "{RESET}<div style='margin:10px;width:60px;height:20px;box-shadow:0 4px red'></div>\
-         <div style='margin:10px;width:60px;height:40px;border-radius:12px;\
+         <div style='margin:40px 10px;width:60px;height:40px;border-radius:12px;\
          box-shadow:0 0 6px 4px blue'></div>"
     ));
     s.draw(0.0);
@@ -241,8 +241,8 @@ fn a_shadow_shows_only_outside_its_box() {
     // The box has no background, so the page shows through it.
     assert_pixel(&p, 40, 20, WHITE);
     assert_pixel(&p, 40, 32, RED);
-    assert_pixel(&p, 40, 60, WHITE);
-    assert_pixel(&p, 12, 50, WHITE);
+    assert_pixel(&p, 40, 90, WHITE);
+    assert_pixel(&p, 12, 80, WHITE);
 }
 
 #[test]
