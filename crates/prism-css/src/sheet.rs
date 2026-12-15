@@ -387,10 +387,11 @@ fn feature(mut input: Input, width: f32) -> bool {
         };
     }
     if let Some(i) = input.try_keyword(&["min-width", "max-width", "width"]) {
-        let Some(Tok::Colon) = input.next() else {
+        if input.peek() != Some(&Tok::Colon) {
             // Range syntax: `(width >= 600px)`.
             return i == 2 && range(&mut input, width);
-        };
+        }
+        input.next();
         let Some(px) = input.attempt(px) else {
             return false;
         };
