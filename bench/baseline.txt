@@ -11,8 +11,11 @@ score layout.css-flexbox.pass 1192
 score layout.css-grid.pass 1061
 score layout.css-position.pass 18
 score layout.css-sizing.pass 690
-score layout.css-tables.pass 155
-score layout.wpt.pass 3133
+# css-tables and the total are one lower than main's: table-minmax.html
+# has a <table> inside <xmp>, which the old reader counted as a passing
+# test and the spec reads as text, as Chrome does (16 tables, not 17).
+score layout.css-tables.pass 154
+score layout.wpt.pass 3132
 score html5lib.pass 1967
 score htmlcheck.agree 19992
 
@@ -33,7 +36,7 @@ memory mem.list 928796
 # Shown, never checked: totals, timings, page heights.
 info chrome.pages 7
 info css.wpt.checks 3448
-info layout.wpt.tests 5381
+info layout.wpt.tests 5380
 info html5lib.total 1973
 info htmlcheck.cases 20000
 info time.html_ms 2.548
