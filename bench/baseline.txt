@@ -1,1 +1,46 @@
-# The ratchet's baseline: see bench/ratchet. Filled in from CI.
+# The ratchet's baseline: see bench/ratchet for what each kind means.
+# Filled in from CI run 49471139308 (Dec 15, main at 2c5fffb plus the runners).
+# Raise a score line whenever the ratchet says so; never lower one.
+
+# Correctness: tests passed. Must not drop.
+score chrome.pages.match 7
+score css.wpt.pass 2926
+score layout.CSS2/normal-flow.pass 10
+score layout.css-align.pass 7
+score layout.css-flexbox.pass 1192
+score layout.css-grid.pass 1061
+score layout.css-position.pass 18
+score layout.css-sizing.pass 690
+score layout.css-tables.pass 155
+score layout.wpt.pass 3133
+score html5lib.pass 367
+
+# CPU instructions per stage (callgrind). At most 3% more.
+speed instr.html 30133248
+speed instr.style 30017073
+speed instr.layout 35829383
+speed instr.text 118903840
+speed instr.list 8141774
+speed instr.tiles 4022453
+
+# Bytes each stage keeps. At most 5% more.
+memory mem.html 909603
+memory mem.style 1499741
+memory mem.text 4673328
+memory mem.list 928796
+
+# Shown, never checked: totals, timings, page heights.
+info chrome.pages 7
+info css.wpt.checks 3448
+info layout.wpt.tests 5381
+info html5lib.runnable 658
+info html5lib.total 1973
+info time.html_ms 2.548
+info time.style_ms 2.910
+info time.layout_ms 3.613
+info time.text_ms 11.268
+info time.list_ms 0.628
+info time.tiles_ms 0.254
+info page.height 15058
+info chrome.style_layout_ms 14.900
+info chrome.page.height 12644
