@@ -188,6 +188,19 @@ fn shorthands_split_and_join() {
 }
 
 #[test]
+fn block_direction_names_set_the_physical_properties() {
+    // Text runs in horizontal lines, so inline sizes are widths and the
+    // block direction is top to bottom.
+    let css = "inline-size:50px; max-block-size:9px; margin-block:3px 4px; inset-block-end:2px";
+    assert_eq!(declared(css, "width"), "50px");
+    assert_eq!(declared(css, "max-height"), "9px");
+    assert_eq!(declared(css, "margin-top"), "3px");
+    assert_eq!(declared(css, "margin-bottom"), "4px");
+    assert_eq!(declared(css, "bottom"), "2px");
+    assert_eq!(declared("padding-block:5px", "padding-bottom"), "5px");
+}
+
+#[test]
 fn grid_shorthands_split_and_join() {
     let d = declared;
     assert_eq!(d("place-items: center", "justify-items"), "center");

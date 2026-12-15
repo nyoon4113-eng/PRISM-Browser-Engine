@@ -164,6 +164,12 @@ border-left         | shorthand | side   | border-left-width border-left-style b
 border              | shorthand | border | border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color
 overflow            | shorthand | pair   | overflow-x overflow-y
 inset               | shorthand | box4   | top right bottom left
+margin-block        | shorthand | pair   | margin-top margin-bottom
+padding-block       | shorthand | pair   | padding-top padding-bottom
+inset-block         | shorthand | pair   | top bottom
+border-block-width  | shorthand | pair   | border-top-width border-bottom-width
+border-block-style  | shorthand | pair   | border-top-style border-bottom-style
+border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
@@ -188,3 +194,28 @@ word-wrap           | alias | overflow-wrap
 -webkit-transform   | alias | transform
 -webkit-transform-origin | alias | transform-origin
 -webkit-animation   | alias | animation
+
+# Flow-relative names. PRISM lays text out in horizontal lines only, so the
+# block axis is always top to bottom and inline sizes are widths. (Inline
+# sides depend on `direction`, so margin-inline-start and the like are not
+# here yet.)
+inline-size         | alias | width
+block-size          | alias | height
+min-inline-size     | alias | min-width
+min-block-size      | alias | min-height
+max-inline-size     | alias | max-width
+max-block-size      | alias | max-height
+margin-block-start  | alias | margin-top
+margin-block-end    | alias | margin-bottom
+padding-block-start | alias | padding-top
+padding-block-end   | alias | padding-bottom
+inset-block-start   | alias | top
+inset-block-end     | alias | bottom
+border-block-start  | alias | border-top
+border-block-end    | alias | border-bottom
+border-block-start-width | alias | border-top-width
+border-block-end-width | alias | border-bottom-width
+border-block-start-style | alias | border-top-style
+border-block-end-style | alias | border-bottom-style
+border-block-start-color | alias | border-top-color
+border-block-end-color | alias | border-bottom-color
