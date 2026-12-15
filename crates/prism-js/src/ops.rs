@@ -95,7 +95,7 @@ impl Window {
         // SAFETY: a `Window` is only made in `glow`, at an instruction
         // start that `check` proved is at least WINDOW bytes before the
         // end of the code, and `i < WINDOW`. The code is kept alive by
-        // the frame's `Rc<Func>` while the instruction runs.
+        // the engine's list of functions while the instruction runs.
         unsafe { *self.0.add(i) }
     }
 }
@@ -201,7 +201,7 @@ macro_rules! t {
         match $e {
             Ok(v) => v,
             // A copy, so `st` itself never leaves this function and can stay in CPU registers.
-            Err(e) => match $vm.catch(St { func: $st.func.clone(), ..$st }, e) {
+            Err(e) => match $vm.catch($st, e) {
                 Ok(st) => {
                     $st = st;
                     continue;

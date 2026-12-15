@@ -93,9 +93,37 @@ impl Default for Options {
     }
 }
 
+/// A compiled function, by pointer.
+///
+/// Every compiled function is kept in [`Engine::funcs`] for as long as the
+/// engine lives, so a `FuncRef` made from one stays valid as long as the
+/// engine does. Copying it costs nothing (no reference count to update),
+/// which keeps calls light.
+#[derive(Clone, Copy)]
+pub(crate) struct FuncRef(std::ptr::NonNull<Func>);
+
+impl FuncRef {
+    /// `f` must be one of the engine's functions (see [`Engine::register`]).
+    #[inline(always)]
+    pub fn new(f: &Rc<Func>) -> FuncRef {
+        FuncRef(std::ptr::NonNull::from(&**f))
+    }
+}
+
+impl std::ops::Deref for FuncRef {
+    type Target = Func;
+    #[inline(always)]
+    fn deref(&self) -> &Func {
+        // SAFETY: made from a function in `Engine::funcs`, which keeps it
+        // alive (and never changes it) until the engine is dropped; a
+        // `FuncRef` is only used while its engine runs.
+        unsafe { self.0.as_ref() }
+    }
+}
+
 /// One active function call.
 pub(crate) struct Frame {
-    pub func: Rc<Func>,
+    pub func: FuncRef,
     /// Where to continue in this function (saved when it calls another).
     pub pc: usize,
     /// Where this call's registers start in [`Engine::regs`].
@@ -137,7 +165,7 @@ impl Frames {
     #[inline]
     pub fn push(
         &mut self,
-        func: Rc<Func>,
+        func: FuncRef,
         base: usize,
         env: Value,
         this: Value,
@@ -162,8 +190,9 @@ impl Frames {
 }
 
 /// Glow's working state for the current frame, kept in local variables.
+#[derive(Clone, Copy)]
 pub(crate) struct St {
-    pub func: Rc<Func>,
+    pub func: FuncRef,
     pub pc: usize,
     pub base: usize,
     /// Glow returns when the frame count drops back to this.
@@ -173,20 +202,20 @@ pub(crate) struct St {
 impl St {
     pub fn load(vm: &Engine, stop: usize) -> St {
         let f = vm.frames.last().expect("a frame to run");
-        St { func: f.func.clone(), pc: f.pc, base: f.base, stop }
+        St { func: f.func, pc: f.pc, base: f.base, stop }
     }
     /// Continues the innermost frame (after a return). Sets each field in
     /// place: building a new `St` and copying it made the CPU wait.
     #[inline(always)]
     pub fn resume(&mut self, vm: &Engine) {
         let f = vm.frames.last().expect("a frame to run");
-        self.func = f.func.clone();
+        self.func = f.func;
         self.pc = f.pc;
         self.base = f.base;
     }
     /// Starts running `func` from its first instruction, at `base`.
     #[inline(always)]
-    pub fn enter(&mut self, func: Rc<Func>, base: usize) {
+    pub fn enter(&mut self, func: FuncRef, base: usize) {
         self.func = func;
         self.pc = 0;
         self.base = base;
@@ -377,7 +406,7 @@ impl Engine {
         frame[..n].copy_from_slice(&args[..n]);
         frame[params..params + consts.len()].copy_from_slice(consts);
         let stop = self.frames.len();
-        self.push_frame(func, base, env, this, 0, construct);
+        self.push_frame(FuncRef::new(&func), base, env, this, 0, construct);
         self.nested += 1;
         let r = self.glow(stop);
         self.nested -= 1;
@@ -436,7 +465,7 @@ impl Engine {
     #[inline(always)]
     fn push_frame(
         &mut self,
-        func: Rc<Func>,
+        func: FuncRef,
         base: usize,
         env: Value,
         this: Value,
@@ -521,7 +550,7 @@ impl Engine {
         &mut self,
         st: At,
         dst: usize,
-        func: &Rc<Func>,
+        func: FuncRef,
         env: Value,
         this: Value,
         argc: usize,
@@ -548,7 +577,7 @@ impl Engine {
         }
         self.regs[k + func.consts.len()..base + func.vars_end as usize].fill(Value::UNDEFINED);
         self.frames.last_mut().expect("caller").pc = st.pc;
-        self.push_frame(func.clone(), base, env, this, dst, construct);
+        self.push_frame(func, base, env, this, dst, construct);
         Ok(base)
     }
 
@@ -588,7 +617,7 @@ impl Engine {
         let callee = unsafe { *regs.add(callee) };
         let Some(i) = callee.as_obj() else { return 1 };
         let Kind::Closure { func, env, this: captured } = &self.heap.obj(i).kind else { return 1 };
-        let (func, env, captured) = (func.clone(), *env, *captured);
+        let (func, env, captured) = (FuncRef::new(func), *env, *captured);
         if func.warm.get() != 0 || self.nested >= MAX_NESTED {
             return 1;
         }
@@ -607,7 +636,7 @@ impl Engine {
         }
         let this = if func.arrow { captured } else { Value::UNDEFINED };
         let at = At { pc: next, base, top };
-        let new = match self.enter_frame(at, dst, &func, env, this, argc, args, false) {
+        let new = match self.enter_frame(at, dst, func, env, this, argc, args, false) {
             Ok(new) => new,
             Err(e) => return self.ray_throw(e, next),
         };
@@ -661,13 +690,13 @@ impl Engine {
         argc: usize,
         args: usize,
         construct: bool,
-    ) -> Result<Option<(Rc<Func>, usize)>, Throw> {
+    ) -> Result<Option<(FuncRef, usize)>, Throw> {
         let Some(i) = callee.as_obj() else {
             return Err(self.not_a_function(callee));
         };
         match &self.heap.obj(i).kind {
             Kind::Closure { func, env, this: captured } => {
-                let (func, env, captured) = (func.clone(), *env, *captured);
+                let (func, env, captured) = (FuncRef::new(func), *env, *captured);
                 if construct && func.arrow {
                     return Err(
                         self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
@@ -681,7 +710,7 @@ impl Engine {
                 } else {
                     this
                 };
-                let base = self.enter_frame(st, dst, &func, env, this, argc, args, construct)?;
+                let base = self.enter_frame(st, dst, func, env, this, argc, args, construct)?;
                 self.warm_tick(&func);
                 Ok(Some((func, base)))
             }
