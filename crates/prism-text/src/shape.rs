@@ -125,10 +125,12 @@ impl Shaper for TextShaper {
     fn metrics(&self, font: &Font) -> Metrics {
         let db = &self.fonts;
         match db.faces_for(font).iter().find_map(|&f| db.face(f)) {
+            // Chrome rounds each of these to whole pixels (Skia's
+            // SimpleFontData), so a `normal` line is a whole number tall.
             Some(face) => Metrics {
-                ascent: face.metrics.ascent * font.size,
-                descent: face.metrics.descent * font.size,
-                line_gap: face.metrics.line_gap * font.size,
+                ascent: (face.metrics.ascent * font.size).round(),
+                descent: (face.metrics.descent * font.size).round(),
+                line_gap: (face.metrics.line_gap * font.size).round(),
                 x_height: face.metrics.x_height * font.size,
             },
             None => Fixed.metrics(font),
