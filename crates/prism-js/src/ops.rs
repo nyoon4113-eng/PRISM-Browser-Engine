@@ -255,6 +255,24 @@ macro_rules! cmp_jump {
         }
     }};
 }
+/// Continues as Ray machine code from here, when the function has
+/// settled and Ray can enter at this point. Once Ray has said no for a
+/// function, this is one quick check.
+macro_rules! ray_here {
+    ($vm:ident, $st:ident) => {
+        if $vm.ray_on && $st.func.warm.get() == 0 && !matches!($st.func.ray.get(), Some(None)) {
+            match $vm.ray(&$st) {
+                None => {}
+                Some(Ok(pc)) => $st.pc = pc,
+                Some(Err(e)) => {
+                    // A call inside Ray threw; Glow catches it after that call.
+                    $st.pc = $vm.ray_pc;
+                    t!($vm, $st, Err::<(), _>(e));
+                }
+            }
+        }
+    };
+}
 /// A jump: moves `pc`, and on a backward jump spends fuel and may collect garbage.
 macro_rules! jump {
     ($vm:ident, $st:ident, $off:ident) => {{
@@ -264,13 +282,7 @@ macro_rules! jump {
             $vm.warm_tick(&$st.func);
             // Hot code may continue as Ray machine code. Once Ray has
             // said no for a function, this is one quick check.
-            if $vm.ray_on
-                && $st.func.warm.get() == 0
-                && !matches!($st.func.ray.get(), Some(None))
-                && let Some(pc) = $vm.ray(&$st)
-            {
-                $st.pc = pc;
-            }
+            ray_here!($vm, $st);
         }
     }};
 }
@@ -546,6 +558,7 @@ instructions! { vm, st, start;
         vm.note1(&st.func, f, callee);
         if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, false)) {
             st.enter(func, base);
+            ray_here!(vm, st);
         }
     }
     /// `dst = this_.f(args...)`: a call with a `this` value.

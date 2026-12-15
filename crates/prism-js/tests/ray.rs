@@ -146,3 +146,55 @@ fn property_loops_match_glow() {
         }
     }
 }
+
+#[test]
+fn calls_from_ray_match_glow() {
+    let cases = [
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(20))",
+        // A callee that leaves Ray halfway (a string appears).
+        "function f(n, s) { return n < 3 ? n + s : f(n - 1, s) + 1 } console.log(f(8, 'x'))",
+        // A throw deep inside Ray calls, caught by Glow code outside.
+        "function boom() { throw new RangeError('bottom') } function d(n) { return n < 1 ? boom() : d(n - 1) + 1 }
+         try { d(30) } catch (e) { console.log(e.name, e.message, e.stack.split('\\n').length) }",
+        // Uncaught, with its stack of lines.
+        "function a(n) { return n < 1 ? n.x.y : a(n - 1) }\na(5)",
+        // Too deep: a RangeError either way.
+        "function r(n) { return r(n + 1) + 1 } try { r(0) } catch (e) { console.log(e.name) }",
+        // Calling something that is not a function, from inside Ray.
+        "function g(n) { return n < 1 ? undefined() : g(n - 1) } try { g(4) } catch (e) { console.log(e.message) }",
+        // Calls inside a loop.
+        "function sq(x) { return x * x } let s = 0; for (let i = 0; i < 300; i++) s = s + sq(i); console.log(s)",
+        // A global that changes to another function halfway.
+        "function one() { return 1 } function two() { return 2 } let f = one; let s = 0;
+         function h() { return f() } for (let i = 0; i < 100; i++) { if (i === 50) f = two; s = s + h() } console.log(s)",
+    ];
+    for src in cases {
+        let (glow, _) = run(src, false, u64::MAX);
+        let (ray, runs) = run(src, true, u64::MAX);
+        assert_eq!(ray, glow, "{src}");
+        assert!(runs > 0, "Ray never ran for:\n{src}");
+    }
+}
+
+#[test]
+fn calls_spend_fuel_and_trail_like_glow() {
+    let src = "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(15))";
+    for fuel in [0, 1, 5, 100, 999, 1500] {
+        let (glow, _) = run(src, false, fuel);
+        let (ray, _) = run(src, true, fuel);
+        assert_eq!(ray, glow, "fuel {fuel}");
+    }
+    // A throw that passes up through Ray calls must leave the same trail
+    // (every function left once) as in Glow.
+    let throws = "function boom() { throw new Error('x') } function d(n) { return n < 1 ? boom() : d(n - 1) + 1 }
+                  for (let k = 0; k < 3; k++) { try { d(20) } catch (e) { console.log(e.message) } }";
+    for src in [src, throws] {
+        for warm_up in [0, 7, 100] {
+            let opts = Options { trail: TrailLevel::Summary, warm_up, ..Options::default() };
+            let (_, with_ray) = record(src, Box::new(BufferHost::default()), opts.clone());
+            let (_, without) =
+                record(src, Box::new(BufferHost::default()), Options { ray: false, ..opts });
+            assert_eq!(with_ray, without, "warm_up {warm_up}: {src}");
+        }
+    }
+}

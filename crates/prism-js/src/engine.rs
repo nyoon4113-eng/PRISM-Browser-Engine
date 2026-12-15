@@ -242,6 +242,9 @@ pub struct Engine {
     pub(crate) ray_on: bool,
     /// How many times Glow has entered Ray code.
     pub(crate) ray_runs: u64,
+    /// A throw on its way out of Ray code, and where Glow continues.
+    pub(crate) ray_error: Option<Throw>,
+    pub(crate) ray_pc: usize,
     pub(crate) trail: Trail,
     /// Layout answers to give back while replaying a Light Trail.
     pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
@@ -291,7 +294,9 @@ impl Engine {
         let layout_atoms = LAYOUT_PROPS.iter().map(|(n, _)| heap.atom(n)).collect();
         let mut vm = Engine {
             heap,
-            regs: Vec::new(),
+            // Room for the deepest stack, set aside once: Ray code keeps
+            // pointers into the registers, so they must never move.
+            regs: Vec::with_capacity(opts.max_depth.max(1) * 256),
             frames: Frames::default(),
             global,
             intr: Intrinsics {
@@ -311,6 +316,8 @@ impl Engine {
             feedback_wanted: opts.feedback,
             ray_on: opts.ray && opts.trail != TrailLevel::Full,
             ray_runs: 0,
+            ray_error: None,
+            ray_pc: 0,
             trail: Trail::new(opts.trail),
             replaying: None,
             trail_full: opts.trail == TrailLevel::Full,
@@ -362,9 +369,7 @@ impl Engine {
         }
         let base = self.reg_top();
         let need = base + func.regs as usize;
-        if self.regs.len() < need {
-            self.regs.resize(need, Value::UNDEFINED);
-        }
+        self.grow_regs(need)?;
         let (params, consts) = (func.params as usize, &func.consts);
         let frame = &mut self.regs[base..need];
         frame.fill(Value::UNDEFINED);
@@ -382,8 +387,11 @@ impl Engine {
     /// At the top of a loop: runs Ray code from here when the function has
     /// settled and Ray knows this whole loop. Returns where Glow goes on.
     #[inline(never)]
-    pub(crate) fn ray(&mut self, st: &St) -> Option<usize> {
-        if st.func.warm.get() != 0 || self.heap.bytes >= self.heap.next_gc {
+    pub(crate) fn ray(&mut self, st: &St) -> Option<Result<usize, Throw>> {
+        if st.func.warm.get() != 0
+            || self.heap.bytes >= self.heap.next_gc
+            || self.nested >= MAX_NESTED
+        {
             return None;
         }
         let code = st.func.ray.get_or_init(|| crate::ray::compile(&st.func)).as_ref()?;
@@ -391,14 +399,20 @@ impl Engine {
             return None;
         }
         self.ray_runs += 1;
+        self.nested += 1;
         let regs = self.regs[st.base..st.base + st.func.regs as usize].as_mut_ptr();
         let vm: *mut Engine = self;
         // SAFETY: `regs` is this function's own registers, exactly
-        // `func.regs` long. From here until Ray returns the engine is used
-        // only through `vm` (Ray's property access calls back through it),
-        // and nothing Ray does allocates or resizes the registers, so the
-        // collector cannot run (and none was due, checked above).
-        Some(unsafe { code.run(regs, &raw mut (*vm).fuel, st.pc, vm) })
+        // `func.regs` long, and they never move (see `grow_regs`). From here
+        // until Ray returns the engine is used only through `vm` (Ray's
+        // helpers call back through it).
+        let r = unsafe { code.run(regs, &raw mut (*vm).fuel, st.pc, vm) };
+        self.nested -= 1;
+        Some(if r == crate::ray::THROW {
+            Err(self.ray_error.take().expect("a throw"))
+        } else {
+            Ok(r)
+        })
     }
 
     /// Rainbow typing records colors only while the running function is
@@ -486,6 +500,155 @@ impl Engine {
         Ok(self.heap.new_obj(proto, Kind::Plain))
     }
 
+    /// What every JavaScript call checks first: fuel, the collector, and
+    /// the depth of the call stack.
+    #[inline(always)]
+    fn call_checks(&mut self, top: usize) -> Result<(), Throw> {
+        self.safepoint(top)?;
+        if self.frames.len() >= self.opts.max_depth {
+            return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Starts a JavaScript call's frame: its registers (arguments, missing
+    /// ones undefined, constants, variables undefined) at `st.top`, and
+    /// the frame itself. Returns the frame's base. Glow and Ray both call
+    /// this, so a call means exactly the same at both light levels.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn enter_frame(
+        &mut self,
+        st: At,
+        dst: usize,
+        func: &Rc<Func>,
+        env: Value,
+        this: Value,
+        argc: usize,
+        args: usize,
+        construct: bool,
+    ) -> Result<usize, Throw> {
+        let base = st.top;
+        let need = base + func.regs as usize;
+        self.grow_regs(need)?;
+        let n = argc.min(func.params as usize);
+        let from = st.base + args;
+        // One value at a time: calls pass few values, and a library copy
+        // costs more than the copying itself.
+        for j in 0..n {
+            self.regs[base + j] = self.regs[from + j];
+        }
+        // Missing arguments and variables start undefined. Temporaries keep
+        // old values: each is written before it is read, and the collector
+        // allows for them.
+        let k = base + func.params as usize;
+        self.regs[base + n..k].fill(Value::UNDEFINED);
+        for (j, &c) in func.consts.iter().enumerate() {
+            self.regs[k + j] = c;
+        }
+        self.regs[k + func.consts.len()..base + func.vars_end as usize].fill(Value::UNDEFINED);
+        self.frames.last_mut().expect("caller").pc = st.pc;
+        self.push_frame(func.clone(), base, env, this, dst, construct);
+        Ok(base)
+    }
+
+    /// Makes room for `need` registers. The registers never move once
+    /// made (Ray code holds pointers into them), so running out of the
+    /// space set aside at the start is a stack overflow.
+    #[inline(always)]
+    fn grow_regs(&mut self, need: usize) -> Result<(), Throw> {
+        if need > self.regs.capacity() {
+            return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+        }
+        if self.regs.len() < need {
+            self.regs.resize(need, Value::UNDEFINED);
+        }
+        Ok(())
+    }
+
+    /// A `Call` from Ray code. Returns 0 when done (`regs[dst]` holds the
+    /// result), 1 when nothing happened and Glow must make the call, or 2
+    /// when the call threw: the throw is in `ray_error`, and the caller
+    /// continues (or catches) at `next`.
+    ///
+    /// # Safety
+    /// `regs` must be the calling frame's registers (inside `self.regs`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn ray_call(
+        &mut self,
+        regs: *mut Value,
+        dst: usize,
+        callee: usize,
+        argc: usize,
+        args: usize,
+        pc: usize,
+        next: usize,
+    ) -> u32 {
+        // SAFETY: the caller vouches for `regs`.
+        let callee = unsafe { *regs.add(callee) };
+        let Some(i) = callee.as_obj() else { return 1 };
+        let Kind::Closure { func, env, this: captured } = &self.heap.obj(i).kind else { return 1 };
+        let (func, env, captured) = (func.clone(), *env, *captured);
+        if func.warm.get() != 0 || self.nested >= MAX_NESTED {
+            return 1;
+        }
+        let Some(code) = func.ray.get_or_init(|| crate::ray::compile(&func)).as_ref() else {
+            return 1;
+        };
+        let top = self.reg_top();
+        if !code.enters_at(0) || top + func.regs as usize > self.regs.capacity() {
+            return 1;
+        }
+        // From here on this is the call; it happens as in `call_op`.
+        self.cur_pc = pc;
+        let base = (regs as usize - self.regs.as_ptr() as usize) / size_of::<Value>();
+        if let Err(e) = self.call_checks(top) {
+            return self.ray_throw(e, next);
+        }
+        let this = if func.arrow { captured } else { Value::UNDEFINED };
+        let at = At { pc: next, base, top };
+        let new = match self.enter_frame(at, dst, &func, env, this, argc, args, false) {
+            Ok(new) => new,
+            Err(e) => return self.ray_throw(e, next),
+        };
+        self.warm_tick(&func);
+        self.nested += 1;
+        let vm: *mut Engine = self;
+        // SAFETY: as in `Engine::ray`: the new frame's registers, and the
+        // engine is used only through `vm` until Ray returns.
+        let r = unsafe { code.run((*vm).regs.as_mut_ptr().add(new), &raw mut (*vm).fuel, 0, vm) };
+        self.nested -= 1;
+        let v = if r == crate::ray::THROW {
+            // The throw left the callee: its frame ends here.
+            self.frames.pop();
+            self.trail_leave();
+            self.ray_pc = next;
+            return 2;
+        } else if func.code[r] == crate::ops::Op::Ret as u8 {
+            // Ray stopped at `Ret`: return as `ret_op` does.
+            let v = self.regs[new + func.code[r + 1] as usize];
+            self.frames.pop();
+            self.trail_leave();
+            v
+        } else {
+            // Ray met something it does not know: Glow finishes the callee.
+            self.frames.last_mut().expect("callee").pc = r;
+            match self.glow(self.frames.len() - 1) {
+                Ok(v) => v,
+                Err(e) => return self.ray_throw(e, next),
+            }
+        };
+        // SAFETY: the registers never move (see `grow_regs`).
+        unsafe { *regs.add(dst) = v };
+        0
+    }
+
+    fn ray_throw(&mut self, e: Throw, next: usize) -> u32 {
+        self.ray_error = Some(e);
+        self.ray_pc = next;
+        2
+    }
+
     /// The `Call`, `CallMethod` and `New` instructions. For a JavaScript
     /// function, returns the function and the base of its new frame.
     #[allow(clippy::too_many_arguments)]
@@ -510,10 +673,7 @@ impl Engine {
                         self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
                     );
                 }
-                self.safepoint(st.top)?;
-                if self.frames.len() >= self.opts.max_depth {
-                    return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
-                }
+                self.call_checks(st.top)?;
                 let this = if func.arrow {
                     captured
                 } else if construct {
@@ -521,31 +681,7 @@ impl Engine {
                 } else {
                     this
                 };
-                let base = st.top;
-                let need = base + func.regs as usize;
-                if self.regs.len() < need {
-                    self.regs.resize(need, Value::UNDEFINED);
-                }
-                // Copy the arguments that have a parameter; the rest start undefined.
-                let n = argc.min(func.params as usize);
-                let from = st.base + args;
-                // One value at a time: calls pass few values, and a library
-                // copy costs more than the copying itself.
-                for j in 0..n {
-                    self.regs[base + j] = self.regs[from + j];
-                }
-                // Missing arguments and variables start undefined. The
-                // temporaries above them keep old values: each is written
-                // before it is read, and the collector allows for them.
-                let k = base + func.params as usize;
-                self.regs[base + n..k].fill(Value::UNDEFINED);
-                for (j, &c) in func.consts.iter().enumerate() {
-                    self.regs[k + j] = c;
-                }
-                self.regs[k + func.consts.len()..base + func.vars_end as usize]
-                    .fill(Value::UNDEFINED);
-                self.frames.last_mut().expect("caller").pc = st.pc;
-                self.push_frame(func.clone(), base, env, this, dst, construct);
+                let base = self.enter_frame(st, dst, &func, env, this, argc, args, construct)?;
                 self.warm_tick(&func);
                 Ok(Some((func, base)))
             }

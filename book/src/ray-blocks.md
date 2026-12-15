@@ -21,6 +21,18 @@ Glow uses. If the cache knows the object's shape, the helper reads or
 writes the slot and Ray carries on. If not, Ray hands the instruction
 back to Glow, which does the full lookup and fills the cache.
 
+## Calls
+
+A function Ray knows completely (with no `try`) can also start in Ray.
+When Ray code calls such a function, it sets up the new frame exactly as
+Glow does (the same fuel, Light Trail events, stack trace and limits) and
+jumps straight into the callee's Ray code. If the callee meets something
+Ray does not know, Glow finishes that one call. A throw travels back out
+through the Ray calls to whichever Glow frame catches it.
+
+Ray code keeps pointers into the registers, so the registers are set
+aside once, for the deepest allowed stack, and never move.
+
 ## How Ray stays exactly right
 
 Ray code works on Glow's own registers. Values are still NaN-boxed, so a
@@ -44,3 +56,5 @@ On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
 1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 81 ms.
+On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
+85 ms; most of a call is still spent setting up its frame in Rust.

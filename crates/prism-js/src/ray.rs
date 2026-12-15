@@ -26,6 +26,10 @@ use crate::engine::Engine;
 use crate::ops::{Op, Operand, TABLE, WINDOW, read};
 use crate::value::Value;
 
+/// What Ray code returns when a call inside it threw (see
+/// `Engine::ray_call`).
+pub const THROW: usize = u32::MAX as usize;
+
 /// Machine code for one function, and where Glow may enter it.
 pub struct Ray {
     code: exec::Code,
@@ -90,6 +94,12 @@ pub fn compile(func: &Func) -> Option<Ray> {
         .filter(|&(top, end)| insts.iter().filter(|i| (top..=end).contains(&i.pc)).all(knows))
         .map(|(top, _)| top as u32)
         .collect();
+    let mut entries = entries;
+    // A function Ray knows completely, with no `try`, can also start in Ray
+    // (calls from Ray code jump straight into it).
+    if func.handlers.is_empty() && insts.iter().all(knows) && !entries.contains(&0) {
+        entries.push(0);
+    }
     if entries.is_empty() {
         return None;
     }
@@ -183,6 +193,9 @@ fn knows(i: &Inst) -> bool {
             | GetProp
             | SetProp
             | GetElem
+            | GetGlobal
+            | Call
+            | Ret
     )
 }
 
@@ -366,6 +379,16 @@ impl Asm {
             GetProp => self.helper(get_prop as *const () as u64, func, [a[0], a[1], a[3]], pc),
             SetProp => self.helper(set_prop as *const () as u64, func, [a[0], a[2], a[3]], pc),
             GetElem => self.helper(get_elem as *const () as u64, func, [a[0], a[1], a[2]], pc),
+            GetGlobal => self.helper(get_global as *const () as u64, func, [a[0], a[1], 0], pc),
+            // dst, callee | argc << 8, args | pc << 8
+            Call => self.helper(
+                call as *const () as u64,
+                func,
+                [a[0], a[1] | a[2] << 8, a[3] | (pc as i64) << 8],
+                pc,
+            ),
+            // Ray stops at `Ret`; Glow (or the Ray call that got here) returns.
+            Ret => self.exit(pc),
             // Anything else: Glow runs it.
             _ => self.exit(pc),
         }
@@ -414,8 +437,11 @@ impl Asm {
         self.bytes(&[0xFF, 0xD0]); // call rax
         self.bytes(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
         self.bytes(&[0x41, 0x58, 0x5E, 0x5F]); // pop r8; pop rsi; pop rdi
-        self.bytes(&[0x85, 0xC0]); // test eax, eax
-        self.jcc(0x85, Target::Exit(pc)); // jnz: Glow does it
+        // 0: done. 1: Glow does it. 2: a call threw.
+        self.bytes(&[0x85, 0xC0, 0x74, 14]); // test eax, eax; jz +14
+        self.bytes(&[0x83, 0xF8, 0x01]); // cmp eax, 1
+        self.jcc(0x84, Target::Exit(pc)); // je
+        self.jmp(Target::Exit(THROW)); // the throw leaves this Ray code too
     }
 
     /// Hands bytecode offset `pc` back to Glow.
@@ -510,6 +536,40 @@ extern "C" fn get_elem(
     let Some(x) = vm.array_get(a, k) else { return 1 };
     unsafe { *regs.add(dst as usize) = x };
     0
+}
+
+/// `regs[dst] = name`, a global the function has already found.
+extern "C" fn get_global(
+    vm: *mut Engine,
+    f: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    name: u32,
+    _: u32,
+) -> u32 {
+    let (vm, f) = unsafe { (&mut *vm, &*f) };
+    let Some(off) = vm.global_slot(f, name as usize) else { return 1 };
+    let g = vm.global.as_obj().expect("global");
+    unsafe { *regs.add(dst as usize) = vm.heap.obj(g).slots[off] };
+    0
+}
+
+/// `regs[dst] = regs[callee](...)` for a JavaScript function: see
+/// `Engine::ray_call`. `x` packs the callee and the argument count, `y`
+/// the first argument and the instruction's own offset.
+extern "C" fn call(
+    vm: *mut Engine,
+    _: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    x: u32,
+    y: u32,
+) -> u32 {
+    let (callee, argc, args, pc) =
+        ((x & 0xFF) as usize, (x >> 8) as usize, (y & 0xFF) as usize, (y >> 8) as usize);
+    let next = pc + 1 + TABLE[Op::Call as usize].operands.iter().map(|o| o.size()).sum::<usize>();
+    // SAFETY: `regs` are the calling function's registers (see above).
+    unsafe { (*vm).ray_call(regs, dst as usize, callee, argc, args, pc, next) }
 }
 
 /// `regs[dst] = regs[arr].length` for a real array.
