@@ -103,7 +103,13 @@ pub struct Layout {
     shared: Arc<Shared>,
     router: Option<Router>,
     shaper: Arc<dyn Shaper>,
+    /// Images' natural sizes, by element, when the caller knows them.
+    images: Images,
 }
+
+/// The natural width and height of images, by element: what layout knows
+/// of a picture that it never loads itself.
+pub type Images = std::collections::HashMap<NodeId, [f32; 2]>;
 
 struct Shared {
     state: RwLock<State>,
@@ -227,6 +233,7 @@ impl Layout {
             shared,
             router,
             shaper: Arc::new(Fixed),
+            images: Images::new(),
         }
     }
 
@@ -240,9 +247,15 @@ impl Layout {
         self.shaper = shaper;
     }
 
+    /// Gives images these natural sizes from the next pass on; an image
+    /// that is not listed has none (unless its `width` and `height` say).
+    pub fn set_images(&mut self, images: Images) {
+        self.images = images;
+    }
+
     /// Lays out a styled page in a window `viewport` wide and high.
     pub fn layout(&mut self, dom: &Dom, styler: &Styler, viewport: [f32; 2]) -> (Page, Report) {
-        let boxes = Boxes::build(dom, styler);
+        let boxes = Boxes::build(dom, styler, &self.images);
         let n = boxes.len();
         let mut out = vec![Out::default(); n];
         out[0].w = viewport[0];

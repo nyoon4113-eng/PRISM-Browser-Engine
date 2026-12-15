@@ -176,7 +176,7 @@ impl Boxes {
     }
 
     /// Builds the box tree of a styled page.
-    pub fn build(dom: &Dom, styler: &Styler) -> Boxes {
+    pub fn build(dom: &Dom, styler: &Styler, images: &crate::Images) -> Boxes {
         let initial = styler
             .style_of(dom, Dom::ROOT)
             .expect("style the page before laying it out");
@@ -184,6 +184,7 @@ impl Boxes {
         let mut b = Builder {
             dom,
             styler,
+            images,
             boxes: Boxes {
                 of_node: vec![NONE; dom.node_count()],
                 ..Boxes::default()
@@ -233,6 +234,7 @@ impl Boxes {
 struct Builder<'a> {
     dom: &'a Dom,
     styler: &'a Styler,
+    images: &'a crate::Images,
     boxes: Boxes,
     /// Box styles by style record, so elements with the same style share.
     styles: Vec<Option<Arc<BoxStyle>>>,
@@ -359,7 +361,7 @@ impl Builder<'_> {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
-        if let Some(natural) = replaced(dom, node, name) {
+        if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             self.boxes.list[b as usize].natural = natural;
             self.flag_out_of_flow(b);
@@ -666,7 +668,9 @@ impl Builder<'_> {
 }
 
 /// The natural size of a replaced element, if `name` is one.
-fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
+/// `width` and `height` attributes win over a known `image` size, and one
+/// of them alone keeps the image's ratio.
+fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Option<[f32; 2]> {
     let size = |attr: &str| {
         dom.attr(node, attr)
             .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
@@ -674,6 +678,15 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
             .unwrap_or(f32::NAN)
     };
     let (w, h) = (size("width"), size("height"));
+    let (w, h) = match image {
+        Some(&[iw, ih]) if iw > 0.0 && ih > 0.0 => match (w.is_nan(), h.is_nan()) {
+            (true, true) => (iw, ih),
+            (false, true) => (w, w * ih / iw),
+            (true, false) => (h * iw / ih, h),
+            (false, false) => (w, h),
+        },
+        _ => (w, h),
+    };
     Some(match name {
         "img" | "video" | "canvas" | "embed" | "object" | "svg" => {
             let default = if name == "img" { 0.0 } else { 150.0 };

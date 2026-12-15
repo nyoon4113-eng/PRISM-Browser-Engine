@@ -325,3 +325,24 @@ fn flex_right_to_left_and_wrap_reverse() {
     assert_eq!(rect(&dom, &page, "#c")[1], 10.0);
     assert_eq!(rect(&dom, &page, "#d")[1], 16.0);
 }
+
+#[test]
+fn images_take_the_sizes_they_are_given() {
+    let mut dom = Dom::from_html(&format!(
+        "{BASE}<img id=a><img id=b width=32><div style='display:flex;align-items:flex-start'><img id=c style='height:30px'></div>"
+    ));
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    let images = ["#a", "#b", "#c"].map(|s| (select(&dom, s)[0], [16.0, 8.0]));
+    layout.set_images(images.into_iter().collect());
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
+    let size = |sel: &str| {
+        let r = rect(&dom, &page, sel);
+        [r[2], r[3]]
+    };
+    assert_eq!(size("#a"), [16.0, 8.0]);
+    // One of `width` and `height` keeps the picture's ratio.
+    assert_eq!(size("#b"), [32.0, 16.0]);
+    assert_eq!(size("#c"), [60.0, 30.0]);
+}
