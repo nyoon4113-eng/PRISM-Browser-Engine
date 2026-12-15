@@ -123,6 +123,23 @@ fn grid_named_areas() {
 }
 
 #[test]
+fn grid_right_to_left_auto_fit_and_baselines() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:100px 200px;width:300px;direction:rtl'><div id=a></div><div id=b></div></div><div style='display:grid;grid-template-columns:repeat(auto-fit,100px);width:400px;justify-content:center'><div id=c></div></div><div style='display:grid;grid-template-columns:50px 50px;align-items:baseline'><div id=d style='height:20px'></div><div id=e style='height:40px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[0], 200.0);
+    assert_eq!(rect(&dom, &page, "#b")[0], 0.0);
+    // Three empty auto-fit tracks collapse, so the one left is centred.
+    assert_eq!(rect(&dom, &page, "#c")[0], 150.0);
+    // Without text, a box's baseline is its bottom edge.
+    let (d, e) = (rect(&dom, &page, "#d"), rect(&dom, &page, "#e"));
+    assert_eq!(d[1] + d[3], e[1] + e[3]);
+}
+
+#[test]
 fn table_columns() {
     let (dom, page) = lay_out(
         &format!(

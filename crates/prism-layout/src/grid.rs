@@ -34,12 +34,15 @@ struct Def {
     max: Br,
     /// `fit-content(limit)`.
     fit: Option<Lp>,
+    /// An empty `auto-fit` track, collapsed with the gaps beside it.
+    gone: bool,
 }
 
 const AUTO: Def = Def {
     min: Br::Auto,
     max: Br::Auto,
     fit: None,
+    gone: false,
 };
 
 fn breadth(b: &Breadth) -> Br {
@@ -61,6 +64,7 @@ fn def(size: &prism_css::Size) -> Def {
                 min,
                 max: b,
                 fit: None,
+                gone: false,
             }
         }
         prism_css::Size::MinMax(a, b) => {
@@ -74,12 +78,14 @@ fn def(size: &prism_css::Size) -> Def {
                 min,
                 max: breadth(b),
                 fit: None,
+                gone: false,
             }
         }
         prism_css::Size::FitContent(v) => Def {
             min: Br::Auto,
             max: Br::MaxContent,
             fit: Lp::value(v),
+            gone: false,
         },
     }
 }
@@ -91,11 +97,14 @@ struct Template {
     names: Vec<Vec<Box<str>>>,
     /// Tracks of `grid-auto-rows` / `grid-auto-columns`, used in turn.
     auto: Vec<Def>,
+    /// Which explicit tracks an `auto-fit` repeat made.
+    auto_fit: Vec<bool>,
 }
 
 impl Template {
-    /// Reads a track list; `avail` (NaN if unknown) decides how many
-    /// times `auto-fill` and `auto-fit` repeat.
+    /// Reads a track list; `room` decides how many times `auto-fill` and
+    /// `auto-fit` repeat: a length (NaN if unknown) to fit in, and whether
+    /// it is a minimum to fill rather than a size not to pass.
     /// `areas` adds the lines named areas bring, along `axis` (0 for
     /// rows, 2 for columns).
     fn new(
@@ -103,7 +112,7 @@ impl Template {
         auto: Option<&Arc<Grid>>,
         areas: Option<&Arc<Grid>>,
         axis: usize,
-        avail: f32,
+        room: (f32, bool),
         gap: f32,
     ) -> Template {
         let mut t = Template {
@@ -112,7 +121,7 @@ impl Template {
         };
         if let Some(Grid::Tracks(list)) = list.map(|g| &**g) {
             for track in list {
-                t.push(track, avail, gap, list);
+                t.push(track, room, gap, list);
             }
         }
         if let Some(Grid::Tracks(list)) = auto.map(|g| &**g) {
@@ -143,6 +152,7 @@ impl Template {
         while self.defs.len() < count {
             let k = (self.defs.len() - first) % self.auto.len();
             self.defs.push(self.auto[k]);
+            self.auto_fit.push(false);
             self.names.push(Vec::new());
         }
         for (name, lines) in &a.named {
@@ -152,7 +162,7 @@ impl Template {
         }
     }
 
-    fn push(&mut self, track: &Track, avail: f32, gap: f32, all: &[Track]) {
+    fn push(&mut self, track: &Track, room: (f32, bool), gap: f32, all: &[Track]) {
         match track {
             Track::Names(n) => self
                 .names
@@ -161,17 +171,22 @@ impl Template {
                 .extend(n.iter().cloned()),
             Track::Size(s) => {
                 self.defs.push(def(s));
+                self.auto_fit.push(false);
                 self.names.push(Vec::new());
             }
             Track::Repeat(r, inner) => {
                 let times = match r {
                     Repeat::Times(n) => *n as usize,
-                    _ => auto_repeat(inner, all, avail, gap),
+                    _ => auto_repeat(inner, all, room, gap),
                 };
+                let first = self.defs.len();
                 for _ in 0..times {
                     for t in inner {
-                        self.push(t, avail, gap, all);
+                        self.push(t, room, gap, all);
                     }
+                }
+                if matches!(r, Repeat::AutoFit) {
+                    self.auto_fit[first..].fill(true);
                 }
             }
         }
@@ -211,8 +226,9 @@ impl Template {
     }
 }
 
-/// How many times `repeat(auto-fill, ...)` repeats in `avail`.
-fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
+/// How many times `repeat(auto-fill, ...)` repeats in `room`.
+fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> usize {
+    let (avail, fill) = room;
     if avail.is_nan() {
         return 1;
     }
@@ -251,7 +267,29 @@ fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
     if one <= 0.0 {
         return 1;
     }
-    (((avail - fixed + gap) / one).floor() as usize).max(1)
+    let times = (avail - fixed + gap) / one;
+    (if fill { times.ceil() } else { times.floor() } as usize).max(1)
+}
+
+/// The room auto repeats fit in along one axis: the content size if
+/// known, else the largest size allowed, else the smallest one to fill.
+fn repeat_room(border_box: bool, avail: f32, max: Size, min: Size, bp: f32) -> (f32, bool) {
+    if !avail.is_nan() {
+        return (avail, false);
+    }
+    let px = |size: Size| match size {
+        Size::Lp(lp) if !lp.has_pct() => Some(if border_box {
+            (lp.px - bp).max(0.0)
+        } else {
+            lp.px
+        }),
+        _ => None,
+    };
+    match (px(max), px(min)) {
+        (Some(max), min) => (max.max(min.unwrap_or(0.0)), false),
+        (None, Some(min)) => (min, true),
+        (None, None) => (f32::NAN, false),
+    }
 }
 
 /// The line a placement names, if it names one rather than a span or
@@ -347,12 +385,16 @@ fn gap(g: Option<Lp>, base: f32) -> f32 {
 /// repeats.
 fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
     let s = cx.style(b);
+    // Fixed padding and borders, to turn border-box limits into content
+    // sizes.
+    let bp = [[1, 3], [0, 2]]
+        .map(|[i, j]| s.padding[i].px + s.padding[j].px + s.border[i] + s.border[j]);
     let cols_t = Template::new(
         s.grid_columns.as_ref(),
         s.grid_auto_columns.as_ref(),
         s.grid_areas.as_ref(),
         2,
-        w,
+        repeat_room(s.border_box, w, s.max_width, s.min_width, bp[0]),
         gap(s.column_gap, w),
     );
     let rows_t = Template::new(
@@ -360,7 +402,7 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
         s.grid_auto_rows.as_ref(),
         s.grid_areas.as_ref(),
         0,
-        h,
+        repeat_room(s.border_box, h, s.max_height, s.min_height, bp[1]),
         gap(s.row_gap, h),
     );
     let mut kids = Vec::new();
@@ -528,12 +570,32 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
         .max()
         .unwrap_or(0)
         .max(cols_t.defs.len() as u32 + col_shift as u32);
-    let row_defs = (0..rows as i32)
-        .map(|i| rows_t.def(i - row_shift))
-        .collect();
-    let col_defs = (0..cols as i32)
-        .map(|i| cols_t.def(i - col_shift))
-        .collect();
+    // `auto-fit` tracks no item spans collapse.
+    let defs = |t: &Template, n: u32, shift: i32, spans: &dyn Fn(&Area) -> (u32, u32)| {
+        (0..n as i32)
+            .map(|i| {
+                let k = i - shift;
+                let fit = k >= 0 && t.auto_fit.get(k as usize).copied().unwrap_or(false);
+                let used = || {
+                    areas.iter().any(|a| {
+                        let (at, span) = spans(a);
+                        (at..at + span).contains(&(i as u32))
+                    })
+                };
+                match fit && !used() {
+                    true => Def {
+                        min: Br::Fixed(Lp::px(0.0)),
+                        max: Br::Fixed(Lp::px(0.0)),
+                        fit: None,
+                        gone: true,
+                    },
+                    false => t.def(k),
+                }
+            })
+            .collect()
+    };
+    let row_defs = defs(&rows_t, rows, row_shift, &|a| (a.row, a.rows));
+    let col_defs = defs(&cols_t, cols, col_shift, &|a| (a.col, a.cols));
     // Absolute children take no part in placement, and lines outside the
     // grid count as its padding edges.
     let inside = |l: Option<i32>, shift: i32, n: u32| {
@@ -826,8 +888,14 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
 }
 
 /// Where each track starts and ends, with free space spread by `align`.
-fn positions(sizes: &[f32], gap: f32, free: f32, align: Align) -> Vec<[f32; 2]> {
-    let n = sizes.len() as f32;
+/// The length of tracks with gaps between those not collapsed.
+fn length(sizes: &[f32], defs: &[Def], gap: f32) -> f32 {
+    let shown = defs.iter().filter(|d| !d.gone).count();
+    sizes.iter().sum::<f32>() + gap * shown.saturating_sub(1) as f32
+}
+
+fn positions(sizes: &[f32], defs: &[Def], gap: f32, free: f32, align: Align) -> Vec<[f32; 2]> {
+    let n = defs.iter().filter(|d| !d.gone).count() as f32;
     let (start, between) = match align {
         Align::End | Align::FlexEnd | Align::Right => (free, 0.0),
         Align::Center => (free / 2.0, 0.0),
@@ -837,11 +905,20 @@ fn positions(sizes: &[f32], gap: f32, free: f32, align: Align) -> Vec<[f32; 2]> 
         _ => (0.0, 0.0),
     };
     let mut x = start;
+    let mut first = true;
     sizes
         .iter()
-        .map(|s| {
+        .zip(defs)
+        .map(|(s, d)| {
+            if d.gone {
+                return [x, x];
+            }
+            if !first {
+                x += gap + between;
+            }
+            first = false;
             let track = [x, x + s];
-            x += s + gap + between;
+            x += s;
             track
         })
         .collect()
@@ -875,7 +952,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
         })
         .collect();
     let g = gap(s.column_gap, f32::NAN);
-    let gaps = g * cols.len().saturating_sub(1) as f32;
+    let gaps = g * cols.iter().filter(|d| !d.gone).count().saturating_sub(1) as f32;
     let min: f32 = size_tracks(&cols, &asks, Room::MinContent, g, false)
         .iter()
         .sum::<f32>()
@@ -920,8 +997,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         g,
         stretches(s.justify_content),
     );
-    let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
-    let col_at = positions(&sizes, g, cbw - used, s.justify_content);
+    let used = length(&sizes, &col_defs, g);
+    let col_at = positions(&sizes, &col_defs, g, cbw - used, s.justify_content);
     for a in &areas {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);
@@ -953,17 +1030,42 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let s = cx.style(b);
     let out = v.get(b).clone();
     let (x0, y0) = (out.content_x(), out.content_y());
+    let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
     let Some(Extra::Grid(d)) = out.extra.as_deref() else {
         return;
     };
     let mut d = d.clone();
     let g = gap(s.row_gap, cbh);
+    // Items aligned to their first baseline move down so the baselines in
+    // a row line up; that shim counts toward the row's height.
+    let first_baseline = |c: u32| {
+        let o = v.get(c);
+        o.margin[0] + if o.baseline.is_nan() { o.h } else { o.baseline }
+    };
+    let by_baseline = |c: u32| self_align(s.align_items, cx.style(c).align_self) == Align::Baseline;
+    let mut row_baseline: Vec<f32> = Vec::new();
+    for a in d.areas.iter().filter(|a| by_baseline(a.item)) {
+        let r = a.row as usize;
+        if row_baseline.len() <= r {
+            row_baseline.resize(r + 1, f32::NAN);
+        }
+        row_baseline[r] = row_baseline[r].max(first_baseline(a.item));
+    }
+    let shim: Vec<f32> = d
+        .areas
+        .iter()
+        .map(|a| match by_baseline(a.item) {
+            true => row_baseline[a.row as usize] - first_baseline(a.item),
+            false => 0.0,
+        })
+        .collect();
     let asks: Vec<Ask> = d
         .areas
         .iter()
-        .map(|a| {
-            let h = v.get(a.item).outer_h();
+        .zip(&shim)
+        .map(|(a, shim)| {
+            let h = v.get(a.item).outer_h() + shim;
             Ask {
                 at: a.row,
                 span: a.rows,
@@ -980,7 +1082,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let stretch = stretches(s.align_content);
     let mut sizes = size_tracks(&d.row_defs, &asks, room, g, stretch);
     let mut g = g;
-    let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
+    let used = length(&sizes, &d.row_defs, g);
     let h = used_height(cx, v, b, used);
     let mut free = if cbh.is_nan() { 0.0 } else { cbh - used };
     // With an unknown height, percentage rows and gaps count as auto and
@@ -991,12 +1093,20 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let content = h - out.bp()[1];
         g = gap(s.row_gap, content);
         sizes = size_tracks(&d.row_defs, &asks, Room::Definite(content), g, stretch);
-        let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
-        free = content - used;
+        free = content - length(&sizes, &d.row_defs, g);
     }
-    d.row_at = positions(&sizes, g, free, s.align_content);
+    d.row_at = positions(&sizes, &d.row_defs, g, free, s.align_content);
+    // The grid's own baseline comes from its first row: a baseline-aligned
+    // item there if any, else the first item in grid order.
+    let first_row = d
+        .areas
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.row == 0)
+        .min_by_key(|(_, a)| (!by_baseline(a.item), a.col))
+        .map(|(i, _)| i);
     let mut baseline = f32::NAN;
-    for a in &d.areas {
+    for (i, a) in d.areas.iter().enumerate() {
         let c = a.item;
         let st = cx.style(c);
         let area_w = span_size(&d.col_at, a.col, a.cols);
@@ -1026,23 +1136,31 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             _ => match al {
                 Align::End | Align::FlexEnd => free_h,
                 Align::Center => free_h / 2.0,
+                Align::Baseline => shim[i],
                 _ => 0.0,
             },
         };
         let free_w = area_w - o.outer_w();
         let js = self_align(s.justify_items, st.justify_self);
-        let dx = if st.margin[1].is_none() || st.margin[3].is_none() {
-            0.0
-        } else {
-            match js {
-                Align::End | Align::FlexEnd | Align::Right => free_w,
-                Align::Center => free_w / 2.0,
-                _ => 0.0,
-            }
+        // How far from the area's start edge, which is its right edge in
+        // right-to-left text.
+        let from_start = match js {
+            Align::End | Align::FlexEnd => free_w,
+            Align::Center => free_w / 2.0,
+            Align::Right if !s.rtl => free_w,
+            Align::Left if s.rtl => free_w,
+            _ => 0.0,
         };
-        let x = x0 + d.col_at.get(a.col as usize).map_or(0.0, |t| t[0]) + dx + o.margin[3];
+        let dx = match st.margin[1].is_none() || st.margin[3].is_none() {
+            true => 0.0,
+            false if s.rtl => free_w - from_start,
+            false => from_start,
+        };
+        let start = d.col_at.get(a.col as usize).map_or(0.0, |t| t[0]);
+        let left = if s.rtl { cbw - start - area_w } else { start };
+        let x = x0 + left + dx + o.margin[3];
         let y = y0 + d.row_at.get(a.row as usize).map_or(0.0, |t| t[0]) + dy + o.margin[0];
-        if baseline.is_nan() && a.row == 0 {
+        if first_row == Some(i) {
             baseline = y + if o.baseline.is_nan() { o.h } else { o.baseline };
         }
         let w = v.set(c);
@@ -1059,8 +1177,17 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         .abs_lines
         .iter()
         .map(|&(c, [r0, r1, c0, c1])| {
-            let x0 = line_at(&d.col_at, c0, false, pad[3], padding_box[0]);
-            let x1 = line_at(&d.col_at, c1, true, pad[3], padding_box[0]);
+            // Columns run from the start edge: the right one in
+            // right-to-left text.
+            let pad_start = if s.rtl { pad[1] } else { pad[3] };
+            let size = padding_box[0];
+            let x0 = line_at(&d.col_at, c0, false, pad_start, size);
+            let x1 = line_at(&d.col_at, c1, true, pad_start, size);
+            let [x0, x1] = if s.rtl {
+                [size - x1, size - x0]
+            } else {
+                [x0, x1]
+            };
             let y0 = line_at(&d.row_at, r0, false, pad[0], padding_box[1]);
             let y1 = line_at(&d.row_at, r1, true, pad[0], padding_box[1]);
             (c, [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)])

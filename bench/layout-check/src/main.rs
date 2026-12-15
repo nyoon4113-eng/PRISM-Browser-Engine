@@ -35,6 +35,9 @@ use std::fmt::Write as _;
 
 const VIEWPORT: [f32; 2] = [800.0, 600.0];
 
+/// How many of the smallest differing pages of each kind to print.
+const SHOW: usize = 4;
+
 /// How many of the smallest differing pages to keep for a person to read.
 const KEEP: usize = 40;
 
@@ -189,6 +192,15 @@ fn compare(cases: &str, chrome: &str) {
         let _ = writeln!(report, "page {i}: {page}\n  {}\n", found.join("\n  "));
     }
     std::fs::write("layout-check-differences.txt", report).expect("room for the report");
+    // The smallest few of each kind, in the log too, for anyone who cannot
+    // download the file.
+    for (k, kind) in pages::KINDS.iter().enumerate() {
+        let few = differing.iter().filter(|d| d.1 % pages::KINDS.len() == k);
+        for (_, i, found) in few.take(SHOW) {
+            let page = cases.lines().nth(*i).unwrap_or_default();
+            println!("{kind} page {i}: {page}\n  {}", found.join("\n  "));
+        }
+    }
 }
 
 /// Adds the scores to the file `PRISM_SCORES` names, if set.

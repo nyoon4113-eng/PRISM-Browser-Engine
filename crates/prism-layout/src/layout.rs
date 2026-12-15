@@ -442,6 +442,13 @@ pub fn sides(cx: &Cx, b: u32, cbw: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
     (margin, padding, border)
 }
 
+/// Whether `b`'s parent, which lines up its children by its own text
+/// direction, runs right to left. A flex container moves its items itself.
+fn rtl_flow(cx: &Cx, b: u32) -> bool {
+    let parent = cx.boxes.get(b).parent;
+    b != 0 && cx.style(parent).rtl && cx.kind(parent) != Kind::Flex
+}
+
 /// Sets `b`'s margins, padding, border and width, inside a containing
 /// block `cbw` wide (and `cbh` high, if definite).
 pub fn set_width(cx: &Cx, v: &mut View, b: u32, cbw: f32, cbh: f32, fit: Fit) {
@@ -460,9 +467,9 @@ pub fn set_width(cx: &Cx, v: &mut View, b: u32, cbw: f32, cbh: f32, fit: Fit) {
             }
             (true, false) => margin[3] += rest,
             (false, true) => margin[1] += rest,
-            (false, false) if s.rtl && cx.kind(cx.boxes.get(b).parent) != Kind::Flex => {
-                margin[3] += rest
-            }
+            // Over-constrained: the end margin gives way, and the end is
+            // the left in a right-to-left containing block.
+            (false, false) if rtl_flow(cx, b) => margin[3] += rest,
             (false, false) => margin[1] += rest,
         }
     }
