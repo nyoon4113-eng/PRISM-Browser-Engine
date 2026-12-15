@@ -15,11 +15,14 @@ Ray only offers a loop if it knows every instruction in it. Today that is
 moves, constants, `+ - * /`, `++`, `--`, jumps, number comparisons, and
 property reads and writes (`p.x`, `p.x = v`, `arr[i]`, `arr.length`).
 
-Property access works like V8's Sparkplug calling small built-in
-functions: Ray calls a tiny Rust helper that asks the same inline cache
-Glow uses. If the cache knows the object's shape, the helper reads or
-writes the slot and Ray carries on. If not, Ray hands the instruction
-back to Glow, which does the full lookup and fills the cache.
+Property access checks the same inline cache Glow uses, but in machine
+code. The heap keeps a small table with a fixed layout: for every object,
+its shape and where its property values are (V8 keeps the same two facts
+at fixed places in every object). Ray code reads the object's entry,
+compares the shape with the one the cache remembers, and then reads or
+writes the value directly: about a dozen CPU instructions. If the shape
+is different, a small Rust helper tries the full cache, and if that
+misses too, Glow does the whole lookup and fills the cache.
 
 ## Calls
 
@@ -64,6 +67,6 @@ not know.
 On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
-1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 81 ms.
+1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 48 ms.
 On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
 38 ms, because Ray makes the calls itself.

@@ -223,3 +223,39 @@ fn direct_calls_keep_the_frames_exact() {
     assert_eq!(ray, glow);
     assert!(runs > 0);
 }
+
+#[test]
+fn inline_caches_in_machine_code_stay_exact() {
+    let cases = [
+        // Objects grow while the loop reads them (their values move in memory).
+        "const ps = []; for (let i = 0; i < 30; i++) ps.push({ a: i });
+         let s = 0; for (let r = 0; r < 30; r++) for (let i = 0; i < ps.length; i++) {
+           const p = ps[i]; s = s + p.a; if (r < 6) { if (r > 4) { if (i < 15) { p.b = 1; p.c = 2; p.d = 3; p.e = 4; p.f = 5 } } }
+           p.a = p.a + 1 }
+         console.log(s, ps[3].a, ps[29].a, ps[0].f)",
+        // Big objects switch to dictionaries; caches must not answer for them.
+        "const o = { x: 1 }; for (let k = 0; k < 70; k++) o['k' + k] = k;
+         const ps = [{ x: 5 }, o, { x: 7 }]; let s = 0;
+         for (let r = 0; r < 50; r++) for (let i = 0; i < ps.length; i++) s = s + ps[i].x;
+         console.log(s)",
+        // The collector frees objects and reuses their slots mid-loop.
+        "let s = 0; for (let r = 0; r < 3000; r++) { const p = { x: r, y: 1 };
+           const junk = []; for (let j = 0; j < 20; j++) junk.push({ j });
+           for (let k = 0; k < 5; k++) s = s + p.x + p.y; }
+         console.log(s)",
+        // Writes through the cache.
+        "const ps = []; for (let i = 0; i < 40; i++) ps.push({ v: 0 });
+         for (let r = 0; r < 25; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.v = p.v + i }
+         let s = 0; for (let i = 0; i < ps.length; i++) s = s + ps[i].v; console.log(s)",
+    ];
+    for src in cases {
+        let (glow, _) = run(src, false, u64::MAX);
+        let (ray, runs) = run(src, true, u64::MAX);
+        assert_eq!(ray, glow, "{src}");
+        assert!(runs > 0, "{src}");
+        let node = std::process::Command::new("node").arg("-e").arg(src).output();
+        if let Ok(out) = node {
+            assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
+        }
+    }
+}

@@ -132,6 +132,12 @@ pub(crate) mod layout {
     pub const REGS_END: usize = std::mem::offset_of!(Engine, regs_end);
     pub const FRAMES_START: usize = std::mem::offset_of!(Engine, frames_start);
     pub const RAY_VALUE: usize = std::mem::offset_of!(Engine, ray_value);
+    pub const FAST_PTR: usize = std::mem::offset_of!(Engine, heap.fast_ptr);
+    pub const FAST_SIZE: usize = size_of::<crate::heap::Fast>();
+    pub const FAST_SHAPE: usize = std::mem::offset_of!(crate::heap::Fast, shape);
+    pub const FAST_SLOTS: usize = std::mem::offset_of!(crate::heap::Fast, slots);
+    pub const IC_SHAPE: usize = std::mem::offset_of!((u32, u32), 0);
+    pub const IC_OFF: usize = std::mem::offset_of!((u32, u32), 1);
     pub const FRAME_SIZE: usize = size_of::<Frame>();
     pub const FRAME_FUNC: usize = std::mem::offset_of!(Frame, func);
     pub const FRAME_PC: usize = std::mem::offset_of!(Frame, pc);

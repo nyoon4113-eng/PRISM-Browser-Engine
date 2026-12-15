@@ -123,9 +123,26 @@ pub(crate) const DICT_SHAPE: u32 = u32::MAX;
 /// After this many properties an object becomes a dictionary.
 const MAX_SHAPE_KEYS: usize = 64;
 
+/// Each object's shape and where its property values are, in a fixed
+/// layout that Ray code reads to check an inline cache by itself (V8 keeps
+/// the same two facts at fixed offsets in every object). Kept exact by
+/// the only four places that change them: `alloc`, `add_prop`,
+/// `make_dict` and the collector.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Fast {
+    pub shape: u32,
+    pub slots: *const Value,
+}
+
 /// The heap.
 pub(crate) struct Heap {
     pub objs: Vec<Option<Obj>>,
+    /// One `Fast` per entry of `objs` (a freed object has `DICT_SHAPE`,
+    /// which no inline cache holds).
+    fast: Vec<Fast>,
+    /// Where `fast` starts now (it moves when it grows); Ray code reads it.
+    pub fast_ptr: usize,
     pub strs: Vec<Option<Str>>,
     free_objs: Vec<u32>,
     free_strs: Vec<u32>,
@@ -148,6 +165,8 @@ impl Heap {
     pub fn new() -> Heap {
         let mut h = Heap {
             objs: Vec::new(),
+            fast: Vec::new(),
+            fast_ptr: 0,
             strs: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
@@ -258,7 +277,24 @@ impl Heap {
             self.objs.push(Some(o));
             (self.objs.len() - 1) as u32
         };
+        self.sync(i);
         Value::obj(i)
+    }
+
+    /// Updates object `i`'s entry in the fast table.
+    #[inline]
+    fn sync(&mut self, i: u32) {
+        let f = match &self.objs[i as usize] {
+            Some(o) => Fast { shape: o.shape, slots: o.slots.as_ptr() },
+            None => Fast { shape: DICT_SHAPE, slots: std::ptr::null() },
+        };
+        match self.fast.get_mut(i as usize) {
+            Some(slot) => *slot = f,
+            None => {
+                self.fast.push(f);
+                self.fast_ptr = self.fast.as_ptr() as usize;
+            }
+        }
     }
 
     /// Makes a new object with the given prototype and kind.
@@ -298,12 +334,14 @@ impl Heap {
             let o = self.obj_mut(i);
             o.dict.as_mut().expect("dictionary").insert(key, len as u32);
             o.slots.push(v);
+            self.sync(i);
             return;
         }
         let next = self.transition(shape, key);
         let o = self.obj_mut(i);
         o.shape = next;
         o.slots.push(v);
+        self.sync(i);
     }
 
     /// The shape you get by adding `key` to `shape`, made once and shared.
@@ -325,6 +363,7 @@ impl Heap {
         let o = self.obj_mut(i);
         o.dict = Some(Box::default());
         o.shape = DICT_SHAPE;
+        self.sync(i);
     }
 
     /// The own property names of an object, in the order they were added.
@@ -387,6 +426,7 @@ impl Heap {
                 Some(_) => {
                     *slot = None;
                     self.free_objs.push(i as u32);
+                    self.fast[i] = Fast { shape: DICT_SHAPE, slots: std::ptr::null() };
                     freed.0 += 1;
                 }
                 None => {}

@@ -457,8 +457,8 @@ impl Asm {
             GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
                 self.helper(get_length as *const () as u64, func, [a[0], a[1], 0], pc)
             }
-            GetProp => self.helper(get_prop as *const () as u64, func, [a[0], a[1], a[3]], pc),
-            SetProp => self.helper(set_prop as *const () as u64, func, [a[0], a[2], a[3]], pc),
+            GetProp => self.prop(func, a[1], a[3], Some(a[0]), None, pc),
+            SetProp => self.prop(func, a[0], a[3], None, Some(a[2]), pc),
             GetElem => self.helper(get_elem as *const () as u64, func, [a[0], a[1], a[2]], pc),
             GetGlobal => self.helper(get_global as *const () as u64, func, [a[0], a[1], 0], pc),
             // dst, callee | argc << 8, args | pc << 8
@@ -679,6 +679,62 @@ impl Asm {
         self.helper(call as *const () as u64, func, packed, pc);
         self.here(end);
         self.here(end2);
+    }
+
+    /// `dst = obj.name` (`get`) or `obj.name = v` (`set`) with the inline
+    /// cache checked by Ray code itself, through the heap's fast table:
+    /// an object, the cached shape, then one load or store. On a miss the
+    /// helper (and then Glow) does the full lookup.
+    fn prop(
+        &mut self,
+        func: &Func,
+        obj: i64,
+        slot: i64,
+        get: Option<i64>,
+        set: Option<i64>,
+        pc: usize,
+    ) {
+        let ic = func.slots[slot as usize].ic.as_ptr() as u64;
+        let mut miss = Vec::new();
+        self.load(0, 7, 8 * obj); // rax = the object
+        self.bytes(&[0x48, 0x89, 0xC1, 0x48, 0xC1, 0xE9, 0x30]); // rcx = its tag
+        self.bytes(&[0x81, 0xF9]);
+        self.u32((Value::obj(0).0 >> 48) as u32); // cmp ecx, the object tag
+        miss.push(self.forward(Some(0x85)));
+        self.bytes(&[0x89, 0xC1, 0x48, 0xC1, 0xE1]); // ecx = its index; rcx <<= log2(FAST_SIZE)
+        self.bytes(&[L::FAST_SIZE.trailing_zeros() as u8]);
+        self.rex(true, 1, 3);
+        self.bytes(&[0x03]);
+        self.mem(1, 3, L::FAST_PTR as i64); // rcx = its fast entry
+        self.imm64(11, ic); // r11 = the inline cache
+        self.load32(0, 1, L::FAST_SHAPE as i64);
+        self.rex(false, 0, 11);
+        self.bytes(&[0x3B]);
+        self.mem(0, 11, L::IC_SHAPE as i64); // cmp eax, the cached shape
+        miss.push(self.forward(Some(0x85)));
+        self.load32(0, 11, L::IC_OFF as i64); // eax = where the value is
+        self.load(1, 1, L::FAST_SLOTS as i64); // rcx = the values
+        match (get, set) {
+            (Some(dst), _) => {
+                self.bytes(&[0x48, 0x8B, 0x04, 0xC1]); // mov rax, [rcx + rax*8]
+                self.store(7, 8 * dst, 0);
+            }
+            (_, Some(v)) => {
+                self.load(2, 7, 8 * v);
+                self.bytes(&[0x48, 0x89, 0x14, 0xC1]); // mov [rcx + rax*8], rdx
+            }
+            _ => unreachable!("a get or a set"),
+        }
+        let done = self.forward(None);
+        for m in miss {
+            self.here(m);
+        }
+        match (get, set) {
+            (Some(dst), _) => self.helper(get_prop as *const () as u64, func, [dst, obj, slot], pc),
+            (_, Some(v)) => self.helper(set_prop as *const () as u64, func, [obj, v, slot], pc),
+            _ => unreachable!("a get or a set"),
+        }
+        self.here(done);
     }
 
     /// xmm2 = 1.0 (keeps xmm1 free).
