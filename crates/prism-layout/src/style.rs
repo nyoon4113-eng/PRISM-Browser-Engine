@@ -709,12 +709,15 @@ impl BoxStyle {
     }
 
     /// The used line height in pixels, given the font's natural one.
+    /// Like Chrome, which keeps lengths in 64ths of a pixel, it is
+    /// rounded down to a 64th: `1.6` of 14px is 22.390625, not 22.4.
     pub fn line_height_px(&self, normal: f32) -> f32 {
-        match self.line_height {
+        let lh = match self.line_height {
             LineHeight::Normal => normal,
             LineHeight::Number(n) => n * self.font.size,
             LineHeight::Px(px) => px,
-        }
+        };
+        (lh * 64.0).floor() / 64.0
     }
 
     /// Whether the flex main axis is vertical.

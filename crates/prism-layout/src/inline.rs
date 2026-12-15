@@ -427,8 +427,11 @@ struct BoxMetrics {
     /// Ascent and descent of its font.
     a: f32,
     d: f32,
-    /// Half the leading: (line height - (a + d)) / 2.
-    half_leading: f32,
+    /// The leading, line height - (a + d), split above and below the
+    /// text. As in Chrome, the part above is half of it rounded down to
+    /// a whole pixel, and the part below the rest.
+    lead_above: f32,
+    lead_below: f32,
     x_height: f32,
     font_size: f32,
     line_height: f32,
@@ -437,10 +440,13 @@ struct BoxMetrics {
 fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
     let m: Metrics = cx.shaper.metrics(&s.font);
     let lh = s.line_height_px(m.normal_line());
+    let lead = lh - (m.ascent + m.descent);
+    let above = (lead / 2.0).floor();
     BoxMetrics {
         a: m.ascent,
         d: m.descent,
-        half_leading: (lh - (m.ascent + m.descent)) / 2.0,
+        lead_above: above,
+        lead_below: lead - above,
         x_height: m.x_height,
         font_size: s.font.size,
         line_height: lh,
@@ -923,14 +929,14 @@ impl LineBuilder<'_> {
         };
         let mut top_aligned: Vec<(usize, f32, f32, bool)> = Vec::new();
         let (mut top, mut bottom) = (
-            -(self.root.a + self.root.half_leading),
-            self.root.d + self.root.half_leading,
+            -(self.root.a + self.root.lead_above),
+            self.root.d + self.root.lead_below,
         );
         for &c in &on_line {
             let m = metrics(c);
             let pm = metrics(parent_box(c));
-            let above = m.a + m.half_leading;
-            let below = m.d + m.half_leading;
+            let above = m.a + m.lead_above;
+            let below = m.d + m.lead_below;
             let rel = valign(cx.style(c).vertical_align, &m, &pm, above, below);
             let base = find(&shift, parent_box(c));
             match rel {
@@ -974,7 +980,8 @@ impl LineBuilder<'_> {
             let m = BoxMetrics {
                 a: above,
                 d: below,
-                half_leading: 0.0,
+                lead_above: 0.0,
+                lead_below: 0.0,
                 line_height: co.outer_h(),
                 ..pm
             };
@@ -1299,7 +1306,7 @@ pub fn marker(cx: &Cx, v: &mut View, b: u32) {
     let m = metrics_of(cx, s);
     let out = v.get(b);
     let baseline = if out.baseline.is_nan() {
-        out.content_y() + m.half_leading + m.a
+        out.content_y() + m.lead_above + m.a
     } else {
         out.baseline
     };

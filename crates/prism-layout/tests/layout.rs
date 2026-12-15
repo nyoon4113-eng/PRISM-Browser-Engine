@@ -369,3 +369,17 @@ fn a_picture_as_tall_as_a_fixed_height_parent_takes_its_width_from_the_ratio() {
     assert!((a[2] - 100.15).abs() < 0.1 && a[3] == 26.0, "{a:?}");
     assert!((rect(&dom, &page, "#g")[2] - 100.15).abs() < 0.1);
 }
+
+#[test]
+fn line_heights_are_in_64ths_and_the_leading_above_is_whole_pixels() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0}</style><div id=d style='font-size:14px;line-height:1.6'>x\
+         <span id=s style='display:inline-block;width:1px;height:0'></span></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#d")[3], 22.390625);
+    // The baseline sits a whole number of pixels down: the font's
+    // ascent and the rounded-down half of the leading are both whole.
+    let y = rect(&dom, &page, "#s")[1];
+    assert!(y > 0.0 && y.fract() == 0.0, "{y}");
+}
