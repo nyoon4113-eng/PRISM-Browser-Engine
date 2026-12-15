@@ -9,14 +9,21 @@ permissions:
   contents: read
 
 jobs:
-  wpt:
+  css:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-image --all-targets -- -D warnings || cargo clippy -p prism-css -p prism-paint --all-targets -- -D warnings
+      - run: cargo test -p prism-css
       - run: |
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
-          git -C wpt sparse-checkout set --no-cone 'css/css-backgrounds/parsing/*' 'css/css-masking/parsing/*'
-          cd wpt/css
-          for f in css-backgrounds/parsing/background* css-masking/parsing/mask*; do
-            echo "== $f"
-            grep -hE "test_(valid|invalid|computed)_value|test_shorthand" "$f" | sed 's/^ *//'
-          done
+          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*'
+      - name: WPT parsing
+        env:
+          PRISM_WPT: ${{ github.workspace }}/wpt
+          PRISM_WPT_FAILS: "1"
+        run: cargo bench -p prism-css --bench wpt 2>&1 | grep -E "^(fail: .*(background|mask)|background|mask|total|mostly)"
