@@ -672,7 +672,7 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
             if w.is_nan() { 300.0 } else { w },
             if h.is_nan() { 150.0 } else { h },
         ],
-        "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
+        "input" | "select" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
             } else {

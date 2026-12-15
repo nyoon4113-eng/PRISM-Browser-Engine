@@ -235,3 +235,15 @@ fn before_and_after_make_boxes() {
     // A line of text, then the 7px `::after` block.
     assert_eq!(rect(&dom, &page, "#b")[3], 17.0);
 }
+
+#[test]
+fn button_wraps_its_own_text() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<style>button{{font-size:10px}}</style><div><button>ab</button></div>"),
+        false,
+    );
+    // Two letters of 10px, 7px padding and a 1px border on each side;
+    // one 10px line, 2px padding and a 1px border above and below.
+    let r = rect(&dom, &page, "button");
+    assert_eq!([r[2], r[3]], [36.0, 16.0]);
+}

@@ -16,6 +16,26 @@ noscript, rp, script, style, template, title, [hidden]:not([hidden=until-found i
 
 li { display: list-item; }
 
+/* A <button> is a small inline box around its own content, drawn the
+   way Chrome draws one when the page does not style it. The standard
+   asks for a 2px outset border and 1px 6px padding; Chrome paints that
+   as a thin grey line, so PRISM uses a thin line and a little more
+   padding, which keeps the same size. */
+button {
+  display: inline-block;
+  box-sizing: border-box;
+  padding: 2px 7px;
+  border: 1px solid #767676;
+  border-radius: 2px;
+  background-color: #efefef;
+  color: black;
+  font-family: sans-serif;
+  font-size: 13.333px;
+  text-align: center;
+  text-indent: 0;
+  letter-spacing: normal;
+}
+
 /* A closed <details> shows only its summary, which wears a triangle. */
 summary { display: list-item; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
