@@ -948,3 +948,29 @@ fn check_boxes_and_radio_buttons_are_small_squares() {
     // A text field is as tall as Chrome's.
     assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
 }
+
+#[test]
+fn odd_leading_goes_below_the_letters() {
+    // 10px letters reach 8px above the baseline and 2px below; the one
+    // spare pixel of an 11px line goes below, so the baseline is 8px down.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:11px}\
+         span{display:inline-block;width:5px;height:5px}</style><div><span></span></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "span")[1], 3.0);
+    assert_eq!(rect(&dom, &page, "div")[3], 11.0);
+}
+
+#[test]
+fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
+    // A check box's baseline is its border's bottom, so only its 3px
+    // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
+    // A field's baseline is its text's, 6px above its bottom.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><button></button></div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
+    assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
+}

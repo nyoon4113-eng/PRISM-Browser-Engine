@@ -13,6 +13,7 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param,
 rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
   display: none;
 }
+input[type=hidden i] { display: none !important; }
 
 li { display: list-item; }
 table {

@@ -815,3 +815,11 @@ fn check_boxes_and_radio_buttons_get_chromes_margins() {
     assert_eq!(get(&dom, &styler, "r", "margin-bottom"), "0px");
     assert_eq!(get(&dom, &styler, "t", "margin-left"), "0px");
 }
+
+#[test]
+fn hidden_inputs_stay_hidden() {
+    let (dom, styler) =
+        page("<style>input { display: block }</style><input type=Hidden id=h><input id=t>");
+    assert_eq!(get(&dom, &styler, "h", "display"), "none");
+    assert_eq!(get(&dom, &styler, "t", "display"), "block");
+}
