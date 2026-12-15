@@ -179,3 +179,40 @@ fn floats_side_by_side() {
     assert_eq!(rect(&dom, &page, "#b"), [22.0, 0.0, 20.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#c"), [780.0, 0.0, 20.0, 10.0]);
 }
+
+#[test]
+fn grid_areas_place_items_by_name() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:300px;grid-template-columns:100px 1fr;grid-template-areas:\"head head\" \"side main\"'><div id=main style='grid-area:main'></div><div id=side style='grid-area:side;height:20px'></div><div id=head style='grid-area:head;height:10px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#head"), [0.0, 0.0, 300.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#side"), [0.0, 10.0, 100.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#main"), [100.0, 10.0, 200.0, 20.0]);
+}
+
+#[test]
+fn grid_area_finds_named_start_and_end_lines() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:300px;grid-template-columns:[nav-start] 50px [nav-end main-start] 1fr [main-end]'><div id=main style='grid-area:main;height:10px'></div><div id=nav style='grid-area:nav;height:10px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#nav"), [0.0, 0.0, 50.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#main"), [50.0, 0.0, 250.0, 10.0]);
+}
+
+#[test]
+fn grid_template_sets_rows_columns_and_areas() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:300px;grid-template:\"a b\" 30px / 40px 1fr'><div id=b style='grid-area:b'></div><div id=a style='grid-area:a'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 40.0, 30.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [40.0, 0.0, 260.0, 30.0]);
+}

@@ -17,8 +17,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu --all-targets -- -D warnings
-      - run: cargo test -p prism-css -p prism-paint
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu -p prism-layout --all-targets -- -D warnings
+      - run: cargo test -p prism-css -p prism-paint -p prism-layout
 
   render:
     needs: css
@@ -28,7 +28,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Bring in the render benchmark from its own branch
-        run: git checkout origin/render-bench -- bench crates/prism-viewer crates/prism-layout
+        run: |
+          git checkout origin/render-bench -- bench crates/prism-viewer
+          git diff origin/main origin/render-bench -- crates/prism-layout | git apply
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:

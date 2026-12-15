@@ -396,6 +396,8 @@ pub struct BoxStyle {
     pub grid_auto_columns: Option<Arc<Grid>>,
     pub grid_auto_rows: Option<Arc<Grid>>,
     pub grid_auto_flow: u8,
+    /// `grid-template-areas`, if it names any.
+    pub grid_areas: Option<Arc<Grid>>,
     /// Row start, row end, column start, column end. `None` is `auto`.
     pub grid_lines: [Option<Arc<Grid>>; 4],
     // Tables
@@ -625,6 +627,7 @@ impl BoxStyle {
             grid_auto_columns: grid(c.grid_auto_columns()),
             grid_auto_rows: grid(c.grid_auto_rows()),
             grid_auto_flow: kw(c.grid_auto_flow()),
+            grid_areas: grid(c.grid_template_areas()),
             grid_lines: [
                 lines(c.grid_row_start()),
                 lines(c.grid_row_end()),
@@ -687,6 +690,7 @@ impl BoxStyle {
             grid_auto_columns: None,
             grid_auto_rows: None,
             grid_auto_flow: 0,
+            grid_areas: None,
             grid_lines: [None, None, None, None],
             fixed_table: false,
             caption_bottom: parent.caption_bottom,

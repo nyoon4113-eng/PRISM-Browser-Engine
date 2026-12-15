@@ -140,6 +140,7 @@ grid-row-start      | no  | auto         | grid-line
 grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
+grid-template-areas | no  | none         | areas
 transform           | no  | none         | transform
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
@@ -180,6 +181,8 @@ flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
 grid-column         | shorthand | slash  | grid-column-start grid-column-end
+grid-area           | shorthand | area   | grid-row-start grid-column-start grid-row-end grid-column-end
+grid-template       | shorthand | template | grid-template-rows grid-template-columns grid-template-areas
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
 background          | shorthand | background | background-color background-image
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color

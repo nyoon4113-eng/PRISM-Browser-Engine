@@ -45,7 +45,7 @@ mod vars;
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
 pub use decor::{Gradient, Image, Shadow, Shape, Stop};
-pub use grid::{Breadth, Grid, Line, Repeat, Size, Track};
+pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;

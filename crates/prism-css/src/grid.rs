@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Grid values: track lists like `[side] 200px repeat(2, 1fr)`, and grid
-//! lines like `span 2`.
+//! Grid values: track lists like `[side] 200px repeat(2, 1fr)`, grid
+//! lines like `span 2`, and named areas like `"head head" "side main"`.
 
 use crate::tokens::Tok;
 use crate::values::{Cx, Input, Type, Value, is_wide, length, num};
@@ -15,6 +15,38 @@ pub enum Grid {
     Tracks(Vec<Track>),
     /// Where an item starts or ends.
     Line(Line),
+    /// Named areas, row by row (`grid-template-areas`).
+    Areas(Areas),
+}
+
+/// The cells of `grid-template-areas`: one name (or `None` for `.`) per
+/// cell, row by row, every row as long as the others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Areas {
+    pub rows: Vec<Vec<Option<Box<str>>>>,
+}
+
+impl Areas {
+    /// Each name with the rows and columns it covers, as
+    /// `(name, first row, row after it, first column, column after it)`.
+    pub fn bounds(&self) -> Vec<(&str, usize, usize, usize, usize)> {
+        let mut out: Vec<(&str, usize, usize, usize, usize)> = Vec::new();
+        for (r, row) in self.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let Some(name) = cell.as_deref() else {
+                    continue;
+                };
+                match out.iter_mut().find(|b| b.0 == name) {
+                    Some(b) => {
+                        b.2 = b.2.max(r + 1);
+                        b.4 = b.4.max(c + 1);
+                    }
+                    None => out.push((name, r, r + 1, c, c + 1)),
+                }
+            }
+        }
+        out
+    }
 }
 
 /// One part of a track list.
@@ -210,6 +242,128 @@ fn breadth(input: &mut Input) -> Option<Breadth> {
     length(input, true, true).map(Breadth::Length)
 }
 
+/// Reads `grid-template-areas`: one string per row (`none` is read
+/// before this, as a keyword).
+pub(crate) fn areas(input: &mut Input) -> Option<Value> {
+    let mut rows = Vec::new();
+    while let Some(Tok::Str(text)) = input.peek() {
+        rows.push(area_row(text)?);
+        input.next();
+    }
+    let areas = Areas { rows };
+    areas_ok(&areas).then(|| Value::Grid(Grid::Areas(areas).into()))
+}
+
+/// The cells of one row string: names, and `.` (or a run of dots) for
+/// an empty cell.
+fn area_row(text: &str) -> Option<Vec<Option<Box<str>>>> {
+    let mut cells = Vec::new();
+    for word in text.split_ascii_whitespace() {
+        // Dots and names may touch, as in `a.b`: split them apart.
+        let mut rest = word;
+        while !rest.is_empty() {
+            let dots = rest.len() - rest.trim_start_matches('.').len();
+            if dots > 0 {
+                cells.push(None);
+                rest = &rest[dots..];
+                continue;
+            }
+            let end = rest.find('.').unwrap_or(rest.len());
+            let name = &rest[..end];
+            let ok = name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii());
+            if !ok {
+                return None;
+            }
+            cells.push(Some(name.into()));
+            rest = &rest[end..];
+        }
+    }
+    (!cells.is_empty()).then_some(cells)
+}
+
+/// Whether the rows are all one length and every name fills a rectangle.
+fn areas_ok(areas: &Areas) -> bool {
+    let Some(first) = areas.rows.first() else {
+        return false;
+    };
+    if areas.rows.iter().any(|r| r.len() != first.len()) {
+        return false;
+    }
+    areas.bounds().iter().all(|&(name, r0, r1, c0, c1)| {
+        (r0..r1).all(|r| (c0..c1).all(|c| areas.rows[r][c].as_deref() == Some(name)))
+    })
+}
+
+/// Reads the `grid-template` shorthand: `none`, `rows / columns`, or row
+/// strings with optional line names and sizes, then `/ columns`.
+pub(crate) fn template(input: &mut Input) -> Option<[Value; 3]> {
+    let none = || Value::Keyword(0);
+    if input.try_keyword(&["none"]).is_some() {
+        return Some([none(), none(), none()]);
+    }
+    let slash = |input: &mut Input| {
+        let ok = input.peek() == Some(&Tok::Delim('/'));
+        if ok {
+            input.next();
+        }
+        ok
+    };
+    if let Some(rows) = input.attempt(|input| {
+        let rows = track_list(input, true, true)?;
+        slash(input).then_some(rows)
+    }) {
+        let cols = track_list(input, true, true)?;
+        let tracks = |list| Value::Grid(Grid::Tracks(list).into());
+        return Some([tracks(rows), tracks(cols), none()]);
+    }
+    // Row strings, each with names before it and a size and names after.
+    let (mut tracks, mut cells) = (Vec::new(), Vec::new());
+    loop {
+        if let Some(names) = names(input) {
+            push_names(&mut tracks, names);
+        }
+        let Some(Tok::Str(text)) = input.peek() else {
+            break;
+        };
+        cells.push(area_row(text)?);
+        input.next();
+        let size = input.attempt(size).unwrap_or(Size::One(Breadth::Auto));
+        tracks.push(Track::Size(size));
+        if let Some(names) = names(input) {
+            push_names(&mut tracks, names);
+        }
+    }
+    let areas = Areas { rows: cells };
+    if !areas_ok(&areas) {
+        return None;
+    }
+    let cols = if slash(input) {
+        let cols = track_list(input, true, false)?;
+        Value::Grid(Grid::Tracks(cols).into())
+    } else {
+        none()
+    };
+    Some([
+        Value::Grid(Grid::Tracks(tracks).into()),
+        cols,
+        Value::Grid(Grid::Areas(areas).into()),
+    ])
+}
+
+/// Adds line names, joining them to names just before (the names after
+/// one row and before the next name the same line).
+fn push_names(tracks: &mut Vec<Track>, names: Vec<Box<str>>) {
+    if names.is_empty() {
+        return;
+    }
+    match tracks.last_mut() {
+        Some(Track::Names(before)) => before.extend(names),
+        _ => tracks.push(Track::Names(names)),
+    }
+}
+
 /// Reads a grid line (`auto` is read before this, as a keyword): a
 /// number, a name, or both, or `span` with a number, a name or both.
 pub(crate) fn line(input: &mut Input) -> Option<Value> {
@@ -249,6 +403,7 @@ impl Grid {
         match self {
             Grid::Tracks(list) => Grid::Tracks(list.iter().map(|t| t.compute(cx)).collect()),
             Grid::Line(line) => Grid::Line(line.clone()),
+            Grid::Areas(areas) => Grid::Areas(areas.clone()),
         }
     }
 
@@ -265,6 +420,18 @@ impl Grid {
                 }
                 parts.extend(line.name.iter().map(|n| n.to_string()));
                 parts.join(" ")
+            }
+            Grid::Areas(areas) => {
+                let rows: Vec<String> = areas
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let cells: Vec<&str> =
+                            row.iter().map(|c| c.as_deref().unwrap_or(".")).collect();
+                        format!("\"{}\"", cells.join(" "))
+                    })
+                    .collect();
+                rows.join(" ")
             }
         }
     }

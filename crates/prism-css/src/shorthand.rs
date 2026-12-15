@@ -58,6 +58,21 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             }
             lists.into_iter().map(|l| Value::List(l.into())).collect()
         }
+        Split::Area => {
+            let ty = &sh.longhands[0].info().ty;
+            let mut got = vec![ty.parse(input)?];
+            while got.len() < 4 && input.peek() == Some(&Tok::Delim('/')) {
+                input.next();
+                got.push(ty.parse(input)?);
+            }
+            // A missing line copies the one across from it if that is
+            // only a name, and is `auto` otherwise.
+            while got.len() < 4 {
+                got.push(end_for(&got[got.len().saturating_sub(2)]));
+            }
+            got
+        }
+        Split::Template => crate::grid::template(input)?.to_vec(),
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -293,6 +308,8 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         }
         Split::Background => text(0),
         Split::Animation => animation_text(sh, values, computed)?,
+        Split::Area => (0..4).map(text).collect::<Vec<_>>().join(" / "),
+        Split::Template => return None,
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {

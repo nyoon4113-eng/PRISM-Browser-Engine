@@ -751,3 +751,51 @@ fn editing_a_style_element_restyles_the_page() {
     styler.restyle(&mut dom);
     assert_eq!(get(&dom, &styler, "p", "width"), "auto");
 }
+
+#[test]
+fn grid_areas_and_their_shorthands() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { grid-template-areas: "head head" ". main" }
+          #b { grid-template-areas: "a b" "b a" }
+          #c { grid-area: main }
+          #d { grid-area: 2 / side / span 3 }
+          #e { grid-template: [top] "a a" 20px [mid] "b c" [end] / 1fr 2fr }
+          #f { grid-template: 10px auto / repeat(2, 1fr) }
+        </style>
+        <p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=e></p><p id=f></p>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "grid-template-areas"),
+        "\"head head\" \". main\""
+    );
+    // An area that is not a rectangle makes the whole value wrong.
+    assert_eq!(get(&dom, &styler, "b", "grid-template-areas"), "none");
+    for prop in [
+        "grid-row-start",
+        "grid-column-start",
+        "grid-row-end",
+        "grid-column-end",
+    ] {
+        assert_eq!(get(&dom, &styler, "c", prop), "main");
+    }
+    assert_eq!(get(&dom, &styler, "d", "grid-row-start"), "2");
+    assert_eq!(get(&dom, &styler, "d", "grid-column-start"), "side");
+    assert_eq!(get(&dom, &styler, "d", "grid-row-end"), "span 3");
+    assert_eq!(get(&dom, &styler, "d", "grid-column-end"), "side");
+    assert_eq!(
+        get(&dom, &styler, "e", "grid-template-rows"),
+        "[top] 20px [mid] auto [end]"
+    );
+    assert_eq!(get(&dom, &styler, "e", "grid-template-columns"), "1fr 2fr");
+    assert_eq!(
+        get(&dom, &styler, "e", "grid-template-areas"),
+        "\"a a\" \"b c\""
+    );
+    assert_eq!(get(&dom, &styler, "f", "grid-template-rows"), "10px auto");
+    assert_eq!(
+        get(&dom, &styler, "f", "grid-template-columns"),
+        "repeat(2, 1fr)"
+    );
+    assert_eq!(get(&dom, &styler, "f", "grid-template-areas"), "none");
+}

@@ -47,6 +47,10 @@ pub(crate) enum Split {
     /// `animation`: animations separated by commas, each a name, times,
     /// an easing and keywords in any order.
     Animation,
+    /// `grid-area`: up to four grid lines with `/` between them.
+    Area,
+    /// `grid-template`: rows and columns, or named area strings.
+    Template,
 }
 
 pub(crate) struct Shorthand {
