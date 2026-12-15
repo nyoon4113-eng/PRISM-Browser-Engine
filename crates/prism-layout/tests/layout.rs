@@ -412,3 +412,17 @@ fn aspect_ratio_carries_a_set_size_across() {
     // A column item's least height is the one its width gives.
     assert_eq!(rect(&dom, &page, "#col")[3], 12.25);
 }
+
+#[test]
+fn cells_center_their_content_not_their_set_height() {
+    // Chrome: the cell is 75px tall and its empty content sits in the middle.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='width:57px;border:6px solid'><tr>\
+             <td style='padding:5px;height:65px'><div id=a style='width:5px'></div></td>\
+             </tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 45.5);
+}

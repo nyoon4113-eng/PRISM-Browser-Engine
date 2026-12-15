@@ -885,7 +885,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     for at in &d.cells {
         let span = at.row as usize..(at.row + at.rows) as usize;
         let h: f32 = row_h[span].iter().sum::<f32>() + sy * (at.rows - 1) as f32;
-        let natural = v.get(at.cell).h;
+        // How tall its content makes it, whatever `height` it sets.
+        let o = v.get(at.cell);
+        let natural = match o.natural_h.is_nan() {
+            true => o.h,
+            false => o.natural_h + o.bp()[1],
+        };
         let r = at.row as usize;
         let shift = match cx.style(at.cell).vertical_align {
             VAlign::Middle => (h - natural) / 2.0,

@@ -19,12 +19,12 @@ score layout.wpt.pass 4401
 score html5lib.pass 1967
 score htmlcheck.agree 19992
 # Random pages laid out by PRISM and by Chrome (bench/layout-check).
-score layoutcheck.agree 6757
-score layoutcheck.block.agree 1446
-score layoutcheck.flex.agree 1371
-score layoutcheck.grid.agree 1284
-score layoutcheck.table.agree 1255
-score layoutcheck.position.agree 1401
+score layoutcheck.agree 7387
+score layoutcheck.block.agree 1546
+score layoutcheck.flex.agree 1444
+score layoutcheck.grid.agree 1341
+score layoutcheck.table.agree 1576
+score layoutcheck.position.agree 1480
 
 # CPU instructions per stage (callgrind). At most 3% more.
 speed instr.html 30133248
