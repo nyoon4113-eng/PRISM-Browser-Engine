@@ -719,6 +719,8 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
                 if h.is_nan() { 13.0 } else { h },
             ]
         }
+        // Other fields: 21px tall is Chrome's, a 15px line of its 13.33px
+        // field font with 1px padding and a 2px border above and below.
         "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
@@ -728,7 +730,7 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
             [
                 w,
                 if h.is_nan() {
-                    if name == "textarea" { 36.0 } else { 20.0 }
+                    if name == "textarea" { 36.0 } else { 21.0 }
                 } else {
                     h
                 },

@@ -945,6 +945,6 @@ fn check_boxes_and_radio_buttons_are_small_squares() {
     assert_eq!([cw, ch], [13.0, 13.0]);
     let [_, _, rw, rh] = rect(&dom, &page, "#r");
     assert_eq!([rw, rh], [13.0, 13.0]);
-    // A text field keeps its own size.
-    assert_eq!(rect(&dom, &page, "#t")[3], 20.0);
+    // A text field is as tall as Chrome's.
+    assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
 }
