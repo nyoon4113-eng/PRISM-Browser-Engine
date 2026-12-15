@@ -13,7 +13,8 @@ score layout.css-position.pass 18
 score layout.css-sizing.pass 690
 score layout.css-tables.pass 155
 score layout.wpt.pass 3133
-score html5lib.pass 367
+score html5lib.pass 1967
+score htmlcheck.agree 19992
 
 # CPU instructions per stage (callgrind). At most 3% more.
 speed instr.html 30133248
@@ -33,8 +34,8 @@ memory mem.list 928796
 info chrome.pages 7
 info css.wpt.checks 3448
 info layout.wpt.tests 5381
-info html5lib.runnable 658
 info html5lib.total 1973
+info htmlcheck.cases 20000
 info time.html_ms 2.548
 info time.style_ms 2.910
 info time.layout_ms 3.613

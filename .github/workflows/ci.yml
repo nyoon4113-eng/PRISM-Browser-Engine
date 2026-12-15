@@ -132,6 +132,9 @@ jobs:
       - run: cargo build --release -p prism-html5lib -p prism-tier1 -p prism-ratchet
       - name: Run the html5lib tree-construction tests
         run: target/release/prism-html5lib wpt/html/syntax/parsing/resources
+      - name: Read 20,000 random broken pages with PRISM and html5ever and compare
+        working-directory: bench/html-check
+        run: cargo run --release
       - name: Time each Tier 1 stage and measure its memory
         run: target/release/prism-tier1 "$PAGE"
       - name: Count each Tier 1 stage's instructions
