@@ -247,3 +247,20 @@ fn button_wraps_its_own_text() {
     let r = rect(&dom, &page, "button");
     assert_eq!([r[2], r[3]], [36.0, 16.0]);
 }
+
+#[test]
+fn images_in_a_line_leave_room_beside_them() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div><a><img width=16 height=16 style='margin-right:2px'></a><span id=s>ab</span></div>
+             <div><img style='float:left;width:30px;height:5px'><span id=t>cd</span></div>"
+        ),
+        false,
+    );
+    // The text goes right after the image and its 2px margin, on its line.
+    let s = rect(&dom, &page, "#s");
+    assert_eq!(s[0], 18.0);
+    assert_eq!(rect(&dom, &page, "img")[1], s[1] + s[3] - 16.0);
+    // A floated image with a set width takes only that much room.
+    assert_eq!(rect(&dom, &page, "#t")[0], 30.0);
+}

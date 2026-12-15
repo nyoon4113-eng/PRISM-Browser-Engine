@@ -394,13 +394,13 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
                 };
                 set_width(cx, v, c, cbw, cbh, fit);
                 if cx.kind(c) == Kind::Replaced {
-                    // Replaced boxes in lines keep their auto margins at 0.
+                    // Filling the line would stretch the right margin to the
+                    // line's end, as a block's does. Replaced boxes in lines
+                    // (and floats) keep the margins they ask for, auto as 0.
+                    let (margin, _, _) = sides(cx, c, cbw);
                     let o = v.set(c);
-                    for i in [1, 3] {
-                        if cx.style(c).margin[i].is_none() {
-                            o.margin[i] = 0.0;
-                        }
-                    }
+                    o.margin[1] = margin[1];
+                    o.margin[3] = margin[3];
                 }
             }
             Seg::Block(c) => set_width(cx, v, c, cbw, cbh, Fit::Fill),
