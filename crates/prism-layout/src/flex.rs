@@ -479,6 +479,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let single = d.lines.len() == 1 && !wraps(s);
     if single && !cross_avail.is_nan() {
         line_cross[0] = cross_avail;
+    } else if single && !column {
+        // A single line keeps within the container's own height limits
+        // (CSS Flexbox 9.4, step 8).
+        line_cross[0] = clamp_height(cx, v, b, line_cross[0], line_cross[0]);
     }
     let total_cross: f32 =
         line_cross.iter().sum::<f32>() + cross_gap * d.lines.len().saturating_sub(1) as f32;
@@ -528,6 +532,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 st.margin[0].is_none() || st.margin[2].is_none()
             };
             let size = if column { st.width } else { st.height };
+            // A `stretch` height the container could not give before now
+            // fills the line instead.
+            let stretches = [st.height, st.min_height, st.max_height].contains(&Size::Stretch);
+            if !column && cbh.is_nan() && stretches {
+                v.set(c).avail_h = lc;
+                let o = v.get(c).clone();
+                let content = (o.h - o.bp()[1]).max(0.0);
+                relayout(cx, v, c, o.w, used_height(cx, v, c, content));
+                continue;
+            }
             if cross_align(s, st) != Align::Stretch || size != Size::Auto || auto_margins {
                 continue;
             }

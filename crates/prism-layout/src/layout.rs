@@ -549,6 +549,12 @@ fn ratio_width(cx: &Cx, v: &View, b: u32, cbh: f32) -> Option<f32> {
 pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 {
     let s = cx.style(b);
     let out = v.get(b);
+    // The content width that fills the containing block, less the box's
+    // own margins (which may not be set on it yet).
+    let room = || {
+        let m = sides(cx, b, cbw).0;
+        cbw - m[1] - m[3] - bp
+    };
     let limit = |size: Size| match size {
         Size::Lp(lp) if !lp.has_pct() || !cbw.is_nan() => {
             let x = lp.of(cbw);
@@ -556,12 +562,8 @@ pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 
         }
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
-        Size::FitContent => Some(out.max.min(out.min.max(cbw - bp))),
-        Size::Stretch if !cbw.is_nan() => {
-            // The box's own margins, which may not be set on it yet.
-            let m = sides(cx, b, cbw).0;
-            Some(cbw - m[1] - m[3] - bp)
-        }
+        Size::FitContent => Some(out.max.min(out.min.max(room()))),
+        Size::Stretch if !cbw.is_nan() => Some(room()),
         _ => None,
     };
     let mut w = w;
@@ -789,8 +791,12 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
     let fixed = |lp: Option<crate::style::Lp>| lp.map_or(0.0, |l| l.px);
     let bp = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let margins = fixed(s.margin[1]) + fixed(s.margin[3]);
+    // A replaced box, like an image, takes a percentage `width` or
+    // `max-width` as a percentage of zero when asking for its least room,
+    // so `max-width: 100%` lets it shrink (CSS Sizing 3, section 5.2.2).
+    let zero_pct = !max && cx.kind(b) == Kind::Replaced;
     let content = match s.width {
-        Size::Lp(lp) if !lp.has_pct() => {
+        Size::Lp(lp) if !lp.has_pct() || zero_pct => {
             if s.border_box {
                 lp.px - bp
             } else {
@@ -805,7 +811,9 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
     // A limit that is a length or a content keyword; `fit-content` is the
     // content size being asked for.
     let limit = |size: Size| match size {
-        Size::Lp(lp) if !lp.has_pct() => Some(if s.border_box { lp.px - bp } else { lp.px }),
+        Size::Lp(lp) if !lp.has_pct() || zero_pct => {
+            Some(if s.border_box { lp.px - bp } else { lp.px })
+        }
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(if max { out.max } else { out.min }),

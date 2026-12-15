@@ -523,3 +523,34 @@ fn stretch_limits_and_vendor_names_leave_room_for_margins() {
         assert_eq!(rect(&dom, &page, id)[2], 90.0, "{id}");
     }
 }
+
+#[test]
+fn keyword_sizes_follow_chrome() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:100px'>\
+             <div id=fit style='display:inline-block;margin:5px;width:0;min-width:fit-content'>\
+             <span style='display:inline-block;width:50px'></span> \
+             <span style='display:inline-block;width:50px'></span></div></div>\
+             <div style='display:flex;max-height:50px'>\
+             <div id=line style='width:10px;height:80px'></div>\
+             <div id=item style='width:10px'></div>\
+             <div id=stretch style='width:10px;height:stretch;margin:5px'></div></div>\
+             <div style='width:50px'><div style='display:inline-block'>\
+             <div id=img style='display:inline-block;width:100%'>\
+             <canvas width=200 height=10 style='display:block;max-width:100%'></canvas></div>\
+             <div style='width:30px;height:1px'></div></div></div>"
+        ),
+        false,
+    );
+    // `fit-content` as a limit (between 50 and 100 here) leaves room for
+    // the box's own margins.
+    assert_eq!(rect(&dom, &page, "#fit")[2], 90.0);
+    // A single line keeps within the container's `max-height`, and items
+    // stretch to it; a `stretch` height fills the line too.
+    assert_eq!(rect(&dom, &page, "#item")[3], 50.0);
+    assert_eq!(rect(&dom, &page, "#stretch")[3], 40.0);
+    // An image with `max-width: 100%` asks for no least width, so its
+    // shrink-to-fit parent fits the 50px it has.
+    assert_eq!(rect(&dom, &page, "#img")[2], 50.0);
+}
