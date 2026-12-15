@@ -59,7 +59,7 @@ jobs:
                   if let Some(r) = page.rect(n) {
                       let id = dom.attr(n, "id").map(|v| format!("#{v}")).unwrap_or_default();
                       let class = dom.attr(n, "class").and_then(|v| v.split_whitespace().next()).map(|v| format!(".{v}")).unwrap_or_default();
-                      println!("{}{}{} {} {} {} {}", dom.name(n), id, class, r[0].round(), r[1].round(), r[2].round(), r[3].round());
+                      println!("{}{}{} {:.2} {:.2} {:.2} {:.2}", dom.name(n), id, class, r[0], r[1], r[2], r[3]);
                   }
               }
               for c in dom.children(n) { walk(dom, page, c); }
@@ -85,7 +85,7 @@ jobs:
                 const r = e.getBoundingClientRect();
                 const id = e.id ? '#' + e.id : '';
                 const c = (e.getAttribute('class') || '').trim().split(/\s+/)[0];
-                out.push(`${e.localName}${id}${c ? '.' + c : ''} ${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.width)} ${Math.round(r.height)}`);
+                out.push(`${e.localName}${id}${c ? '.' + c : ''} ${r.x.toFixed(2)} ${r.y.toFixed(2)} ${r.width.toFixed(2)} ${r.height.toFixed(2)}`);
               }
               for (const c of e.children) if (c.localName !== 'script') walk(c);
             };
@@ -102,6 +102,9 @@ jobs:
           <div id=d4>From <img id=i4 src="x.png" alt="Page" width=10 height=10></div>
           <div id=d5 style="font-size:16px;line-height:normal">From <img id=i5 src="x.png" alt="Page semi" width=20 height=20></div>
           <div id=d6>From text</div>
+          <div id=d7>x<span id=m0 style="display:inline-block;width:10px;height:0;vertical-align:middle"></span><span id=bl style="display:inline-block;width:10px;height:0"></span></div>
+          <div id=d8>x<span id=ib style="display:inline-block;vertical-align:middle">ab</span></div>
+          <div id=d9 style="font-size:16px">x<span id=m1 style="display:inline-block;width:10px;height:0;vertical-align:middle"></span><span id=b1 style="display:inline-block;width:10px;height:0"></span></div>
           </body></html>
           HTML
           for p in probe wikipedia github mdn bbc-news hacker-news; do
