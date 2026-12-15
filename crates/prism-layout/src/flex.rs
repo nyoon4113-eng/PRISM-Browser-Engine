@@ -602,10 +602,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             }
             pos += outer(v, c) + before + after + main_gap + between;
             // Cross axis.
-            let (c_before, c_after) = match (column, s.rtl) {
+            // Lines are placed from the cross start; when the cross axis
+            // is turned over, the margin on the end side leads.
+            let (c_before, c_after) = match (column, flip_cross) {
                 (true, false) => (3, 1),
                 (true, true) => (1, 3),
-                (false, _) => (0, 2),
+                (false, false) => (0, 2),
+                (false, true) => (2, 0),
             };
             let csize = if column { o.w } else { o.h };
             let cfree = lc - csize - o.margin[c_before] - o.margin[c_after];
@@ -624,8 +627,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 },
             };
             // `wrap-reverse` turns the lines and the flex values over, but
-            // not auto margins, `start`, `end` or the baselines.
-            let fixed = auto != (false, false) || !flex_relative(s, st);
+            // not `start`, `end` or the baselines. (Auto margins are already
+            // the physical ones, as the leading margin follows the flip.)
+            let fixed = auto == (false, false) && !flex_relative(s, st);
             let at = if wrap_reverse && fixed {
                 cfree - at
             } else {

@@ -367,3 +367,21 @@ fn collapsed_borders_split_and_cells_grow_past_their_height() {
     // The table keeps half of its widest outer edges: 1.5 + 5 + 2 + 0.5.
     assert_eq!(rect(&dom, &page, "#t"), [0.0, 0.0, 9.0, 54.0]);
 }
+
+#[test]
+fn wrap_reverse_keeps_each_margin_on_its_own_side() {
+    // The line is 32px tall and starts at the bottom, but the item's top
+    // margin still sits above it (Chrome: y 10, x 20).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;flex-wrap:wrap-reverse'>\
+             <div id=a style='width:5px;height:2px;margin:10px 0 20px 20px'></div></div>\
+             <div style='display:flex;flex-direction:column;flex-wrap:wrap-reverse'>\
+             <div id=b style='width:98px;height:9px;margin:0 4px 0 0'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[..2], [20.0, 10.0]);
+    // A column's lines start at the right; its right margin stays right.
+    assert_eq!(rect(&dom, &page, "#b")[..2], [698.0, 32.0]);
+}
