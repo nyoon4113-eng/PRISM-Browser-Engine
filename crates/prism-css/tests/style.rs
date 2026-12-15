@@ -440,6 +440,25 @@ fn supports_layers_and_media_features() {
 }
 
 #[test]
+fn logical_properties_map_to_sides() {
+    let (dom, styler) = page(
+        r#"<style>
+          p { margin-inline: 1px 2px; padding-block: 3px; inline-size: 50px;
+              margin-block-start: 4px; border-inline-start-width: 5px;
+              max-block-size: 6px }
+        </style>
+        <p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "1px");
+    assert_eq!(get(&dom, &styler, "p", "margin-right"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "padding-top"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "padding-bottom"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "width"), "50px");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "4px");
+    assert_eq!(get(&dom, &styler, "p", "max-height"), "6px");
+}
+
+#[test]
 fn look_alike_siblings_share_one_record() {
     // Titles differ, but no rule tests them, so they do not stop sharing.
     let items: String = (0..20)

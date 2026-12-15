@@ -162,6 +162,12 @@ border-left         | shorthand | side   | border-left-width border-left-style b
 border              | shorthand | border | border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color
 overflow            | shorthand | pair   | overflow-x overflow-y
 inset               | shorthand | box4   | top right bottom left
+margin-inline       | shorthand | pair   | margin-left margin-right
+margin-block        | shorthand | pair   | margin-top margin-bottom
+padding-inline      | shorthand | pair   | padding-left padding-right
+padding-block       | shorthand | pair   | padding-top padding-bottom
+inset-inline        | shorthand | pair   | left right
+inset-block         | shorthand | pair   | top bottom
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
@@ -180,3 +186,40 @@ word-wrap           | alias | overflow-wrap
 -webkit-transform   | alias | transform
 -webkit-transform-origin | alias | transform-origin
 -webkit-animation   | alias | animation
+
+# Logical names. PRISM writes left to right and top to bottom, so the
+# inline direction is left to right and the block direction top to bottom.
+margin-inline-start  | alias | margin-left
+margin-inline-end    | alias | margin-right
+margin-block-start   | alias | margin-top
+margin-block-end     | alias | margin-bottom
+padding-inline-start | alias | padding-left
+padding-inline-end   | alias | padding-right
+padding-block-start  | alias | padding-top
+padding-block-end    | alias | padding-bottom
+inset-inline-start   | alias | left
+inset-inline-end     | alias | right
+inset-block-start    | alias | top
+inset-block-end      | alias | bottom
+inline-size          | alias | width
+block-size           | alias | height
+min-inline-size      | alias | min-width
+min-block-size       | alias | min-height
+max-inline-size      | alias | max-width
+max-block-size       | alias | max-height
+border-inline-start  | alias | border-left
+border-inline-end    | alias | border-right
+border-block-start   | alias | border-top
+border-block-end     | alias | border-bottom
+border-inline-start-width | alias | border-left-width
+border-inline-end-width   | alias | border-right-width
+border-block-start-width  | alias | border-top-width
+border-block-end-width    | alias | border-bottom-width
+border-inline-start-style | alias | border-left-style
+border-inline-end-style   | alias | border-right-style
+border-block-start-style  | alias | border-top-style
+border-block-end-style    | alias | border-bottom-style
+border-inline-start-color | alias | border-left-color
+border-inline-end-color   | alias | border-right-color
+border-block-start-color  | alias | border-top-color
+border-block-end-color    | alias | border-bottom-color
