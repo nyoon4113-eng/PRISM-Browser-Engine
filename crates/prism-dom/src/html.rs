@@ -141,7 +141,11 @@ pub(crate) fn load(html: &str) -> Dom {
             rest = after(r, '>');
         } else if rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             let (tag, attrs, r) = read_tag(&rest[1..]);
-            let element = b.start(&tag, &attrs);
+            // `<path/>`: a tag that closes itself, which only counts
+            // inside `<svg>` and `<math>`.
+            let read = &rest[1..rest.len() - r.len()];
+            let closed = read.strip_suffix('>').is_some_and(|t| t.ends_with('/'));
+            let element = b.start(&tag, &attrs, closed);
             rest = r;
             if RAW.contains(&&*tag) {
                 let end = raw_end(rest, &tag);
@@ -369,7 +373,7 @@ impl Builder {
     }
 
     /// Opens a start tag's element and returns it.
-    fn start(&mut self, tag: &str, attrs: &Attrs) -> NodeId {
+    fn start(&mut self, tag: &str, attrs: &Attrs, closed: bool) -> NodeId {
         // Repeated `<html>`, `<head>` and `<body>` tags only add attributes.
         match tag {
             "html" => {
@@ -403,6 +407,15 @@ impl Builder {
             }
             self.element(tag, attrs)
         };
+        let foreign = |b: &Self| {
+            matches!(tag, "svg" | "math")
+                || b.open
+                    .iter()
+                    .any(|&n| matches!(b.dom.name(n), "svg" | "math"))
+        };
+        if closed && foreign(self) {
+            return element;
+        }
         if !VOID.contains(&tag) && !RAW.contains(&tag) {
             self.open.push(element);
             if FORMATTING.contains(&tag) {
@@ -490,7 +503,7 @@ impl Builder {
                 }
             }
             "br" => {
-                self.start("br", &Attrs::new());
+                self.start("br", &Attrs::new(), false);
             }
             "p" => {
                 if !self.close("p", &BUTTON_SCOPE) {
