@@ -304,6 +304,20 @@ mod tests {
     }
 
     #[test]
+    fn radial_sizes_reach_the_sides_and_corners() {
+        // A 100 by 40 box with the middle 20 in from the left, 10 down.
+        let size = |reach| ending(false, &Size::Reach(reach), [20.0, 10.0], 100.0, 40.0);
+        assert_eq!(size(0), [20.0, 10.0]);
+        assert_eq!(size(1), [80.0, 30.0]);
+        let circle = |reach| ending(true, &Size::Reach(reach), [20.0, 10.0], 100.0, 40.0)[0];
+        assert_eq!(circle(0), 10.0);
+        assert_eq!(circle(1), 80.0);
+        assert!((circle(3) - (80f32 * 80.0 + 30.0 * 30.0).sqrt()).abs() < 1e-3);
+        let pct = Size::Radii(Value::Percent(50.0), Value::Px(5.0));
+        assert_eq!(ending(false, &pct, [0.0, 0.0], 100.0, 40.0), [50.0, 5.0]);
+    }
+
+    #[test]
     fn corners_join_the_other_corners() {
         // On a square box, "to bottom right" runs at 45 degrees.
         let [dx, dy] = direction(&Shape::Corner(1, 1), 10.0, 10.0);
