@@ -482,9 +482,13 @@ impl Frames {
     }
 }
 
+// Two styles with the same keyframes worked out the same way animate the
+// same, even when two stylers each read the rule from their own copy of
+// the sheet (one styler always finds the same rule for one name).
 impl PartialEq for Frames {
     fn eq(&self, other: &Frames) -> bool {
-        Arc::ptr_eq(&self.rule, &other.rule) && self.frames == other.frames
+        (Arc::ptr_eq(&self.rule, &other.rule) || self.rule.name == other.rule.name)
+            && self.frames == other.frames
     }
 }
 
