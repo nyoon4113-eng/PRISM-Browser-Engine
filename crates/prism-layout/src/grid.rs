@@ -12,7 +12,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, layout_tree,
     relayout, set_width, used_height,
 };
-use crate::style::{Align, Lp, Size};
+use crate::style::{Align, Lp, SAFE_CONTENT, SAFE_JUSTIFY_CONTENT, Size};
 use crate::tree::{ABS, Kind};
 use prism_css::{Areas, Breadth, Grid, Line, Repeat, Track, kw};
 use std::sync::Arc;
@@ -1076,6 +1076,12 @@ fn positions(sizes: &[f32], defs: &[Def], gap: f32, free: f32, align: Align) -> 
         .collect()
 }
 
+/// The free room to align tracks in: with `safe` alignment, tracks that
+/// overflow sit at the start instead (CSS Box Alignment 4.4).
+fn safe(free: f32, safe: bool) -> f32 {
+    if safe && free < 0.0 { 0.0 } else { free }
+}
+
 fn stretches(a: Align) -> bool {
     matches!(a, Align::Normal | Align::Stretch)
 }
@@ -1161,7 +1167,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         stretches(s.justify_content),
     );
     let used = length(&sizes, &col_defs, g);
-    let col_at = positions(&sizes, &col_defs, g, cbw - used, s.justify_content);
+    let free = safe(cbw - used, s.unsafe_align & SAFE_JUSTIFY_CONTENT != 0);
+    let col_at = positions(&sizes, &col_defs, g, free, s.justify_content);
     for a in &areas {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);
@@ -1251,7 +1258,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let mut g = g;
     let used = length(&sizes, &d.row_defs, g);
     let h = used_height(cx, v, b, used);
-    let mut free = if cbh.is_nan() { 0.0 } else { cbh - used };
+    // With no set height, `min-height` or `max-height` can still leave
+    // room to align the rows in, or too little.
+    let mut free = if cbh.is_nan() {
+        h - out.bp()[1] - used
+    } else {
+        cbh - used
+    };
     // With an unknown height, percentage rows and gaps count as auto and
     // 0 to find the height, then take their share of it.
     let pct = |br: Br| matches!(br, Br::Fixed(lp) if lp.has_pct());
@@ -1262,6 +1275,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         sizes = size_tracks(&d.row_defs, &asks, Room::Definite(content), g, stretch);
         free = content - length(&sizes, &d.row_defs, g);
     }
+    let free = safe(free, s.unsafe_align & SAFE_CONTENT != 0);
     d.row_at = positions(&sizes, &d.row_defs, g, free, s.align_content);
     // The grid's own baseline comes from its first row: a baseline-aligned
     // item there if any, else the first item in grid order.

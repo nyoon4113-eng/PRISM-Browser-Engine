@@ -753,3 +753,25 @@ fn spanning_items_grow_min_content_tracks_before_max_content_ones() {
     let w = |id: &str| rect(&dom, &page, id)[2];
     assert_eq!([w("#a"), w("#b")], [70.0, 55.0]);
 }
+
+#[test]
+fn grid_tracks_align_safely_and_within_a_clamped_height() {
+    // Tracks wider than the grid: `center` lets them spill out at both
+    // sides, `safe center` keeps them at the start. A `max-height` that
+    // cuts the rows short leaves negative room to align them in too.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;width:60px;grid-template-columns:50px 50px;\
+             grid-auto-rows:20px}}</style>\
+             <div class=g style='justify-content:center'><div id=a></div></div>\
+             <div class=g style='justify-content:safe center'><div id=b></div></div>\
+             <div class=g style='align-content:end;grid-template-rows:50px 50px;max-height:40px'>\
+             <div id=c></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!([r("#a")[0], r("#b")[0]], [-20.0, 0.0]);
+    let grid_top = r("#b")[1] + 20.0;
+    assert_eq!(r("#c")[1] - grid_top, -60.0);
+}

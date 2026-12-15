@@ -167,11 +167,20 @@ pub const UNSAFE_CONTENT: u8 = 1;
 pub const UNSAFE_SELF: u8 = 2;
 /// `justify-self` says `unsafe`.
 pub const UNSAFE_JUSTIFY: u8 = 4;
+/// `align-content` says `safe`.
+pub const SAFE_CONTENT: u8 = 8;
+/// `justify-content` says `safe`.
+pub const SAFE_JUSTIFY_CONTENT: u8 = 16;
 
 /// `bit` if the alignment value `v` says `unsafe`, else 0.
 fn unsafe_bit(v: &Value, bit: u8) -> u8 {
+    flag_bit(v, prism_css::UNSAFE, bit)
+}
+
+/// `bit` if the alignment value `v` has the keyword flag `flag`, else 0.
+fn flag_bit(v: &Value, flag: u8, bit: u8) -> u8 {
     match v {
-        Value::Keyword(k) if k & prism_css::UNSAFE != 0 => bit,
+        Value::Keyword(k) if k & flag != 0 => bit,
         _ => 0,
     }
 }
@@ -649,7 +658,9 @@ impl BoxStyle {
             align_content: align(c.align_content(), &CONTENT),
             unsafe_align: unsafe_bit(c.align_content(), UNSAFE_CONTENT)
                 | unsafe_bit(c.align_self(), UNSAFE_SELF)
-                | unsafe_bit(c.justify_self(), UNSAFE_JUSTIFY),
+                | unsafe_bit(c.justify_self(), UNSAFE_JUSTIFY)
+                | flag_bit(c.align_content(), prism_css::SAFE, SAFE_CONTENT)
+                | flag_bit(c.justify_content(), prism_css::SAFE, SAFE_JUSTIFY_CONTENT),
             align_items: align(c.align_items(), &ITEMS),
             align_self: align(c.align_self(), &SELF),
             justify_items: align(c.justify_items(), &JUSTIFY_ITEMS),
