@@ -255,6 +255,17 @@ fn entry_print(name: &str, toks: &[Tok]) -> u64 {
 /// declarations are `raw` and whose parent's resolved ones are `parent`.
 fn resolve(name: &str, raw: &Table, parent: &Vars, depth: usize) -> Option<Arc<[Tok]>> {
     match raw.get(name) {
+        // The keywords every property takes. `initial` leaves a custom
+        // property with no value, so `var()`s of it take their fallback:
+        // pages (MDN's among them) switch light and dark colors with it.
+        Some(toks) if keyword(toks, "initial") => None,
+        Some(toks)
+            if ["inherit", "unset", "revert", "revert-layer"]
+                .iter()
+                .any(|k| keyword(toks, k)) =>
+        {
+            parent.get(name).cloned()
+        }
         Some(toks) if has_var(toks) => {
             let look = |n: &str, d: usize| resolve(n, raw, parent, d);
             substitute_with(toks, &look, depth + 1).map(Into::into)
@@ -262,6 +273,11 @@ fn resolve(name: &str, raw: &Table, parent: &Vars, depth: usize) -> Option<Arc<[
         Some(toks) => Some(toks.clone()),
         None => parent.get(name).cloned(),
     }
+}
+
+/// Whether `toks` are just the keyword `word`.
+fn keyword(toks: &[Tok], word: &str) -> bool {
+    matches!(toks, [Tok::Ident(k)] if k.eq_ignore_ascii_case(word))
 }
 
 /// Whether `toks` use `var()` anywhere.

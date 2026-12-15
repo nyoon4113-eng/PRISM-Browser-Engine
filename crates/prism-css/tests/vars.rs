@@ -67,6 +67,21 @@ fn custom_properties_use_each_other() {
 }
 
 #[test]
+fn initial_leaves_a_custom_property_with_no_value() {
+    // The switch some pages use for light and dark colors: in the light
+    // part the switch is `initial`, so the `var()` falls back.
+    let (dom, s) = styled(
+        "<style>:root { --light: initial; --pad: 1px }
+         .dark { --light: ; --pad: inherit }
+         div { --pick: var(--light) 9px; padding-top: var(--pick, 3px); padding-left: var(--pad) }</style>
+         <div id=a></div><div class=dark><div id=b></div></div>",
+    );
+    assert_eq!(value(&dom, &s, "a", "padding-top"), "3px");
+    assert_eq!(value(&dom, &s, "b", "padding-top"), "9px");
+    assert_eq!(value(&dom, &s, "b", "padding-left"), "1px");
+}
+
+#[test]
 fn shorthands_with_var() {
     let (dom, s) =
         styled("<style>:root { --s: 1px 2px } #a { margin: var(--s) 3px }</style><div id=a></div>");
