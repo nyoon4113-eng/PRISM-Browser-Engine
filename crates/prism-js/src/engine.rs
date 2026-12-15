@@ -1567,16 +1567,35 @@ impl Engine {
     /// without making a string for each side first. `None` when a side is
     /// a long string, which [`Engine::concat`] joins as a rope instead.
     fn short_concat(&mut self, a: Value, b: Value) -> Option<Value> {
-        let mut out = Vec::with_capacity(32);
+        // A short string has at most 24 units and a printed number at most
+        // 25, so both sides always fit in this buffer on the stack.
+        let (mut out, mut len) = ([0u16; 64], 0);
         for v in [a, b] {
-            match v.as_str() {
-                Some(s) if self.heap.str_len(s) > 24 => return None,
-                Some(s) => out.extend_from_slice(&self.heap.flat(s)),
-                None if v.is_num() => out.extend(convert::num_to_string(v.as_num()).encode_utf16()),
-                None => out.extend(self.type_text(v).encode_utf16()),
-            }
+            let (flat, text, mut digits): (Rc<[u16]>, Vec<u16>, _);
+            digits = [0u16; 24];
+            let units: &[u16] = if let Some(s) = v.as_str() {
+                if self.heap.str_len(s) > 24 {
+                    return None;
+                }
+                flat = self.heap.flat(s);
+                &flat
+            } else if let Some(d) =
+                v.is_num().then_some(v.as_num()).and_then(|n| convert::whole_units(n, &mut digits))
+            {
+                d
+            } else {
+                let rust = if v.is_num() {
+                    convert::num_to_string(v.as_num())
+                } else {
+                    self.type_text(v).into()
+                };
+                text = rust.encode_utf16().collect();
+                &text
+            };
+            out[len..len + units.len()].copy_from_slice(units);
+            len += units.len();
         }
-        Some(self.heap.string(&out))
+        Some(self.heap.string(&out[..len]))
     }
 
     #[inline(never)]

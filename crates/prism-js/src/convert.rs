@@ -44,6 +44,31 @@ pub fn num_to_string(n: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// Writes a whole number below 2^53 (like `42` or `-7`) as UTF-16 digits
+/// at the end of `buf` and returns them. This is the everyday case of
+/// [`num_to_string`], done without making a Rust string first. Any other
+/// number (a fraction, a huge number, NaN, Infinity) gives `None`.
+pub fn whole_units(n: f64, buf: &mut [u16; 24]) -> Option<&[u16]> {
+    if n != n.trunc() || n.abs() >= 9007199254740992.0 {
+        return None;
+    }
+    let (mut m, mut i) = ((n as i64).unsigned_abs(), buf.len());
+    loop {
+        i -= 1;
+        buf[i] = b'0' as u16 + (m % 10) as u16;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    // `-0` is not below zero, so it prints as "0" like JavaScript wants.
+    if n < 0.0 {
+        i -= 1;
+        buf[i] = b'-' as u16;
+    }
+    Some(&buf[i..])
+}
+
 /// Is this UTF-16 unit white space or a line break, by JavaScript's rules?
 pub fn is_space(c: u16) -> bool {
     matches!(c, 9..=13 | 0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
@@ -228,6 +253,17 @@ mod tests {
         ];
         for (n, s) in cases {
             assert_eq!(num_to_string(n), s);
+        }
+    }
+
+    #[test]
+    fn whole_numbers_print_like_num_to_string() {
+        let mut buf = [0u16; 24];
+        for n in [0.0, -0.0, 7.0, -7.0, 10.0, 9007199254740991.0, -9007199254740991.0] {
+            assert_eq!(whole_units(n, &mut buf), Some(&u(&num_to_string(n))[..]), "{n}");
+        }
+        for n in [9007199254740992.0, -9007199254740992.0, 0.5, 1e21, f64::NAN, f64::INFINITY] {
+            assert_eq!(whole_units(n, &mut buf), None, "{n}");
         }
     }
 
