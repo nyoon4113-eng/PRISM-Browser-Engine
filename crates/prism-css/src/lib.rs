@@ -38,6 +38,7 @@ mod grid;
 mod hints;
 mod props;
 mod selector;
+mod shadow;
 mod sheet;
 mod shorthand;
 mod style;

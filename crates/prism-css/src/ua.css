@@ -16,6 +16,8 @@ noscript, rp, script, style, template, title, [hidden]:not([hidden=until-found i
 
 li { display: list-item; }
 
+slot { display: contents; }
+
 /* A <button> is a small inline box around its own content, drawn the
    way Chrome draws one when the page does not style it. The standard
    asks for a 2px outset border and 1px 6px padding; Chrome paints that

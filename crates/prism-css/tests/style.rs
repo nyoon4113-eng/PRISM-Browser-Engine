@@ -938,3 +938,31 @@ fn rules_in_no_layer_beat_layered_rules_and_later_layers_beat_earlier_ones() {
     assert_eq!(get(&dom, &s, "b", "padding-top"), "6px");
     assert_eq!(get(&dom, &s, "c", "padding-top"), "9px");
 }
+
+#[test]
+fn a_shadow_tree_keeps_its_rules_and_the_page_keeps_its_own() {
+    let (dom, s) = page(
+        "<style>p { padding-top: 1px } .x { padding-left: 2px }</style>
+         <div id=h class=x><template shadowrootmode=open>
+           <style>:host { padding-top: 5px; padding-left: 6px }
+                  :host(.x) { margin-top: 7px } p { padding-left: 3px }</style>
+           <p id=s>inside</p><slot></slot><slot name=b>fallback</slot>
+         </template><p id=l>light</p><span id=b slot=b>named</span></div>",
+    );
+    // :host styles the host, but the page's own rules win over it.
+    assert_eq!(get(&dom, &s, "h", "padding-top"), "5px");
+    assert_eq!(get(&dom, &s, "h", "padding-left"), "2px");
+    assert_eq!(get(&dom, &s, "h", "margin-top"), "7px");
+    // The page's `p` rule stays out of the shadow tree, and its `p` rule
+    // stays out of the page.
+    assert_eq!(get(&dom, &s, "s", "padding-top"), "0px");
+    assert_eq!(get(&dom, &s, "s", "padding-left"), "3px");
+    assert_eq!(get(&dom, &s, "l", "padding-top"), "1px");
+    assert_eq!(get(&dom, &s, "l", "padding-left"), "0px");
+    // Light children sit in their slots, in place of the fallback.
+    let slot = |id| dom.parent(by_id(&dom, id)).map(|p| dom.name(p).to_owned());
+    assert_eq!(slot("l").as_deref(), Some("slot"));
+    assert_eq!(slot("b").as_deref(), Some("slot"));
+    let named = dom.parent(by_id(&dom, "b")).unwrap();
+    assert_eq!(dom.children(named).count(), 1);
+}

@@ -11,6 +11,7 @@
 //! for almost every element, and only then walks up the tree.
 
 use crate::bloom::{self, Bloom};
+use crate::shadow::{HOST, SCOPE, Tree};
 use crate::tokens::Tok;
 use crate::values::block_len;
 use prism_dom::{Dom, NodeId, NodeKind};
@@ -123,6 +124,29 @@ pub(crate) struct Selector {
     /// The pseudo-element it styles: [`ELEMENT`] for the element itself,
     /// [`BEFORE`] or [`AFTER`] for the boxes `content` puts around it.
     pub pseudo: u8,
+}
+
+impl Selector {
+    /// Keeps the selector inside one tree of the page (see [`Tree`]).
+    /// Each added test counts like a class, the same for every rule of
+    /// the sheet, so their order stays as it was.
+    pub(crate) fn scope(&mut self, tree: &Tree) {
+        let mut add = |c: &mut Compound, test| {
+            c.attrs.push(test);
+            self.specificity += 1 << 10;
+        };
+        match tree {
+            Tree::Document => {}
+            Tree::Outer => add(&mut self.compounds[0], AttrTest::absent(SCOPE)),
+            Tree::Shadow(id) => {
+                for c in &mut self.compounds {
+                    if !c.attrs.iter().any(|a| &*a.name == HOST) {
+                        add(c, AttrTest::equals(SCOPE, id));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The element itself, not a pseudo-element.
@@ -544,12 +568,33 @@ impl Compound {
 }
 
 impl AttrTest {
+    /// `[name="value"]`.
+    fn equals(name: &str, value: &str) -> AttrTest {
+        AttrTest {
+            name: name.into(),
+            test: Some(('=', value.into())),
+            ignore_case: false,
+        }
+    }
+
+    /// The element has no attribute `name`, which CSS writes `:not([name])`.
+    fn absent(name: &str) -> AttrTest {
+        AttrTest {
+            name: name.into(),
+            test: Some(('!', "".into())),
+            ignore_case: false,
+        }
+    }
+
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        let Some(value) = dom
+        let found = dom
             .attrs(el)
             .find(|(n, _)| n.eq_ignore_ascii_case(&self.name))
-            .map(|(_, v)| v)
-        else {
+            .map(|(_, v)| v);
+        if matches!(self.test, Some(('!', _))) {
+            return found.is_none();
+        }
+        let Some(value) = found else {
             return false;
         };
         let Some((op, want)) = &self.test else {

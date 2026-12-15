@@ -23,6 +23,7 @@
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
 use crate::props::Prop;
+use crate::shadow::{self, Tree};
 use crate::sheet::{Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{
@@ -252,8 +253,17 @@ impl Styler {
     /// Reads the page's `<style>` elements and styles every element.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let width = self.read().env.viewport.0;
+        let shadows = shadow::flatten(dom);
         let texts = sheet_texts(dom, width);
-        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let tree = |scope: &Option<Box<str>>| match scope {
+            Some(id) => Tree::Shadow((**id).into()),
+            None if shadows => Tree::Outer,
+            None => Tree::Document,
+        };
+        let sheets = texts
+            .iter()
+            .map(|(t, scope)| Sheet::parse_in(t, width, tree(scope)))
+            .collect();
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -878,9 +888,10 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         .filter(move |&c| dom.kind(c) == NodeKind::Element)
 }
 
-/// The text of the page's `<style>` sheets, in page order. Sheets for
+/// The text of the page's `<style>` sheets, in page order, each with the
+/// number of the shadow tree it is in, if any. Sheets for
 /// other media (like `media="print"`) and of other types are left out.
-fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
+fn sheet_texts(dom: &Dom, width: f32) -> Vec<(String, Option<Box<str>>)> {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
         .filter(|&n| {
@@ -891,6 +902,9 @@ fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
             dom.attr(n, "media")
                 .is_none_or(|m| crate::sheet::media_holds(m, width))
         })
-        .map(|n| dom.children(n).map(|c| dom.name(c)).collect())
+        .map(|n| {
+            let text = dom.children(n).map(|c| dom.name(c)).collect();
+            (text, dom.attr(n, shadow::SCOPE).map(Into::into))
+        })
         .collect()
 }

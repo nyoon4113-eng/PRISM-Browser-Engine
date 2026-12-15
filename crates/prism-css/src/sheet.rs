@@ -13,6 +13,7 @@
 use crate::anim;
 use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
+use crate::shadow::{HOST, Tree};
 use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
 use crate::values::{Input, Value, Wide, block_len};
@@ -48,18 +49,32 @@ pub struct Sheet {
     /// Every layer name, in the order the sheet first names it. That
     /// order decides which layer wins.
     pub(crate) layers: Vec<Arc<str>>,
+    /// The tree of the page the sheet styles.
+    pub(crate) tree: Tree,
 }
 
 impl Sheet {
     /// Reads `css`. Rules inside `@media` blocks are kept only if the
     /// media query holds for a window `width` pixels wide.
     pub fn parse(css: &str, width: f32) -> Sheet {
+        Sheet::parse_in(css, width, Tree::Document)
+    }
+
+    /// Reads `css` as a sheet for one `tree` of the page. A shadow tree's
+    /// sheet is a layer of its own below every layer of the page, since
+    /// the page's rules win on a host.
+    pub(crate) fn parse_in(css: &str, width: f32, tree: Tree) -> Sheet {
+        let layer: Option<Arc<str>> = match &tree {
+            Tree::Shadow(id) => Some(format!("\u{1}{id}").into()),
+            _ => None,
+        };
         let mut sheet = Sheet {
             rules: Vec::new(),
             keyframes: Vec::new(),
-            layers: Vec::new(),
+            layers: layer.iter().cloned().collect(),
+            tree,
         };
-        read_rules(&tokenize(css), width, &mut sheet, None);
+        read_rules(&tokenize(css), width, &mut sheet, layer.as_ref());
         sheet
     }
 
@@ -132,10 +147,23 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet, layer: Option<&Arc<str>
             Tok::AtKeyword(_) => {}
             _ if end == rest.len() => {} // A selector with no block.
             _ => {
-                if let Some(selectors) = parse_list(&rest[..end]) {
+                let host;
+                let prelude = match &out.tree {
+                    Tree::Shadow(id) => {
+                        host = host_to_attr(&rest[..end], id);
+                        &host[..]
+                    }
+                    _ => &rest[..end],
+                };
+                if let Some(selectors) = parse_list(prelude) {
                     let (decls, vars) = declarations_and_vars(body);
+                    let tree = &out.tree;
+                    let scoped = selectors.into_iter().map(|mut s| {
+                        s.scope(tree);
+                        Arc::new(s)
+                    });
                     out.rules.push(Rule {
-                        selectors: selectors.into_iter().map(Arc::new).collect(),
+                        selectors: scoped.collect(),
                         decls: decls.into(),
                         vars: vars.into(),
                         layer: layer.cloned(),
@@ -145,6 +173,39 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet, layer: Option<&Arc<str>
         }
         rest = &rest[next.min(rest.len())..];
     }
+}
+
+/// Writes `:host` as `[prism-host="id"]`, and `:host(x)` as `x` with
+/// that test, so a shadow tree's sheet can style its host.
+fn host_to_attr(toks: &[Tok], id: &str) -> Vec<Tok> {
+    let attr = [
+        Tok::Open('['),
+        Tok::Ident(HOST.into()),
+        Tok::Delim('='),
+        Tok::Str(id.into()),
+        Tok::Close,
+    ];
+    let mut out = Vec::with_capacity(toks.len());
+    let mut i = 0;
+    while let Some(tok) = toks.get(i) {
+        match (tok, toks.get(i + 1)) {
+            (Tok::Colon, Some(Tok::Ident(h))) if h.eq_ignore_ascii_case("host") => {
+                out.extend(attr.iter().cloned());
+                i += 2;
+            }
+            (Tok::Colon, Some(Tok::Function(h))) if h.eq_ignore_ascii_case("host") => {
+                let len = block_len(&toks[i + 2..]);
+                out.extend_from_slice(&toks[i + 2..i + 2 + len]);
+                out.extend(attr.iter().cloned());
+                i += 3 + len;
+            }
+            _ => {
+                out.push(tok.clone());
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// The names in an `@layer` prelude, like `a, b.c`.

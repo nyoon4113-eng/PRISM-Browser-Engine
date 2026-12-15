@@ -27,6 +27,7 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::{ELEMENT, Selector};
+use crate::shadow::Tree;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
 use crate::vars::Var;
@@ -84,7 +85,11 @@ impl Cascade {
     /// Sorts the rules of `ua` (the user-agent sheet) and `author` sheets.
     pub fn new(ua: Sheet, author: Vec<Sheet>) -> Cascade {
         let mut c = Cascade::default();
-        let ranks = layer_ranks(author.iter().flat_map(|s| &s.layers));
+        // Shadow trees' layers first, so they rank below the page's.
+        let shadow = |s: &&Sheet| matches!(s.tree, Tree::Shadow(_));
+        let inner = author.iter().filter(shadow);
+        let outer = author.iter().filter(|s| !shadow(s));
+        let ranks = layer_ranks(inner.chain(outer).flat_map(|s| &s.layers));
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
         let mut order = 0u64;
         for (sheet, author) in sheets {
