@@ -7,12 +7,12 @@
 //! groups.
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{Blend, DisplayList, Group, ItemKind, Rgba};
+use prism_paint::{Blend, DisplayList, Group, ItemKind, Outline, Rgba, Seg};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, RoundedRect, Shape, Stroke};
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Mix};
 
 /// Draws display list items into vello scenes. It keeps every font it has
@@ -100,6 +100,7 @@ impl Painter {
                     }
                 }
                 ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
+                ItemKind::Shape(shape) => outline(scene, to, shape),
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -380,4 +381,38 @@ fn polygon(points: &[Point]) -> BezPath {
 fn darker([r, g, b, a]: Rgba) -> Rgba {
     let d = |c: u8| (u16::from(c) * 2 / 3) as u8;
     [d(r), d(g), d(b), a]
+}
+
+/// Fills or strokes a shape from an `<svg>` picture.
+fn outline(scene: &mut Scene, to: Affine, shape: &Outline) {
+    // A path must start with a move; one that does not draws nothing.
+    if !matches!(shape.segs.first(), Some(Seg::Move(_))) {
+        return;
+    }
+    let p = |[x, y]: [f32; 2]| Point::new(f64::from(x), f64::from(y));
+    let mut path = BezPath::new();
+    for seg in &shape.segs {
+        match *seg {
+            Seg::Move(a) => path.move_to(p(a)),
+            Seg::Line(a) => path.line_to(p(a)),
+            Seg::Quad(a, b) => path.quad_to(p(a), p(b)),
+            Seg::Cubic(a, b, c) => path.curve_to(p(a), p(b), p(c)),
+            Seg::Close => path.close_path(),
+        }
+    }
+    let brush = color(shape.color);
+    if shape.stroke > 0.0 {
+        let mut stroke = Stroke::new(f64::from(shape.stroke));
+        if shape.round {
+            stroke = stroke.with_caps(Cap::Round).with_join(Join::Round);
+        }
+        scene.stroke(&stroke, to, brush, None, &path);
+    } else {
+        let rule = if shape.even_odd {
+            Fill::EvenOdd
+        } else {
+            Fill::NonZero
+        };
+        scene.fill(rule, to, brush, None, &path);
+    }
 }

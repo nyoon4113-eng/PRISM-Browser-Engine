@@ -511,3 +511,48 @@ fn a_masked_icon_paints_no_square() {
     assert!(p.fills([255, 0, 0, 255]).is_empty());
     assert_eq!(p.fills([0, 255, 0, 255]).len(), 1);
 }
+
+/// The `<svg>` shapes in the list.
+fn shapes(p: &Painted) -> Vec<prism_paint::Outline> {
+    p.list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Shape(s) => Some((**s).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn svg_shapes_are_scaled_from_the_view_box_onto_the_page() {
+    use prism_paint::Seg;
+    let p = Painted::new(&format!(
+        "{BASE}<div style='color:blue'><svg viewBox='0 0 10 10' width=20 height=20 \
+         style='display:block'><path d='M0 0H10v10z' fill='red'/>\
+         <g transform='translate(5 0)'><circle cx=0 cy=5 r=4 fill=none \
+         stroke=currentColor stroke-width=1/></g>\
+         <path d='M0 5 A5 5 0 0 1 10 5'/></svg></div>"
+    ));
+    let s = shapes(&p);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert_eq!(s[0].color, RED);
+    assert_eq!(
+        s[0].segs,
+        [
+            Seg::Move([0.0, 0.0]),
+            Seg::Line([20.0, 0.0]),
+            Seg::Line([20.0, 20.0]),
+            Seg::Close
+        ]
+    );
+    // The circle is only stroked, in the text color, twice as wide.
+    assert_eq!((s[1].color, s[1].stroke), (BLUE, 2.0));
+    assert_eq!(s[1].segs[0], Seg::Move([18.0, 10.0]));
+    // A half-circle arc ends where it was told to, black by default.
+    assert_eq!(s[2].color, [0, 0, 0, 255]);
+    let Some(Seg::Cubic(_, _, end)) = s[2].segs.last() else {
+        panic!("no curve: {:?}", s[2].segs)
+    };
+    assert!((end[0] - 20.0).abs() < 1e-3 && (end[1] - 10.0).abs() < 1e-3);
+}

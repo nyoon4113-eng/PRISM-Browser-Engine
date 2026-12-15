@@ -16,6 +16,7 @@
 //! into SIMD instructions; that is the job's SIMD form.
 
 use crate::list::{DisplayList, ItemKind};
+use crate::svg::Seg;
 use prism_core::{Beam, Kind, Policy, Priority, Router, Timings, Topology};
 use prism_layout::NONE;
 use std::ops::Range;
@@ -414,6 +415,20 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
                 mix(h, u64::from(u32::from_ne_bytes(*c)))
             });
             mix(h, u64::from(u32::from_ne_bytes(*styles)))
+        }
+        ItemKind::Shape(shape) => {
+            let h = mix(h, u64::from(u32::from_ne_bytes(shape.color)));
+            let h = mix(
+                mix_f32s(h, &[shape.stroke]),
+                u64::from(shape.even_odd) | u64::from(shape.round) << 1,
+            );
+            shape.segs.iter().fold(h, |h, s| match *s {
+                Seg::Move(a) => mix_f32s(mix(h, 1), &a),
+                Seg::Line(a) => mix_f32s(mix(h, 2), &a),
+                Seg::Quad(a, b) => mix_f32s(mix_f32s(mix(h, 3), &a), &b),
+                Seg::Cubic(a, b, c) => mix_f32s(mix_f32s(mix_f32s(mix(h, 4), &a), &b), &c),
+                Seg::Close => mix(h, 5),
+            })
         }
         ItemKind::Glyphs {
             font,

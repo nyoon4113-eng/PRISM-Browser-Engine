@@ -103,6 +103,8 @@ pub enum ItemKind {
     },
     /// A gradient filling the rectangle, with rounded corners.
     Gradient { blend: Arc<Blend>, radii: [f32; 4] },
+    /// A shape from an `<svg>` picture, filled or stroked.
+    Shape(Arc<crate::svg::Outline>),
     /// Glyphs of one font: the shaper's key for the font, its size in
     /// pixels, and a range of [`DisplayList::glyphs`].
     Glyphs {
@@ -126,6 +128,7 @@ impl DisplayList {
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
         let mut b = Builder {
             page,
+            dom,
             list: DisplayList {
                 size: page.viewport,
                 background: [255; 4],
@@ -307,6 +310,7 @@ enum Role {
 
 struct Builder<'a> {
     page: &'a Page,
+    dom: &'a Dom,
     list: DisplayList,
     /// The box whose background became the canvas's, so it is not painted
     /// again.
@@ -549,6 +553,7 @@ impl Builder<'_> {
         }
         let start = out.len();
         self.border(b, rect, o.border, group, out);
+        self.picture(b, rect, group, out);
         // A rounded box's border follows its corners when it is the same
         // solid line all round; other borders keep square corners for now.
         if let Some(item) = out.get_mut(start)
@@ -568,6 +573,33 @@ impl Builder<'_> {
                 border: widths[0],
                 border_color: colors[0],
             };
+        }
+    }
+
+    /// The shapes of an `<svg>` box, inside its padding and border.
+    fn picture(&self, b: u32, rect: [f32; 4], group: u32, out: &mut Vec<Item>) {
+        let d = self.page.boxes.get(b);
+        let Some(node) = d.node.filter(|_| d.kind == Kind::Replaced) else {
+            return;
+        };
+        if !self.dom.name(node).eq_ignore_ascii_case("svg") {
+            return;
+        }
+        let o = &self.page.out[b as usize];
+        let [p, e] = [o.padding, o.border];
+        let content = [
+            rect[0] + p[3] + e[3],
+            rect[1] + p[0] + e[0],
+            rect[2] - p[1] - p[3] - e[1] - e[3],
+            rect[3] - p[0] - p[2] - e[0] - e[2],
+        ];
+        let css = &d.style.css;
+        for outline in crate::svg::outlines(self.dom, node, content, css.color(), css.fill()) {
+            out.push(Item {
+                rect,
+                group,
+                kind: ItemKind::Shape(Arc::new(outline)),
+            });
         }
     }
 

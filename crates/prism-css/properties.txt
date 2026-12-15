@@ -79,6 +79,7 @@ background-color    | no  | transparent  | color
 background-image    | no  | none         | list image
 box-shadow          | no  | none         | list shadow
 mask-image          | no  | none         | list image
+fill                | yes | black        | color
 border-top-left-radius     | no | 0 | length min0 percent
 border-top-right-radius    | no | 0 | length min0 percent
 border-bottom-right-radius | no | 0 | length min0 percent
