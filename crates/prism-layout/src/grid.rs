@@ -928,6 +928,12 @@ fn stretches(a: Align) -> bool {
     matches!(a, Align::Normal | Align::Stretch)
 }
 
+/// Whether an item stretches to fill its area: `normal` acts as `start`
+/// for one with an `aspect-ratio`, which keeps its own proportions.
+fn fills(cx: &Cx, item: u32, a: Align) -> bool {
+    a == Align::Stretch || (a == Align::Normal && crate::layout::box_ratio(cx, item).is_none())
+}
+
 /// The width or height an area spans.
 fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
     let (first, last) = (start as usize, (start + n) as usize - 1);
@@ -1122,7 +1128,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let o = v.get(c).clone();
         let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
-        if stretches(al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
+        if fills(cx, c, al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
             let h = (area_h - o.margin[0] - o.margin[2] - o.bp()[1]).max(0.0);
             let h = clamp_height(cx, v, c, h, (o.h - o.bp()[1]).max(0.0)) + o.bp()[1];
             if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {

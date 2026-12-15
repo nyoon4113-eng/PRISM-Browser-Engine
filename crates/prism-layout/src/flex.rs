@@ -135,6 +135,11 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
         true => o.h - bp,
         false => o.natural_h,
     };
+    // An `aspect-ratio` carries the item's width over to its content height.
+    let natural = match crate::layout::box_ratio(cx, c) {
+        Some((r, [ox, oy])) if column => (o.content_w() + ox) / r - oy,
+        _ => natural,
+    };
     let content = if column { natural.max(0.0) } else { o.max };
     let content_min = if column { content } else { o.min };
     let border_box = |x: f32| if s.border_box { (x - bp).max(0.0) } else { x };

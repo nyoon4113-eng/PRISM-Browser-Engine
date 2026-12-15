@@ -143,7 +143,11 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     );
     let mut w = o.w;
     // A table shrinks to fit rather than filling the room.
-    let auto_w = s.width == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table);
+    // So does a box whose `aspect-ratio` carries its set height over.
+    let ratio = crate::layout::box_ratio(cx, b).is_some();
+    let auto_w = s.width == Size::Auto
+        && !matches!(cx.kind(b), Kind::Replaced | Kind::Table)
+        && !(ratio && s.height != Size::Auto);
     if auto_w && left.is_some() && right.is_some() {
         let bp = o.bp()[0];
         let content = room - ml - mr - bp;
@@ -180,7 +184,9 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     // Height, if the insets decide it.
     let mut fixed_h = f32::NAN;
     // A table is as tall as its rows, whatever its insets say.
-    let auto_h = s.height == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table);
+    // An `aspect-ratio` gives the height from the width instead.
+    let auto_h =
+        s.height == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table) && !ratio;
     let (mt, mb) = (
         s.margin[0].map_or(0.0, |m| m.of(cbw)),
         s.margin[2].map_or(0.0, |m| m.of(cbw)),

@@ -329,6 +329,12 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Block | Kind::Cell | Kind::Caption => block::intrinsic(cx, v, b),
         _ => return,
     };
+    // With a set height, an `aspect-ratio` gives the content width, though
+    // never narrower than the content (`min-width: auto`).
+    let (min, max) = match ratio_width(cx, v, b, f32::NAN) {
+        Some(w) if d.kind != Kind::Replaced => (min.max(w), min.max(w)),
+        _ => (min, max),
+    };
     let out = v.set(b);
     out.min = min;
     out.max = max.max(min);
@@ -511,13 +517,7 @@ fn content_width(
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
         Size::Stretch if !cbw.is_nan() => Some((cbw - margin[1] - margin[3] - bp).max(0.0)),
-        Size::Auto => box_ratio(cx, b).and_then(|(r, [ox, oy])| {
-            // An `aspect-ratio` carries a set height over.
-            let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
-            let h = s.height.definite(cbh)?;
-            let h = if s.border_box { h - bpy } else { h };
-            Some(((h + oy) * r - ox).max(0.0))
-        }),
+        Size::Auto => ratio_width(cx, v, b, cbh),
         _ => None,
     };
     let w = match width {
@@ -530,6 +530,18 @@ fn content_width(
         },
     };
     clamp_width(cx, v, b, w, cbw, bp)
+}
+
+/// The content width an `aspect-ratio` carries over from a set height.
+fn ratio_width(cx: &Cx, v: &View, b: u32, cbh: f32) -> Option<f32> {
+    let s = cx.style(b);
+    let (r, [ox, oy]) = box_ratio(cx, b)?;
+    let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+    let h = s.height.definite(cbh)?;
+    let h = if s.border_box { h - bpy } else { h };
+    // The height's own limits come first.
+    let h = clamp_height(cx, v, b, h.max(0.0), f32::NAN);
+    Some(((h + oy) * r - ox).max(0.0))
 }
 
 /// Applies `min-width` and `max-width` to content width `w`.
@@ -633,7 +645,7 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
 
 /// The `aspect-ratio` of a box that is not replaced, and what to add to
 /// its content box to get the box the ratio is of.
-fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
+pub fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
     let s = cx.style(b);
     let (r, _) = s.ratio.filter(|_| cx.kind(b) != Kind::Replaced)?;
     let off = if s.border_box {

@@ -385,3 +385,30 @@ fn wrap_reverse_keeps_each_margin_on_its_own_side() {
     // A column's lines start at the right; its right margin stays right.
     assert_eq!(rect(&dom, &page, "#b")[..2], [698.0, 32.0]);
 }
+
+#[test]
+fn aspect_ratio_carries_a_set_size_across() {
+    // Each case is a page Chrome laid out (the random layout checker).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative;width:600px;height:200px'>\
+             <div id=abs style='height:9px;min-height:86px;aspect-ratio:1/1;\
+             position:absolute;left:37px;right:22px'></div></div>\
+             <div style='display:grid;grid-template-columns:5px 10%;grid-template-rows:141px'>\
+             <div id=grid style='width:171px;aspect-ratio:4/1'></div></div>\
+             <div style='display:flex'><div id=row style='height:6px;aspect-ratio:4/3'></div></div>\
+             <div style='display:flex;flex-direction:column'>\
+             <div id=col style='width:49px;height:88px;box-sizing:border-box;\
+             aspect-ratio:4/1;flex:0 0 0'></div></div>"
+        ),
+        false,
+    );
+    // An absolute box keeps the width its height gives, not its insets'.
+    assert_eq!(rect(&dom, &page, "#abs")[2], 86.0);
+    // A grid item with a ratio is not stretched to its row by `normal`.
+    assert_eq!(rect(&dom, &page, "#grid")[3], 42.75);
+    // A flex item's content width comes from its height and ratio.
+    assert_eq!(rect(&dom, &page, "#row")[2], 8.0);
+    // A column item's least height is the one its width gives.
+    assert_eq!(rect(&dom, &page, "#col")[3], 12.25);
+}
