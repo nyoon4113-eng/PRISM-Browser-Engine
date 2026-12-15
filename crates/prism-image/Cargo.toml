@@ -1,0 +1,9 @@
+[package]
+name = "prism-image"
+description = "PRISM's pictures: reads data: URLs and decodes PNG and GIF files into pixels, with no other crates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
