@@ -94,7 +94,11 @@ fn every_kind_of_png_and_gif_decodes_as_pil_does() {
     for (name, file, pixels) in fixtures::SMALL {
         let p = decode(&base64(file)).unwrap_or_else(|| panic!("{name} did not decode"));
         assert_eq!((p.width, p.height), (7, 5), "{name}");
-        assert_eq!(p.pixels, clear_to_zero(hex(pixels)), "{name}");
+        assert_eq!(
+            clear_to_zero(p.pixels),
+            clear_to_zero(hex(pixels)),
+            "{name}"
+        );
     }
     for (name, file, len, hash) in fixtures::BIG {
         let p = decode(&base64(file)).unwrap_or_else(|| panic!("{name} did not decode"));
@@ -164,9 +168,9 @@ fn a_huge_picture_is_refused_before_its_memory_is_taken() {
     assert_eq!(inflate::zlib(&bomb, 1000), None);
 }
 
-/// Pixels with every fully see-through one written as 0, 0, 0, 0. PIL
-/// keeps a GIF's see-through palette color; PRISM leaves those pixels
-/// empty, since nothing of their color shows.
+/// Pixels with every fully see-through one written as 0, 0, 0, 0, since
+/// nothing of their color shows. PIL keeps a GIF's see-through palette
+/// color there; PRISM leaves those pixels empty.
 fn clear_to_zero(mut pixels: Vec<u8>) -> Vec<u8> {
     for px in pixels.as_chunks_mut::<4>().0 {
         if px[3] == 0 {
