@@ -296,6 +296,15 @@ fn flex_items_center_inside_a_min_height() {
 }
 
 #[test]
+fn a_stable_scrollbar_gutter_narrows_the_page() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<style>:root{{scrollbar-gutter:stable}}</style><div id=a>x</div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 785.0);
+}
+
+#[test]
 fn room_left_in_a_table_goes_to_columns_without_a_width() {
     let (dom, page) = lay_out(
         &format!(

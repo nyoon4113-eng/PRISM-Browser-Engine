@@ -112,13 +112,18 @@ pub struct Sum {
 
 const NUMBER: usize = 16;
 
-/// A `min()`, `max()` or `clamp()` of lengths with no percentages, worked
-/// out to pixels once the element's font size and the window are known.
+/// A `min()`, `max()` or `clamp()` of lengths with no percentages, or a
+/// `calc()` with one inside, worked out to pixels once the element's font
+/// size and the window are known.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Math {
     Sum(Sum),
     Min(Vec<Math>),
     Max(Vec<Math>),
+    /// The parts added up.
+    Add(Vec<Math>),
+    /// A part times a number.
+    Times(Box<Math>, f32),
 }
 
 impl Math {
@@ -128,6 +133,30 @@ impl Math {
             Math::Sum(sum) => cx.px(&Value::Calc(Box::new(sum.clone())), for_font),
             Math::Min(list) => all(list).into_iter().fold(f32::INFINITY, f32::min),
             Math::Max(list) => all(list).into_iter().fold(f32::NEG_INFINITY, f32::max),
+            Math::Add(list) => all(list).into_iter().sum(),
+            Math::Times(m, k) => m.px(cx, for_font) * k,
+        }
+    }
+
+    /// Whether this is a plain number, with no units.
+    fn is_number(&self) -> bool {
+        match self {
+            Math::Sum(sum) => sum.is_number(),
+            Math::Min(l) | Math::Max(l) | Math::Add(l) => l.iter().all(Math::is_number),
+            Math::Times(m, _) => m.is_number(),
+        }
+    }
+
+    /// The number this is, if it is a plain number.
+    fn number(&self) -> Option<f32> {
+        let all = |l: &[Math]| l.iter().map(Math::number).collect::<Option<Vec<f32>>>();
+        match self {
+            Math::Sum(sum) if sum.is_number() => Some(sum.amounts[NUMBER]),
+            Math::Sum(_) => None,
+            Math::Min(l) => Some(all(l)?.into_iter().fold(f32::INFINITY, f32::min)),
+            Math::Max(l) => Some(all(l)?.into_iter().fold(f32::NEG_INFINITY, f32::max)),
+            Math::Add(l) => Some(all(l)?.into_iter().sum()),
+            Math::Times(m, k) => Some(m.number()? * k),
         }
     }
 
@@ -140,15 +169,29 @@ impl Math {
             Math::Sum(sum) => sum.to_css(),
             Math::Min(list) => all("min", list),
             Math::Max(list) => all("max", list),
+            Math::Add(list) => {
+                let parts: Vec<String> = list.iter().map(Math::to_css).collect();
+                format!("calc({})", parts.join(" + "))
+            }
+            Math::Times(m, k) => format!("calc({} * {})", m.to_css(), num(*k)),
         }
     }
 
     fn hash<H: Hasher>(&self, h: &mut H) {
         match self {
             Math::Sum(sum) => (0u8, sum.amounts.map(f32::to_bits)).hash(h),
-            Math::Min(list) | Math::Max(list) => {
-                (matches!(self, Math::Min(_)) as u8 + 1, list.len()).hash(h);
+            Math::Min(list) | Math::Max(list) | Math::Add(list) => {
+                let tag = match self {
+                    Math::Min(_) => 1u8,
+                    Math::Max(_) => 2,
+                    _ => 3,
+                };
+                (tag, list.len()).hash(h);
                 list.iter().for_each(|m| m.hash(h));
+            }
+            Math::Times(m, k) => {
+                (4u8, k.to_bits()).hash(h);
+                m.hash(h);
             }
         }
     }
@@ -903,15 +946,17 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
             Tok::Dimension { value, unit } => Value::Length(*value, Unit::from_name(unit)?),
             Tok::Percent(n) if percent => Value::Length(*n, Unit::Percent),
             Tok::Number { value, .. } if *value == 0.0 => Value::Length(0.0, Unit::Px),
-            Tok::Function(name) if math_kind(name).is_some() => {
-                let kind = math_kind(name)?;
-                return math(&mut input.block(), kind).map(|m| Value::Math(Box::new(m)));
-            }
-            Tok::Function(name) if is_calc(name) => {
-                let sum = calc(&mut input.block())?;
-                let percent_ok = percent || sum.used & 1 == 0;
-                let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
-                return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
+            Tok::Function(name) if is_calc(name) || math_kind(name).is_some() => {
+                let block = input.block();
+                if let Some(sum) = calc(&mut block.clone()).filter(|_| is_calc(name)) {
+                    let percent_ok = percent || sum.used & 1 == 0;
+                    let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
+                    return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
+                }
+                // With min(), max() or clamp() inside: no percentages yet.
+                let m = math_function(name, &mut block.clone())?;
+                return (!m.is_number() || m.number() == Some(0.0))
+                    .then(|| Value::Math(Box::new(m)));
             }
             _ => return None,
         };
@@ -1086,44 +1131,103 @@ fn math_kind(name: &str) -> Option<u8> {
         .map(|k| k as u8)
 }
 
-/// Reads the inside of `min()`, `max()` or `clamp()`: lengths split by
-/// commas. Percentages need layout, so a function with one is refused
-/// for now (and the declaration with it, as before).
-fn math(input: &mut Input, kind: u8) -> Option<Math> {
+/// Reads the inside of `calc()`, `min()`, `max()` or `clamp()` (named
+/// `name`) as a tree of [`Math`]. Percentages need layout, so a function
+/// with one is refused for now, with its declaration, as before.
+fn math_function(name: &str, input: &mut Input) -> Option<Math> {
+    if is_calc(name) {
+        let m = math_sum(input)?;
+        return input.at_end().then_some(m);
+    }
+    let kind = math_kind(name)?;
     let mut args = Vec::new();
     loop {
-        let arg = match input.peek()? {
-            Tok::Function(name) if math_kind(name).is_some() => {
-                let k = math_kind(name)?;
-                input.next();
-                math(&mut input.block(), k)?
-            }
-            _ => {
-                let sum = calc_sum(input)?;
-                let length = sum.used & 1 == 0 && sum.used & 1 << NUMBER == 0;
-                let zero = sum.used == 1 << NUMBER && sum.amounts[NUMBER] == 0.0;
-                if !(length || zero) || !sum.amounts.iter().all(|a| a.is_finite()) {
-                    return None;
-                }
-                Math::Sum(sum)
-            }
-        };
-        args.push(arg);
+        args.push(math_sum(input)?);
         match input.next() {
             None => break,
             Some(Tok::Comma) => {}
             Some(_) => return None,
         }
     }
+    let number = args[0].is_number();
+    if args.iter().any(|a| a.is_number() != number) {
+        return None;
+    }
     match (kind, args.len()) {
-        (0, 1..) => Some(Math::Min(args)),
-        (1, 1..) => Some(Math::Max(args)),
+        (0, _) => Some(Math::Min(args)),
+        (1, _) => Some(Math::Max(args)),
         (2, 3) => {
             let [lo, mid, hi]: [Math; 3] = args.try_into().ok()?;
             Some(Math::Max(vec![lo, Math::Min(vec![mid, hi])]))
         }
         _ => None,
     }
+}
+
+fn math_sum(input: &mut Input) -> Option<Math> {
+    let mut parts = vec![math_product(input)?];
+    loop {
+        let sign = match input.peek() {
+            Some(Tok::Delim('+')) => 1.0,
+            Some(Tok::Delim('-')) => -1.0,
+            _ => break,
+        };
+        input.next();
+        let term = math_product(input)?;
+        if term.is_number() != parts[0].is_number() {
+            return None; // A number plus a length means nothing.
+        }
+        parts.push(if sign < 0.0 {
+            Math::Times(Box::new(term), -1.0)
+        } else {
+            term
+        });
+    }
+    Some(if parts.len() == 1 {
+        parts.pop()?
+    } else {
+        Math::Add(parts)
+    })
+}
+
+fn math_product(input: &mut Input) -> Option<Math> {
+    let mut product = math_value(input)?;
+    loop {
+        let divide = match input.peek() {
+            Some(Tok::Delim('*')) => false,
+            Some(Tok::Delim('/')) => true,
+            _ => return Some(product),
+        };
+        input.next();
+        let other = math_value(input)?;
+        product = match (product.number(), other.number(), divide) {
+            (_, Some(k), true) if k != 0.0 => Math::Times(Box::new(product), 1.0 / k),
+            (_, Some(k), false) => Math::Times(Box::new(product), k),
+            (Some(k), None, false) => Math::Times(Box::new(other), k),
+            _ => return None,
+        };
+    }
+}
+
+fn math_value(input: &mut Input) -> Option<Math> {
+    let mut sum = Sum::default();
+    match input.next()? {
+        Tok::Number { value, .. } => sum.add_term(NUMBER, *value),
+        Tok::Dimension { value, unit } => sum.add_term(Unit::from_name(unit)? as usize, *value),
+        Tok::Open('(') => {
+            let mut block = input.block();
+            let m = math_sum(&mut block)?;
+            return block.at_end().then_some(m);
+        }
+        Tok::Function(name) if is_calc(name) || math_kind(name).is_some() => {
+            return math_function(name, &mut input.block());
+        }
+        _ => return None,
+    }
+    sum.amounts
+        .iter()
+        .all(|a| a.is_finite())
+        .then_some(Math::Sum(sum))
 }
 
 fn is_calc(name: &str) -> bool {

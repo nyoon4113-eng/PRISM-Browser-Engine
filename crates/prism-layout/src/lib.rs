@@ -245,7 +245,7 @@ impl Layout {
         let boxes = Boxes::build(dom, styler);
         let n = boxes.len();
         let mut out = vec![Out::default(); n];
-        out[0].w = viewport[0];
+        out[0].w = viewport[0] - gutter(dom, styler);
         out[0].avail_h = viewport[1];
         {
             let mut st = self.write();
@@ -409,4 +409,18 @@ impl Layout {
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, State> {
         self.shared.state.write().expect("a layout worker panicked")
     }
+}
+
+/// How much narrower the page is for room kept for a scrollbar: 15 pixels
+/// when the root has `scrollbar-gutter: stable`, as in Chrome on Linux,
+/// even with scrollbars hidden.
+fn gutter(dom: &Dom, styler: &Styler) -> f32 {
+    let root = dom
+        .children(Dom::ROOT)
+        .find(|&c| dom.kind(c) == prism_dom::NodeKind::Element);
+    let stable = root
+        .and_then(|r| styler.style_of(dom, r))
+        .and_then(|s| s.value("scrollbar-gutter"))
+        .is_some_and(|v| v == "stable");
+    if stable { 15.0 } else { 0.0 }
 }
