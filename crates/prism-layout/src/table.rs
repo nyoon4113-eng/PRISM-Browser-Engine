@@ -27,6 +27,9 @@ pub struct CellAt {
     pub rows: u32,
     pub col: u32,
     pub cols: u32,
+    /// The cell spans more than one column in the markup, even if those
+    /// columns merged into one.
+    pub spanned: bool,
 }
 
 /// A table's grid and sizes.
@@ -200,6 +203,7 @@ fn place(boxes: &Boxes, b: u32) -> (Vec<CellAt>, Vec<(u32, u32)>) {
                     rows: rows as u32,
                     col: col as u32,
                     cols: cols as u32,
+                    spanned: cols > 1,
                 });
                 col += cols;
             }
@@ -208,34 +212,30 @@ fn place(boxes: &Boxes, b: u32) -> (Vec<CellAt>, Vec<(u32, u32)>) {
     (d.cells, d.rows)
 }
 
-/// Places the cells of table `b` in its grid.
-fn build(cx: &Cx, b: u32) -> TableData {
+/// Places the cells of table `b` in its grid, and gives each column the
+/// width its `<col>` sets.
+fn build(cx: &Cx, b: u32) -> (TableData, Vec<Size>) {
     let (cells, rows) = place(cx.boxes, b);
     let mut d = TableData {
         cells,
         rows,
         ..TableData::default()
     };
-    // In auto layout, columns that no cell starts in (and no `<col>`
-    // makes) merge into the one before them (CSS Tables 3, "track
+    // In auto layout, columns that no cell starts in and no `<col>` gives
+    // a width merge into the one before them (CSS Tables 3, "track
     // merging"): a lone `colspan=2` cell makes one column, not two.
-    let n = d.cells.iter().map(|c| c.col + c.cols).max().unwrap_or(0) as usize;
-    let mut starts = vec![false; n + 1];
-    let made: u32 = cx
-        .boxes
-        .columns
-        .iter()
-        .filter(|c| c.table == b)
-        .map(|c| u32::from(c.span))
-        .sum();
-    starts
-        .iter_mut()
-        .take(made as usize)
-        .for_each(|s| *s = true);
-    d.cells.iter().for_each(|c| starts[c.col as usize] = true);
-    if fixed_layout(cx, b) {
-        starts.fill(true);
+    let fixed = fixed_layout(cx, b);
+    let cols = cx.boxes.columns.iter().filter(|c| c.table == b);
+    let widths: Vec<Size> = cols
+        .flat_map(|c| std::iter::repeat_n(c.width, c.span as usize))
+        .collect();
+    let used = d.cells.iter().map(|c| c.col + c.cols).max().unwrap_or(0) as usize;
+    let n = used.max(widths.len());
+    let mut starts = vec![fixed; n + 1];
+    for (k, w) in widths.iter().enumerate() {
+        starts[k] |= matches!(w, Size::Lp(lp) if lp.px != 0.0 || lp.has_pct());
     }
+    d.cells.iter().for_each(|c| starts[c.col as usize] = true);
     starts[n] = true;
     let mut at = vec![0u32; n + 1];
     for k in 1..=n {
@@ -248,11 +248,20 @@ fn build(cx: &Cx, b: u32) -> TableData {
         );
     }
     let n = at[n] as usize;
+    let mut col_width = Vec::new();
+    if !widths.is_empty() {
+        col_width = vec![Size::Auto; n];
+        for (k, &w) in widths.iter().enumerate() {
+            if starts[k] {
+                col_width[at[k] as usize] = w;
+            }
+        }
+    }
     d.col_min = vec![0.0; n];
     d.col_max = vec![0.0; n];
     d.col_pct = vec![0.0; n];
     d.col_fixed = vec![false; n];
-    d
+    (d, col_width)
 }
 
 /// What a cell asks of the columns it spans (CSS Tables 3, 3.9): its
@@ -302,7 +311,7 @@ fn cell_widths(cx: &Cx, v: &View, c: u32) -> CellWidths {
 
 /// Step 1: measures the columns.
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
-    let mut d = build(cx, b);
+    let (mut d, col_width) = build(cx, b);
     let [sx, _] = spacing(cx, b);
     let n = d.col_min.len();
     // A column with a fixed cell is as wide as its widest fixed cell (or
@@ -313,9 +322,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let fixed_layout = fixed_layout(cx, b);
     // `<col>` widths come first; in fixed layout they win over cells.
     let mut by_col = vec![false; n];
-    let cols = cx.boxes.columns.iter().filter(|c| c.table == b);
-    let ks = cols.flat_map(|c| std::iter::repeat_n(c.width, c.span as usize));
-    for (k, width) in ks.take(n).enumerate() {
+    for (k, width) in col_width.into_iter().enumerate() {
         match width {
             Size::Lp(lp) if lp.has_pct() => d.col_pct[k] = lp.pct,
             Size::Lp(lp) => {
@@ -351,7 +358,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
             }
             continue;
         }
-        if at.cols > 1 {
+        if at.spanned {
             spans.push((at, m));
             continue;
         }

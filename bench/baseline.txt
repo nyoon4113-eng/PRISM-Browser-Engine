@@ -14,17 +14,17 @@ score layout.css-sizing.pass 831
 # table-minmax.html has a <table> inside <xmp>, which the old HTML reader
 # counted as a passing test and the spec reads as text, as Chrome does
 # (16 tables, not 17), so css-tables lost one test there.
-score layout.css-tables.pass 295
-score layout.wpt.pass 4553
+score layout.css-tables.pass 301
+score layout.wpt.pass 4559
 score html5lib.pass 1967
 score htmlcheck.agree 19992
 # Random pages laid out by PRISM and by Chrome (bench/layout-check).
-score layoutcheck.agree 7867
-score layoutcheck.block.agree 1638
-score layoutcheck.flex.agree 1535
-score layoutcheck.grid.agree 1463
-score layoutcheck.table.agree 1673
-score layoutcheck.position.agree 1558
+score layoutcheck.agree 7909
+score layoutcheck.block.agree 1645
+score layoutcheck.flex.agree 1540
+score layoutcheck.grid.agree 1472
+score layoutcheck.table.agree 1684
+score layoutcheck.position.agree 1568
 
 # CPU instructions per stage (callgrind). At most 3% more.
 speed instr.html 30133248

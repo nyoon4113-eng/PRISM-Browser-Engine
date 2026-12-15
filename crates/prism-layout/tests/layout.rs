@@ -601,3 +601,21 @@ fn a_spanning_cell_shares_its_width_like_a_table() {
     assert_eq!(rect(&dom, &page, "#a")[2], 146.0);
     assert_eq!(rect(&dom, &page, "#b")[2], 146.0);
 }
+
+#[test]
+fn empty_columns_merge_unless_a_col_gives_them_a_width() {
+    // `colspan=10` with nothing else in those columns makes one column,
+    // and it stays free to grow, though the cell has a width. A `<col>`
+    // with a width keeps its columns: ten of them, 30px each.
+    let row = "<tr><td id=a></td><td></td></tr>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{width:50px;height:5px;padding:0}} table{{border-spacing:20px}}</style>\
+             <table id=t1 style='width:400px'><tr><td colspan=10 id=s></td><td></td></tr></table>\
+             <table id=t2><col span=10 style='width:30px'>{row}</table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s")[2], 290.0);
+    assert_eq!(rect(&dom, &page, "#t2")[2], 560.0);
+}
