@@ -9,23 +9,52 @@ permissions:
   contents: read
 
 jobs:
-  css:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css -p prism-paint -p prism-image --all-targets -- -D warnings
-      - run: cargo test -p prism-css -p prism-image
-      - run: |
-          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
-          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*'
-      - name: WPT parsing
-        env:
-          PRISM_WPT: ${{ github.workspace }}/wpt
-          PRISM_WPT_FAILS: "1"
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-image -p prism-gpu --all-targets -- -D warnings
+      - run: cargo test -p prism-image -p prism-paint -p prism-gpu -p prism-css
+      - name: Sabotage checks (each must make a test fail)
         run: |
-          cargo bench -p prism-css --bench wpt > wpt.txt 2>&1 || true
-          grep -E "^(fail. .*(background|mask)|background|mask|total|mostly)" wpt.txt
+          set +e
+          bad=0
+          try() {
+            file=$1; from=$2; to=$3; pkg=$4
+            sed -i "s/$from/$to/" "$file"
+            git diff --quiet "$file" && { echo "NOT APPLIED: $from in $file"; bad=1; return; }
+            if cargo test -q -p "$pkg" > /tmp/sab.txt 2>&1; then echo "SURVIVED: $from -> $to"; bad=1; else echo "caught: $from -> $to"; fi
+            git checkout -q -- "$file"
+          }
+          try crates/prism-paint/src/pictures.rs 'of(\&xy\[0\], ow - w)' 'of(\&xy[0], ow)' prism-paint
+          try crates/prism-paint/src/pictures.rs 'k != 3' 'k != 2' prism-paint
+          try crates/prism-paint/src/pictures.rs 'area.origin = rect;' '' prism-paint
+          try crates/prism-image/src/png.rs 'pa <= pb' 'pa < pb' prism-image
+          try crates/prism-image/src/gif.rs '== 1 << size' '== 2 << size' prism-image
+          try crates/prism-image/src/inflate.rs '1, 2, 3, 4, 5, 7, 9' '1, 2, 3, 4, 6, 7, 9' prism-image
+          exit $bad
+
+  render:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Bring in the render benchmark from its own branch
+        run: |
+          git checkout origin/render-bench -- bench crates/prism-viewer
+          git diff origin/main origin/render-bench -- crates/prism-layout | git apply
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo build --release -p prism-viewer
+      - name: Render benchmark
+        run: node bench/render/bench.mjs --print-pictures --runs 5
