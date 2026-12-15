@@ -72,8 +72,6 @@ fn shorthands_with_var() {
         styled("<style>:root { --s: 1px 2px } #a { margin: var(--s) 3px }</style><div id=a></div>");
     assert_eq!(value(&dom, &s, "a", "margin-top"), "1px");
     assert_eq!(value(&dom, &s, "a", "margin-right"), "2px");
-    // calc() with min() inside, as mdBook moves its sidebar away.
-    assert_eq!(value(&dom, &s, "c", "margin-left"), "-308px");
     assert_eq!(value(&dom, &s, "a", "margin-bottom"), "3px");
     assert_eq!(value(&dom, &s, "a", "margin-left"), "2px");
 }
