@@ -342,12 +342,16 @@ impl Builder<'_> {
             return;
         }
         // Pictures do not load yet. Like Chrome with an image that did not
-        // load, an inline <img> with alt text shows the text in its place,
-        // in an inline-block as wide as the text after a 16px "broken
-        // picture" icon floated to its left; its width and height no
-        // longer apply.
+        // load, an <img> with alt text shows the text in its place, after
+        // a 16px "broken picture" icon floated to its left. An inline one
+        // becomes an inline-block as wide as that, its width and height no
+        // longer applying; one with a set width keeps its size and cuts
+        // off what does not fit.
         let alt = dom.attr(node, "alt").filter(|a| !a.trim().is_empty());
-        if let (Some(alt), "img", Display::Inline) = (alt, name, style.display) {
+        let sized = matches!(style.width, Size::Lp(_));
+        if let (Some(alt), "img") = (alt, name)
+            && (style.display == Display::Inline || sized)
+        {
             self.alt_text(node, alt, &style, parent);
             return;
         }
@@ -394,11 +398,15 @@ impl Builder<'_> {
     /// [`Builder::node`].
     fn alt_text(&mut self, node: NodeId, alt: &str, style: &Arc<BoxStyle>, parent: u32) {
         let mut s = (**style).clone();
+        if s.display == Display::Inline {
+            s.inline = true;
+            (s.width, s.height, s.min_width, s.min_height) =
+                (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
+            (s.max_width, s.max_height, s.ratio) = (Size::None, Size::None, None);
+        } else {
+            s.clips = true;
+        }
         s.display = Display::Block;
-        s.inline = true;
-        (s.width, s.height, s.min_width, s.min_height) =
-            (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
-        (s.max_width, s.max_height, s.ratio) = (Size::None, Size::None, None);
         let b = self.add(Kind::Block, Some(node), Arc::new(s), parent);
         self.flag_out_of_flow(b);
         let mut icon = BoxStyle::anonymous(style, Display::Block);

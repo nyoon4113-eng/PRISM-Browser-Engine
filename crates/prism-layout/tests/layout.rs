@@ -310,7 +310,8 @@ fn an_image_that_did_not_load_shows_its_alt_text() {
         &format!(
             "{BASE}<p><img id=a alt='hello' width=200 height=100 src=x></p>\
              <img id=b alt='hello' width=200 height=100 src=x style='display:block'>\
-             <div style='line-height:0'><img id=c alt='hello' src=x></div>"
+             <div style='line-height:0'><img id=c alt='hello' src=x></div>\
+             <img id=d alt='hello there' src=x style='display:block;width:30px;height:12px'>"
         ),
         false,
     );
@@ -323,6 +324,8 @@ fn an_image_that_did_not_load_shows_its_alt_text() {
     );
     assert_eq!(rect(&dom, &page, "#b")[2..], [200.0, 100.0]);
     assert_eq!(rect(&dom, &page, "#c")[2..], [a[2], 16.0]);
+    // A block one with a set size keeps it.
+    assert_eq!(rect(&dom, &page, "#d")[2..], [30.0, 12.0]);
 }
 
 #[test]
