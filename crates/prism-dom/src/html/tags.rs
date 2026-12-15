@@ -72,7 +72,7 @@ tags! {
     NOSCRIPT "noscript" S; OBJECT "object" SS; OL "ol" S; OPTGROUP "optgroup" I;
     OPTION "option" I; P "p" SI; PARAM "param" SV; PLAINTEXT "plaintext" S; PRE "pre" S;
     RB "rb" I; RP "rp" I; RT "rt" I; RTC "rtc" I; RUBY "ruby" 0; S_ "s" F; SCRIPT "script" S;
-    SEARCH "search" S; SECTION "section" S; SELECT "select" 0; SMALL "small" F;
+    SEARCH "search" S; SECTION "section" S; SELECT "select" SS; SMALL "small" F;
     SOURCE "source" SV; SPAN "span" 0; STRIKE "strike" F; STRONG "strong" F;
     STYLE "style" S; SUB "sub" 0; SUMMARY "summary" S; SUP "sup" 0; SVG "svg" 0;
     TABLE "table" SS; TBODY "tbody" ST; TD "td" SS | IMPLIED_ALL; TEMPLATE "template" SS;

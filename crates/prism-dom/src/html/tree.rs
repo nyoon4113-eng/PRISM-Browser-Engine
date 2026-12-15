@@ -276,6 +276,19 @@ impl<'a> Builder<'a> {
                 .find(|&&o| self.dom.attr(o, "selected").is_some())
                 .or(options.first());
             let Some(&chosen) = chosen else { continue };
+            // The spec copies an option when the parser closes it, so only
+            // a selectedcontent that was already there gets the copy: one
+            // before the option, and neither inside the other.
+            let at = |n: NodeId| all.iter().position(|&m| m == n);
+            let within = |dom: &Dom, inner: NodeId, outer: NodeId| {
+                std::iter::successors(Some(inner), |&p| dom.parent(p)).any(|p| p == outer)
+            };
+            if at(shown) > at(chosen)
+                || within(&self.dom, shown, chosen)
+                || within(&self.dom, chosen, shown)
+            {
+                continue;
+            }
             while let Some(child) = self.dom.first_child(shown) {
                 self.dom.detach(child);
             }
@@ -1812,11 +1825,20 @@ impl<'a> Builder<'a> {
 
     fn in_column_group(&mut self, tok: Tok<'a>) {
         match tok {
-            Tok::Text(text) => {
-                if let Some(rest) = self.split_space(text) {
+            Tok::Text(text) => match self.split_space(text) {
+                Some(rest) if self.current().html(t::COLGROUP) => {
                     self.leave_column_group(Tok::Text(rest));
                 }
-            }
+                // Only a template keeps this mode with no colgroup open.
+                // The spec reads text one character at a time, so the
+                // other characters are dropped but the spaces among them
+                // still go in.
+                Some(rest) => {
+                    let spaces: String = rest.chars().filter(|c| SPACE.contains(c)).collect();
+                    self.insert_text(&spaces);
+                }
+                None => {}
+            },
             Tok::Comment(c) => self.insert_comment(&c, None),
             Tok::Doctype(_) => {}
             Tok::Start(s) if s.tag == t::HTML => self.in_body(Tok::Start(s)),

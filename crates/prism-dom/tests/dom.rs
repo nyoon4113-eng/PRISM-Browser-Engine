@@ -372,3 +372,72 @@ fn keeps_comments_doctypes_templates_and_svg() {
     assert_eq!(dom.kind(content), NodeKind::Fragment);
     assert_eq!(dom.name(dom.first_child(content).expect("an <i>")), "i");
 }
+
+#[test]
+fn keeps_processing_instructions() {
+    let dom = Dom::from_html("<body><?php echo 1?><?xml no?>");
+    let body = dom
+        .descendants(Dom::ROOT)
+        .find(|&n| dom.name(n) == "body")
+        .expect("a <body>");
+    let pi = dom.first_child(body).expect("the instruction");
+    assert_eq!(dom.kind(pi), NodeKind::ProcessingInstruction);
+    assert_eq!((dom.name(pi), dom.pi_data(pi)), ("php", "echo 1"));
+    // A target starting with "xml" is a comment, as the spec says.
+    let comment = dom.next_sibling(pi).expect("a comment");
+    assert_eq!(
+        (dom.kind(comment), dom.name(comment)),
+        (NodeKind::Comment, "?xml no?")
+    );
+}
+
+#[test]
+fn reads_a_fragment_in_its_context() {
+    use prism_dom::Namespace;
+    // In a <tr>, a cell needs no table around it.
+    let (dom, root) = Dom::from_html_fragment("<td>a<td>b", "tr", Namespace::Html, false);
+    assert_eq!(
+        show(&dom, root),
+        "#fragment(td('a') td('b'))".replace("#fragment", dom.name(root))
+    );
+    // In a <textarea>, tags are text.
+    let (dom, root) = Dom::from_html_fragment("<b>x", "textarea", Namespace::Html, false);
+    assert_eq!(
+        dom.kind(dom.first_child(root).expect("text")),
+        NodeKind::Text
+    );
+}
+
+#[test]
+fn scripting_changes_how_noscript_reads() {
+    let page = "<body><noscript><p>x</noscript>";
+    let off = body(&Dom::from_html_scripting(page, false));
+    let on = body(&Dom::from_html_scripting(page, true));
+    assert_eq!(off, "html(head body(noscript(p('x'))))");
+    assert_eq!(on, "html(head body(noscript('<p>x')))");
+}
+
+/// Pages where checking against html5ever found a rule PRISM had wrong.
+#[test]
+fn rules_the_html5ever_checker_found() {
+    // A select is a scope, so a <p> outside it is not "in scope" and a
+    // block inside the select stays there.
+    assert_eq!(tree("<p><select><div>"), "html(head body(p(select(div))))");
+    // In a template's column group, letters are dropped one at a time,
+    // so the space between them stays.
+    let dom = Dom::from_html("<template><col>x y</template>");
+    let template = dom
+        .descendants(Dom::ROOT)
+        .find(|&n| dom.name(n) == "template")
+        .expect("a <template>");
+    let content = dom.template_content(template).expect("its contents");
+    assert_eq!(
+        show(&dom, content),
+        format!("{}(col ' ')", dom.name(content))
+    );
+    // An option inside the selectedcontent is not wiped by its own copy.
+    assert_eq!(
+        tree("<select><selectedcontent><option>a"),
+        "html(head body(select(selectedcontent(option('a')))))"
+    );
+}

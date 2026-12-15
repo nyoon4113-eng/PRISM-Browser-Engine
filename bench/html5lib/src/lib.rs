@@ -204,7 +204,10 @@ fn attr_name(name: &str, ns: Namespace) -> String {
         "xmlns",
         "xmlns:xlink",
     ];
-    if ns != Namespace::Html && NAMESPACED.contains(&name) {
+    if ns != Namespace::Html && name == "xmlns" {
+        // The XMLNS namespace, with the local name `xmlns`.
+        "xmlns xmlns".to_owned()
+    } else if ns != Namespace::Html && NAMESPACED.contains(&name) {
         name.replacen(':', " ", 1)
     } else {
         name.to_owned()
@@ -257,4 +260,3 @@ mod tests {
         );
     }
 }
-
