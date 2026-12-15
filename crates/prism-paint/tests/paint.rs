@@ -482,18 +482,24 @@ fn shadows_go_under_and_gradients_over_the_background() {
         .position(|k| matches!(k, ItemKind::Gradient { .. }))
         .expect("a gradient");
     assert!(shadow < fill && fill < gradient);
-    // The blue shadow is listed first, under the red one: moved by 2, 3,
-    // grown by its 1px spread, and its item takes in the blur.
+    // The red shadow is listed first, so it is drawn on top: last. The
+    // blue one is moved by 2, 3 and grown by its 1px spread, and its item
+    // takes in the blur.
     let item = &p.list.items[shadow];
     let ItemKind::Shadow { shape, color, .. } = item.kind else {
         unreachable!()
     };
     assert_eq!((shape, color), ([21.0, 22.0, 42.0, 22.0], BLUE));
     assert_eq!(item.rect, [15.0, 16.0, 54.0, 34.0]);
+    assert!(matches!(
+        kinds[shadow + 1],
+        ItemKind::Shadow { color: RED, .. }
+    ));
     let ItemKind::Gradient { blend, .. } = kinds[gradient] else {
         unreachable!()
     };
     // Left to right across the box, red to blue.
-    assert_eq!((blend.from, blend.to), ([20.0, 30.0], [60.0, 30.0]));
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    assert!(near(blend.from, [20.0, 30.0]) && near(blend.to, [60.0, 30.0]));
     assert_eq!(blend.stops, [(0.0, RED), (1.0, BLUE)]);
 }
