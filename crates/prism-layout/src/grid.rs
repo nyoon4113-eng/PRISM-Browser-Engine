@@ -816,13 +816,18 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
             Room::MaxContent => a.max,
             _ => a.min,
         };
-        // The minimums.
+        // The minimums: first every track with a content-sized minimum
+        // grows to fit the item's least size, then those whose minimum is
+        // `max-content` grow on to fit its max-content size (CSS Grid
+        // 12.5, step 3).
+        let cap = |grown: &[f32], i: usize| match grown[i] > f32::NEG_INFINITY {
+            true => grown[i],
+            false => limit[i],
+        };
         let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_min(i)).collect();
-        let have: f32 = span.clone().map(|i| base[i]).sum::<f32>() + gaps;
         let want = targets
             .iter()
             .map(|&i| match (defs[i].min, room) {
-                (Br::MaxContent, _) => a.max,
                 (Br::Auto, Room::Definite(_)) => a.least,
                 // Under a content constraint, the item's content size held
                 // to a fixed most, but never below its minimum contribution.
@@ -830,48 +835,58 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                 _ => min_ask,
             })
             .fold(f32::NEG_INFINITY, f32::max);
-        if want > have {
-            let extra = want - have;
+        let most: Vec<usize> = span
+            .clone()
+            .filter(|&i| defs[i].min == Br::MaxContent)
+            .collect();
+        for (targets, want) in [(targets, want), (most, a.max)] {
+            let have: f32 = span.clone().map(|i| base[i]).sum::<f32>() + gaps;
+            if targets.is_empty() || want <= have {
+                continue;
+            }
             // Up to each track's growth limit so far first (one no item has
             // sized yet has none), then past it, equally.
-            let cap = |i: usize| match grown[i] > f32::NEG_INFINITY {
-                true => grown[i],
-                false => limit[i],
-            };
-            let rest = grow_to_caps(&mut base, &targets, extra, cap);
+            let rest = grow_to_caps(&mut base, &targets, want - have, |i| cap(&grown, i));
             for &i in &targets {
                 base[i] += rest / targets.len() as f32;
             }
         }
-        // The maximums.
+        // The maximums: first every content-sized track's growth limit
+        // grows to fit the item's min-content size, then those that may
+        // grow to max-content (`auto`, `max-content`, `fit-content()`) grow
+        // on to fit its max-content size.
         let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_max(i)).collect();
-        if !targets.is_empty() {
+        let most: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&i| defs[i].max != Br::MinContent)
+            .collect();
+        for (pass, targets) in [targets, most].into_iter().enumerate() {
+            if targets.is_empty() {
+                continue;
+            }
+            let now = |grown: &[f32], i: usize| match grown[i] > f32::NEG_INFINITY {
+                true => grown[i],
+                false => base[i],
+            };
             let have: f32 = span
                 .clone()
-                .map(|i| {
-                    if grown[i] > f32::NEG_INFINITY {
-                        grown[i]
-                    } else if limit[i].is_finite() {
-                        limit[i]
-                    } else {
-                        base[i]
-                    }
-                })
+                .map(
+                    |i| match grown[i] > f32::NEG_INFINITY || !limit[i].is_finite() {
+                        true => now(&grown, i),
+                        false => limit[i],
+                    },
+                )
                 .sum::<f32>()
                 + gaps;
             for &i in &targets {
-                let want = match (defs[i].max, defs[i].fit) {
+                let want = match (pass, defs[i].fit) {
+                    (0, _) => a.min,
                     (_, Some(lp)) => a.max.min(fixed(lp).unwrap_or(a.max)).max(a.min),
-                    (Br::MinContent, _) => a.min,
                     _ => a.max,
                 };
                 let add = ((want - have) / targets.len() as f32).max(0.0);
-                let now = if grown[i] > f32::NEG_INFINITY {
-                    grown[i]
-                } else {
-                    base[i]
-                };
-                grown[i] = grown[i].max(now + add);
+                grown[i] = grown[i].max(now(&grown, i) + add);
             }
         }
     }

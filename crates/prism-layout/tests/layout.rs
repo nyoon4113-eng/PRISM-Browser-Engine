@@ -730,3 +730,26 @@ fn grid_auto_placement_counts_row_items_and_named_spans() {
     assert_eq!([r("#d")[0], r("#d")[1] - r("#a")[1]], [100.0, 0.0]);
     assert_eq!([r("#e")[2], r("#f")[2]], [50.0, 170.0]);
 }
+
+#[test]
+fn spanning_items_grow_min_content_tracks_before_max_content_ones() {
+    // The item's least width (80) is shared by both tracks first; only the
+    // track that may reach max-content grows on to fit its full 110.
+    let item = "<div style='grid-column:span 2'><span></span><span class=w></span></div>\
+                <div id=IN style='grid-column:2'></div>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-rows:10px}}\
+             span{{display:inline-block;width:30px;height:5px}}.w{{width:80px}}</style>\
+             <div style='width:10px'><div class=g style='grid-template-columns:\
+             minmax(min-content,50px) minmax(max-content,140px)'>{}</div></div>\
+             <div style='width:105px'><div class=g style='grid-template-columns:\
+             minmax(50px,min-content) minmax(40px,max-content)'>{}</div></div>",
+            item.replace("IN", "a"),
+            item.replace("IN", "b")
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    assert_eq!([w("#a"), w("#b")], [70.0, 55.0]);
+}
