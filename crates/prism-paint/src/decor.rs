@@ -10,7 +10,7 @@
 
 use crate::color::{Rgba, rgba};
 use crate::list::ItemKind;
-use prism_css::{ComputedStyle, Image, Shape, Size, Value};
+use prism_css::{ComputedStyle, Extent, Image, Shape, Value};
 use std::sync::Arc;
 
 /// A gradient fitted to one box, ready to draw.
@@ -197,7 +197,7 @@ fn along(v: &Value, whole: f32) -> f32 {
 
 /// A radial gradient's radii across and down, for a middle at `[mx, my]`
 /// inside a `w` by `h` box.
-fn ending(circle: bool, size: &Size, [mx, my]: [f32; 2], w: f32, h: f32) -> [f32; 2] {
+fn ending(circle: bool, size: &Extent, [mx, my]: [f32; 2], w: f32, h: f32) -> [f32; 2] {
     let (near, far) = (
         [mx.min(w - mx), my.min(h - my)],
         [mx.max(w - mx), my.max(h - my)],
@@ -205,19 +205,19 @@ fn ending(circle: bool, size: &Size, [mx, my]: [f32; 2], w: f32, h: f32) -> [f32
     let (near, far) = (near.map(f32::abs), far.map(f32::abs));
     let corner = |[a, b]: [f32; 2]| (a * a + b * b).sqrt();
     match size {
-        Size::Radius(r) => [px(r); 2],
-        Size::Radii(a, b) => [along(a, w), along(b, h)],
+        Extent::Radius(r) => [px(r); 2],
+        Extent::Radii(a, b) => [along(a, w), along(b, h)],
         // Sides: the circle's radius is the nearer (or farther) of the two.
-        Size::Reach(0) if circle => [near[0].min(near[1]); 2],
-        Size::Reach(1) if circle => [far[0].max(far[1]); 2],
-        Size::Reach(0) => near,
-        Size::Reach(1) => far,
+        Extent::Reach(0) if circle => [near[0].min(near[1]); 2],
+        Extent::Reach(1) if circle => [far[0].max(far[1]); 2],
+        Extent::Reach(0) => near,
+        Extent::Reach(1) => far,
         // Corners: a circle reaches the corner; an ellipse keeps the
         // sides' shape, grown by the square root of two.
-        Size::Reach(2) if circle => [corner(near); 2],
-        Size::Reach(_) if circle => [corner(far); 2],
-        Size::Reach(2) => near.map(|r| r * std::f32::consts::SQRT_2),
-        Size::Reach(_) => far.map(|r| r * std::f32::consts::SQRT_2),
+        Extent::Reach(2) if circle => [corner(near); 2],
+        Extent::Reach(_) if circle => [corner(far); 2],
+        Extent::Reach(2) => near.map(|r| r * std::f32::consts::SQRT_2),
+        Extent::Reach(_) => far.map(|r| r * std::f32::consts::SQRT_2),
     }
 }
 
@@ -306,14 +306,14 @@ mod tests {
     #[test]
     fn radial_sizes_reach_the_sides_and_corners() {
         // A 100 by 40 box with the middle 20 in from the left, 10 down.
-        let size = |reach| ending(false, &Size::Reach(reach), [20.0, 10.0], 100.0, 40.0);
+        let size = |reach| ending(false, &Extent::Reach(reach), [20.0, 10.0], 100.0, 40.0);
         assert_eq!(size(0), [20.0, 10.0]);
         assert_eq!(size(1), [80.0, 30.0]);
-        let circle = |reach| ending(true, &Size::Reach(reach), [20.0, 10.0], 100.0, 40.0)[0];
+        let circle = |reach| ending(true, &Extent::Reach(reach), [20.0, 10.0], 100.0, 40.0)[0];
         assert_eq!(circle(0), 10.0);
         assert_eq!(circle(1), 80.0);
         assert!((circle(3) - (80f32 * 80.0 + 30.0 * 30.0).sqrt()).abs() < 1e-3);
-        let pct = Size::Radii(Value::Percent(50.0), Value::Px(5.0));
+        let pct = Extent::Radii(Value::Percent(50.0), Value::Px(5.0));
         assert_eq!(ending(false, &pct, [0.0, 0.0], 100.0, 40.0), [50.0, 5.0]);
     }
 

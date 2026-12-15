@@ -58,14 +58,14 @@ pub enum Shape {
     /// across and down. A corner's angle depends on the box's shape.
     Corner(i8, i8),
     /// Out from the middle, as a circle or an ellipse of `size`.
-    Radial { circle: bool, size: Size },
+    Radial { circle: bool, size: Extent },
     /// Around the middle, starting this many degrees clockwise from up.
     Conic(f32),
 }
 
 /// How big a radial gradient's ending shape is.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Size {
+pub enum Extent {
     /// Grows until it meets the nearest side, the farthest side, or
     /// passes through the nearest or farthest corner. Each is one of
     /// these, in order.
@@ -274,13 +274,13 @@ fn radial_shape(input: &mut Input) -> Option<(Shape, Option<[Value; 2]>)> {
         } else if size.is_none()
             && let Some(r) = input.try_keyword(&REACH)
         {
-            size = Some(Size::Reach(r));
+            size = Some(Extent::Reach(r));
         } else if size.is_none()
             && let Some(a) = length(input, true, true)
         {
             size = Some(match length(input, true, true) {
-                Some(b) => Size::Radii(a, b),
-                None => Size::Radius(a),
+                Some(b) => Extent::Radii(a, b),
+                None => Extent::Radius(a),
             });
         } else {
             break;
@@ -288,17 +288,17 @@ fn radial_shape(input: &mut Input) -> Option<(Shape, Option<[Value; 2]>)> {
     }
     // A circle has one radius, and it is not a percentage.
     match &size {
-        Some(Size::Radius(Value::Length(_, Unit::Percent))) => return None,
-        Some(Size::Radius(_)) if ellipse => return None,
-        Some(Size::Radii(..)) if circle => return None,
+        Some(Extent::Radius(Value::Length(_, Unit::Percent))) => return None,
+        Some(Extent::Radius(_)) if ellipse => return None,
+        Some(Extent::Radii(..)) if circle => return None,
         _ => {}
     }
     let named = circle || ellipse || size.is_some();
-    let circle = circle || matches!(size, Some(Size::Radius(_)));
+    let circle = circle || matches!(size, Some(Extent::Radius(_)));
     let at = middle(input)?;
     let shape = Shape::Radial {
         circle,
-        size: size.unwrap_or(Size::Reach(FARTHEST_CORNER)),
+        size: size.unwrap_or(Extent::Reach(FARTHEST_CORNER)),
     };
     // With no shape, size or middle, the first stop comes straight away.
     if !named && at.is_none() {
@@ -385,8 +385,8 @@ pub(crate) fn compute(value: &Value, cx: &Cx) -> Value {
                     Shape::Radial { circle, size } => Shape::Radial {
                         circle: *circle,
                         size: match size {
-                            Size::Radius(r) => Size::Radius(radius(r)),
-                            Size::Radii(a, b) => Size::Radii(radius(a), radius(b)),
+                            Extent::Radius(r) => Extent::Radius(radius(r)),
+                            Extent::Radii(a, b) => Extent::Radii(radius(a), radius(b)),
                             reach => reach.clone(),
                         },
                     },
@@ -446,12 +446,12 @@ pub(crate) fn image_css(image: &Image, len: impl Fn(&Value) -> String) -> String
         }
         Shape::Radial { circle, size } => {
             match size {
-                Size::Reach(FARTHEST_CORNER) if *circle => head.push("circle".into()),
-                Size::Reach(FARTHEST_CORNER) => {}
-                Size::Reach(r) if *circle => head.push(format!("circle {}", REACH[*r as usize])),
-                Size::Reach(r) => head.push(REACH[*r as usize].into()),
-                Size::Radius(r) => head.push(len(r)),
-                Size::Radii(a, b) => head.push(format!("{} {}", len(a), len(b))),
+                Extent::Reach(FARTHEST_CORNER) if *circle => head.push("circle".into()),
+                Extent::Reach(FARTHEST_CORNER) => {}
+                Extent::Reach(r) if *circle => head.push(format!("circle {}", REACH[*r as usize])),
+                Extent::Reach(r) => head.push(REACH[*r as usize].into()),
+                Extent::Radius(r) => head.push(len(r)),
+                Extent::Radii(a, b) => head.push(format!("{} {}", len(a), len(b))),
             }
             "radial"
         }
