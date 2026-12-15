@@ -7,7 +7,7 @@
 //! groups.
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{Blend, DisplayList, Group, ItemKind, Outline, Rgba, Seg};
+use prism_paint::{Blend, BlendKind, DisplayList, Group, ItemKind, Outline, Rgba, Seg};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -256,13 +256,19 @@ fn gradient(scene: &mut Scene, to: Affine, rect: Rect, blend: &Blend, radii: &[f
     };
     let [a, b] = blend.from.map(f64::from);
     let [c, d] = blend.to.map(f64::from);
-    let (brush, brush_to) = match blend.radial {
+    let (brush, brush_to) = match blend.kind {
         // A unit circle, stretched to the ellipse and moved to the middle.
-        true => (
+        BlendKind::Radial => (
             Gradient::new_radial((0.0, 0.0), 1.0),
             Some(Affine::translate((a, b)) * Affine::scale_non_uniform(c.max(1e-3), d.max(1e-3))),
         ),
-        false => (Gradient::new_linear((a, b), (c, d)), None),
+        // A sweep starts pointing right; CSS starts pointing up, so turn
+        // it back a quarter, then by the gradient's own start.
+        BlendKind::Conic => (
+            Gradient::new_sweep((0.0, 0.0), 0.0, (d * std::f64::consts::TAU) as f32),
+            Some(Affine::translate((a, b)) * Affine::rotate((c - 90.0).to_radians())),
+        ),
+        BlendKind::Linear => (Gradient::new_linear((a, b), (c, d)), None),
     };
     let brush = brush.with_stops(&stops[..]).with_extend(extend);
     let [r0, r1, r2, r3] = radii.map(f64::from);

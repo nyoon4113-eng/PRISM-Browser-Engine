@@ -482,7 +482,7 @@ fn shadows_and_gradients() {
     );
     assert_eq!(
         get(&dom, &styler, "a", "background-image"),
-        "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 80%)"
+        "linear-gradient(to right, rgb(255, 0, 0), rgb(0, 0, 255) 80%)"
     );
     assert_eq!(
         get(&dom, &styler, "a", "background-color"),
@@ -498,9 +498,78 @@ fn shadows_and_gradients() {
         get(&dom, &styler, "b", "box-shadow"),
         "1px 1px 0px 0px rgb(0, 0, 0)"
     );
-    // One length is not a shadow, and one color is not a gradient.
+    // One length is not a shadow, but one color is a gradient of one color.
     assert_eq!(get(&dom, &styler, "c", "box-shadow"), "none");
-    assert_eq!(get(&dom, &styler, "c", "background-image"), "none");
+    assert_eq!(
+        get(&dom, &styler, "c", "background-image"),
+        "linear-gradient(rgb(255, 0, 0))"
+    );
+}
+
+#[test]
+fn gradients_read_back_the_shortest_way() {
+    let image = |css: &str| declared(&format!("background-image: {css}"), "background-image");
+    let same = [
+        "linear-gradient(to top, red, blue)",
+        "linear-gradient(10deg, red 0%, 25%, blue)",
+        "radial-gradient(closest-side at 10px 20%, red, blue)",
+        "radial-gradient(circle closest-side, red, blue)",
+        "radial-gradient(10px 20px, red, blue)",
+        "conic-gradient(from 45deg at 10px 10px, red 0deg, blue 90deg)",
+        "repeating-conic-gradient(red, blue 25%)",
+    ];
+    for css in same {
+        assert_eq!(image(css), css);
+    }
+    // Defaults are left out, and corners say across first.
+    let shorter = [
+        (
+            "linear-gradient(to top left, red, blue)",
+            "linear-gradient(to left top, red, blue)",
+        ),
+        (
+            "radial-gradient(ellipse farthest-corner at center, red, blue)",
+            "radial-gradient(red, blue)",
+        ),
+        (
+            "radial-gradient(circle 10px, red, blue)",
+            "radial-gradient(10px, red, blue)",
+        ),
+        (
+            "conic-gradient(from 0deg at 50% 50%, red, blue)",
+            "conic-gradient(red, blue)",
+        ),
+    ];
+    for (css, short) in shorter {
+        assert_eq!(image(css), short);
+    }
+    let wrong = [
+        "linear-gradient(to left left, red, blue)",
+        "linear-gradient(red, 10%)",
+        "linear-gradient(red, 10%, 20%, blue)",
+        "radial-gradient(circle 10%, red, blue)",
+        "radial-gradient(circle 10px 10px, red, blue)",
+        "radial-gradient(ellipse 10px, red, blue)",
+        "radial-gradient(20px -30px, red, blue)",
+        "conic-gradient(from 10px, red, blue)",
+    ];
+    for css in wrong {
+        assert_eq!(image(css), "", "{css}");
+    }
+}
+
+#[test]
+fn a_counter_needs_a_real_counter_style() {
+    let content = |css: &str| declared(&format!("content: {css}"), "content");
+    assert_ne!(content("counter(item, upper-roman) \".\""), "");
+    assert_ne!(content("counters(item, \".\", symbols(\"*\")) \"x\""), "");
+    for bad in [
+        "counter(item, none)",
+        "counter(item, inherit)",
+        "counters(item)",
+    ] {
+        assert_eq!(content(bad), "", "{bad}");
+    }
 }
 
 #[test]

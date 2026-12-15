@@ -32,7 +32,7 @@ mod svg;
 mod tiles;
 
 pub use color::Rgba;
-pub use decor::Blend;
+pub use decor::{Blend, BlendKind};
 pub use list::{DisplayList, Group, Item, ItemKind, PlacedGlyph, intersect};
 pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
 pub use svg::{Outline, Seg};
