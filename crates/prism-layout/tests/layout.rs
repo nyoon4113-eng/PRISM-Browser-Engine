@@ -879,3 +879,58 @@ fn auto_fill_rows_use_percentage_max_heights_and_percentage_padding() {
     let y = |id: &str, g: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, g)[1];
     assert_eq!([y("#a", "#g"), y("#b", "#h")], [150.0, 80.0]);
 }
+
+/// The fixed font, except that every `X` comes from a second, taller font
+/// (ascent and descent both the font size), like a fallback font.
+struct TallX;
+
+impl prism_layout::Shaper for TallX {
+    fn shape(&self, text: &str, runs: &[prism_layout::Run], rtl: bool) -> prism_layout::Shaped {
+        let mut out = prism_layout::Fixed.shape(text, runs, rtl);
+        out.fonts.push(1);
+        for g in &mut out.glyphs {
+            if g.id == 'X' as u32 {
+                g.font = 1;
+            }
+        }
+        out
+    }
+
+    fn metrics(&self, font: &prism_layout::Font) -> prism_layout::Metrics {
+        prism_layout::Fixed.metrics(font)
+    }
+
+    fn face_metrics(&self, face: u32, size: f32) -> Option<prism_layout::Metrics> {
+        (face == 1).then_some(prism_layout::Metrics {
+            ascent: size,
+            descent: size,
+            line_gap: 0.0,
+            x_height: size / 2.0,
+        })
+    }
+}
+
+#[test]
+fn normal_lines_grow_to_fit_fallback_fonts() {
+    let html = "<style>body{margin:0;font-size:10px}.set{line-height:10px}</style>\
+                <div id=a>aX</div><div id=b>ab</div><div id=c class=set>aX</div>\
+                <div id=d class=set>a<span style='line-height:normal'>X</span></div>";
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    layout.set_shaper(std::sync::Arc::new(TallX));
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
+    let h = |sel| rect(&dom, &page, sel)[3];
+    // The X's font reaches 10px above and below the baseline: 20px.
+    assert_eq!(h("#a"), 20.0);
+    // Letters from the box's own font leave the line as it was.
+    assert_eq!(h("#b"), 10.0);
+    // A set line height keeps the line to it.
+    assert_eq!(h("#c"), 10.0);
+    // A span with `normal` grows the line around its own baseline:
+    // 8px above the baseline and 2px below from the strut, 10 and 10
+    // from the X.
+    assert_eq!(h("#d"), 20.0);
+}

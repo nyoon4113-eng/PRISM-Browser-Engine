@@ -16,7 +16,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, set_width, sides,
     used_height,
 };
-use crate::style::{BoxStyle, LEFT, Size, VAlign};
+use crate::style::{BoxStyle, LEFT, LineHeight, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
 use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
 use prism_css::kw;
@@ -455,6 +455,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         open: Vec::new(),
         first: true,
         root,
+        face_metrics: p
+            .shaped
+            .fonts
+            .iter()
+            .any(|&f| cx.shaper.face_metrics(f, 1.0).is_some()),
+        used: Vec::new(),
     };
     let mut items: Vec<Item> = Vec::new();
     let mut i = 0;
@@ -829,6 +835,11 @@ struct LineBuilder<'a> {
     open: Vec<u32>,
     first: bool,
     root: BoxMetrics,
+    /// Whether the shaper knows the metrics of the fonts the glyphs use,
+    /// so lines may grow to fit them.
+    face_metrics: bool,
+    /// Each line's (font, inline box) pairs, kept to save allocations.
+    used: Vec<(u16, u32)>,
 }
 
 impl LineBuilder<'_> {
@@ -973,6 +984,41 @@ impl LineBuilder<'_> {
                 }
             }
         }
+        // A box whose `line-height` is `normal` grows to fit every real
+        // font its letters use, as browsers do: a fallback font for Arabic
+        // or Bengali is often taller than the box's own font.
+        let glyphs = &self.p.shaped.glyphs;
+        let mut used = std::mem::take(&mut self.used);
+        used.clear();
+        let scan = if self.face_metrics { items } else { &[] };
+        for (j, it) in scan.iter().enumerate() {
+            if !matches!(it.seg, Seg::Piece(_)) {
+                continue;
+            }
+            for g in &glyphs[it.glyphs.start as usize..it.glyphs.end as usize] {
+                let key = (g.font, parent_of[j]);
+                if used.last() != Some(&key) && !used.contains(&key) {
+                    used.push(key);
+                }
+            }
+        }
+        for &(font, c) in &used {
+            let st = if c == NONE { s } else { cx.style(c) };
+            let at = shift.iter().position(|e| e.0 == c);
+            if !matches!(st.line_height, LineHeight::Normal)
+                || at.is_some_and(|at| top_aligned.iter().any(|t| t.0 == at))
+            {
+                continue;
+            }
+            let face = self.p.shaped.fonts[font as usize];
+            let Some(fm) = cx.shaper.face_metrics(face, st.font.size) else {
+                continue;
+            };
+            let sh = at.map_or(0.0, |at| shift[at].1);
+            top = top.min(sh - fm.ascent - fm.line_gap / 2.0);
+            bottom = bottom.max(sh + fm.descent + fm.line_gap / 2.0);
+        }
+        self.used = used;
         // Atomic boxes.
         let mut atomics: Vec<(usize, u32, f32, f32, f32)> = Vec::new(); // item, box, shift, above, below
         for (j, it) in items.iter().enumerate() {
