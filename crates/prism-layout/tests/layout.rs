@@ -859,3 +859,23 @@ fn flexible_rows_count_small_factors_as_one_and_obey_max_height() {
         [10.0, 20.0, 10.0, 27.0]
     );
 }
+
+#[test]
+fn auto_fill_rows_use_percentage_max_heights_and_percentage_padding() {
+    // #g may be 80% of 250px tall, so four 50px rows fit and the item in
+    // the last one starts 150px down. #h may be 200px tall counting its
+    // padding, 10% of 300px on each side, so 140px holds two rows.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-rows:repeat(auto-fill,50px)}}\
+             .i{{grid-row:-2;height:10px}}</style>\
+             <div style='height:250px'><div class=g id=g style='max-height:80%'>\
+             <div class=i id=a></div></div></div>\
+             <div style='width:300px'><div class=g id=h style='max-height:200px;\
+             box-sizing:border-box;padding:10%'><div class=i id=b></div></div></div>"
+        ),
+        false,
+    );
+    let y = |id: &str, g: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, g)[1];
+    assert_eq!([y("#a", "#g"), y("#b", "#h")], [150.0, 80.0]);
+}

@@ -276,16 +276,22 @@ fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> u
 
 /// The room auto repeats fit in along one axis: the content size if
 /// known, else the largest size allowed, else the smallest one to fill.
-fn repeat_room(border_box: bool, avail: f32, max: Size, min: Size, bp: f32) -> (f32, bool) {
+/// Percentages in those limits are of `base`, when it is known.
+fn repeat_room(
+    border_box: bool,
+    avail: f32,
+    [max, min]: [Size; 2],
+    bp: f32,
+    base: f32,
+) -> (f32, bool) {
     if !avail.is_nan() {
         return (avail, false);
     }
     let px = |size: Size| match size {
-        Size::Lp(lp) if !lp.has_pct() => Some(if border_box {
-            (lp.px - bp).max(0.0)
-        } else {
-            lp.px
-        }),
+        Size::Lp(lp) if !lp.has_pct() || !base.is_nan() => {
+            let px = lp.of(base);
+            Some(if border_box { (px - bp).max(0.0) } else { px })
+        }
         _ => None,
     };
     match (px(max), px(min)) {
@@ -425,18 +431,27 @@ fn gap(g: Option<Lp>, base: f32) -> f32 {
 
 /// Places the items of grid `b`, given the sizes that decide auto
 /// repeats.
-fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
+/// `pct_h` is the containing block's height, for percentage `min-height`
+/// and `max-height`, or NaN. `bp` is the grid's padding and borders across
+/// and down, to turn border-box limits into content sizes, if known.
+fn place(
+    cx: &Cx,
+    b: u32,
+    [w, h]: [f32; 2],
+    pct_h: f32,
+    bp: Option<[f32; 2]>,
+) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
     let s = cx.style(b);
-    // Fixed padding and borders, to turn border-box limits into content
-    // sizes.
-    let bp = [[1, 3], [0, 2]]
-        .map(|[i, j]| s.padding[i].px + s.padding[j].px + s.border[i] + s.border[j]);
+    // Else the fixed parts of them.
+    let bp = bp.unwrap_or_else(|| {
+        [[1, 3], [0, 2]].map(|[i, j]| s.padding[i].px + s.padding[j].px + s.border[i] + s.border[j])
+    });
     let cols_t = Template::new(
         s.grid_columns.as_ref(),
         s.grid_auto_columns.as_ref(),
         s.grid_areas.as_ref(),
         2,
-        repeat_room(s.border_box, w, s.max_width, s.min_width, bp[0]),
+        repeat_room(s.border_box, w, [s.max_width, s.min_width], bp[0], f32::NAN),
         gap(s.column_gap, w),
     );
     let rows_t = Template::new(
@@ -444,7 +459,7 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
         s.grid_auto_rows.as_ref(),
         s.grid_areas.as_ref(),
         0,
-        repeat_room(s.border_box, h, s.max_height, s.min_height, bp[1]),
+        repeat_room(s.border_box, h, [s.max_height, s.min_height], bp[1], pct_h),
         gap(s.row_gap, h),
     );
     let mut kids = Vec::new();
@@ -1131,7 +1146,7 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
 /// widest.
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let s = cx.style(b);
-    let (areas, _, cols, _) = place(cx, b, f32::NAN, f32::NAN);
+    let (areas, _, cols, _) = place(cx, b, [f32::NAN; 2], f32::NAN, None);
     let g = gap(s.column_gap, f32::NAN);
     let asks = col_asks(cx, v, &areas, &cols, g, f32::NAN);
     let gaps = g * cols.iter().filter(|d| !d.gone).count().saturating_sub(1) as f32;
@@ -1184,7 +1199,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
-    let (areas, row_defs, col_defs, abs_lines) = place(cx, b, cbw, cbh);
+    let (areas, row_defs, col_defs, abs_lines) =
+        place(cx, b, [cbw, cbh], out.avail_h, Some(out.bp()));
 
     let g = gap(s.column_gap, cbw);
     let asks = col_asks(cx, v, &areas, &col_defs, g, cbw);
