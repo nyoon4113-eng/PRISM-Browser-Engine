@@ -13,7 +13,7 @@
 
 use crate::props::Shorthand;
 use crate::tokens::Tok;
-use prism_core::Map;
+use prism_core::{Fx, Map};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -66,12 +66,23 @@ impl Hash for Pending {
 /// An element's custom properties, with their `var()`s already swapped
 /// out. Shared with the parent until the element sets one of its own.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Vars(pub Option<Arc<Table>>);
+pub(crate) struct Vars(pub Option<Arc<Shared>>);
+
+/// A table of custom properties and its fingerprint: the sum of one hash
+/// per entry. Pages like GitHub's set thousands of them at the root, so
+/// two tables are first told apart by their fingerprints, without
+/// comparing every entry; a child's fingerprint is its parent's with the
+/// changed entries taken out and put back in.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    table: Table,
+    print: u64,
+}
 
 impl PartialEq for Vars {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (a.print == b.print && a.table == b.table),
             (a, b) => a.is_none() && b.is_none(),
         }
     }
@@ -82,7 +93,12 @@ impl Eq for Vars {}
 
 impl Vars {
     pub fn get(&self, name: &str) -> Option<&Arc<[Tok]>> {
-        self.0.as_ref()?.get(name)
+        self.0.as_ref()?.table.get(name)
+    }
+
+    /// The fingerprint of the table (0 for none), which equal tables share.
+    pub fn print(&self) -> u64 {
+        self.0.as_ref().map_or(0, |s| s.print)
     }
 
     /// The element's custom properties: the parent's, with `declared`
@@ -97,17 +113,51 @@ impl Vars {
         for v in declared {
             raw.insert(v.name.clone(), v.toks.clone());
         }
-        let mut map = parent.0.as_deref().cloned().unwrap_or_default();
+        let mut map = parent
+            .0
+            .as_ref()
+            .map(|s| s.table.clone())
+            .unwrap_or_default();
+        let mut print = parent.print();
         for name in raw.keys() {
-            match resolve(name, &raw, parent, 0) {
-                Some(toks) => map.insert(name.clone(), toks),
+            let old = match resolve(name, &raw, parent, 0) {
+                Some(toks) => {
+                    print = print.wrapping_add(entry_print(name, &toks));
+                    map.insert(name.clone(), toks)
+                }
                 // Invalid at computed-value time: the property is unset,
                 // which for a custom property means it is not there.
                 None => map.remove(name),
             };
+            if let Some(old) = old {
+                print = print.wrapping_sub(entry_print(name, &old));
+            }
         }
-        Vars(Some(Arc::new(map)))
+        Vars(Some(Arc::new(Shared { table: map, print })))
     }
+}
+
+/// One entry's share of a table's fingerprint. Equal tokens give equal
+/// hashes (both zeros count as one).
+fn entry_print(name: &str, toks: &[Tok]) -> u64 {
+    let mut h = Fx::default();
+    name.hash(&mut h);
+    let num = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
+    for t in toks {
+        std::mem::discriminant(t).hash(&mut h);
+        match t {
+            Tok::Ident(s) | Tok::Function(s) | Tok::AtKeyword(s) | Tok::Str(s) | Tok::Url(s) => {
+                s.hash(&mut h)
+            }
+            Tok::Hash { name, id } => (name, id).hash(&mut h),
+            Tok::Number { value, int } => (num(*value), int).hash(&mut h),
+            Tok::Percent(v) => num(*v).hash(&mut h),
+            Tok::Dimension { value, unit } => (num(*value), unit).hash(&mut h),
+            Tok::Delim(c) | Tok::Match(c) | Tok::Open(c) => c.hash(&mut h),
+            _ => {}
+        }
+    }
+    h.finish()
 }
 
 /// The value of custom property `name` on an element whose own raw

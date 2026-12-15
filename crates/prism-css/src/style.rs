@@ -31,6 +31,7 @@ pub struct ComputedStyle {
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.values.hash(h);
+        self.vars.print().hash(h);
     }
 }
 
