@@ -17,6 +17,13 @@ use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+/// A custom property's value: its tokens, shared rather than copied.
+type Toks = Arc<[Tok]>;
+/// Custom properties by name.
+type Table = Map<Arc<str>, Toks>;
+/// Looks up a custom property by name, at a given depth of `var()`s.
+type Lookup<'a> = dyn Fn(&str, usize) -> Option<Toks> + 'a;
+
 /// How deep `var()`s may nest inside each other's values. Deeper (or a
 /// loop, like `--a: var(--b); --b: var(--a)`) makes the value invalid.
 const MAX_DEPTH: usize = 32;
@@ -59,7 +66,7 @@ impl Hash for Pending {
 /// An element's custom properties, with their `var()`s already swapped
 /// out. Shared with the parent until the element sets one of its own.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Vars(pub Option<Arc<Map<Arc<str>, Arc<[Tok]>>>>);
+pub(crate) struct Vars(pub Option<Arc<Table>>);
 
 impl PartialEq for Vars {
     fn eq(&self, other: &Self) -> bool {
@@ -86,7 +93,7 @@ impl Vars {
         }
         // Raw values first, so a declaration can use another one set on
         // the same element, whatever their order.
-        let mut raw: Map<Arc<str>, Arc<[Tok]>> = Map::default();
+        let mut raw: Table = Map::default();
         for v in declared {
             raw.insert(v.name.clone(), v.toks.clone());
         }
@@ -105,12 +112,7 @@ impl Vars {
 
 /// The value of custom property `name` on an element whose own raw
 /// declarations are `raw` and whose parent's resolved ones are `parent`.
-fn resolve(
-    name: &str,
-    raw: &Map<Arc<str>, Arc<[Tok]>>,
-    parent: &Vars,
-    depth: usize,
-) -> Option<Arc<[Tok]>> {
+fn resolve(name: &str, raw: &Table, parent: &Vars, depth: usize) -> Option<Arc<[Tok]>> {
     match raw.get(name) {
         Some(toks) if has_var(toks) => {
             let look = |n: &str, d: usize| resolve(n, raw, parent, d);
@@ -133,11 +135,7 @@ pub(crate) fn substitute(toks: &[Tok], vars: &Vars) -> Option<Vec<Tok>> {
     substitute_with(toks, &|n: &str, _| vars.get(n).cloned(), 0)
 }
 
-fn substitute_with(
-    toks: &[Tok],
-    look: &dyn Fn(&str, usize) -> Option<Arc<[Tok]>>,
-    depth: usize,
-) -> Option<Vec<Tok>> {
+fn substitute_with(toks: &[Tok], look: &Lookup, depth: usize) -> Option<Vec<Tok>> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -162,11 +160,7 @@ fn substitute_with(
 
 /// The value of one `var(--name[, fallback])`, given what is between its
 /// brackets.
-fn one_var(
-    args: &[Tok],
-    look: &dyn Fn(&str, usize) -> Option<Arc<[Tok]>>,
-    depth: usize,
-) -> Option<Vec<Tok>> {
+fn one_var(args: &[Tok], look: &Lookup, depth: usize) -> Option<Vec<Tok>> {
     let mut rest = args.iter().skip_while(|t| **t == Tok::Space);
     let Some(Tok::Ident(name)) = rest.next() else {
         return None;
