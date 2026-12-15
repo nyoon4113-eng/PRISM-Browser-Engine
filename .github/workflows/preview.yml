@@ -33,8 +33,8 @@ jobs:
           }
           try crates/prism-paint/src/pictures.rs 'of(\&xy\[0\], ow - w)' 'of(\&xy[0], ow)' prism-paint
           try crates/prism-paint/src/pictures.rs 'k != 3' 'k != 2' prism-paint
-          try crates/prism-paint/src/pictures.rs 'area.origin = rect;' '' prism-paint
-          try crates/prism-image/src/png.rs 'pa <= pb' 'pa < pb' prism-image
+          try crates/prism-paint/src/list.rs 'area.origin = rect;' '' prism-paint
+          try crates/prism-image/src/png.rs 'paeth(left, up, corner)' 'paeth(left, up, 0)' prism-image
           try crates/prism-image/src/gif.rs '== 1 << size' '== 2 << size' prism-image
           try crates/prism-image/src/inflate.rs '1, 2, 3, 4, 5, 7, 9' '1, 2, 3, 4, 6, 7, 9' prism-image
           exit $bad
