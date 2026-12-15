@@ -14,7 +14,7 @@
 
 use crate::inline;
 use crate::layout::{
-    Collapse, Cx, Fit, View, contribution, definite_height, relayout, set_width, used_height,
+    Collapse, Cx, Fit, Out, View, contribution, definite_height, relayout, set_width, used_height,
 };
 use crate::style::{Align, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
@@ -340,8 +340,11 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
                         relayout(cx, v, c, w, v.get(c).fixed_h);
                     }
                     let co = v.get(c);
-                    if co.outer_w() <= room + 0.01 || fl.next_y(top).is_none() {
+                    if needs(cx, co, c) <= room + 0.01 || fl.next_y(top).is_none() {
                         x = bl - bx + co.margin[3];
+                        if bl > l || br < r {
+                            x = beside_floats(cx, v, c, [bl - bx, br - bx], [cx0, cx0 + cw]);
+                        }
                         break;
                     }
                     top = fl.next_y(top).unwrap_or(top);
@@ -410,4 +413,47 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     o.baseline = baseline;
     o.last_baseline = last_baseline;
     content
+}
+
+/// Places box `c` in the `room` that floats leave it on a line whose
+/// content box spans `line`, returning its x. Auto margins share that room, not the whole line;
+/// an auto margin then reaches to the container's edge, past the float
+/// (as Chrome does; CSS 2 10.3.3 and csswg-drafts issue 9174).
+fn beside_floats(cx: &Cx, v: &mut View, c: u32, room: [f32; 2], line: [f32; 2]) -> f32 {
+    let ([l, r], [cl, cr]) = (room, line);
+    let st = cx.style(c);
+    let (auto_l, auto_r) = (st.margin[3].is_none(), st.margin[1].is_none());
+    let o = v.get(c);
+    let (ml, mr) = (o.margin[3], o.margin[1]);
+    if !auto_l && !auto_r {
+        return l + ml;
+    }
+    let spec = |auto: bool, m: f32| if auto { 0.0 } else { m };
+    let free = (r - l - o.w - spec(auto_l, ml) - spec(auto_r, mr)).max(0.0);
+    let x = match (auto_l, auto_r) {
+        (true, true) => l + free / 2.0,
+        (true, false) => l + free,
+        _ => l + ml,
+    };
+    let o = v.set(c);
+    if auto_l {
+        o.margin[3] = x - cl;
+    }
+    if auto_r {
+        o.margin[1] = cr - x - o.w;
+    }
+    x
+}
+
+/// How wide box `c` needs its line to be: auto margins can shrink to 0.
+fn needs(cx: &Cx, o: &Out, c: u32) -> f32 {
+    let st = cx.style(c);
+    let m = |i: usize| {
+        if st.margin[i].is_none() {
+            0.0
+        } else {
+            o.margin[i]
+        }
+    };
+    o.w + m(1) + m(3)
 }

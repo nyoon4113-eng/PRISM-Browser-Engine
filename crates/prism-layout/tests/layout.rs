@@ -663,3 +663,24 @@ fn flex_items_line_up_by_first_and_last_baselines() {
     let y = |id: &str| rect(&dom, &page, id)[1];
     assert_eq!([y("#a") - y("#i1"), y("#i2") - y("#b")], [10.0, 10.0]);
 }
+
+#[test]
+fn auto_margins_beside_a_float_use_the_room_the_float_leaves() {
+    // A 40px box that makes its own layout context sits beside a 20px right
+    // float in a 90px-wide line, leaving 70px. Auto margins share what is left
+    // of that 70px, not of the whole line (CSS 2 section 10.3.3).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.c{{width:90px;padding:5px}}\
+             .f{{float:right;width:20px;height:40px}}\
+             .b{{display:flow-root;width:40px;height:10px}}</style>\
+             <div class=c><div class=f></div>\
+             <div class=b id=a style='margin:0 auto'></div>\
+             <div class=b id=b style='margin-left:auto'></div>\
+             <div class=b id=c style='margin-right:auto'></div></div>"
+        ),
+        false,
+    );
+    let x = |id: &str| rect(&dom, &page, id)[0];
+    assert_eq!([x("#a"), x("#b"), x("#c")], [20.0, 35.0, 5.0]);
+}
