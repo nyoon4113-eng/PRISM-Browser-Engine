@@ -26,6 +26,7 @@ use crate::props::COUNT;
 use crate::selector::Selector;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
+use crate::vars::Var;
 use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use std::sync::Arc;
 struct Entry {
     selector: Arc<Selector>,
     decls: Arc<[Decl]>,
+    vars: Arc<[Var]>,
     author: bool,
     /// Whether the selector looks at siblings or children.
     structural: bool,
@@ -80,7 +82,7 @@ impl Cascade {
                 for selector in rule.selectors {
                     order += 1;
                     if !selector.never {
-                        c.add(selector, rule.decls.clone(), author, order);
+                        c.add(selector, (rule.decls.clone(), rule.vars.clone()), author, order);
                     }
                 }
             }
@@ -88,7 +90,13 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<[Decl]>, author: bool, order: u64) {
+    fn add(
+        &mut self,
+        selector: Arc<Selector>,
+        (decls, vars): (Arc<[Decl]>, Arc<[Var]>),
+        author: bool,
+        order: u64,
+    ) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
@@ -121,6 +129,7 @@ impl Cascade {
         self.entries.push(Entry {
             selector,
             decls,
+            vars,
             author,
             structural,
             key,
@@ -195,6 +204,22 @@ impl Cascade {
             put(decl, level(true, true, decl.important));
         }
         values
+    }
+
+    /// The custom properties set on an element, weakest first, so a later
+    /// one of a name wins. Same arguments as [`values`].
+    ///
+    /// [`values`]: Cascade::values
+    pub fn vars<'a>(&'a self, matched: &[u32], inline: &'a [Var]) -> Vec<&'a Var> {
+        let mut found: Vec<(u8, &Var)> = Vec::new();
+        for &n in matched {
+            let e = &self.entries[n as usize];
+            found.extend(e.vars.iter().map(|v| (level(e.author, false, v.important), v)));
+        }
+        found.extend(inline.iter().map(|v| (level(true, true, v.important), v)));
+        // Stable, so rules of one level stay in cascade order.
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
     }
 
     /// Whether the selectors in `tested` give `el` the same results.

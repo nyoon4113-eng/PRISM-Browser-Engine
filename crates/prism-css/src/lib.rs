@@ -19,6 +19,8 @@
 //!   Bloom filter of ancestors to skip most rules at once.
 //! - `anim`: `@keyframes`, easing, `transform` functions, and each
 //!   element's animations.
+//! - `vars`: custom properties (`--name`) and `var()`, swapped in when
+//!   an element's style is worked out.
 //! - `cascade`: picking the winning declaration for each property.
 //! - `style`: computed styles, inheritance and initial values.
 //! - `styler`: styling a page level by level on prism-core beams, with
@@ -37,6 +39,7 @@ mod style;
 mod styler;
 mod tokens;
 mod values;
+mod vars;
 
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
@@ -46,6 +49,7 @@ pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Report, Styler};
 pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};
+pub use vars::Pending;
 
 use prism_dom::{Dom, NodeId, NodeKind};
 

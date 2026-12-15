@@ -15,6 +15,7 @@ use crate::color::Color;
 use crate::grid::{self, Grid};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
+use crate::vars::Pending;
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -147,6 +148,9 @@ pub enum Value {
     /// A computed `animation-name` that a `@keyframes` rule has.
     Frames(Frames),
     Wide(Wide),
+    /// A value that uses `var()`, read once the element's custom
+    /// properties are known. Computed values never hold one.
+    Pending(Arc<Pending>),
 }
 
 // Values never hold NaN (reading refuses numbers that are not finite), so
@@ -172,6 +176,7 @@ impl Hash for Value {
             Value::Transform(f) => f.hash(h),
             Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
+            Value::Pending(p) => p.hash(h),
         }
     }
 }
@@ -590,6 +595,7 @@ impl Type {
             Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
             Value::Frames(f) => f.name().to_owned(),
             Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
+            Value::Pending(p) => p.text.to_string(),
         }
     }
 }

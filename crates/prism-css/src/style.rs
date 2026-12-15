@@ -9,6 +9,7 @@ use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
 use crate::values::{Cx, Value, Wide, num};
+use crate::vars::{self, Var, Vars};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -23,6 +24,8 @@ pub struct ComputedStyle {
     /// through `inherit`. If so, a change to the parent's not-inherited
     /// values must restyle this element too.
     pub(crate) borrows_parent: bool,
+    /// The custom properties (`--name`), which every element inherits.
+    pub(crate) vars: Vars,
 }
 
 impl Hash for ComputedStyle {
@@ -54,6 +57,9 @@ impl ComputedStyle {
     /// `getComputedStyle` in a browser. Shorthands work too, when one
     /// value can say them.
     pub fn value(&self, name: &str) -> Option<String> {
+        if let Some(name) = vars::custom_name(name) {
+            return self.vars.get(name).map(|toks| vars::to_css(toks));
+        }
         match lookup(&name.to_ascii_lowercase())? {
             Name::Long(prop) => Some(match (prop, self.get(prop)) {
                 // Browsers give a line height as pixels, not as a number.
@@ -89,6 +95,7 @@ impl ComputedStyle {
         let specified = ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
             borrows_parent: false,
+            vars: Vars::default(),
         };
         let cx = Cx {
             parent: &specified,
@@ -105,15 +112,18 @@ impl ComputedStyle {
                 prop.info().ty.compute(prop.initial(), &cx)
             }),
             borrows_parent: false,
+            vars: Vars::default(),
         };
         style.fix_up(false);
         style
     }
 
     /// Works out an element's style. `declared[p]` is the value the
-    /// cascade picked for property `p`, if any rule set it.
+    /// cascade picked for property `p`, if any rule set it, and `custom`
+    /// are the custom properties set on it, weakest first.
     pub(crate) fn compute(
         declared: &[Option<&Value>; COUNT],
+        custom: &[&Var],
         parent: &ComputedStyle,
         root: bool,
         env: &Env,
@@ -129,10 +139,23 @@ impl ComputedStyle {
         };
         let mut style = parent.clone();
         style.borrows_parent = false;
+        style.vars = Vars::with(&parent.vars, custom);
         for prop in Prop::ALL {
             let i = prop as usize;
             let info = prop.info();
-            match declared[i] {
+            // A value with `var()` is read now. If it cannot be, it acts as
+            // `unset`.
+            let read;
+            let declared = match declared[i] {
+                Some(Value::Pending(p)) => {
+                    read = vars::substitute(&p.toks, &style.vars)
+                        .and_then(|toks| crate::sheet::read_pending(prop, p, &toks))
+                        .unwrap_or(Value::Wide(Wide::Unset));
+                    Some(&read)
+                }
+                other => other,
+            };
+            match declared {
                 Some(Value::Wide(Wide::Inherit)) if !info.inherited => {
                     style.borrows_parent = true;
                     style.values[i] = parent.values[i].clone();

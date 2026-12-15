@@ -1,0 +1,236 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Custom properties (`--name: value`) and `var()`.
+//!
+//! A custom property holds any tokens at all and is inherited, like
+//! `color`. A declaration that uses `var()` cannot be read when the sheet
+//! is read, because the value depends on the element: it is kept as
+//! tokens ([`Pending`]) and read when the element's style is computed,
+//! after the `var()`s are swapped for their values. If that fails, the
+//! property acts as if it were `unset`, as CSS says.
+
+use crate::props::Shorthand;
+use crate::tokens::Tok;
+use prism_core::Map;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// How deep `var()`s may nest inside each other's values. Deeper (or a
+/// loop, like `--a: var(--b); --b: var(--a)`) makes the value invalid.
+const MAX_DEPTH: usize = 32;
+
+/// A custom property declaration, like `--gap: 4px`.
+#[derive(Debug, Clone)]
+pub(crate) struct Var {
+    pub name: Arc<str>,
+    pub toks: Arc<[Tok]>,
+    pub important: bool,
+}
+
+/// A declaration that uses `var()`, kept until an element's custom
+/// properties are known. For a shorthand, each longhand gets one, with
+/// its place among the shorthand's longhands.
+#[derive(Debug)]
+pub struct Pending {
+    pub(crate) toks: Arc<[Tok]>,
+    pub(crate) short: Option<(&'static Shorthand, u8)>,
+    pub(crate) text: Box<str>,
+}
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.short.map(|s| s.1) == other.short.map(|s| s.1)
+    }
+}
+
+impl Hash for Pending {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.text.hash(h);
+    }
+}
+
+/// An element's custom properties, with their `var()`s already swapped
+/// out. Shared with the parent until the element sets one of its own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Vars(pub Option<Arc<Map<Arc<str>, Arc<[Tok]>>>>);
+
+impl PartialEq for Vars {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+// Tokens never hold NaN (the tokenizer reads only finite numbers).
+impl Eq for Vars {}
+
+impl Vars {
+    pub fn get(&self, name: &str) -> Option<&Arc<[Tok]>> {
+        self.0.as_ref()?.get(name)
+    }
+
+    /// The element's custom properties: the parent's, with `declared`
+    /// (in cascade order, later ones win) on top.
+    pub fn with(parent: &Vars, declared: &[&Var]) -> Vars {
+        if declared.is_empty() {
+            return parent.clone();
+        }
+        // Raw values first, so a declaration can use another one set on
+        // the same element, whatever their order.
+        let mut raw: Map<Arc<str>, Arc<[Tok]>> = Map::default();
+        for v in declared {
+            raw.insert(v.name.clone(), v.toks.clone());
+        }
+        let mut map = parent.0.as_deref().cloned().unwrap_or_default();
+        for name in raw.keys() {
+            match resolve(name, &raw, parent, 0) {
+                Some(toks) => map.insert(name.clone(), toks),
+                // Invalid at computed-value time: the property is unset,
+                // which for a custom property means it is not there.
+                None => map.remove(name),
+            };
+        }
+        Vars(Some(Arc::new(map)))
+    }
+}
+
+/// The value of custom property `name` on an element whose own raw
+/// declarations are `raw` and whose parent's resolved ones are `parent`.
+fn resolve(
+    name: &str,
+    raw: &Map<Arc<str>, Arc<[Tok]>>,
+    parent: &Vars,
+    depth: usize,
+) -> Option<Arc<[Tok]>> {
+    match raw.get(name) {
+        Some(toks) if has_var(toks) => {
+            let look = |n: &str, d: usize| resolve(n, raw, parent, d);
+            substitute_with(toks, &look, depth + 1).map(Into::into)
+        }
+        Some(toks) => Some(toks.clone()),
+        None => parent.get(name).cloned(),
+    }
+}
+
+/// Whether `toks` use `var()` anywhere.
+pub(crate) fn has_var(toks: &[Tok]) -> bool {
+    toks.iter()
+        .any(|t| matches!(t, Tok::Function(f) if f.eq_ignore_ascii_case("var")))
+}
+
+/// `toks` with every `var()` swapped for its value in `vars`, or for its
+/// fallback. `None` if one has neither.
+pub(crate) fn substitute(toks: &[Tok], vars: &Vars) -> Option<Vec<Tok>> {
+    substitute_with(toks, &|n: &str, _| vars.get(n).cloned(), 0)
+}
+
+fn substitute_with(
+    toks: &[Tok],
+    look: &dyn Fn(&str, usize) -> Option<Arc<[Tok]>>,
+    depth: usize,
+) -> Option<Vec<Tok>> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(toks.len());
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::Function(f) if f.eq_ignore_ascii_case("var") => {
+                let len = inside_len(&toks[i + 1..]);
+                let args = &toks[i + 1..i + 1 + len];
+                out.extend(one_var(args, look, depth)?);
+                i += len + 2;
+            }
+            t => {
+                out.push(t.clone());
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The value of one `var(--name[, fallback])`, given what is between its
+/// brackets.
+fn one_var(
+    args: &[Tok],
+    look: &dyn Fn(&str, usize) -> Option<Arc<[Tok]>>,
+    depth: usize,
+) -> Option<Vec<Tok>> {
+    let mut rest = args.iter().skip_while(|t| **t == Tok::Space);
+    let Some(Tok::Ident(name)) = rest.next() else {
+        return None;
+    };
+    if !name.starts_with("--") {
+        return None;
+    }
+    // A custom property's own `var()`s were swapped out when it was
+    // worked out; only a fallback may still hold some.
+    if let Some(value) = look(name, depth) {
+        return Some(value.to_vec());
+    }
+    let at = args.iter().position(|t| *t == Tok::Comma)?;
+    substitute_with(&args[at + 1..], look, depth + 1)
+}
+
+/// How many tokens are inside a block that has just opened, up to (not
+/// counting) its [`Tok::Close`].
+fn inside_len(toks: &[Tok]) -> usize {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Function(_) | Tok::Open(_) => depth += 1,
+            Tok::Close if depth == 0 => return i,
+            Tok::Close => depth -= 1,
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// Tokens written back as CSS text, for reading a declaration back.
+pub(crate) fn to_css(toks: &[Tok]) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let mut closes = Vec::new();
+    for t in toks {
+        match t {
+            Tok::Function(_) | Tok::Open('(') => closes.push(')'),
+            Tok::Open('[') => closes.push(']'),
+            Tok::Open(_) => closes.push('}'),
+            _ => {}
+        }
+        let _ = match t {
+            Tok::Ident(x) => write!(s, "{x}"),
+            Tok::Function(x) => write!(s, "{x}("),
+            Tok::AtKeyword(x) => write!(s, "@{x}"),
+            Tok::Hash { name, .. } => write!(s, "#{name}"),
+            Tok::Str(x) => write!(s, "{x:?}"),
+            Tok::Url(x) => write!(s, "url({x})"),
+            Tok::Number { value, .. } => write!(s, "{value}"),
+            Tok::Percent(v) => write!(s, "{v}%"),
+            Tok::Dimension { value, unit } => write!(s, "{value}{unit}"),
+            Tok::Delim(c) => write!(s, "{c}"),
+            Tok::Colon => write!(s, ":"),
+            Tok::Semicolon => write!(s, ";"),
+            Tok::Comma => write!(s, ","),
+            Tok::Match(c) => write!(s, "{c}="),
+            Tok::Space => write!(s, " "),
+            Tok::Open(c) => write!(s, "{c}"),
+            Tok::Close => write!(s, "{}", closes.pop().unwrap_or(')')),
+            Tok::Bad => Ok(()),
+        };
+    }
+    s.trim().to_owned()
+}
+
+/// A custom property's name, if `name` is one (`--` and at least one more
+/// character).
+pub(crate) fn custom_name(name: &str) -> Option<&str> {
+    (name.len() > 2 && name.starts_with("--")).then_some(name)
+}

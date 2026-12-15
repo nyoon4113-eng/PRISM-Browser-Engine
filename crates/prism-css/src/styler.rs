@@ -23,7 +23,7 @@
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
 use crate::props::Prop;
-use crate::sheet::{Decl, Declarations, Sheet};
+use crate::sheet::{Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{
     Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
@@ -645,10 +645,12 @@ impl State {
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
         let matched = self.cascade.matched(el, dom, ancestors, tested);
-        let compute = |matched: &[u32], inline: &[Decl]| {
-            let declared = self.cascade.values(matched, inline);
+        let compute = |matched: &[u32], inline: &Declarations| {
+            let declared = self.cascade.values(matched, &inline.0);
+            let custom = self.cascade.vars(matched, &inline.1);
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
+                &custom,
                 parent_style,
                 root,
                 &self.env,
@@ -659,8 +661,8 @@ impl State {
         // The cache does not tell the root from other elements, and there
         // is only one root anyway.
         if root {
-            let inline = dom.attr(el, "style").map(Declarations::parse);
-            return compute(&matched, inline.as_ref().map_or(&[], |d| &d.0));
+            let inline = Declarations::parse(dom.attr(el, "style").unwrap_or(""));
+            return compute(&matched, &inline);
         }
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
@@ -673,8 +675,8 @@ impl State {
             return (c.style.clone(), c.hash);
         }
         let (mut style, hash) = match text {
-            "" => compute(&matched, &[]),
-            _ => compute(&matched, &Declarations::parse(text).0),
+            "" => compute(&matched, &Declarations(Vec::new(), Vec::new())),
+            _ => compute(&matched, &Declarations::parse(text)),
         };
         match cache.styles.get(&hash) {
             Some(same) if **same == *style => style = same.clone(),

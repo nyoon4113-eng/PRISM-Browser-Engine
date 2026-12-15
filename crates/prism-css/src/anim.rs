@@ -454,7 +454,8 @@ impl Frames {
                 let last = |prop: Prop| decls.iter().rev().find(|d| d.prop == prop && !d.important);
                 let value = |prop: Prop| {
                     last(prop)
-                        .filter(|d| !matches!(d.value, Value::Wide(_)))
+                        // `var()` in keyframes is not read yet.
+                        .filter(|d| !matches!(d.value, Value::Wide(_) | Value::Pending(_)))
                         .map(|d| prop.info().ty.compute(&d.value, cx))
                 };
                 Keyframe {

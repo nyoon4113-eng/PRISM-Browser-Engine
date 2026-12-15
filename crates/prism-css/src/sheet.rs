@@ -15,6 +15,7 @@ use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
 use crate::values::{Input, Value, Wide, block_len};
+use crate::vars::{self, Pending, Var};
 use std::sync::Arc;
 
 /// One declaration, after shorthands are split: a longhand and its value.
@@ -30,6 +31,8 @@ pub(crate) struct Rule {
     /// Shared, so a copy of the sheet costs little.
     pub selectors: Vec<Arc<Selector>>,
     pub decls: Arc<[Decl]>,
+    /// The rule's custom properties, like `--gap: 4px`.
+    pub vars: Arc<[Var]>,
 }
 
 /// A style sheet, read and ready to match.
@@ -93,9 +96,11 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
             _ if end == rest.len() => {} // A selector with no block.
             _ => {
                 if let Some(selectors) = parse_list(&rest[..end]) {
+                    let (decls, vars) = declarations_and_vars(body);
                     out.rules.push(Rule {
                         selectors: selectors.into_iter().map(Arc::new).collect(),
-                        decls: declarations(body).into(),
+                        decls: decls.into(),
+                        vars: vars.into(),
                     });
                 }
             }
@@ -104,39 +109,69 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
     }
 }
 
-/// Reads declarations like `color: red; margin: 0 !important`.
+/// Reads declarations like `color: red; margin: 0 !important`, leaving
+/// out custom properties.
 pub(crate) fn declarations(toks: &[Tok]) -> Vec<Decl> {
-    let mut out = Vec::new();
+    declarations_and_vars(toks).0
+}
+
+/// Reads declarations, with custom properties apart.
+pub(crate) fn declarations_and_vars(toks: &[Tok]) -> (Vec<Decl>, Vec<Var>) {
+    let mut out = (Vec::new(), Vec::new());
     let mut rest = toks;
     while !rest.is_empty() {
         let end = top_level(rest, |t| matches!(t, Tok::Semicolon));
-        declaration(&rest[..end], &mut out);
+        declaration(&rest[..end], &mut out.0, &mut out.1);
         rest = rest.get(end + 1..).unwrap_or(&[]);
     }
     out
 }
 
-fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
+fn declaration(toks: &[Tok], out: &mut Vec<Decl>, vars_out: &mut Vec<Var>) {
     let mut input = Input::new(toks);
     let (Some(Tok::Ident(name)), Some(Tok::Colon)) = (input.next(), input.next()) else {
         return;
     };
+    if let Some(custom) = vars::custom_name(name) {
+        let (toks, important) = strip_important(input.rest());
+        let solid = |t: &Tok| *t != Tok::Space;
+        let from = toks.iter().position(solid).unwrap_or(toks.len());
+        let to = toks.iter().rposition(solid).map_or(from, |i| i + 1);
+        vars_out.push(Var {
+            name: custom.into(),
+            toks: toks[from..to].into(),
+            important,
+        });
+        return;
+    }
     let Some(name) = lookup(&name.to_ascii_lowercase()) else {
         return;
     };
     let (toks, important) = strip_important(input.rest());
-    let mut value = Input::new(toks);
-    let wide = value
-        .attempt(|v| {
-            let w = v.try_keyword(&["inherit", "initial", "unset"])?;
-            v.at_end().then_some(w)
-        })
-        .map(|w| Value::Wide([Wide::Inherit, Wide::Initial, Wide::Unset][w as usize]));
     let decl = |prop, value| Decl {
         prop,
         value,
         important,
     };
+    // A value with `var()` is read later, for each element.
+    if vars::has_var(toks) {
+        let pending = |short| {
+            Value::Pending(Arc::new(Pending {
+                toks: toks.into(),
+                short,
+                text: vars::to_css(toks).into(),
+            }))
+        };
+        match name {
+            Name::Long(prop) => out.push(decl(prop, pending(None))),
+            Name::Short(sh) => out.extend(
+                (0..sh.longhands.len()).map(|i| decl(sh.longhands[i], pending(Some((sh, i as u8))))),
+            ),
+        }
+        return;
+    }
+    let mut value = Input::new(toks);
+    let wide = wide_keyword(&mut value);
     match (name, wide) {
         (Name::Long(prop), Some(w)) => out.push(decl(prop, w)),
         (Name::Short(sh), Some(w)) => out.extend(sh.longhands.iter().map(|&p| decl(p, w.clone()))),
@@ -156,6 +191,29 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
                 );
             }
         }
+    }
+}
+
+/// `inherit`, `initial` or `unset`, if that is the whole value.
+fn wide_keyword(value: &mut Input) -> Option<Value> {
+    value
+        .attempt(|v| {
+            let w = v.try_keyword(&["inherit", "initial", "unset"])?;
+            v.at_end().then_some(w)
+        })
+        .map(|w| Value::Wide([Wide::Inherit, Wide::Initial, Wide::Unset][w as usize]))
+}
+
+/// Reads a [`Pending`] value for `prop` once its `var()`s are swapped
+/// out for `toks`. `None` makes the property act as `unset`.
+pub(crate) fn read_pending(prop: Prop, p: &Pending, toks: &[Tok]) -> Option<Value> {
+    let mut input = Input::new(toks);
+    if let Some(w) = wide_keyword(&mut input) {
+        return Some(w);
+    }
+    match p.short {
+        None => prop.info().ty.parse(&mut input).filter(|_| input.at_end()),
+        Some((sh, i)) => shorthand::expand(sh, &mut input)?.into_iter().nth(i as usize),
     }
 }
 
@@ -252,16 +310,21 @@ fn feature(mut input: Input, width: f32) -> bool {
 
 /// The declarations of a `style=""` attribute or a CSSOM-like block,
 /// with a way to read them back as text.
-pub struct Declarations(pub(crate) Vec<Decl>);
+pub struct Declarations(pub(crate) Vec<Decl>, pub(crate) Vec<Var>);
 
 impl Declarations {
     pub fn parse(text: &str) -> Declarations {
-        Declarations(declarations(&tokenize(text)))
+        let (decls, vars) = declarations_and_vars(&tokenize(text));
+        Declarations(decls, vars)
     }
 
     /// A property's value as CSS text, like `getPropertyValue` in a
     /// browser: empty if it is not set, or if a shorthand cannot say it.
     pub fn value(&self, name: &str) -> String {
+        if let Some(name) = vars::custom_name(name) {
+            let set = self.1.iter().rev().find(|v| &*v.name == name);
+            return set.map_or(String::new(), |v| vars::to_css(&v.toks));
+        }
         let last = |prop: Prop| self.0.iter().rev().find(|d| d.prop == prop);
         match lookup(&name.to_ascii_lowercase()) {
             None => String::new(),
@@ -277,6 +340,10 @@ impl Declarations {
                 else {
                     return String::new();
                 };
+                // A shorthand with `var()` reads back as written.
+                if let Value::Pending(p) = values[0] {
+                    return p.text.to_string();
+                }
                 let wide = values
                     .iter()
                     .filter(|v| matches!(v, Value::Wide(_)))
