@@ -557,7 +557,11 @@ pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(out.max.min(out.min.max(cbw - bp))),
-        Size::Stretch if !cbw.is_nan() => Some(cbw - out.margin[1] - out.margin[3] - bp),
+        Size::Stretch if !cbw.is_nan() => {
+            // The box's own margins, which may not be set on it yet.
+            let m = sides(cx, b, cbw).0;
+            Some(cbw - m[1] - m[3] - bp)
+        }
         _ => None,
     };
     let mut w = w;

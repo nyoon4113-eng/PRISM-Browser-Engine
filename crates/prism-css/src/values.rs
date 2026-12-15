@@ -602,8 +602,12 @@ impl Type {
 /// is another way to write `b`. Gives the place of the word in the list.
 fn phrase(input: &mut Input, words: &[&str]) -> Option<u8> {
     let longest = words.iter().map(|w| w.split(' ').count()).max()?;
+    // A plain word takes the quick path; only an `a=b` alias needs more.
     if longest == 1 {
-        return input.try_keyword(words);
+        let word = input.try_keyword(words);
+        if word.is_some() || !words.iter().any(|w| w.contains('=')) {
+            return word;
+        }
     }
     let parts = |text: &str| {
         let mut parts: Vec<String> = text.split(' ').map(str::to_owned).collect();

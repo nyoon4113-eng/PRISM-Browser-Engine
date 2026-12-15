@@ -504,3 +504,22 @@ fn items_crossing_fr_rows_share_by_flex_factor() {
     );
     assert_eq!(rect(&dom, &page, "#g")[3], 193.375);
 }
+
+#[test]
+fn stretch_limits_and_vendor_names_leave_room_for_margins() {
+    // Each box sits in a 100px wide block with 5px margins, so `stretch`
+    // gives a border box 90px wide.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:100px'>\
+             <div id=min style='display:inline-block;margin:5px;width:0;min-width:stretch'></div>\
+             <div id=max style='display:inline-block;margin:5px;width:500px;max-width:stretch'></div>\
+             <div id=webkit style='display:inline-block;margin:5px;width:-webkit-fill-available'></div>\
+             <div id=moz style='display:inline-block;margin:5px;width:-moz-available'></div></div>"
+        ),
+        false,
+    );
+    for id in ["#min", "#max", "#webkit", "#moz"] {
+        assert_eq!(rect(&dom, &page, id)[2], 90.0, "{id}");
+    }
+}
