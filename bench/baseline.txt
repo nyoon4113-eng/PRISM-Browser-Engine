@@ -7,7 +7,7 @@ score chrome.pages.match 7
 score css.wpt.pass 2973
 score layout.CSS2/normal-flow.pass 14
 score layout.css-align.pass 91
-score layout.css-flexbox.pass 1435
+score layout.css-flexbox.pass 1436
 score layout.css-grid.pass 2034
 score layout.css-position.pass 44
 score layout.css-sizing.pass 831
