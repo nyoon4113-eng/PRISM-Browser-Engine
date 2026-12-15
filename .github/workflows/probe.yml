@@ -13,4 +13,6 @@ jobs:
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
           PRISM_WPT_FAILS: "1"
-      - run: grep -E '^fail: [a-z]+ (background-image|content|list-style-image|mask-image):' out.txt || true
+      - run: |
+          grep -E '^fail: [a-z]+ (background-image|content|list-style-image|mask-image):' out.txt || true
+          grep -E 'mostly|^(background-image|content|list-style-image|mask-image) ' out.txt || true
