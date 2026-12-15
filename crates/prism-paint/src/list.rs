@@ -782,7 +782,7 @@ fn background(page: &Page, b: u32) -> Rgba {
 /// cut to a shape yet, so it leaves such a background out: a full square
 /// of color is further from the page than nothing.
 fn masked(css: &prism_css::ComputedStyle) -> bool {
-    matches!(css.mask_image(), Value::List(l) if !l.is_empty())
+    matches!(css.mask_image(), Value::List(l) if l.iter().any(|v| matches!(v, Value::Image(_))))
 }
 
 /// The radii of a box's corners in pixels, shrunk together when
