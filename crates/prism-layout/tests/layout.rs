@@ -579,3 +579,25 @@ fn replaced_boxes_take_stretch_and_keyword_sizes() {
     // A content-keyword width comes from the height and the ratio.
     assert_eq!(rect(&dom, &page, "#keyword")[2..], [200.0, 100.0]);
 }
+
+#[test]
+fn a_spanning_cell_shares_its_width_like_a_table() {
+    // Two fixed 100px columns; the spanning cell needs 300px. Its width is
+    // shared as a table's would be: both columns grow to their 100px, and
+    // the rest is split by width, so they stay equal (146 each).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{padding:0}} td>div{{display:inline-block;height:1px}}</style>\
+             <table style='border-spacing:8px'><tr>\
+             <td id=a style='width:100px'><div style='width:50px'></div> \
+             <div style='width:50px'></div></td>\
+             <td id=b style='width:100px'><div style='width:100px'></div></td>\
+             <td style='width:20px'></td></tr>\
+             <tr><td colspan=2 style='width:260px'><div style='width:300px'></div></td></tr>\
+             </table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 146.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 146.0);
+}

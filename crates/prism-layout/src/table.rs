@@ -388,22 +388,19 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
                 d.col_pct[k] = (m.pct - have_pct) * share;
             }
         }
-        let have_min: f32 = d.col_min[span.clone()].iter().sum::<f32>() + gaps;
-        let have_max: f32 = d.col_max[span.clone()].iter().sum::<f32>() + gaps;
-        let weights: Vec<f32> = span.clone().map(|k| d.col_max[k]).collect();
-        let total: f32 = weights.iter().sum();
+        // The cell's narrowest and widest, less the spacing inside it,
+        // are shared out as a table's width would be (as Chrome does).
+        let cols = Cols {
+            min: &d.col_min[span.clone()],
+            max: &d.col_max[span.clone()],
+            pct: &d.col_pct[span.clone()],
+            fixed: &d.col_fixed[span.clone()],
+        };
+        let mins = distribute(&cols, (m.min - gaps).max(0.0), true);
+        let maxs = distribute(&cols, (m.max - gaps).max(0.0), m.fixed);
         for (j, k) in span.enumerate() {
-            let share = match total > 0.0 {
-                true => weights[j] / total,
-                false => 1.0 / at.cols as f32,
-            };
-            if m.min > have_min {
-                d.col_min[k] += (m.min - have_min) * share;
-            }
-            if m.max > have_max {
-                d.col_max[k] += (m.max - have_max) * share;
-            }
-            d.col_max[k] = d.col_max[k].max(d.col_min[k]);
+            d.col_min[k] = d.col_min[k].max(mins[j]);
+            d.col_max[k] = d.col_max[k].max(maxs[j]).max(d.col_min[k]);
         }
     }
     let edges = if n > 0 { sx * (n + 1) as f32 } else { 0.0 };
@@ -497,22 +494,43 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     v.set(b).extra = Some(Arc::new(Extra::Table(d)));
 }
 
-/// Column widths for `table-layout: auto` (CSS Tables 3, 3.9.3): grow
-/// the columns from their narrowest, first percentage columns to their
-/// share, then fixed ones to their width, then the rest to their widest,
-/// and share anything left over.
+/// Column widths for `table-layout: auto` (CSS Tables 3, 3.9.3).
 fn auto_widths(d: &TableData, avail: f32) -> Vec<f32> {
-    let n = d.col_min.len();
-    let pct = |k: usize| d.col_pct[k] > 0.0;
-    let pct_w = |k: usize| d.col_min[k].max(d.col_pct[k] * avail);
+    let cols = Cols {
+        min: &d.col_min,
+        max: &d.col_max,
+        pct: &d.col_pct,
+        fixed: &d.col_fixed,
+    };
+    distribute(&cols, avail, true)
+}
+
+/// The measures of a run of columns.
+struct Cols<'a> {
+    min: &'a [f32],
+    max: &'a [f32],
+    pct: &'a [f32],
+    fixed: &'a [bool],
+}
+
+/// Shares width `avail` among columns: grow them from their narrowest,
+/// first percentage columns to their share of `avail`, then fixed ones to
+/// their width, then the rest to their widest, and share anything left
+/// over. Fixed columns take a share of what is left only if `to_fixed`.
+/// Used for the table's own width and for what a spanning cell asks of
+/// the columns it spans.
+fn distribute(c: &Cols, avail: f32, to_fixed: bool) -> Vec<f32> {
+    let n = c.min.len();
+    let pct = |k: usize| c.pct[k] > 0.0;
+    let pct_w = |k: usize| c.min[k].max(c.pct[k] * avail);
     // Each guess: how wide each column is once its group has grown.
     let guess = |stage: u8| -> Vec<f32> {
         (0..n)
-            .map(|k| match (stage, pct(k), d.col_fixed[k]) {
-                (0, _, _) => d.col_min[k],
+            .map(|k| match (stage, pct(k), c.fixed[k]) {
+                (0, _, _) => c.min[k],
                 (_, true, _) => pct_w(k),
-                (1, false, _) | (2, false, false) => d.col_min[k],
-                _ => d.col_max[k],
+                (1, false, _) | (2, false, false) => c.min[k],
+                _ => c.max[k],
             })
             .collect()
     };
@@ -534,12 +552,12 @@ fn auto_widths(d: &TableData, avail: f32) -> Vec<f32> {
     // rest by how wide they want to be, else empty auto columns equally
     // (as Chrome does), else fixed ones, else percentage ones by share.
     let extra = avail - lo.iter().sum::<f32>();
-    let auto = |k: usize| !pct(k) && !d.col_fixed[k];
+    let auto = |k: usize| !pct(k) && !c.fixed[k];
     let groups: [&dyn Fn(usize) -> Option<f32>; 4] = [
-        &|k| (auto(k) && d.col_max[k] > 0.0).then_some(d.col_max[k]),
+        &|k| (auto(k) && c.max[k] > 0.0).then_some(c.max[k]),
         &|k| auto(k).then_some(1.0),
-        &|k| (!pct(k) && d.col_fixed[k]).then_some(d.col_max[k]),
-        &|k| pct(k).then_some(d.col_pct[k]),
+        &|k| (to_fixed && !pct(k) && c.fixed[k]).then_some(c.max[k]),
+        &|k| pct(k).then_some(c.pct[k]),
     ];
     share(&mut lo, extra, &groups);
     lo
