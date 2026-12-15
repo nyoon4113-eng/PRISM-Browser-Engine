@@ -1468,10 +1468,32 @@ impl Compiler<'_> {
             E::Binary(op, a, b) => {
                 let d = self.target(dst)?;
                 let m = self.mark();
-                let x = self.operand(a, b.assigns())?;
-                let y = self.expr(b, None)?;
-                let ins = bin_op(*op);
-                self.emit(ins, &[d as i64, x as i64, y as i64]);
+                if !matches!(a.kind, E::Binary(..)) {
+                    let x = self.operand(a, b.assigns())?;
+                    let y = self.expr(b, None)?;
+                    self.emit(bin_op(*op), &[d as i64, x as i64, y as i64]);
+                    self.release(m);
+                    return Ok(d);
+                }
+                // A chain like `a + b + c + ...` is walked as a list, not by
+                // recursion: one register holds the running result, so long
+                // chains need neither many registers nor a deep stack.
+                let mut chain = vec![(*op, &**b)];
+                let mut first = &**a;
+                while let E::Binary(o, l, r) = &first.kind {
+                    chain.push((*o, &**r));
+                    first = l;
+                }
+                // `d` may be a variable the chain reads, so it is written last.
+                let t = if dst.is_none() { d } else { self.alloc()? };
+                self.expr(first, Some(t))?;
+                for (k, (o, r)) in chain.iter().rev().enumerate() {
+                    let m2 = self.mark();
+                    let y = self.expr(r, None)?;
+                    let out = if k + 1 == chain.len() { d } else { t };
+                    self.emit(bin_op(*o), &[out as i64, t as i64, y as i64]);
+                    self.release(m2);
+                }
                 self.release(m);
                 Ok(d)
             }

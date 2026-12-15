@@ -10,7 +10,7 @@
 //! `PRISM_FUZZ_START` the first program number. Program `n` is always the
 //! same, so a failure can be run again on its own.
 
-use prism_js::{Options, TrailFile, TrailLevel, record, replay};
+use prism_js::{BufferHost, Options, TrailFile, TrailLevel, record, replay};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// A small, fast random number generator (xorshift64*).
@@ -229,7 +229,7 @@ fn limits(trail: TrailLevel, feedback: bool) -> Options {
 
 /// Runs a program and returns everything it did: output, then result.
 fn outcome(source: &str, opts: Options) -> (String, TrailFile) {
-    let (result, file) = record(source, opts);
+    let (result, file) = record(source, Box::new(BufferHost::default()), opts);
     let result = match result {
         Ok(_) => "ok".to_string(),
         Err(e) => e.to_string(),
@@ -249,7 +249,7 @@ fn check(n: u64) -> Result<(), String> {
     if saved != file {
         return Err("the trail did not read back the same".into());
     }
-    replay(&src, &saved, limits(TrailLevel::Off, true))
+    replay(&src, &saved)
 }
 
 #[test]

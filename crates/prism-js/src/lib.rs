@@ -146,11 +146,6 @@ impl Engine {
         }
     }
 
-    /// Changes the memory limit, in bytes.
-    pub fn set_memory_limit(&mut self, bytes: usize) {
-        self.opts.memory_limit = bytes;
-    }
-
     /// Runs the garbage collector now. Returns how many objects and
     /// strings it freed.
     pub fn collect(&mut self) -> (usize, usize) {
@@ -167,6 +162,17 @@ impl Engine {
         self.funcs.iter().map(|f| (f.id, f.name.clone())).collect()
     }
 
+    /// Answers layout questions with the answers recorded in `file`, in
+    /// order, instead of asking the host. Replay uses this.
+    pub fn use_recorded_layout(&mut self, file: &TrailFile) -> Result<(), String> {
+        let answers = trail::decode(&file.events)?.into_iter().filter_map(|e| match e {
+            trail::Event::Refract { answer, .. } => Some(f64::from_bits(answer)),
+            _ => None,
+        });
+        self.replaying = Some(answers.collect());
+        Ok(())
+    }
+
     /// The Light Trail recorded so far, ready to save.
     pub fn trail_file(&self, source: &str) -> TrailFile {
         TrailFile {
@@ -174,42 +180,68 @@ impl Engine {
             seed: self.opts.seed,
             feedback: self.feedback_on,
             source_hash: trail::source_hash(source),
+            fuel: self.opts.fuel,
+            memory_limit: self.opts.memory_limit as u64,
+            max_depth: self.opts.max_depth as u64,
             output: self.trail.output.clone(),
+            ending: String::new(),
             events: self.trail.bytes.clone(),
         }
     }
 }
 
 /// Runs `source` with Light Trail on and returns the result and the trail.
-pub fn record(source: &str, mut opts: Options) -> (Result<Value, JsError>, TrailFile) {
+/// The host answers `console.log` and layout questions; its answers are
+/// recorded, so the trail replays without it.
+pub fn record(
+    source: &str,
+    host: Box<dyn Host>,
+    mut opts: Options,
+) -> (Result<Value, JsError>, TrailFile) {
     if opts.trail == TrailLevel::Off {
         opts.trail = TrailLevel::Summary;
     }
-    let mut vm = Engine::new(Box::new(BufferHost::default()), opts);
+    let mut vm = Engine::new(host, opts);
     let r = vm.run(source);
-    (r, vm.trail_file(source))
+    let mut file = vm.trail_file(source);
+    file.ending = r.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+    (r, file)
 }
 
-/// Replays a trail: runs `source` again with the trail's settings and
-/// checks that the output and every event match. `opts` gives the limits.
-pub fn replay(source: &str, saved: &TrailFile, opts: Options) -> Result<(), String> {
+/// Replays a trail: runs `source` again with the trail's settings, limits
+/// and layout answers, and checks that the output, the ending and every
+/// event match.
+pub fn replay(source: &str, saved: &TrailFile) -> Result<(), String> {
     if saved.source_hash != trail::source_hash(source) {
         return Err("this trail was recorded for a different script".into());
     }
-    let opts = Options { seed: saved.seed, feedback: saved.feedback, trail: saved.level, ..opts };
-    let (_, again) = record(source, opts);
-    if again.output != saved.output {
+    let opts = Options {
+        seed: saved.seed,
+        feedback: saved.feedback,
+        trail: saved.level,
+        fuel: saved.fuel,
+        memory_limit: saved.memory_limit as usize,
+        max_depth: saved.max_depth as usize,
+    };
+    let events = trail::decode(&saved.events)?;
+    let mut vm = Engine::new(Box::new(BufferHost::default()), opts);
+    vm.use_recorded_layout(saved)?;
+    let r = vm.run(source);
+    let mut again = vm.trail_file(source);
+    again.ending = r.err().map(|e| e.to_string()).unwrap_or_default();
+    if again.output != saved.output || again.ending != saved.ending {
         return Err(format!(
-            "the output differs:\n--- recorded\n{}--- replayed\n{}",
-            saved.output, again.output
+            "the output differs:\n--- recorded\n{}{}\n--- replayed\n{}{}",
+            saved.output, saved.ending, again.output, again.ending
         ));
     }
     if again.events != saved.events {
-        let (a, b) = (trail::decode(&saved.events)?, trail::decode(&again.events)?);
-        let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+        let b = trail::decode(&again.events)?;
+        let at =
+            events.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(events.len().min(b.len()));
         return Err(format!(
             "the trail differs at event {at}: recorded {:?}, replayed {:?}",
-            a.get(at),
+            events.get(at),
             b.get(at)
         ));
     }

@@ -8,7 +8,7 @@
 //! Glow (in [`crate::ops`]) decodes instructions; everything an
 //! instruction needs that is more than a line or two lives here.
 
-use crate::builtins::{self, NATIVES};
+use crate::builtins::{self, NATIVES, Owner};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
@@ -160,6 +160,8 @@ pub struct Engine {
     pub(crate) shapes: FxMap<(u32, u16), Vec<u32>>,
     pub(crate) feedback_on: bool,
     pub(crate) trail: Trail,
+    /// Layout answers to give back while replaying a Light Trail.
+    pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
     pub(crate) trail_full: bool,
     pub(crate) host: Box<dyn Host>,
     pub(crate) rng: u64,
@@ -224,6 +226,7 @@ impl Engine {
             shapes: FxMap::default(),
             feedback_on: opts.feedback,
             trail: Trail::new(opts.trail),
+            replaying: None,
             trail_full: opts.trail == TrailLevel::Full,
             host,
             rng: opts.seed,
@@ -404,6 +407,14 @@ impl Engine {
             }
             Kind::Native(id) => {
                 let n = &NATIVES[*id as usize];
+                // Only the global built-ins with capital names (Error, Number,
+                // String, Boolean, Array) are constructors.
+                if construct
+                    && !(n.owner == Owner::Global && n.name.as_bytes()[0].is_ascii_uppercase())
+                {
+                    let msg = format!("{} is not a constructor", n.name);
+                    return Err(self.error(ErrKind::Type, &msg));
+                }
                 let this = if construct { self.construct_this(callee)? } else { this };
                 self.frames.last_mut().expect("caller").pc = st.pc;
                 let mut buf = std::mem::take(&mut self.arg_buf);
@@ -721,6 +732,12 @@ impl Engine {
                 self.prototype_of_primitive(v, &|vm: &mut Self| vm.heap.atom_text(key))?
             }
         };
+        // `new String("ab").length` is the length of the wrapped string.
+        if let (Kind::Boxed(p), A_LENGTH) = (&self.heap.obj(i).kind, key)
+            && let Some(s) = p.as_str()
+        {
+            return Ok(Value::num(self.heap.str_len(s) as f64));
+        }
         Ok(self.find_prop(i, key)?.unwrap_or(Value::UNDEFINED))
     }
 
@@ -829,6 +846,7 @@ impl Engine {
         }
         match self.to_key(k)? {
             Ok(n) => {
+                let (bytes, limit) = (self.heap.bytes, self.opts.memory_limit);
                 if let Some(i) = v.as_obj()
                     && let Kind::Array(e) = &mut self.heap.obj_mut(i).kind
                 {
@@ -837,12 +855,16 @@ impl Engine {
                         e[n] = val;
                         return Ok(());
                     }
-                    if n <= e.len() + (1 << 16) {
+                    // Elements are stored densely, so a far index fills the
+                    // gap with holes. The gap counts against the memory limit.
+                    if n < u32::MAX as usize {
                         let grow = (n + 1 - e.len()) * 8;
-                        e.resize(n, Value::HOLE);
-                        e.push(val);
-                        self.heap.bytes += grow;
-                        return Ok(());
+                        if bytes + grow <= limit {
+                            e.resize(n, Value::HOLE);
+                            e.push(val);
+                            self.heap.bytes += grow;
+                            return Ok(());
+                        }
                     }
                 }
                 let a = self.index_atom(n);
@@ -888,6 +910,15 @@ impl Engine {
             );
         }
         let proto = self.get_named(b, A_PROTOTYPE)?;
+        if !a.is_obj() {
+            return Ok(Value::FALSE);
+        }
+        if !proto.is_obj() {
+            return Err(self.error(
+                ErrKind::Type,
+                "the right side of 'instanceof' has a 'prototype' that is not an object",
+            ));
+        }
         let mut cur = a;
         while let Some(i) = cur.as_obj() {
             cur = self.heap.obj(i).proto;

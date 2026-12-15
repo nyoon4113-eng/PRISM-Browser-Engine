@@ -9,7 +9,7 @@
 mod common;
 
 use prism_js::trail::{Event, decode};
-use prism_js::{Options, TrailLevel, ops::TABLE, record};
+use prism_js::{BufferHost, Options, TrailLevel, ops::TABLE, record};
 use std::collections::HashSet;
 
 #[test]
@@ -49,8 +49,11 @@ fn every_instruction_runs() {
 
 #[test]
 fn full_trail_has_one_step_per_instruction() {
-    let (_, file) =
-        record("let a = 1; a = a + 2;", Options { trail: TrailLevel::Full, ..Options::default() });
+    let (_, file) = record(
+        "let a = 1; a = a + 2;",
+        Box::new(BufferHost::default()),
+        Options { trail: TrailLevel::Full, ..Options::default() },
+    );
     let steps = decode(&file.events)
         .expect("decodes")
         .iter()

@@ -1,0 +1,9 @@
+400
+13 3a34
+100001 1 true
+100002 2 undefined
+2 undefined
+2 p-q
+threw TypeError
+threw TypeError
+threw TypeError false

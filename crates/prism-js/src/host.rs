@@ -101,10 +101,29 @@ impl Host for BufferHost {
 }
 
 impl Engine {
+    /// Asks the host a layout question. Every layout read goes through
+    /// here, so the answers can be recorded in the Light Trail and given
+    /// back on replay.
+    pub(crate) fn layout_rect(&mut self, node: NodeId, q: Layout) -> Rect {
+        let r = match &mut self.replaying {
+            Some(saved) => {
+                let mut next = || saved.pop_front().unwrap_or(0.0);
+                Rect { x: next(), y: next(), width: next(), height: next() }
+            }
+            None => self.host.refract(node, q),
+        };
+        if self.trail.on() {
+            for answer in [r.x, r.y, r.width, r.height] {
+                self.trail.push(crate::trail::Event::Refract { node, answer: answer.to_bits() });
+            }
+        }
+        r
+    }
+
     /// Asks the host a layout question about one number.
     pub(crate) fn refract(&mut self, node: NodeId, q: Layout) -> f64 {
         use Layout::*;
-        let r = self.host.refract(node, q);
+        let r = self.layout_rect(node, q);
         match q {
             OffsetWidth | ClientWidth | ScrollWidth | BoundingRect => r.width,
             OffsetHeight | ClientHeight | ScrollHeight => r.height,

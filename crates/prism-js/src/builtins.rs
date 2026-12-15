@@ -280,7 +280,7 @@ natives! {
             Some(Kind::Node(n)) => *n,
             _ => return Err(vm.error(ErrKind::Type, "getBoundingClientRect needs a DOM node")),
         };
-        let r = vm.host.refract(node, Layout::BoundingRect);
+        let r = vm.layout_rect(node, Layout::BoundingRect);
         let o = vm.new_object();
         let fields = [("x", r.x), ("y", r.y), ("width", r.width), ("height", r.height), ("top", r.y), ("left", r.x), ("right", r.x + r.width), ("bottom", r.y + r.height)];
         for (k, v) in fields {
@@ -411,7 +411,24 @@ fn min_max(vm: &mut Engine, a: &[Value], min: bool) -> Result<Value, Throw> {
 }
 
 fn join(vm: &mut Engine, this: Value, sep: &[u16]) -> Result<Value, Throw> {
-    let i = this_array(vm, this)?;
+    let Some(i) = real_array(vm, this) else {
+        // Something array-like: join each index up to its length.
+        let len = length_of(vm, this)?;
+        let mut out: Vec<u16> = Vec::new();
+        let mut k = 0.0;
+        while k < len {
+            vm.spend(64)?;
+            if k > 0.0 {
+                out.extend_from_slice(sep);
+            }
+            let v = vm.get_elem(this, Value::num(k))?;
+            if !v.is_nullish() {
+                out.extend_from_slice(&flat_string(vm, v)?);
+            }
+            k += 1.0;
+        }
+        return Ok(vm.heap.string(&out));
+    };
     if vm.joining.contains(&i) {
         return Ok(vm.str_value(""));
     }

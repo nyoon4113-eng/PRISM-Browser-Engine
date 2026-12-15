@@ -40,10 +40,14 @@ pub enum Event {
     Colors { func: u32, slot: u32, colors: u8 },
     /// An instruction at byte `pc` is about to run (only in `Full`).
     Step { func: u32, pc: u32 },
+    /// The host answered a layout question about `node`. Replay feeds the
+    /// same answers back, so a run that reads layout still repeats.
+    /// `answer` is the number's bits (`f64::to_bits`), so events compare exactly.
+    Refract { node: u32, answer: u64 },
 }
 
 const MAGIC: &[u8; 8] = b"PRISMTRL";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// The recorder.
 pub(crate) struct Trail {
@@ -106,6 +110,11 @@ impl Trail {
                 put(b, func as u64);
                 put(b, pc as u64);
             }
+            Event::Refract { node, answer } => {
+                put(b, 4);
+                put(b, node as u64);
+                b.extend(answer.to_le_bytes());
+            }
         }
     }
 }
@@ -126,6 +135,14 @@ pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
             1 => Event::Leave { func },
             2 => Event::Colors { func, slot: get(b, &mut pos)? as u32, colors: byte(&mut pos)? },
             3 => Event::Step { func, pc: get(b, &mut pos)? as u32 },
+            4 => {
+                let raw = b.get(pos..pos + 8).ok_or("the trail ends too early")?;
+                pos += 8;
+                Event::Refract {
+                    node: func,
+                    answer: u64::from_le_bytes(raw.try_into().expect("8")),
+                }
+            }
             _ => return Err(format!("unknown trail event {tag}")),
         });
     }
@@ -156,7 +173,13 @@ pub struct TrailFile {
     pub feedback: bool,
     /// A hash of the script, so a trail is never replayed on another one.
     pub source_hash: u64,
+    /// The limits the run had, so replay stops at the same point.
+    pub fuel: u64,
+    pub memory_limit: u64,
+    pub max_depth: u64,
     pub output: String,
+    /// How the run ended: empty if it finished, else the error it printed.
+    pub ending: String,
     pub events: Vec<u8>,
 }
 
@@ -171,8 +194,13 @@ impl TrailFile {
         b.extend([VERSION, self.level as u8, self.feedback as u8]);
         b.extend(self.seed.to_le_bytes());
         b.extend(self.source_hash.to_le_bytes());
-        put(&mut b, self.output.len() as u64);
-        b.extend(self.output.as_bytes());
+        for n in [self.fuel, self.memory_limit, self.max_depth] {
+            put(&mut b, n);
+        }
+        for text in [&self.output, &self.ending] {
+            put(&mut b, text.len() as u64);
+            b.extend(text.as_bytes());
+        }
         put(&mut b, self.events.len() as u64);
         b.extend(&self.events);
         b
@@ -194,16 +222,32 @@ impl TrailFile {
         let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
         let (seed, source_hash) = (word(11), word(19));
         let mut pos = 27;
+        let (fuel, memory_limit, max_depth) =
+            (get(b, &mut pos)?, get(b, &mut pos)?, get(b, &mut pos)?);
         let chunk = |pos: &mut usize| -> Result<Vec<u8>, String> {
             let len = get(b, pos)? as usize;
             let part = b.get(*pos..*pos + len).ok_or("the trail ends too early")?.to_vec();
             *pos += len;
             Ok(part)
         };
-        let output =
-            String::from_utf8(chunk(&mut pos)?).map_err(|_| "the trail output is not UTF-8")?;
+        let text = |pos: &mut usize| {
+            String::from_utf8(chunk(pos)?).map_err(|_| "the trail text is not UTF-8".to_string())
+        };
+        let (output, ending) = (text(&mut pos)?, text(&mut pos)?);
         let events = chunk(&mut pos)?;
-        Ok(TrailFile { level, seed, feedback: b[10] != 0, source_hash, output, events })
+        let feedback = b[10] != 0;
+        Ok(TrailFile {
+            level,
+            seed,
+            feedback,
+            source_hash,
+            fuel,
+            memory_limit,
+            max_depth,
+            output,
+            ending,
+            events,
+        })
     }
 }
 
@@ -238,6 +282,7 @@ mod tests {
             Event::Enter { func: 0, level: 0, lane: 0 },
             Event::Colors { func: 300, slot: 5, colors: 0b101 },
             Event::Step { func: 0, pc: 70_000 },
+            Event::Refract { node: 3, answer: 12.5f64.to_bits() },
             Event::Leave { func: 0 },
         ];
         for e in &events {
@@ -245,13 +290,17 @@ mod tests {
         }
         assert_eq!(decode(&t.bytes).unwrap(), events);
         assert_eq!(scrub(&events, 2), vec![0]);
-        assert_eq!(scrub(&events, 4), Vec::<u32>::new());
+        assert_eq!(scrub(&events, 5), Vec::<u32>::new());
         let f = TrailFile {
             level: TrailLevel::Full,
             seed: 9,
             feedback: true,
             source_hash: 7,
+            fuel: 100,
+            memory_limit: 1 << 20,
+            max_depth: 50,
             output: "hi\n".into(),
+            ending: String::new(),
             events: t.bytes,
         };
         assert_eq!(TrailFile::from_bytes(&f.to_bytes()).unwrap(), f);

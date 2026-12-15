@@ -54,7 +54,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     if let Some(path) = replay {
         let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
         let saved = TrailFile::from_bytes(&bytes)?;
-        prism_js::replay(&source, &saved, opts)?;
+        prism_js::replay(&source, &saved)?;
         print!("{}", saved.output);
         println!("replay matches: same output and the same {} trail bytes", saved.events.len());
         return Ok(ExitCode::SUCCESS);
