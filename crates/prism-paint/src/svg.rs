@@ -95,7 +95,7 @@ pub fn outlines(
         .map(numbers)
         .filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0);
     // The viewBox fits inside the box, centered, keeping its shape.
-    let place = match view {
+    let place = match &view {
         Some(v) => {
             let s = (w / v[2]).min(h / v[3]);
             let dx = x + (w - v[2] * s) / 2.0 - v[0] * s;
