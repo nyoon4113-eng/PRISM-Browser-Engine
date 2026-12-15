@@ -76,6 +76,8 @@ border-bottom-color | no  | currentcolor | color
 border-left-color   | no  | currentcolor | color
 box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
+background-image    | no  | none         | list image
+box-shadow          | no  | none         | list shadow
 border-top-left-radius     | no | 0 | length min0 percent
 border-top-right-radius    | no | 0 | length min0 percent
 border-bottom-right-radius | no | 0 | length min0 percent
@@ -179,7 +181,7 @@ gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
 grid-column         | shorthand | slash  | grid-column-start grid-column-end
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
-background          | shorthand | background | background-color
+background          | shorthand | background | background-color background-image
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color
 animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state
 

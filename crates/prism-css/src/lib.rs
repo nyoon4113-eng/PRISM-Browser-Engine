@@ -11,8 +11,8 @@
 //!   `cssparser` crate is used.
 //! - `props`: the property table, written by `build.rs` from
 //!   `properties.txt`. Adding a property is one row there.
-//! - `values`, `color` and `grid`: reading values, and working out
-//!   computed ones.
+//! - `values`, `color`, `grid` and `decor` (shadows and gradients):
+//!   reading values, and working out computed ones.
 //! - `sheet` and `shorthand`: rules, declarations, `@media` and
 //!   `@keyframes`.
 //! - `selector` and `bloom`: matching selectors right to left, with a
@@ -30,6 +30,7 @@ mod anim;
 mod bloom;
 mod cascade;
 mod color;
+mod decor;
 mod grid;
 mod props;
 mod selector;
@@ -43,6 +44,7 @@ mod vars;
 
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
+pub use decor::{Gradient, Image, Shadow, Shape, Stop};
 pub use grid::{Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use sheet::{Declarations, Sheet};

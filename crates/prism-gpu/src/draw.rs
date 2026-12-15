@@ -7,13 +7,13 @@
 //! groups.
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{DisplayList, Group, ItemKind, Rgba};
+use prism_paint::{Blend, DisplayList, Group, ItemKind, Rgba};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, RoundedRect, Shape, Stroke};
-use vello::peniko::{Blob, Color, Fill, Font, Mix};
+use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Mix};
 
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
@@ -78,6 +78,28 @@ impl Painter {
                     border,
                     border_color,
                 } => rounded(scene, to, rect, *fill, radii, *border, *border_color),
+                ItemKind::Shadow {
+                    color: c,
+                    shape,
+                    radii,
+                    blur,
+                } => {
+                    let [x, y, w, h] = shape.map(f64::from);
+                    let shape = Rect::new(x, y, x + w, y + h);
+                    let radius = f64::from(radii.iter().copied().fold(0.0, f32::max));
+                    match *blur > 0.0 {
+                        // CSS blurs by a standard deviation of half the blur.
+                        true => scene.draw_blurred_rounded_rect(
+                            to,
+                            shape,
+                            color(*c),
+                            radius,
+                            f64::from(*blur) / 2.0,
+                        ),
+                        false => rounded(scene, to, shape, *c, radii, 0.0, [0; 4]),
+                    }
+                }
+                ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -219,6 +241,30 @@ const BANDS: [(u8, Bands); 6] = [
 
 /// Draws a border inside `rect`. Each side is the trapezoid between the
 /// outer and inner edges, so the corners meet on the diagonal.
+/// A gradient filling `rect`, with rounded corners.
+fn gradient(scene: &mut Scene, to: Affine, rect: Rect, blend: &Blend, radii: &[f32; 4]) {
+    let stops: Vec<(f32, Color)> = blend.stops.iter().map(|&(at, c)| (at, color(c))).collect();
+    let extend = if blend.repeating {
+        Extend::Repeat
+    } else {
+        Extend::Pad
+    };
+    let [a, b] = blend.from.map(f64::from);
+    let [c, d] = blend.to.map(f64::from);
+    let (brush, brush_to) = match blend.radial {
+        // A unit circle, stretched to the ellipse and moved to the middle.
+        true => (
+            Gradient::new_radial((0.0, 0.0), 1.0),
+            Some(Affine::translate((a, b)) * Affine::scale_non_uniform(c.max(1e-3), d.max(1e-3))),
+        ),
+        false => (Gradient::new_linear((a, b), (c, d)), None),
+    };
+    let brush = brush.with_stops(&stops[..]).with_extend(extend);
+    let [r0, r1, r2, r3] = radii.map(f64::from);
+    let shape = RoundedRect::from_rect(rect, (r0, r1, r2, r3));
+    scene.fill(Fill::NonZero, to, &brush, brush_to, &shape);
+}
+
 /// A rounded rectangle, filled, with its border drawn as the ring between
 /// its edge and the same shape `border` pixels further in.
 fn rounded(

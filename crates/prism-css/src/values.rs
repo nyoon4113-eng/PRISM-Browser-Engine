@@ -12,6 +12,7 @@
 
 use crate::anim::{self, Easing, Frames, Func};
 use crate::color::Color;
+use crate::decor::{self, Image, Shadow};
 use crate::grid::{self, Grid};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
@@ -151,6 +152,10 @@ pub enum Value {
     /// A value that uses `var()`, read once the element's custom
     /// properties are known. Computed values never hold one.
     Pending(Arc<Pending>),
+    /// One shadow of `box-shadow`.
+    Shadow(Box<Shadow>),
+    /// One layer of `background-image`: a gradient or a `url()`.
+    Image(Box<Image>),
 }
 
 // Values never hold NaN (reading refuses numbers that are not finite), so
@@ -177,6 +182,8 @@ impl Hash for Value {
             Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
             Value::Pending(p) => p.hash(h),
+            Value::Shadow(s) => s.hash(h),
+            Value::Image(i) => i.hash(h),
         }
     }
 }
@@ -248,6 +255,10 @@ pub(crate) enum Type {
     Count,
     /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
     Ratio,
+    /// One `box-shadow` shadow, or `none`.
+    Shadow,
+    /// One `background-image` layer, or `none`.
+    Image,
 }
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
@@ -304,6 +315,7 @@ impl Type {
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
+            Type::Shadow | Type::Image => &["none"],
             Type::List(inner) => inner.words(),
             Type::Color
             | Type::FontFamily
@@ -381,6 +393,8 @@ impl Type {
                 (s.is_finite() && !(*min0 && s < 0.0)).then_some(Value::Number(s))
             }),
             Type::Easing => anim::easing(input).map(Value::Easing),
+            Type::Shadow => decor::shadow(input),
+            Type::Image => decor::image(input),
             Type::Transform => anim::transform(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
                 Tok::Str(text) => Some(Value::Str(text.clone())),
@@ -419,6 +433,7 @@ impl Type {
                 Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
             }
             (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Shadow | Type::Image, v) => decor::compute(v, cx),
             (Type::Ratio, Value::List(parts)) => {
                 let side = Type::Number {
                     min0: true,
@@ -596,6 +611,8 @@ impl Type {
             Value::Frames(f) => f.name().to_owned(),
             Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
             Value::Pending(p) => p.text.to_string(),
+            Value::Shadow(s) => decor::shadow_css(s, |v| self.to_css(v)),
+            Value::Image(i) => decor::image_css(i),
         }
     }
 }
@@ -763,7 +780,7 @@ impl Cx<'_> {
     }
 
     /// A length or `calc()` in pixels. Percentages count only in font sizes.
-    fn px(&self, value: &Value, for_font: bool) -> f32 {
+    pub(crate) fn px(&self, value: &Value, for_font: bool) -> f32 {
         match value {
             Value::Length(n, unit) => n * self.unit_px(*unit, for_font),
             Value::Calc(sum) => (0..NUMBER)

@@ -6,6 +6,7 @@
 //! to draw it (CSS 2.1 appendix E).
 
 use crate::color::{Rgba, rgba};
+use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
 use prism_css::{Value, kw};
 use prism_dom::Dom;
@@ -91,6 +92,17 @@ pub enum ItemKind {
         border: f32,
         border_color: Rgba,
     },
+    /// A shadow under a box (`box-shadow`): the rounded rectangle `shape`
+    /// in `color`, blurred by `blur` pixels. The item's rectangle takes in
+    /// the blur.
+    Shadow {
+        color: Rgba,
+        shape: [f32; 4],
+        radii: [f32; 4],
+        blur: f32,
+    },
+    /// A gradient filling the rectangle, with rounded corners.
+    Gradient { blend: Arc<Blend>, radii: [f32; 4] },
     /// Glyphs of one font: the shaper's key for the font, its size in
     /// pixels, and a range of [`DisplayList::glyphs`].
     Glyphs {
@@ -506,6 +518,13 @@ impl Builder<'_> {
         let rect = [o.page[0], o.page[1], o.w, o.h];
         let radii = radii(&d.style.css, o.w, o.h);
         let round = radii.iter().any(|&r| r > 0.0);
+        for (covers, kind) in decor::shadows(&d.style.css, rect, radii) {
+            out.push(Item {
+                rect: covers,
+                group,
+                kind,
+            });
+        }
         if b != self.canvas_from {
             let color = background(self.page, b);
             if color[3] > 0 {
@@ -518,6 +537,9 @@ impl Builder<'_> {
                     },
                     false => ItemKind::Fill(color),
                 };
+                out.push(Item { rect, group, kind });
+            }
+            for kind in decor::gradients(&d.style.css, rect, radii) {
                 out.push(Item { rect, group, kind });
             }
         }

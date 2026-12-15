@@ -463,6 +463,47 @@ fn logical_properties_map_to_sides() {
 }
 
 #[test]
+fn shadows_and_gradients() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { color: blue; font-size: 10px;
+               box-shadow: 0 1px 2em rgba(0, 0, 0, 0.5), inset 2px 3px red;
+               background: #fff linear-gradient(to right, red, blue 80%) no-repeat }
+          #b { background-image: repeating-radial-gradient(circle at center, red 0 10px, blue 10px 20px),
+                 url("x.png");
+               box-shadow: 1px 1px currentcolor }
+          #c { box-shadow: 1px; background-image: linear-gradient(red) }
+        </style>
+        <p id=a></p><p id=b></p><p id=c></p>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "box-shadow"),
+        "0px 1px 20px 0px rgba(0, 0, 0, 0.5), inset 2px 3px 0px 0px rgb(255, 0, 0)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "background-image"),
+        "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 80%)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "background-color"),
+        "rgb(255, 255, 255)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "b", "background-image"),
+        "repeating-radial-gradient(circle, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 10px, \
+         rgb(0, 0, 255) 10px, rgb(0, 0, 255) 20px), url(\"x.png\")"
+    );
+    // currentcolor is the element's color, worked out.
+    assert_eq!(
+        get(&dom, &styler, "b", "box-shadow"),
+        "1px 1px 0px 0px rgb(0, 0, 0)"
+    );
+    // One length is not a shadow, and one color is not a gradient.
+    assert_eq!(get(&dom, &styler, "c", "box-shadow"), "none");
+    assert_eq!(get(&dom, &styler, "c", "background-image"), "none");
+}
+
+#[test]
 fn look_alike_siblings_share_one_record() {
     // Titles differ, but no rule tests them, so they do not stop sharing.
     let items: String = (0..20)

@@ -463,3 +463,37 @@ fn rounded_boxes_keep_their_corners() {
     // 10% of the shorter side, 20px, on the top-left and bottom-right.
     assert_eq!(rounded[2], ([2.0, 0.0, 2.0, 0.0], [255, 0, 0, 255], 0.0));
 }
+
+#[test]
+fn shadows_go_under_and_gradients_over_the_background() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='margin:20px;width:40px;height:20px;
+         box-shadow:2px 3px 4px 1px blue, 0 0 red;
+         background:green linear-gradient(to right, red, blue)'></div>"
+    ));
+    let kinds: Vec<&ItemKind> = p.list.items.iter().map(|i| &i.kind).collect();
+    let shadow = kinds
+        .iter()
+        .position(|k| matches!(k, ItemKind::Shadow { .. }))
+        .expect("a shadow");
+    let fill = p.fill(GREEN);
+    let gradient = kinds
+        .iter()
+        .position(|k| matches!(k, ItemKind::Gradient { .. }))
+        .expect("a gradient");
+    assert!(shadow < fill && fill < gradient);
+    // The blue shadow is listed first, under the red one: moved by 2, 3,
+    // grown by its 1px spread, and its item takes in the blur.
+    let item = &p.list.items[shadow];
+    let ItemKind::Shadow { shape, color, .. } = item.kind else {
+        unreachable!()
+    };
+    assert_eq!((shape, color), ([21.0, 22.0, 42.0, 22.0], BLUE));
+    assert_eq!(item.rect, [15.0, 16.0, 54.0, 34.0]);
+    let ItemKind::Gradient { blend, .. } = kinds[gradient] else {
+        unreachable!()
+    };
+    // Left to right across the box, red to blue.
+    assert_eq!((blend.from, blend.to), ([20.0, 30.0], [60.0, 30.0]));
+    assert_eq!(blend.stops, [(0.0, RED), (1.0, BLUE)]);
+}

@@ -376,6 +376,22 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
     let h = mix_f32s(group, &item.rect);
     match &item.kind {
         ItemKind::Fill(c) => mix(h, u64::from(u32::from_ne_bytes(*c))),
+        ItemKind::Shadow {
+            color,
+            shape,
+            radii,
+            blur,
+        } => {
+            let h = mix_f32s(mix_f32s(h, shape), radii);
+            mix(mix_f32s(h, &[*blur]), u64::from(u32::from_ne_bytes(*color)))
+        }
+        ItemKind::Gradient { blend, radii } => {
+            let h = mix_f32s(mix_f32s(mix_f32s(h, radii), &blend.from), &blend.to);
+            let h = mix(h, u64::from(blend.radial) | u64::from(blend.repeating) << 1);
+            blend.stops.iter().fold(h, |h, (at, c)| {
+                mix(mix_f32s(h, &[*at]), u64::from(u32::from_ne_bytes(*c)))
+            })
+        }
         ItemKind::Rounded {
             fill,
             radii,
