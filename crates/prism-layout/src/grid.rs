@@ -1,0 +1,1037 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! CSS grid: items placed in rows and columns of tracks.
+//!
+//! Step 2 places the items and sizes the columns, so each item's width is
+//! known; step 3 sizes the rows from the items' heights and places
+//! everything.
+
+use crate::layout::{
+    Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, relayout,
+    set_width, used_height,
+};
+use crate::style::{Align, Lp, Size};
+use crate::tree::{ABS, Kind};
+use prism_css::{Breadth, Grid, Line, Repeat, Track, kw};
+use std::sync::Arc;
+
+/// One end of a track's size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Br {
+    Fixed(Lp),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+}
+
+/// A track's sizing function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Def {
+    min: Br,
+    max: Br,
+    /// `fit-content(limit)`.
+    fit: Option<Lp>,
+}
+
+const AUTO: Def = Def {
+    min: Br::Auto,
+    max: Br::Auto,
+    fit: None,
+};
+
+fn breadth(b: &Breadth) -> Br {
+    match b {
+        Breadth::Length(v) => Lp::value(v).map_or(Br::Auto, Br::Fixed),
+        Breadth::Fr(f) => Br::Fr(*f),
+        Breadth::Auto => Br::Auto,
+        Breadth::MinContent => Br::MinContent,
+        Breadth::MaxContent => Br::MaxContent,
+    }
+}
+
+fn def(size: &prism_css::Size) -> Def {
+    match size {
+        prism_css::Size::One(b) => {
+            let b = breadth(b);
+            let min = if matches!(b, Br::Fr(_)) { Br::Auto } else { b };
+            Def {
+                min,
+                max: b,
+                fit: None,
+            }
+        }
+        prism_css::Size::MinMax(a, b) => {
+            let min = breadth(a);
+            let min = if matches!(min, Br::Fr(_)) {
+                Br::Auto
+            } else {
+                min
+            };
+            Def {
+                min,
+                max: breadth(b),
+                fit: None,
+            }
+        }
+        prism_css::Size::FitContent(v) => Def {
+            min: Br::Auto,
+            max: Br::MaxContent,
+            fit: Lp::value(v),
+        },
+    }
+}
+
+/// An axis's explicit tracks, with the names of the lines between them.
+#[derive(Debug, Clone, Default)]
+struct Template {
+    defs: Vec<Def>,
+    names: Vec<Vec<Box<str>>>,
+    /// Tracks of `grid-auto-rows` / `grid-auto-columns`, used in turn.
+    auto: Vec<Def>,
+}
+
+impl Template {
+    /// Reads a track list; `avail` (NaN if unknown) decides how many
+    /// times `auto-fill` and `auto-fit` repeat.
+    fn new(list: Option<&Arc<Grid>>, auto: Option<&Arc<Grid>>, avail: f32, gap: f32) -> Template {
+        let mut t = Template {
+            names: vec![Vec::new()],
+            ..Template::default()
+        };
+        if let Some(Grid::Tracks(list)) = list.map(|g| &**g) {
+            for track in list {
+                t.push(track, avail, gap, list);
+            }
+        }
+        if let Some(Grid::Tracks(list)) = auto.map(|g| &**g) {
+            for track in list {
+                if let Track::Size(s) = track {
+                    t.auto.push(def(s));
+                }
+            }
+        }
+        if t.auto.is_empty() {
+            t.auto.push(AUTO);
+        }
+        t
+    }
+
+    fn push(&mut self, track: &Track, avail: f32, gap: f32, all: &[Track]) {
+        match track {
+            Track::Names(n) => self
+                .names
+                .last_mut()
+                .expect("there is a line")
+                .extend(n.iter().cloned()),
+            Track::Size(s) => {
+                self.defs.push(def(s));
+                self.names.push(Vec::new());
+            }
+            Track::Repeat(r, inner) => {
+                let times = match r {
+                    Repeat::Times(n) => *n as usize,
+                    _ => auto_repeat(inner, all, avail, gap),
+                };
+                for _ in 0..times {
+                    for t in inner {
+                        self.push(t, avail, gap, all);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The track at `i`, counting from the explicit grid's start.
+    fn def(&self, i: i32) -> Def {
+        if i >= 0 && (i as usize) < self.defs.len() {
+            return self.defs[i as usize];
+        }
+        let n = self.auto.len() as i32;
+        let k = if i >= 0 {
+            (i - self.defs.len() as i32) % n
+        } else {
+            (n + i % n) % n
+        };
+        self.auto[k as usize]
+    }
+
+    /// The line `name`'s `nth` occurrence (counting from 1, or from the
+    /// end if negative).
+    fn named(&self, name: &str, nth: i32) -> i32 {
+        let found: Vec<i32> = (0..self.names.len())
+            .filter(|&i| self.names[i].iter().any(|n| &**n == name))
+            .map(|i| i as i32)
+            .collect();
+        let explicit = self.defs.len() as i32;
+        if nth > 0 {
+            found
+                .get(nth as usize - 1)
+                .copied()
+                .unwrap_or(explicit + nth - found.len() as i32)
+        } else {
+            let k = found.len() as i32 + nth;
+            if k >= 0 { found[k as usize] } else { k }
+        }
+    }
+}
+
+/// How many times `repeat(auto-fill, ...)` repeats in `avail`.
+fn auto_repeat(inner: &[Track], all: &[Track], avail: f32, gap: f32) -> usize {
+    if avail.is_nan() {
+        return 1;
+    }
+    // A track's fixed maximum, but never under its fixed minimum.
+    let size = |t: &Track| match t {
+        Track::Size(s) => {
+            let d = def(s);
+            let at = |b: Br| match b {
+                Br::Fixed(lp) => lp.of(avail),
+                _ => 0.0,
+            };
+            match d.max {
+                Br::Fixed(_) => at(d.max).max(at(d.min)),
+                _ => at(d.min),
+            }
+        }
+        _ => 0.0,
+    };
+    // The length of tracks and a gap after each.
+    let length = |ts: &[Track]| -> f32 {
+        let one = |t: &Track| match t {
+            Track::Size(_) => size(t) + gap,
+            _ => 0.0,
+        };
+        ts.iter()
+            .map(|t| match t {
+                Track::Repeat(Repeat::Times(n), inner) => {
+                    *n as f32 * inner.iter().map(one).sum::<f32>()
+                }
+                _ => one(t),
+            })
+            .sum()
+    };
+    let one = length(inner);
+    let fixed = length(all);
+    if one <= 0.0 {
+        return 1;
+    }
+    (((avail - fixed + gap) / one).floor() as usize).max(1)
+}
+
+/// The line a placement names, if it names one rather than a span or
+/// `auto`.
+fn line(t: &Template, l: Option<&Line>) -> Option<i32> {
+    let l = l?;
+    if l.span {
+        return None;
+    }
+    match (&l.name, l.number) {
+        (Some(name), n) => Some(t.named(name, if n == 0 { 1 } else { n })),
+        (None, 0) => None,
+        (None, n) if n > 0 => Some(n - 1),
+        (None, n) => Some(t.defs.len() as i32 + 1 + n),
+    }
+}
+
+fn span(l: Option<&Line>) -> Option<i32> {
+    l.filter(|l| l.span).map(|l| l.number.max(1))
+}
+
+/// Where an item goes along one axis: a line, a span, or nothing yet.
+fn resolve(t: &Template, start: Option<&Line>, end: Option<&Line>) -> (Option<i32>, i32) {
+    match (line(t, start), line(t, end)) {
+        (Some(s), Some(e)) if e < s => (Some(e), s - e),
+        (Some(s), Some(e)) => (Some(s), (e - s).max(1)),
+        (Some(s), None) => (Some(s), span(end).unwrap_or(1)),
+        (None, Some(e)) => {
+            let n = span(start).unwrap_or(1);
+            (Some(e - n), n)
+        }
+        (None, None) => (None, span(start).or(span(end)).unwrap_or(1)),
+    }
+}
+
+fn grid_line(g: &Option<Arc<Grid>>) -> Option<&Line> {
+    match g.as_deref() {
+        Some(Grid::Line(l)) => Some(l),
+        _ => None,
+    }
+}
+
+/// The lines an absolute child's area runs between along one axis;
+/// `None` is the container's padding edge.
+fn abs_lines(t: &Template, start: Option<&Line>, end: Option<&Line>) -> [Option<i32>; 2] {
+    match (line(t, start), line(t, end)) {
+        (Some(s), Some(e)) if e < s => [Some(e), Some(s)],
+        (Some(s), Some(e)) => [Some(s), Some(e.max(s + 1))],
+        (Some(s), None) => [Some(s), span(end).map(|n| s + n)],
+        (None, Some(e)) => [span(start).map(|n| e - n), Some(e)],
+        (None, None) => [None, None],
+    }
+}
+
+/// An item's area: first row, rows spanned, first column, columns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub item: u32,
+    pub row: u32,
+    pub rows: u32,
+    pub col: u32,
+    pub cols: u32,
+}
+
+/// A grid's placement and track sizes.
+#[derive(Debug, Clone, Default)]
+pub struct GridData {
+    pub areas: Vec<Area>,
+    /// Where each column and row starts, from the content box, with one
+    /// more entry for the end.
+    pub col_at: Vec<[f32; 2]>,
+    pub row_at: Vec<[f32; 2]>,
+    row_defs: Vec<Def>,
+    /// The lines around each absolute child's area: first row, last row,
+    /// first column, last column (`None` for the padding edge).
+    abs_lines: Vec<(u32, [Option<i32>; 4])>,
+    /// Each absolute child's area, its containing block: x, y, width and
+    /// height from the padding box.
+    pub abs: Vec<(u32, [f32; 4])>,
+}
+
+fn gap(g: Option<Lp>, base: f32) -> f32 {
+    g.map_or(0.0, |g| if base.is_nan() { g.px } else { g.of(base) })
+}
+
+/// Places the items of grid `b`, given the sizes that decide auto
+/// repeats.
+fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
+    let s = cx.style(b);
+    let cols_t = Template::new(
+        s.grid_columns.as_ref(),
+        s.grid_auto_columns.as_ref(),
+        w,
+        gap(s.column_gap, w),
+    );
+    let rows_t = Template::new(
+        s.grid_rows.as_ref(),
+        s.grid_auto_rows.as_ref(),
+        h,
+        gap(s.row_gap, h),
+    );
+    let mut kids = Vec::new();
+    cx.kids(b, false, &mut kids);
+    kids.sort_by_key(|&c| cx.style(c).order);
+    let column_flow = matches!(
+        s.grid_auto_flow,
+        kw::grid_auto_flow::COLUMN | kw::grid_auto_flow::COLUMN_DENSE
+    );
+    let dense = matches!(
+        s.grid_auto_flow,
+        kw::grid_auto_flow::DENSE | kw::grid_auto_flow::COLUMN_DENSE
+    );
+    // (row, rows, col, cols) with unknown starts as None.
+    let mut want: Vec<(Option<i32>, i32, Option<i32>, i32)> = kids
+        .iter()
+        .map(|&c| {
+            let l = &cx.style(c).grid_lines;
+            let (r, rs) = resolve(&rows_t, grid_line(&l[0]), grid_line(&l[1]));
+            let (c, cs) = resolve(&cols_t, grid_line(&l[2]), grid_line(&l[3]));
+            (r, rs, c, cs)
+        })
+        .collect();
+    // Lines before the explicit grid push everything along.
+    let row_shift = -want.iter().filter_map(|w| w.0).min().unwrap_or(0).min(0);
+    let col_shift = -want.iter().filter_map(|w| w.2).min().unwrap_or(0).min(0);
+    for w in &mut want {
+        w.0 = w.0.map(|r| r + row_shift);
+        w.2 = w.2.map(|c| c + col_shift);
+    }
+    // Work in (major, minor): rows then columns for row flow.
+    let flip = |w: (Option<i32>, i32, Option<i32>, i32)| {
+        if column_flow { (w.2, w.3, w.0, w.1) } else { w }
+    };
+    let mut minor_count = if column_flow {
+        rows_t.defs.len() as i32 + row_shift
+    } else {
+        cols_t.defs.len() as i32 + col_shift
+    };
+    for w in &want {
+        let (_, _, mi, ms) = flip(*w);
+        minor_count = minor_count.max(mi.unwrap_or(0) + ms).max(ms);
+    }
+    let minor_count = minor_count.max(1) as usize;
+    let mut used: Vec<Vec<bool>> = Vec::new();
+    let fits = |used: &Vec<Vec<bool>>, ma: i32, ms: i32, mi: i32, mis: i32| {
+        (ma..ma + ms).all(|r| {
+            (mi..mi + mis).all(|c| {
+                used.get(r as usize)
+                    .is_none_or(|row| !row.get(c as usize).copied().unwrap_or(false))
+            })
+        })
+    };
+    let mark = |used: &mut Vec<Vec<bool>>, ma: i32, ms: i32, mi: i32, mis: i32| {
+        for r in ma..ma + ms {
+            while used.len() <= r as usize {
+                used.push(vec![false; minor_count]);
+            }
+            let row = &mut used[r as usize];
+            for c in mi..mi + mis {
+                if row.len() <= c as usize {
+                    row.resize(c as usize + 1, false);
+                }
+                row[c as usize] = true;
+            }
+        }
+    };
+    let mut placed: Vec<Option<(i32, i32, i32, i32)>> = vec![None; want.len()];
+    // Items fixed on both axes first, then those fixed on the major axis.
+    for (i, w) in want.iter().enumerate() {
+        let (ma, ms, mi, mis) = flip(*w);
+        if let (Some(ma), Some(mi)) = (ma, mi) {
+            mark(&mut used, ma, ms, mi, mis);
+            placed[i] = Some((ma, ms, mi, mis));
+        }
+    }
+    let mut cursors: Vec<i32> = Vec::new();
+    for (i, w) in want.iter().enumerate() {
+        let (ma, ms, mi, mis) = flip(*w);
+        if let (Some(ma), None) = (ma, mi) {
+            let start = if dense {
+                0
+            } else {
+                cursors.get(ma as usize).copied().unwrap_or(0)
+            };
+            let mut c = start;
+            while !fits(&used, ma, ms, c, mis) {
+                c += 1;
+            }
+            mark(&mut used, ma, ms, c, mis);
+            if cursors.len() <= ma as usize {
+                cursors.resize(ma as usize + 1, 0);
+            }
+            cursors[ma as usize] = c + mis;
+            placed[i] = Some((ma, ms, c, mis));
+        }
+    }
+    let (mut cur_ma, mut cur_mi) = (0i32, 0i32);
+    for (i, w) in want.iter().enumerate() {
+        if placed[i].is_some() {
+            continue;
+        }
+        let (_, ms, mi, mis) = flip(*w);
+        if dense {
+            (cur_ma, cur_mi) = (0, 0);
+        }
+        match mi {
+            Some(mi) => {
+                if mi < cur_mi {
+                    cur_ma += 1;
+                }
+                while !fits(&used, cur_ma, ms, mi, mis) {
+                    cur_ma += 1;
+                }
+                cur_mi = mi;
+                mark(&mut used, cur_ma, ms, mi, mis);
+                placed[i] = Some((cur_ma, ms, mi, mis));
+            }
+            None => {
+                let mis = mis.min(minor_count as i32);
+                loop {
+                    if cur_mi + mis > minor_count as i32 {
+                        cur_mi = 0;
+                        cur_ma += 1;
+                    }
+                    if fits(&used, cur_ma, ms, cur_mi, mis) {
+                        break;
+                    }
+                    cur_mi += 1;
+                }
+                mark(&mut used, cur_ma, ms, cur_mi, mis);
+                placed[i] = Some((cur_ma, ms, cur_mi, mis));
+                cur_mi += mis;
+            }
+        }
+    }
+    let areas: Vec<Area> = kids
+        .iter()
+        .zip(placed)
+        .map(|(&c, p)| {
+            let (ma, ms, mi, mis) = p.expect("every item is placed");
+            let (r, rs, co, cs) = if column_flow {
+                (mi, mis, ma, ms)
+            } else {
+                (ma, ms, mi, mis)
+            };
+            Area {
+                item: c,
+                row: r as u32,
+                rows: rs as u32,
+                col: co as u32,
+                cols: cs as u32,
+            }
+        })
+        .collect();
+    let rows = areas
+        .iter()
+        .map(|a| a.row + a.rows)
+        .max()
+        .unwrap_or(0)
+        .max(rows_t.defs.len() as u32 + row_shift as u32);
+    let cols = areas
+        .iter()
+        .map(|a| a.col + a.cols)
+        .max()
+        .unwrap_or(0)
+        .max(cols_t.defs.len() as u32 + col_shift as u32);
+    let row_defs = (0..rows as i32)
+        .map(|i| rows_t.def(i - row_shift))
+        .collect();
+    let col_defs = (0..cols as i32)
+        .map(|i| cols_t.def(i - col_shift))
+        .collect();
+    // Absolute children take no part in placement, and lines outside the
+    // grid count as its padding edges.
+    let inside = |l: Option<i32>, shift: i32, n: u32| {
+        l.map(|l| l + shift).filter(|&l| l >= 0 && l <= n as i32)
+    };
+    let abs = cx
+        .boxes
+        .children(b)
+        .filter(|&c| cx.has(c, ABS))
+        .map(|c| {
+            let l = &cx.style(c).grid_lines;
+            let [r0, r1] = abs_lines(&rows_t, grid_line(&l[0]), grid_line(&l[1]));
+            let [c0, c1] = abs_lines(&cols_t, grid_line(&l[2]), grid_line(&l[3]));
+            let r = |l| inside(l, row_shift, rows);
+            let c_ = |l| inside(l, col_shift, cols);
+            (c, [r(r0), r(r1), c_(c0), c_(c1)])
+        })
+        .collect();
+    (areas, row_defs, col_defs, abs)
+}
+
+type Abs = Vec<(u32, [Option<i32>; 4])>;
+
+/// Where line `l` is along an axis whose tracks are `at`, from the
+/// padding box, as the start or `end` of an area. `None` is the padding
+/// box's own edge; `padding` is the padding before the content box and
+/// `size` the padding box's length.
+fn line_at(at: &[[f32; 2]], l: Option<i32>, end: bool, padding: f32, size: f32) -> f32 {
+    let Some(l) = l else {
+        return if end { size } else { 0.0 };
+    };
+    let l = l as usize;
+    padding
+        + match (end, at.get(l), l.checked_sub(1).and_then(|p| at.get(p))) {
+            (true, _, Some(t)) => t[1],
+            (false, Some(t), _) => t[0],
+            (_, None, Some(t)) => t[1],
+            (_, Some(t), None) => t[0],
+            (_, None, None) => 0.0,
+        }
+}
+
+/// What an item asks of the tracks it spans: where, and its min-content
+/// and max-content sizes (margin box).
+struct Ask {
+    at: u32,
+    span: u32,
+    min: f32,
+    max: f32,
+}
+
+/// The kind of room the tracks are sized in.
+#[derive(Clone, Copy, PartialEq)]
+enum Room {
+    MinContent,
+    MaxContent,
+    Definite(f32),
+}
+
+/// Sizes one axis's tracks (CSS Grid 12.3-12.7, simplified for items
+/// spanning several tracks).
+fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) -> Vec<f32> {
+    let n = defs.len();
+    let pct_base = match room {
+        Room::Definite(w) => w,
+        _ => f32::NAN,
+    };
+    let fixed = |lp: Lp| {
+        if pct_base.is_nan() && lp.has_pct() {
+            None
+        } else {
+            Some(lp.of(pct_base))
+        }
+    };
+    let mut base = vec![0.0f32; n];
+    let mut limit = vec![f32::INFINITY; n];
+    for (i, d) in defs.iter().enumerate() {
+        if let Br::Fixed(lp) = d.min {
+            base[i] = fixed(lp).unwrap_or(0.0);
+        }
+        if let Br::Fixed(lp) = d.max {
+            limit[i] = fixed(lp).unwrap_or(f32::INFINITY);
+        }
+    }
+    let flexible = |i: usize| matches!(defs[i].max, Br::Fr(_));
+    let intrinsic_min = |i: usize| !matches!(defs[i].min, Br::Fixed(lp) if fixed(lp).is_some());
+    let intrinsic_max =
+        |i: usize| !matches!(defs[i].max, Br::Fixed(lp) if fixed(lp).is_some()) && !flexible(i);
+    // Asked-for sizes, by span so smaller spans come first.
+    let mut order: Vec<usize> = (0..asks.len()).collect();
+    order.sort_by_key(|&k| asks[k].span);
+    let mut grown = vec![f32::NEG_INFINITY; n];
+    for &k in &order {
+        let a = &asks[k];
+        let span = a.at as usize..(a.at + a.span) as usize;
+        let crosses_flex = span.clone().any(flexible);
+        if a.span > 1 && crosses_flex {
+            continue;
+        }
+        let gaps = gap * (a.span - 1) as f32;
+        let min_ask = match room {
+            Room::MaxContent => a.max,
+            _ => a.min,
+        };
+        // The minimums.
+        let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_min(i)).collect();
+        let have: f32 = span.clone().map(|i| base[i]).sum::<f32>() + gaps;
+        if !targets.is_empty() && min_ask > have {
+            let wants: Vec<f32> = targets
+                .iter()
+                .map(|&i| match defs[i].min {
+                    Br::MaxContent => a.max,
+                    _ => min_ask,
+                })
+                .collect();
+            let extra = (wants.iter().cloned().fold(0.0, f32::max) - have) / targets.len() as f32;
+            for &i in &targets {
+                base[i] += extra.max(0.0);
+            }
+        }
+        // The maximums.
+        let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_max(i)).collect();
+        if !targets.is_empty() {
+            let have: f32 = span
+                .clone()
+                .map(|i| {
+                    if grown[i] > f32::NEG_INFINITY {
+                        grown[i]
+                    } else if limit[i].is_finite() {
+                        limit[i]
+                    } else {
+                        base[i]
+                    }
+                })
+                .sum::<f32>()
+                + gaps;
+            for &i in &targets {
+                let want = match (defs[i].max, defs[i].fit) {
+                    (_, Some(lp)) => a.max.min(fixed(lp).unwrap_or(a.max)).max(a.min),
+                    (Br::MinContent, _) => a.min,
+                    _ => a.max,
+                };
+                let add = ((want - have) / targets.len() as f32).max(0.0);
+                let now = if grown[i] > f32::NEG_INFINITY {
+                    grown[i]
+                } else {
+                    base[i]
+                };
+                grown[i] = grown[i].max(now + add);
+            }
+        }
+    }
+    for i in 0..n {
+        if intrinsic_max(i) {
+            limit[i] = if grown[i] > f32::NEG_INFINITY {
+                grown[i]
+            } else {
+                base[i]
+            };
+        }
+        if limit[i] < base[i] {
+            limit[i] = base[i];
+        }
+    }
+    // Items crossing flexible tracks raise their minimums.
+    for a in asks {
+        let span = a.at as usize..(a.at + a.span) as usize;
+        let flex: Vec<usize> = span
+            .clone()
+            .filter(|&i| flexible(i) && intrinsic_min(i))
+            .collect();
+        if flex.is_empty() {
+            continue;
+        }
+        let ask = if room == Room::MaxContent {
+            a.max
+        } else {
+            a.min
+        };
+        let have: f32 = span.map(|i| base[i]).sum::<f32>() + gap * (a.span - 1) as f32;
+        if ask > have {
+            let add = (ask - have) / flex.len() as f32;
+            for &i in &flex {
+                base[i] += add;
+            }
+        }
+    }
+    let gaps = gap * n.saturating_sub(1) as f32;
+    // Grow tracks towards their limits.
+    match room {
+        Room::Definite(avail) => {
+            let mut free = avail - base.iter().sum::<f32>() - gaps;
+            while free > 0.001 {
+                let growing: Vec<usize> = (0..n)
+                    .filter(|&i| !flexible(i) && limit[i] > base[i] + 0.001)
+                    .collect();
+                if growing.is_empty() {
+                    break;
+                }
+                let share = free / growing.len() as f32;
+                for &i in &growing {
+                    let add = share.min(limit[i] - base[i]);
+                    base[i] += add;
+                    free -= add;
+                }
+            }
+        }
+        Room::MaxContent => {
+            for i in 0..n {
+                if !flexible(i) && limit[i].is_finite() {
+                    base[i] = limit[i];
+                }
+            }
+        }
+        Room::MinContent => {}
+    }
+    // Flexible tracks.
+    let frs: Vec<usize> = (0..n).filter(|&i| flexible(i)).collect();
+    if !frs.is_empty() {
+        let fr = |i: usize| match defs[i].max {
+            Br::Fr(f) => f,
+            _ => 0.0,
+        };
+        let size = match room {
+            Room::Definite(avail) => {
+                let mut inflexible = vec![false; n];
+                loop {
+                    let left = avail
+                        - gaps
+                        - (0..n)
+                            .filter(|&i| !flexible(i) || inflexible[i])
+                            .map(|i| base[i])
+                            .sum::<f32>();
+                    let sum: f32 = frs
+                        .iter()
+                        .filter(|&&i| !inflexible[i])
+                        .map(|&i| fr(i))
+                        .sum::<f32>();
+                    let unit = left.max(0.0) / sum.max(1.0);
+                    let mut changed = false;
+                    for &i in &frs {
+                        if !inflexible[i] && base[i] > unit * fr(i) {
+                            inflexible[i] = true;
+                            changed = true;
+                        }
+                    }
+                    if !changed || frs.iter().all(|&i| inflexible[i]) {
+                        break unit;
+                    }
+                }
+            }
+            _ => {
+                let mut unit = 0.0f32;
+                for &i in &frs {
+                    unit = unit.max(base[i] / fr(i).max(1.0).min(fr(i).max(f32::MIN_POSITIVE)));
+                }
+                for a in asks {
+                    let span = a.at as usize..(a.at + a.span) as usize;
+                    let sum: f32 = span.clone().map(fr).sum();
+                    if sum <= 0.0 {
+                        continue;
+                    }
+                    let ask = if room == Room::MaxContent {
+                        a.max
+                    } else {
+                        a.min
+                    };
+                    let rest: f32 = span.filter(|&i| !flexible(i)).map(|i| base[i]).sum::<f32>()
+                        + gap * (a.span - 1) as f32;
+                    unit = unit.max((ask - rest) / sum.max(1.0));
+                }
+                unit
+            }
+        };
+        for &i in &frs {
+            base[i] = base[i].max(size * fr(i));
+        }
+    }
+    // `auto` tracks stretch into what is left.
+    if let (Room::Definite(avail), true) = (room, stretch) {
+        let free = avail - base.iter().sum::<f32>() - gaps;
+        let autos: Vec<usize> = (0..n).filter(|&i| defs[i].max == Br::Auto).collect();
+        if free > 0.0 && !autos.is_empty() {
+            for &i in &autos {
+                base[i] += free / autos.len() as f32;
+            }
+        }
+    }
+    base
+}
+
+/// Where each track starts and ends, with free space spread by `align`.
+fn positions(sizes: &[f32], gap: f32, free: f32, align: Align) -> Vec<[f32; 2]> {
+    let n = sizes.len() as f32;
+    let (start, between) = match align {
+        Align::End | Align::FlexEnd | Align::Right => (free, 0.0),
+        Align::Center => (free / 2.0, 0.0),
+        Align::SpaceBetween if n > 1.0 && free > 0.0 => (0.0, free / (n - 1.0)),
+        Align::SpaceAround if free > 0.0 => (free / n / 2.0, free / n),
+        Align::SpaceEvenly if free > 0.0 => (free / (n + 1.0), free / (n + 1.0)),
+        _ => (0.0, 0.0),
+    };
+    let mut x = start;
+    sizes
+        .iter()
+        .map(|s| {
+            let track = [x, x + s];
+            x += s + gap + between;
+            track
+        })
+        .collect()
+}
+
+fn stretches(a: Align) -> bool {
+    matches!(a, Align::Normal | Align::Stretch)
+}
+
+/// The width or height an area spans.
+fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
+    let (first, last) = (start as usize, (start + n) as usize - 1);
+    match (at.get(first), at.get(last.min(at.len().saturating_sub(1)))) {
+        (Some(a), Some(b)) => b[1] - a[0],
+        _ => 0.0,
+    }
+}
+
+/// Step 1: places the items and sizes the columns at their narrowest and
+/// widest.
+pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
+    let s = cx.style(b);
+    let (areas, _, cols, _) = place(cx, b, f32::NAN, f32::NAN);
+    let asks: Vec<Ask> = areas
+        .iter()
+        .map(|a| Ask {
+            at: a.col,
+            span: a.cols,
+            min: contribution(cx, v, a.item, false),
+            max: contribution(cx, v, a.item, true),
+        })
+        .collect();
+    let g = gap(s.column_gap, f32::NAN);
+    let gaps = g * cols.len().saturating_sub(1) as f32;
+    let min: f32 = size_tracks(&cols, &asks, Room::MinContent, g, false)
+        .iter()
+        .sum::<f32>()
+        + gaps;
+    let max: f32 = size_tracks(&cols, &asks, Room::MaxContent, g, false)
+        .iter()
+        .sum::<f32>()
+        + gaps;
+    (min, max)
+}
+
+pub(crate) fn self_align(container: Align, item: Align) -> Align {
+    match (item, container) {
+        (Align::Auto, Align::Legacy) => Align::Normal,
+        (Align::Auto, c) => c,
+        (a, _) => a,
+    }
+}
+
+/// Step 2: places the items, sizes the columns and sets item widths.
+pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
+    let s = cx.style(b);
+    let out = v.get(b);
+    let cbw = out.content_w();
+    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let (areas, row_defs, col_defs, abs_lines) = place(cx, b, cbw, cbh);
+
+    let g = gap(s.column_gap, cbw);
+    let asks: Vec<Ask> = areas
+        .iter()
+        .map(|a| Ask {
+            at: a.col,
+            span: a.cols,
+            min: contribution(cx, v, a.item, false),
+            max: contribution(cx, v, a.item, true),
+        })
+        .collect();
+    let sizes = size_tracks(
+        &col_defs,
+        &asks,
+        Room::Definite(cbw),
+        g,
+        stretches(s.justify_content),
+    );
+    let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
+    let col_at = positions(&sizes, g, cbw - used, s.justify_content);
+    for a in &areas {
+        let w = span_size(&col_at, a.col, a.cols);
+        let st = cx.style(a.item);
+        let js = self_align(s.justify_items, st.justify_self);
+        let fill = stretches(js) && cx.kind(a.item) != Kind::Replaced;
+        set_width(
+            cx,
+            v,
+            a.item,
+            w,
+            f32::NAN,
+            if fill { Fit::Fill } else { Fit::Shrink(w) },
+        );
+        v.set(a.item).fixed_h = f32::NAN;
+    }
+    let data = GridData {
+        areas,
+        col_at,
+        row_at: Vec::new(),
+        row_defs,
+        abs_lines,
+        abs: Vec::new(),
+    };
+    v.set(b).extra = Some(Arc::new(Extra::Grid(data)));
+}
+
+/// Step 3: sizes the rows, stretches and places the items.
+pub fn finish(cx: &Cx, v: &mut View, b: u32) {
+    let s = cx.style(b);
+    let out = v.get(b).clone();
+    let (x0, y0) = (out.content_x(), out.content_y());
+    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let Some(Extra::Grid(d)) = out.extra.as_deref() else {
+        return;
+    };
+    let mut d = d.clone();
+    let g = gap(s.row_gap, cbh);
+    let asks: Vec<Ask> = d
+        .areas
+        .iter()
+        .map(|a| {
+            let h = v.get(a.item).outer_h();
+            Ask {
+                at: a.row,
+                span: a.rows,
+                min: h,
+                max: h,
+            }
+        })
+        .collect();
+    let room = if cbh.is_nan() {
+        Room::MaxContent
+    } else {
+        Room::Definite(cbh)
+    };
+    let stretch = stretches(s.align_content);
+    let mut sizes = size_tracks(&d.row_defs, &asks, room, g, stretch);
+    let mut g = g;
+    let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
+    let h = used_height(cx, v, b, used);
+    let mut free = if cbh.is_nan() { 0.0 } else { cbh - used };
+    // With an unknown height, percentage rows and gaps count as auto and
+    // 0 to find the height, then take their share of it.
+    let pct = |br: Br| matches!(br, Br::Fixed(lp) if lp.has_pct());
+    let pct_rows = d.row_defs.iter().any(|t| pct(t.min) || pct(t.max));
+    if cbh.is_nan() && (pct_rows || s.row_gap.is_some_and(|g| g.has_pct())) {
+        let content = h - out.bp()[1];
+        g = gap(s.row_gap, content);
+        sizes = size_tracks(&d.row_defs, &asks, Room::Definite(content), g, stretch);
+        let used: f32 = sizes.iter().sum::<f32>() + g * sizes.len().saturating_sub(1) as f32;
+        free = content - used;
+    }
+    d.row_at = positions(&sizes, g, free, s.align_content);
+    let mut baseline = f32::NAN;
+    for a in &d.areas {
+        let c = a.item;
+        let st = cx.style(c);
+        let area_w = span_size(&d.col_at, a.col, a.cols);
+        let area_h = span_size(&d.row_at, a.row, a.rows);
+        let al = self_align(s.align_items, st.align_self);
+        let o = v.get(c).clone();
+        let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
+        if stretches(al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
+            let h = (area_h - o.margin[0] - o.margin[2] - o.bp()[1]).max(0.0);
+            let h = clamp_height(cx, v, c, h, (o.h - o.bp()[1]).max(0.0)) + o.bp()[1];
+            if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {
+                relayout(cx, v, c, o.w, h);
+            }
+        }
+        let o = v.get(c).clone();
+        let free_h = area_h - o.outer_h();
+        let dy = match (st.margin[0].is_none(), st.margin[2].is_none()) {
+            (true, true) => free_h.max(0.0) / 2.0,
+            (true, false) => free_h.max(0.0),
+            (false, true) => 0.0,
+            _ => match al {
+                Align::End | Align::FlexEnd => free_h,
+                Align::Center => free_h / 2.0,
+                _ => 0.0,
+            },
+        };
+        let free_w = area_w - o.outer_w();
+        let js = self_align(s.justify_items, st.justify_self);
+        let dx = if st.margin[1].is_none() || st.margin[3].is_none() {
+            0.0
+        } else {
+            match js {
+                Align::End | Align::FlexEnd | Align::Right => free_w,
+                Align::Center => free_w / 2.0,
+                _ => 0.0,
+            }
+        };
+        let x = x0 + d.col_at.get(a.col as usize).map_or(0.0, |t| t[0]) + dx + o.margin[3];
+        let y = y0 + d.row_at.get(a.row as usize).map_or(0.0, |t| t[0]) + dy + o.margin[0];
+        if baseline.is_nan() && a.row == 0 {
+            baseline = y + if o.baseline.is_nan() { o.h } else { o.baseline };
+        }
+        let w = v.set(c);
+        w.x = x;
+        w.y = y;
+        w.lp = b;
+    }
+    let pad = v.get(b).padding;
+    let padding_box = [
+        out.w - out.border[1] - out.border[3],
+        h - out.border[0] - out.border[2],
+    ];
+    d.abs = d
+        .abs_lines
+        .iter()
+        .map(|&(c, [r0, r1, c0, c1])| {
+            let x0 = line_at(&d.col_at, c0, false, pad[3], padding_box[0]);
+            let x1 = line_at(&d.col_at, c1, true, pad[3], padding_box[0]);
+            let y0 = line_at(&d.row_at, r0, false, pad[0], padding_box[1]);
+            let y1 = line_at(&d.row_at, r1, true, pad[0], padding_box[1]);
+            (c, [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)])
+        })
+        .collect();
+    for c in cx.boxes.children(b) {
+        if cx.has(c, ABS) {
+            // An absolute child starts from the padding box's corner.
+            let border = v.get(b).border;
+            let o = v.set(c);
+            o.static_pos = [border[3], border[0]];
+            o.lp = b;
+        }
+    }
+    let o = v.set(b);
+    o.h = h;
+    o.baseline = baseline;
+    o.last_baseline = baseline;
+    o.mt = Collapse::of(o.margin[0]);
+    o.mb = Collapse::of(o.margin[2]);
+    o.through = false;
+    o.extra = Some(Arc::new(Extra::Grid(d)));
+}

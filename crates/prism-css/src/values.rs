@@ -1,0 +1,1261 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! CSS values: reading them from tokens, working out their computed
+//! values, and writing them back as CSS text.
+//!
+//! One [`Value`] type holds both what a style sheet says (the *specified*
+//! value, like `2em`) and what it works out to (the *computed* value, like
+//! `32px`). Each property's row in the table names its [`Type`], and the
+//! type decides which values are allowed and how they are computed.
+
+use crate::anim::{self, Easing, Frames, Func};
+use crate::color::Color;
+use crate::grid::{self, Grid};
+use crate::style::ComputedStyle;
+use crate::tokens::Tok;
+use prism_core::Map;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// Units a length can have. A percentage counts as a unit here too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unit {
+    Percent,
+    Px,
+    Cm,
+    Mm,
+    Q,
+    In,
+    Pt,
+    Pc,
+    Em,
+    Rem,
+    Ex,
+    Ch,
+    Vw,
+    Vh,
+    Vmin,
+    Vmax,
+}
+
+/// Every unit in the order of [`Unit`], with its name and how many pixels
+/// one of it is. Units that depend on the page (em, vw...) have 0 here.
+const UNITS: [(Unit, &str, f32); 16] = [
+    (Unit::Percent, "%", 0.0),
+    (Unit::Px, "px", 1.0),
+    (Unit::Cm, "cm", 96.0 / 2.54),
+    (Unit::Mm, "mm", 96.0 / 25.4),
+    (Unit::Q, "q", 96.0 / 101.6),
+    (Unit::In, "in", 96.0),
+    (Unit::Pt, "pt", 96.0 / 72.0),
+    (Unit::Pc, "pc", 16.0),
+    (Unit::Em, "em", 0.0),
+    (Unit::Rem, "rem", 0.0),
+    (Unit::Ex, "ex", 0.0),
+    (Unit::Ch, "ch", 0.0),
+    (Unit::Vw, "vw", 0.0),
+    (Unit::Vh, "vh", 0.0),
+    (Unit::Vmin, "vmin", 0.0),
+    (Unit::Vmax, "vmax", 0.0),
+];
+
+impl Unit {
+    pub fn name(self) -> &'static str {
+        UNITS[self as usize].1
+    }
+
+    fn from_name(name: &str) -> Option<Unit> {
+        let row = UNITS[1..].iter().find(|u| u.1.eq_ignore_ascii_case(name))?;
+        Some(row.0)
+    }
+}
+
+/// `inherit`, `initial` and `unset`: words every property takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wide {
+    Inherit,
+    Initial,
+    Unset,
+}
+
+/// A font family: one of the generic ones, or a name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// An index into [`GENERIC_FAMILIES`].
+    Generic(u8),
+    /// A family name.
+    Named(Box<str>),
+}
+
+pub const GENERIC_FAMILIES: [&str; 7] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+];
+
+/// A `calc()` sum: one amount per unit, plus plain numbers.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sum {
+    /// Amounts in the order of [`Unit`]; the last slot is plain numbers.
+    pub amounts: [f32; 17],
+    /// Which slots were written, one bit each.
+    pub used: u32,
+}
+
+const NUMBER: usize = 16;
+
+/// One CSS value, specified or computed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    /// A keyword: its place in the property type's list of words.
+    Keyword(u8),
+    /// A number with no unit, like a `line-height` of `1.5`.
+    Number(f32),
+    /// A length or percentage as written, like `2em` or `50%`.
+    Length(f32, Unit),
+    /// A `calc()` as written.
+    Calc(Box<Sum>),
+    /// A length worked out to pixels.
+    Px(f32),
+    /// A computed percentage, which layout resolves later.
+    Percent(f32),
+    /// A computed `calc()` that keeps both pixels and a percentage.
+    PxPercent(f32, f32),
+    /// An angle and its unit, as a place in [`ANGLE_UNITS`]. Computed
+    /// angles are in degrees.
+    Angle(f32, u8),
+    Color(Color),
+    Families(Arc<[Family]>),
+    /// A name the page made up, like a counter style's.
+    Ident(Box<str>),
+    /// A quoted string.
+    Str(Box<str>),
+    /// Two or more values, like the two lengths of `border-spacing`.
+    List(Arc<[Value]>),
+    /// Grid tracks or a grid line.
+    Grid(Arc<Grid>),
+    /// How progress eases, as `animation-timing-function` says.
+    Easing(Easing),
+    /// The functions of a `transform`.
+    Transform(Arc<[Func]>),
+    /// A computed `animation-name` that a `@keyframes` rule has.
+    Frames(Frames),
+    Wide(Wide),
+}
+
+// Values never hold NaN (reading refuses numbers that are not finite), so
+// equal values always compare equal.
+impl Eq for Value {}
+
+impl Hash for Value {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            Value::Keyword(k) => k.hash(h),
+            Value::Number(n) | Value::Px(n) | Value::Percent(n) => n.to_bits().hash(h),
+            Value::Length(n, unit) => (n.to_bits(), unit).hash(h),
+            Value::Calc(sum) => sum.amounts.map(f32::to_bits).hash(h),
+            Value::PxPercent(a, b) => (a.to_bits(), b.to_bits()).hash(h),
+            Value::Angle(n, unit) => (n.to_bits(), unit).hash(h),
+            Value::Color(c) => c.hash(h),
+            Value::Families(f) => f.hash(h),
+            Value::Ident(s) | Value::Str(s) => s.hash(h),
+            Value::List(list) => list.hash(h),
+            Value::Grid(g) => g.to_css().hash(h),
+            Value::Easing(e) => e.hash(h),
+            Value::Transform(f) => f.hash(h),
+            Value::Frames(f) => f.hash(h),
+            Value::Wide(w) => w.hash(h),
+        }
+    }
+}
+
+/// The kinds of value a property can take: the last column of the table.
+pub(crate) enum Type {
+    /// One of a list of words.
+    Keywords(&'static [&'static str]),
+    /// `display`: one of a list of values, which can also be written as
+    /// two or three words, like `inline flow-root` for `inline-block`.
+    Display(&'static [&'static str]),
+    /// A length, maybe a percentage, maybe some keywords like `auto`.
+    Length {
+        min0: bool,
+        percent: bool,
+        words: &'static [&'static str],
+    },
+    /// A border width: a length, `thin`, `medium` or `thick`.
+    LineWidth,
+    Color,
+    FontFamily,
+    FontSize,
+    /// `normal`, `italic`, `oblique` or `oblique` with an angle.
+    FontStyle,
+    FontWeight,
+    LineHeight,
+    /// An alignment word, maybe after `safe` or `unsafe`, which are kept
+    /// as the [`SAFE`] and [`UNSAFE`] bits of the keyword's number.
+    Align(&'static [&'static str]),
+    /// The first word (`none`), or any of the others, each once. The
+    /// keyword's number has one bit per word: bit 0 is the second word.
+    Flags(&'static [&'static str]),
+    /// A list marker: a word, a string, or a counter style's name.
+    Counter(&'static [&'static str]),
+    /// A whole number, or one of the words.
+    Integer(&'static [&'static str]),
+    Number {
+        min0: bool,
+        /// Takes percentages, as fractions: 50% is 0.5.
+        percent: bool,
+        /// Computed values are kept between 0 and 1.
+        up_to_1: bool,
+    },
+    /// One or two lengths, for across and down.
+    Spacing,
+    /// `grid-template-columns` and `-rows`.
+    Tracks,
+    /// `grid-auto-columns` and `-rows`: track sizes only.
+    AutoTracks,
+    /// `grid-row-start` and friends.
+    GridLine,
+    /// Values of the inner type, separated by commas, like the
+    /// `animation-*` properties take.
+    List(&'static Type),
+    /// A time, like `2s` or `150ms`, kept as seconds.
+    Time {
+        min0: bool,
+    },
+    /// An easing function, like `ease-in` or `steps(4)`.
+    Easing,
+    /// `none`, or functions like `rotate(45deg) scale(2)`.
+    Transform,
+    /// Where a transform turns and stretches around: x and y, as words,
+    /// lengths or percentages.
+    Origin,
+    /// `none` or the name of a `@keyframes` rule.
+    Names,
+    /// How many times an animation plays: a number or `infinite`.
+    Count,
+    /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
+    Ratio,
+}
+
+/// In an [`Type::Align`] keyword, the bit for `safe`.
+pub const SAFE: u8 = 64;
+/// In an [`Type::Align`] keyword, the bit for `unsafe`.
+pub const UNSAFE: u8 = 128;
+
+/// Angle units, with how many degrees one of each is.
+const ANGLE_UNITS: [(&str, f32); 4] = [
+    ("deg", 1.0),
+    ("grad", 0.9),
+    ("rad", 180.0 / std::f32::consts::PI),
+    ("turn", 360.0),
+];
+
+/// `font-size` keywords; the first eight are fixed sizes, in pixels below.
+const FONT_SIZES: [&str; 10] = [
+    "xx-small",
+    "x-small",
+    "small",
+    "medium",
+    "large",
+    "x-large",
+    "xx-large",
+    "xxx-large",
+    "larger",
+    "smaller",
+];
+const FONT_SIZE_PX: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0];
+
+/// Border widths for `thin`, `medium` and `thick`.
+const LINE_WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
+const LINE_WIDTH_PX: [f32; 3] = [1.0, 3.0, 5.0];
+
+const FONT_WEIGHTS: [&str; 4] = ["normal", "bold", "bolder", "lighter"];
+
+impl Type {
+    /// The keywords this type takes.
+    pub fn words(&self) -> &'static [&'static str] {
+        match self {
+            Type::Keywords(words)
+            | Type::Display(words)
+            | Type::Length { words, .. }
+            | Type::Align(words)
+            | Type::Flags(words)
+            | Type::Counter(words)
+            | Type::Integer(words) => words,
+            Type::LineWidth => &LINE_WIDTHS,
+            Type::FontSize => &FONT_SIZES,
+            Type::FontWeight => &FONT_WEIGHTS,
+            Type::LineHeight => &["normal"],
+            Type::FontStyle => &["normal", "italic", "oblique"],
+            Type::Tracks | Type::Transform | Type::Names => &["none"],
+            Type::GridLine => &["auto"],
+            Type::Count => &["infinite"],
+            Type::Ratio => &["auto"],
+            Type::List(inner) => inner.words(),
+            Type::Color
+            | Type::FontFamily
+            | Type::Number { .. }
+            | Type::Spacing
+            | Type::AutoTracks
+            | Type::Time { .. }
+            | Type::Easing
+            | Type::Origin => &[],
+        }
+    }
+
+    /// Reads one value of this type, or `None` if the tokens are not one.
+    pub fn parse(&self, input: &mut Input) -> Option<Value> {
+        input.attempt(|input| self.read(input))
+    }
+
+    fn read(&self, input: &mut Input) -> Option<Value> {
+        if let Type::List(inner) = self {
+            let mut items = vec![inner.parse(input)?];
+            while let Some(Tok::Comma) = input.peek() {
+                input.next();
+                items.push(inner.parse(input)?);
+            }
+            return Some(Value::List(items.into()));
+        }
+        if let Type::Origin = self {
+            return origin(input);
+        }
+        if let Type::Ratio = self {
+            return ratio(input);
+        }
+        if let Type::Display(words) = self {
+            return display(input, words);
+        }
+        if let Type::FontStyle = self {
+            return oblique(input);
+        }
+        if let Type::Align(words) = self {
+            return align(input, words);
+        }
+        if let Type::Flags(words) = self {
+            return flags(input, words);
+        }
+        if let Some(word) = phrase(input, self.words()) {
+            return Some(Value::Keyword(word));
+        }
+        match self {
+            Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
+            Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin | Type::Ratio => None,
+            Type::Names => input.attempt(|input| match input.next()? {
+                // A quoted name that is a keyword keeps its quotes.
+                Tok::Str(text)
+                    if is_wide(text)
+                        || ["none", "default"]
+                            .iter()
+                            .any(|w| text.eq_ignore_ascii_case(w)) =>
+                {
+                    Some(Value::Str(text.clone()))
+                }
+                Tok::Str(text) => Some(Value::Ident(text.clone())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                _ => None,
+            }),
+            Type::Count => fraction(input, true, false),
+            Type::Time { min0 } => input.attempt(|input| {
+                let Tok::Dimension { value, unit } = input.next()? else {
+                    return None;
+                };
+                let s = match &**unit {
+                    u if u.eq_ignore_ascii_case("s") => *value,
+                    u if u.eq_ignore_ascii_case("ms") => value / 1000.0,
+                    _ => return None,
+                };
+                (s.is_finite() && !(*min0 && s < 0.0)).then_some(Value::Number(s))
+            }),
+            Type::Easing => anim::easing(input).map(Value::Easing),
+            Type::Transform => anim::transform(input),
+            Type::Counter(_) => input.attempt(|input| match input.next()? {
+                Tok::Str(text) => Some(Value::Str(text.clone())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                _ => None,
+            }),
+            Type::Integer(_) => integer(input),
+            Type::Number { min0, percent, .. } => fraction(input, *min0, *percent),
+            Type::Spacing => {
+                let across = length(input, true, false)?;
+                let down = length(input, true, false).unwrap_or_else(|| across.clone());
+                Some(Value::List([across, down].into()))
+            }
+            Type::Tracks => grid::tracks(input, true),
+            Type::AutoTracks => grid::tracks(input, false),
+            Type::GridLine => grid::line(input),
+            Type::Length { min0, percent, .. } => length(input, *min0, *percent),
+            Type::LineWidth => length(input, true, false),
+            Type::FontSize => length(input, true, true),
+            Type::Color => Color::parse(input).map(Value::Color),
+            Type::FontFamily => families(input),
+            Type::FontWeight => match number(input)? {
+                Value::Number(n) if !(1.0..=1000.0).contains(&n) => None,
+                n => Some(n),
+            },
+            Type::LineHeight => input
+                .attempt(|i| number(i).filter(|n| !matches!(n, Value::Number(v) if *v < 0.0)))
+                .or_else(|| length(input, true, true)),
+        }
+    }
+
+    /// Works out the computed value of `value`, which has this type.
+    pub fn compute(&self, value: &Value, cx: &Cx) -> Value {
+        match (self, value) {
+            (Type::List(inner), Value::List(items)) => {
+                Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
+            }
+            (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Ratio, Value::List(parts)) => {
+                let side = Type::Number {
+                    min0: true,
+                    percent: false,
+                    up_to_1: false,
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(_) => v.clone(),
+                    _ => side.compute(v, cx),
+                };
+                Value::List(parts.iter().map(at).collect())
+            }
+            (Type::Names, Value::Ident(name)) => match cx.keyframes.get(name) {
+                Some(rule) => Value::Frames(Frames::compute(rule, cx)),
+                None => value.clone(),
+            },
+            (Type::Origin, Value::List(xyz)) => {
+                let along = Type::Length {
+                    min0: false,
+                    percent: true,
+                    words: &[],
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(k) => Value::Percent(ORIGIN_PLACE[*k as usize].0),
+                    _ => along.compute(v, cx),
+                };
+                Value::List(xyz.iter().map(at).collect())
+            }
+            (Type::Color, Value::Color(c)) => Value::Color(c.resolve(cx.color)),
+            (Type::LineWidth, Value::Keyword(k)) => Value::Px(LINE_WIDTH_PX[*k as usize]),
+            (Type::LineWidth, v) => Value::Px(snap(cx.px(v, false))),
+            (Type::FontSize, Value::Keyword(k)) => Value::Px(match *k as usize {
+                k if k < FONT_SIZE_PX.len() => FONT_SIZE_PX[k],
+                8 => cx.parent_font_size * 1.2,
+                _ => cx.parent_font_size / 1.2,
+            }),
+            // A calc() can go below zero, but a font size cannot.
+            (Type::FontSize, v) => Value::Px(cx.px(v, true).max(0.0)),
+            (Type::FontStyle, Value::Angle(n, unit)) => {
+                Value::Angle(n * ANGLE_UNITS[*unit as usize].1, 0)
+            }
+            (Type::FontWeight, Value::Keyword(k)) => {
+                let parent = match cx.parent.font_weight() {
+                    Value::Number(n) => *n,
+                    _ => 400.0,
+                };
+                Value::Number(font_weight(*k, parent))
+            }
+            (Type::FontWeight, Value::Calc(sum)) => {
+                Value::Number(sum.amounts[NUMBER].clamp(1.0, 1000.0))
+            }
+            (Type::LineHeight, Value::Calc(sum)) if sum.is_number() => {
+                Value::Number(sum.amounts[NUMBER].max(0.0))
+            }
+            (Type::LineHeight, Value::Length(n, Unit::Percent)) => {
+                Value::Px(cx.font_size * n / 100.0)
+            }
+            (Type::LineHeight, Value::Calc(sum)) => {
+                Value::Px(cx.px_with_percent(sum, cx.font_size).max(0.0))
+            }
+            (Type::Integer(_), Value::Calc(sum)) => {
+                // Halves round up, as CSS asks.
+                Value::Number((sum.amounts[NUMBER] + 0.5).floor())
+            }
+            (Type::Number { up_to_1, min0, .. }, v) => {
+                let n = match v {
+                    Value::Calc(sum) if sum.is_number() => sum.amounts[NUMBER],
+                    Value::Calc(sum) => sum.amounts[0] / 100.0,
+                    Value::Number(n) => *n,
+                    _ => 0.0,
+                };
+                Value::Number(match (up_to_1, min0) {
+                    (true, _) => n.clamp(0.0, 1.0),
+                    (_, true) => n.max(0.0),
+                    _ => n,
+                })
+            }
+            (Type::Spacing, Value::List(list)) => Value::List(
+                list.iter()
+                    .map(|v| Value::Px(cx.px(v, false).max(0.0)))
+                    .collect(),
+            ),
+            (_, Value::Grid(g)) => Value::Grid(Arc::new(g.compute(cx))),
+            (_, Value::Length(n, Unit::Percent)) => Value::Percent(*n),
+            (_, Value::Length(..)) => Value::Px(cx.px(value, false)),
+            (_, Value::Calc(sum)) => {
+                let px = cx.px_with_percent(sum, 0.0);
+                let min0 = matches!(self, Type::Length { min0: true, .. });
+                match sum.used & 1 != 0 {
+                    false if min0 => Value::Px(px.max(0.0)),
+                    false => Value::Px(px),
+                    true if sum.used == 1 => Value::Percent(sum.amounts[0]),
+                    true => Value::PxPercent(px, sum.amounts[0]),
+                }
+            }
+            (_, v) => v.clone(),
+        }
+    }
+
+    /// Writes `value` back as CSS text.
+    pub fn to_css(&self, value: &Value) -> String {
+        match (self, value) {
+            (Type::Align(words), Value::Keyword(k)) => {
+                let lead = match *k & (SAFE | UNSAFE) {
+                    SAFE => "safe ",
+                    UNSAFE => "unsafe ",
+                    _ => "",
+                };
+                return format!("{lead}{}", words[(*k & !(SAFE | UNSAFE)) as usize]);
+            }
+            (Type::Flags(words), Value::Keyword(bits)) if *bits != 0 => {
+                let set = (1..words.len()).filter(|i| bits & 1 << (i - 1) != 0);
+                return set.map(|i| words[i]).collect::<Vec<_>>().join(" ");
+            }
+            (Type::List(inner), Value::List(items)) => {
+                let parts: Vec<String> = items.iter().map(|v| inner.to_css(v)).collect();
+                return parts.join(", ");
+            }
+            (Type::Time { .. }, Value::Number(s)) => return format!("{}s", num(*s)),
+            (Type::Origin, Value::List(xyz)) => {
+                let parts: Vec<String> = xyz
+                    .iter()
+                    .map(|v| match v {
+                        Value::Keyword(k) => ORIGIN_WORDS[*k as usize].to_owned(),
+                        _ => self.to_css(v),
+                    })
+                    .collect();
+                return parts.join(" ");
+            }
+            (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Ratio, Value::List(parts)) => {
+                let n = parts.len();
+                let lead = if n == 3 { "auto " } else { "" };
+                let [w, h] = [&parts[n - 2], &parts[n - 1]].map(|v| self.to_css(v));
+                return format!("{lead}{w} / {h}");
+            }
+            _ => {}
+        }
+        match value {
+            Value::Keyword(k) => self.words()[*k as usize].to_owned(),
+            Value::Number(n) => num(*n),
+            Value::Length(n, unit) => format!("{}{}", num(*n), unit.name()),
+            Value::Calc(sum) => sum.to_css(),
+            Value::Px(n) => format!("{}px", num(*n)),
+            Value::Percent(n) => format!("{}%", num(*n)),
+            Value::PxPercent(px, pct) => {
+                let mut sum = Sum::default();
+                sum.add_term(Unit::Percent as usize, *pct);
+                sum.add_term(Unit::Px as usize, *px);
+                sum.to_css()
+            }
+            Value::Angle(n, unit) => {
+                format!("oblique {}{}", num(*n), ANGLE_UNITS[*unit as usize].0)
+            }
+            Value::Color(c) => c.to_css(),
+            Value::Families(list) => list
+                .iter()
+                .map(|f| match f {
+                    Family::Generic(g) => GENERIC_FAMILIES[*g as usize].to_owned(),
+                    Family::Named(name) if needs_quotes(name) => format!("{name:?}"),
+                    Family::Named(name) => name.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            Value::Ident(name) => name.to_string(),
+            Value::Str(text) => format!("{text:?}"),
+            Value::List(list) if list.iter().all(|v| *v == list[0]) => self.to_css(&list[0]),
+            Value::List(list) => {
+                let parts: Vec<String> = list.iter().map(|v| self.to_css(v)).collect();
+                parts.join(" ")
+            }
+            Value::Grid(g) => g.to_css(),
+            Value::Easing(e) => e.to_css(),
+            Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
+            Value::Frames(f) => f.name().to_owned(),
+            Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
+        }
+    }
+}
+
+/// Reads one of `words`. A word can be a phrase of several words, which
+/// may come in any order (`dense row` is `row dense`), and `a=b` means `a`
+/// is another way to write `b`. Gives the place of the word in the list.
+fn phrase(input: &mut Input, words: &[&str]) -> Option<u8> {
+    let longest = words.iter().map(|w| w.split(' ').count()).max()?;
+    if longest == 1 {
+        return input.try_keyword(words);
+    }
+    let parts = |text: &str| {
+        let mut parts: Vec<String> = text.split(' ').map(str::to_owned).collect();
+        parts.sort();
+        parts
+    };
+    (1..=longest).rev().find_map(|n| {
+        input.attempt(|input| {
+            let read: Vec<String> = (0..n)
+                .map(|_| match input.next()? {
+                    Tok::Ident(w) => Some(w.to_ascii_lowercase()),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            let read = parts(&read.join(" "));
+            let place = words
+                .iter()
+                .position(|w| parts(w.split('=').next().unwrap_or(w)) == read)?;
+            match words[place].split_once('=') {
+                Some((_, to)) => words.iter().position(|w| *w == to).map(|p| p as u8),
+                None => Some(place as u8),
+            }
+        })
+    })
+}
+
+/// Reads an alignment value: a word, maybe after `safe` or `unsafe`.
+/// Spreading words (`stretch`, `space-between`), baselines and `auto`
+/// do not take them.
+fn align(input: &mut Input, words: &[&str]) -> Option<Value> {
+    input.attempt(|input| {
+        let overflow = input.try_keyword(&["safe", "unsafe"]);
+        let word = phrase(input, words)?;
+        let Some(overflow) = overflow else {
+            return Some(Value::Keyword(word));
+        };
+        let text = words[word as usize];
+        let spreads = ["auto", "stretch", "space-", "legacy"]
+            .iter()
+            .any(|w| text.starts_with(w))
+            || text.contains("baseline");
+        (!spreads).then_some(Value::Keyword(word | SAFE << overflow))
+    })
+}
+
+/// Reads flags: the first word alone, or any of the others, each once.
+fn flags(input: &mut Input, words: &[&str]) -> Option<Value> {
+    if input.try_keyword(&words[..1]).is_some() {
+        return Some(Value::Keyword(0));
+    }
+    let mut bits = 0u8;
+    while let Some(word) = input.try_keyword(&words[1..]) {
+        if bits & 1 << word != 0 {
+            return None;
+        }
+        bits |= 1 << word;
+    }
+    (bits != 0).then_some(Value::Keyword(bits))
+}
+
+/// Reads a whole number, or a `calc()` of numbers.
+pub(crate) fn integer(input: &mut Input) -> Option<Value> {
+    match input.peek()? {
+        Tok::Number { value, int: true } => {
+            let n = *value;
+            input.next();
+            Some(Value::Number(n))
+        }
+        _ => number(input).filter(|n| matches!(n, Value::Calc(_))),
+    }
+}
+
+/// Reads a number, or with `percent` a percentage as a fraction; or a
+/// `calc()` of either.
+/// `aspect-ratio`: `auto`, a ratio, or both in either order. A ratio is
+/// a list of its width and height, after `auto` if that was given too.
+fn ratio(input: &mut Input) -> Option<Value> {
+    let auto = |input: &mut Input| input.try_keyword(&["auto"]).is_some();
+    let before = auto(input);
+    let pair = input.attempt(|input| {
+        let w = fraction(input, true, false)?;
+        let h = input.attempt(|input| match input.next()? {
+            Tok::Delim('/') => fraction(input, true, false),
+            _ => None,
+        });
+        Some([w, h.unwrap_or(Value::Number(1.0))])
+    });
+    let after = !before && pair.is_some() && auto(input);
+    match pair {
+        None if before => Some(Value::Keyword(0)),
+        None => None,
+        Some(pair) if before || after => Some(Value::List(
+            [Value::Keyword(0), pair[0].clone(), pair[1].clone()].into(),
+        )),
+        Some(pair) => Some(Value::List(pair.into())),
+    }
+}
+
+fn fraction(input: &mut Input, min0: bool, percent: bool) -> Option<Value> {
+    input.attempt(|input| {
+        let n = match input.next()? {
+            Tok::Number { value, .. } => *value,
+            Tok::Percent(n) if percent => n / 100.0,
+            Tok::Function(name) if is_calc(name) => {
+                let sum = calc(&mut input.block())?;
+                let ok = sum.is_number() || (percent && sum.used == 1);
+                return ok.then(|| Value::Calc(Box::new(sum)));
+            }
+            _ => return None,
+        };
+        (n.is_finite() && !(min0 && n < 0.0)).then_some(Value::Number(n))
+    })
+}
+
+/// What a computed value can depend on.
+pub(crate) struct Cx<'a> {
+    pub parent: &'a ComputedStyle,
+    pub parent_font_size: f32,
+    /// This element's font size, once it is known.
+    pub font_size: f32,
+    /// The root element's font size, for `rem`.
+    pub root_font_size: f32,
+    /// The size of the window, for `vw` and `vh`.
+    pub viewport: (f32, f32),
+    /// The color `currentcolor` means.
+    pub color: Color,
+    /// The page's `@keyframes` rules, by name.
+    pub keyframes: &'a Map<Box<str>, Arc<anim::Rule>>,
+}
+
+impl Cx<'_> {
+    /// How many pixels one `unit` is. `for_font` is set while working out
+    /// `font-size` itself, where `em` means the parent's font size.
+    fn unit_px(&self, unit: Unit, for_font: bool) -> f32 {
+        let em = if for_font {
+            self.parent_font_size
+        } else {
+            self.font_size
+        };
+        let (w, h) = self.viewport;
+        match unit {
+            Unit::Em => em,
+            Unit::Rem => self.root_font_size,
+            // Without fonts yet, an x and a 0 are taken to be half an em.
+            Unit::Ex | Unit::Ch => em / 2.0,
+            Unit::Vw => w / 100.0,
+            Unit::Vh => h / 100.0,
+            Unit::Vmin => w.min(h) / 100.0,
+            Unit::Vmax => w.max(h) / 100.0,
+            // Percentages of a font size are percentages of the parent's.
+            Unit::Percent => self.parent_font_size / 100.0,
+            _ => UNITS[unit as usize].2,
+        }
+    }
+
+    /// A length or `calc()` in pixels. Percentages count only in font sizes.
+    fn px(&self, value: &Value, for_font: bool) -> f32 {
+        match value {
+            Value::Length(n, unit) => n * self.unit_px(*unit, for_font),
+            Value::Calc(sum) => (0..NUMBER)
+                .filter(|&u| sum.used & 1 << u != 0)
+                .map(|u| sum.amounts[u] * self.unit_px(UNITS[u].0, for_font))
+                .sum(),
+            Value::Px(n) => *n,
+            _ => 0.0,
+        }
+    }
+
+    /// The pixel part of a sum, with its percentage taken of `whole`.
+    fn px_with_percent(&self, sum: &Sum, whole: f32) -> f32 {
+        let pct = Value::Calc(Box::new(Sum {
+            used: sum.used & !1,
+            ..sum.clone()
+        }));
+        self.px(&pct, false) + sum.amounts[0] * whole / 100.0
+    }
+}
+
+/// Rounds a border width the way browsers do: down to whole pixels, but
+/// never below one pixel unless it is zero.
+fn snap(px: f32) -> f32 {
+    match px {
+        p if p <= 0.0 => 0.0,
+        p if p < 1.0 => 1.0,
+        p => (p + 1e-3).floor(),
+    }
+}
+
+/// `bold` and friends as numbers; `bolder` and `lighter` follow the
+/// parent, using the table in the CSS Fonts spec.
+fn font_weight(word: u8, parent: f32) -> f32 {
+    match word {
+        0 => 400.0,
+        1 => 700.0,
+        2 => match parent {
+            p if p < 350.0 => 400.0,
+            p if p < 550.0 => 700.0,
+            p if p < 900.0 => 900.0,
+            p => p,
+        },
+        _ => match parent {
+            p if p < 100.0 => p,
+            p if p < 550.0 => 100.0,
+            p if p < 750.0 => 400.0,
+            _ => 700.0,
+        },
+    }
+}
+
+/// Reads a length: `10px`, `2em`, `0`, `50%` (if `percent`) or `calc()`.
+pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Value> {
+    input.attempt(|input| {
+        let value = match input.next()? {
+            Tok::Dimension { value, unit } => Value::Length(*value, Unit::from_name(unit)?),
+            Tok::Percent(n) if percent => Value::Length(*n, Unit::Percent),
+            Tok::Number { value, .. } if *value == 0.0 => Value::Length(0.0, Unit::Px),
+            Tok::Function(name) if is_calc(name) => {
+                let sum = calc(&mut input.block())?;
+                let percent_ok = percent || sum.used & 1 == 0;
+                let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
+                return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
+            }
+            _ => return None,
+        };
+        match value {
+            Value::Length(n, _) if !n.is_finite() || (min0 && n < 0.0) => None,
+            v => Some(v),
+        }
+    })
+}
+
+/// Reads a `transform-origin`: one or two of `left`, `center`, `right`,
+/// `top`, `bottom`, lengths and percentages, as x then y.
+fn origin(input: &mut Input) -> Option<Value> {
+    // A word, and whether it says x (Some(true)), y (Some(false)) or
+    // either (None); a length says either.
+    let mut read = || -> Option<(Value, Option<bool>, bool)> {
+        if let Some(w) = input.try_keyword(&ORIGIN_WORDS) {
+            return Some((Value::Keyword(w), ORIGIN_PLACE[w as usize].1, true));
+        }
+        Some((length(input, false, true)?, None, false))
+    };
+    let center = || Value::Keyword(1);
+    let (a, a_axis, a_word) = read()?;
+    let mut xyz = match read() {
+        None if a_axis == Some(false) => vec![center(), a],
+        None => vec![a, center()],
+        Some((b, b_axis, b_word)) => match (a_axis, b_axis) {
+            (Some(false), Some(false)) | (Some(true), Some(true)) => return None,
+            // A length is x first, then y.
+            (_, Some(true)) | (Some(false), _) if !(a_word && b_word) => return None,
+            (Some(false), _) | (_, Some(true)) => vec![b, a],
+            _ => vec![a, b],
+        },
+    };
+    if xyz.len() == 2
+        && let Some(z) = input.attempt(|input| length(input, false, false))
+    {
+        xyz.push(z);
+    }
+    Some(Value::List(xyz.into()))
+}
+
+/// The words of `transform-origin`, and the percentage and axis of each.
+const ORIGIN_WORDS: [&str; 5] = ["left", "center", "right", "top", "bottom"];
+const ORIGIN_PLACE: [(f32, Option<bool>); 5] = [
+    (0.0, Some(true)),
+    (50.0, None),
+    (100.0, Some(true)),
+    (0.0, Some(false)),
+    (100.0, Some(false)),
+];
+
+/// A name written so CSS reads it back as the same identifier.
+fn escape_ident(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let plain = c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+        let leading_digit = c.is_ascii_digit() && (i == 0 || (i == 1 && name.starts_with('-')));
+        if leading_digit || c.is_ascii_control() {
+            out += &format!("\\{:x} ", c as u32);
+        } else {
+            if !plain || (name == "-" && i == 0) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Reads `display`. Two- and three-word values are turned into the one
+/// way the spec writes them: `block flow-root` becomes `flow-root`.
+fn display(input: &mut Input, words: &[&str]) -> Option<Value> {
+    const OUTER: [&str; 3] = ["block", "inline", "run-in"];
+    const INNER: [&str; 6] = ["flow", "flow-root", "table", "flex", "grid", "ruby"];
+    let mut read = Vec::new();
+    while let Some(Tok::Ident(word)) = input.peek() {
+        read.push(word.to_ascii_lowercase());
+        input.next();
+    }
+    let find = |text: &str| words.iter().position(|w| *w == text);
+    if let [one] = read.as_slice()
+        && let Some(place) = find(one)
+    {
+        return Some(Value::Keyword(place as u8));
+    }
+    let take = |set: &[&str]| {
+        let mut found = read.iter().filter(|w| set.contains(&w.as_str()));
+        let first = found.next();
+        found.next().is_none().then_some(first)
+    };
+    let (outer, inner) = (take(&OUTER)?, take(&INNER)?);
+    let list_item = read.iter().filter(|w| *w == "list-item").count();
+    if read.is_empty()
+        || read.len() != usize::from(outer.is_some()) + usize::from(inner.is_some()) + list_item
+        || list_item > 1
+    {
+        return None;
+    }
+    let inner = inner.map_or("flow", String::as_str);
+    let outer = outer.map_or(
+        if inner == "ruby" { "inline" } else { "block" },
+        String::as_str,
+    );
+    let text = match (outer, inner, list_item == 1) {
+        (_, "flow" | "flow-root", true) => {
+            let mut parts = vec![outer, inner, "list-item"];
+            parts.retain(|p| *p != "block" && *p != "flow");
+            parts.join(" ")
+        }
+        (_, _, true) => return None,
+        ("block", "flow", _) => "block".into(),
+        ("block", inner, _) if inner != "ruby" => inner.into(),
+        ("inline", "flow" | "ruby", _) => inner.replace("flow", "inline"),
+        ("inline", "flow-root", _) => "inline-block".into(),
+        ("inline", inner, _) => format!("inline-{inner}"),
+        ("run-in", "flow", _) => "run-in".into(),
+        (outer, inner, _) => format!("{outer} {inner}"),
+    };
+    find(&text).map(|place| Value::Keyword(place as u8))
+}
+
+/// Reads `font-style`: a keyword, or `oblique` and an angle from -90deg to
+/// 90deg. `oblique 0deg` is the same as `normal`.
+fn oblique(input: &mut Input) -> Option<Value> {
+    let word = input.try_keyword(Type::FontStyle.words())?;
+    if word != 2 {
+        return Some(Value::Keyword(word));
+    }
+    let Some(Tok::Dimension { value, unit }) = input.peek() else {
+        return Some(Value::Keyword(word));
+    };
+    let place = ANGLE_UNITS
+        .iter()
+        .position(|u| u.0.eq_ignore_ascii_case(unit))?;
+    input.next();
+    match value * ANGLE_UNITS[place].1 {
+        0.0 => Some(Value::Keyword(0)),
+        deg if (-90.0..=90.0).contains(&deg) => Some(Value::Angle(*value, place as u8)),
+        _ => None,
+    }
+}
+
+/// An angle token in degrees, like `90deg` or `0.5turn`.
+pub(crate) fn degrees(tok: &Tok) -> Option<f32> {
+    let Tok::Dimension { value, unit } = tok else {
+        return None;
+    };
+    let row = ANGLE_UNITS
+        .iter()
+        .find(|u| u.0.eq_ignore_ascii_case(unit))?;
+    Some(value * row.1)
+}
+
+/// Reads a plain number, or a `calc()` of plain numbers.
+fn number(input: &mut Input) -> Option<Value> {
+    input.attempt(|input| match input.next()? {
+        Tok::Number { value, .. } if value.is_finite() => Some(Value::Number(*value)),
+        Tok::Function(name) if is_calc(name) => {
+            let sum = calc(&mut input.block())?;
+            sum.is_number().then(|| Value::Calc(Box::new(sum)))
+        }
+        _ => None,
+    })
+}
+
+fn is_calc(name: &str) -> bool {
+    name.eq_ignore_ascii_case("calc")
+}
+
+/// Reads the inside of `calc()`: sums and products of numbers and lengths.
+fn calc(input: &mut Input) -> Option<Sum> {
+    let sum = calc_sum(input)?;
+    (input.at_end() && sum.amounts.iter().all(|a| a.is_finite())).then_some(sum)
+}
+
+fn calc_sum(input: &mut Input) -> Option<Sum> {
+    let mut sum = calc_product(input)?;
+    loop {
+        let sign = match input.peek() {
+            Some(Tok::Delim('+')) => 1.0,
+            Some(Tok::Delim('-')) => -1.0,
+            _ => return Some(sum),
+        };
+        input.next();
+        let term = calc_product(input)?;
+        if (sum.used & 1 << NUMBER != 0) != (term.used & 1 << NUMBER != 0) {
+            return None; // A number plus a length means nothing.
+        }
+        sum.add(&term, sign);
+    }
+}
+
+fn calc_product(input: &mut Input) -> Option<Sum> {
+    let mut product = calc_value(input)?;
+    loop {
+        let divide = match input.peek() {
+            Some(Tok::Delim('*')) => false,
+            Some(Tok::Delim('/')) => true,
+            _ => return Some(product),
+        };
+        input.next();
+        let other = calc_value(input)?;
+        product = match (product.is_number(), other.is_number(), divide) {
+            (_, true, true) if other.amounts[NUMBER] != 0.0 => {
+                product.scaled(1.0 / other.amounts[NUMBER])
+            }
+            (_, true, false) => product.scaled(other.amounts[NUMBER]),
+            (true, false, false) => other.scaled(product.amounts[NUMBER]),
+            _ => return None,
+        };
+    }
+}
+
+fn calc_value(input: &mut Input) -> Option<Sum> {
+    let mut sum = Sum::default();
+    match input.next()? {
+        Tok::Number { value, .. } => sum.add_term(NUMBER, *value),
+        Tok::Percent(n) => sum.add_term(Unit::Percent as usize, *n),
+        Tok::Dimension { value, unit } => sum.add_term(Unit::from_name(unit)? as usize, *value),
+        Tok::Open('(') => return calc(&mut input.block()),
+        Tok::Function(name) if is_calc(name) => return calc(&mut input.block()),
+        _ => return None,
+    }
+    Some(sum)
+}
+
+impl Sum {
+    fn add_term(&mut self, slot: usize, amount: f32) {
+        self.amounts[slot] += amount;
+        self.used |= 1 << slot;
+    }
+
+    fn add(&mut self, other: &Sum, sign: f32) {
+        for slot in 0..self.amounts.len() {
+            self.amounts[slot] += sign * other.amounts[slot];
+        }
+        self.used |= other.used;
+    }
+
+    fn scaled(mut self, by: f32) -> Sum {
+        self.amounts.iter_mut().for_each(|a| *a *= by);
+        self
+    }
+
+    /// Whether this sum is a plain number, with no units.
+    pub fn is_number(&self) -> bool {
+        self.used == 1 << NUMBER
+    }
+
+    /// CSS text, in the order the spec asks for: the number, then the
+    /// percentage, then the other units alphabetically.
+    fn to_css(&self) -> String {
+        let mut order: Vec<(usize, &str)> = vec![(NUMBER, ""), (0, "%")];
+        let mut units: Vec<(usize, &str)> = (1..NUMBER).map(|u| (u, UNITS[u].1)).collect();
+        units.sort_by_key(|u| u.1);
+        order.extend(units);
+        let mut out = String::from("calc(");
+        for (slot, name) in order.into_iter().filter(|(s, _)| self.used & 1 << s != 0) {
+            let amount = self.amounts[slot];
+            if out.len() > 5 {
+                out += if amount < 0.0 { " - " } else { " + " };
+                out += &num(amount.abs());
+            } else {
+                out += &num(amount);
+            }
+            out += name;
+        }
+        out + ")"
+    }
+}
+
+/// Reads a `font-family` list: names in quotes, names of plain words, and
+/// the generic families, separated by commas.
+fn families(input: &mut Input) -> Option<Value> {
+    let mut list = Vec::new();
+    loop {
+        let family = match input.next()? {
+            Tok::Str(name) => Family::Named(name.clone()),
+            Tok::Ident(first) => {
+                let mut words = vec![first.to_string()];
+                while let Some(Tok::Ident(word)) = input.peek() {
+                    words.push(word.to_string());
+                    input.next();
+                }
+                let generic = GENERIC_FAMILIES
+                    .iter()
+                    .position(|g| g.eq_ignore_ascii_case(first));
+                match generic {
+                    Some(g) if words.len() == 1 => Family::Generic(g as u8),
+                    // Names that are keywords must be written in quotes.
+                    _ if words.iter().any(|w| is_reserved(w)) => return None,
+                    _ => Family::Named(words.join(" ").into()),
+                }
+            }
+            _ => return None,
+        };
+        list.push(family);
+        match input.next() {
+            None => return Some(Value::Families(list.into())),
+            Some(Tok::Comma) => {}
+            Some(_) => return None,
+        }
+    }
+}
+
+/// Words every property gives a meaning, which names cannot use.
+const CSS_WIDE: [&str; 7] = [
+    "inherit",
+    "initial",
+    "unset",
+    "default",
+    "revert",
+    "revert-layer",
+    "revert-rule",
+];
+
+/// Whether a name the page made up is one of [`CSS_WIDE`].
+pub(crate) fn is_wide(word: &str) -> bool {
+    CSS_WIDE.iter().any(|r| word.eq_ignore_ascii_case(r))
+}
+
+/// Words a family name can only use in quotes.
+fn is_reserved(word: &str) -> bool {
+    is_wide(word)
+        || GENERIC_FAMILIES
+            .iter()
+            .any(|g| word.eq_ignore_ascii_case(g))
+}
+
+/// Whether a family name must be written in quotes to be read back the
+/// same: when a word is a keyword or not a plain CSS word.
+fn needs_quotes(name: &str) -> bool {
+    let plain = |word: &str| {
+        let ok = |c: char| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+        let start = word.trim_start_matches('-');
+        word.chars().all(ok)
+            && start.chars().next().is_some_and(|c| !c.is_ascii_digit())
+            && word.len() - start.len() < 2
+    };
+    name.split(' ').any(|w| !plain(w) || is_reserved(w))
+}
+
+/// Writes a number the way browsers do: no trailing zeros, and at most
+/// six significant digits.
+pub(crate) fn num(n: f32) -> String {
+    if n == n.trunc() && n.abs() < 1e7 {
+        return format!("{}", n as i64);
+    }
+    let whole_digits = (n.abs().log10().floor() as i32 + 1).max(1);
+    let decimals = (6 - whole_digits).max(0) as usize;
+    let text = format!("{n:.decimals$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match text {
+        "-0" => "0".to_owned(),
+        t => t.to_owned(),
+    }
+}
+
+/// A cursor over tokens that skips spaces.
+#[derive(Clone)]
+pub(crate) struct Input<'a> {
+    toks: &'a [Tok],
+    pos: usize,
+}
+
+impl<'a> Input<'a> {
+    pub fn new(toks: &'a [Tok]) -> Self {
+        Self { toks, pos: 0 }
+    }
+
+    pub fn peek(&mut self) -> Option<&'a Tok> {
+        while self.toks.get(self.pos) == Some(&Tok::Space) {
+            self.pos += 1;
+        }
+        self.toks.get(self.pos)
+    }
+
+    pub fn next(&mut self) -> Option<&'a Tok> {
+        let tok = self.peek()?;
+        self.pos += 1;
+        Some(tok)
+    }
+
+    /// The tokens not read yet.
+    pub fn rest(&self) -> &'a [Tok] {
+        &self.toks[self.pos..]
+    }
+
+    pub fn at_end(&mut self) -> bool {
+        self.peek().is_none()
+    }
+
+    /// Right after a function or opening token: the tokens inside it, up
+    /// to its [`Tok::Close`], which is passed.
+    pub fn block(&mut self) -> Input<'a> {
+        let inner = block_len(&self.toks[self.pos..]);
+        let block = Input::new(&self.toks[self.pos..self.pos + inner]);
+        self.pos = (self.pos + inner + 1).min(self.toks.len());
+        block
+    }
+
+    /// Runs `read`; if it fails, goes back to where it started.
+    pub fn attempt<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let start = self.pos;
+        let out = read(self);
+        if out.is_none() {
+            self.pos = start;
+        }
+        out
+    }
+
+    /// Reads one of `words`, in any case, and gives its place in the list.
+    pub fn try_keyword(&mut self, words: &[&str]) -> Option<u8> {
+        self.attempt(|input| match input.next()? {
+            Tok::Ident(word) => {
+                let place = words.iter().position(|w| w.eq_ignore_ascii_case(word))?;
+                Some(place as u8)
+            }
+            _ => None,
+        })
+    }
+}
+
+/// How many tokens a block holds, given the tokens right after its opener.
+pub(crate) fn block_len(toks: &[Tok]) -> usize {
+    let mut depth = 0;
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            Tok::Function(_) | Tok::Open(_) => depth += 1,
+            Tok::Close if depth == 0 => return i,
+            Tok::Close => depth -= 1,
+            _ => {}
+        }
+    }
+    toks.len()
+}

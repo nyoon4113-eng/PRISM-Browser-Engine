@@ -1,0 +1,354 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Shorthands like `margin` and `border`: splitting their values into
+//! longhands, and joining longhand values back into one.
+
+use crate::grid::{Grid, Line};
+use crate::props::{Shorthand, Split};
+use crate::tokens::Tok;
+use crate::values::{Input, Unit, Value};
+
+/// Splits a shorthand's value into one value per longhand, in the order
+/// of `sh.longhands`.
+pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let first = sh.longhands[0].info();
+    let values = match sh.split {
+        Split::Box4 | Split::Pair => {
+            let most = if sh.split == Split::Box4 { 4 } else { 2 };
+            let mut got = Vec::new();
+            while got.len() < most
+                && let Some(v) = first.ty.parse(input)
+            {
+                got.push(v);
+            }
+            let pick: &[usize] = match (most, got.len()) {
+                (_, 0) => return None,
+                (2, 1) => &[0, 0],
+                (2, _) => &[0, 1],
+                (_, 1) => &[0, 0, 0, 0],
+                (_, 2) => &[0, 1, 0, 1],
+                (_, 3) => &[0, 1, 2, 1],
+                _ => &[0, 1, 2, 3],
+            };
+            pick.iter().map(|&i| got[i].clone()).collect()
+        }
+        Split::Side | Split::Any => any_order(sh.longhands, input)?,
+        Split::Border => {
+            // The longhands go widths, styles, colors; read one of each.
+            let parts = [sh.longhands[0], sh.longhands[4], sh.longhands[8]];
+            let side = any_order(&parts, input)?;
+            side.iter().flat_map(|v| [v, v, v, v]).cloned().collect()
+        }
+        Split::Flex => flex(sh, input)?,
+        Split::Font => font(sh, input)?,
+        Split::Background => background(sh, input)?,
+        Split::Animation => {
+            let mut lists: Vec<Vec<Value>> = vec![Vec::new(); sh.longhands.len()];
+            loop {
+                let one = crate::anim::one_animation(sh.longhands, input)?;
+                for (list, v) in lists.iter_mut().zip(one) {
+                    list.push(v);
+                }
+                match input.peek() {
+                    Some(Tok::Comma) => input.next(),
+                    _ => break,
+                };
+            }
+            lists.into_iter().map(|l| Value::List(l.into())).collect()
+        }
+        Split::Slash => {
+            let ty = &sh.longhands[0].info().ty;
+            let start = ty.parse(input)?;
+            let end = match input.peek() {
+                Some(Tok::Delim('/')) => {
+                    input.next();
+                    ty.parse(input)?
+                }
+                _ => end_for(&start),
+            };
+            vec![start, end]
+        }
+    };
+    input.at_end().then_some(values)
+}
+
+/// Reads one value for each of `parts`, in any order, each at most once.
+/// Parts left out go back to their initial values.
+fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Value>> {
+    let mut got: Vec<Option<Value>> = vec![None; parts.len()];
+    'read: while !input.at_end() {
+        for (slot, prop) in got.iter_mut().zip(parts) {
+            if slot.is_none()
+                && let Some(v) = prop.info().ty.parse(input)
+            {
+                *slot = Some(v);
+                continue 'read;
+            }
+        }
+        return None;
+    }
+    if got.iter().all(Option::is_none) {
+        return None;
+    }
+    let initial = |i: usize| parts[i].initial().clone();
+    Some(
+        got.into_iter()
+            .enumerate()
+            .map(|(i, v)| v.unwrap_or_else(|| initial(i)))
+            .collect(),
+    )
+}
+
+/// Words of `background` besides the color: repeats, attachments,
+/// positions, sizes and boxes.
+const BACKGROUND_WORDS: [&str; 22] = [
+    "none",
+    "repeat",
+    "repeat-x",
+    "repeat-y",
+    "no-repeat",
+    "space",
+    "round",
+    "scroll",
+    "fixed",
+    "local",
+    "top",
+    "bottom",
+    "left",
+    "right",
+    "center",
+    "auto",
+    "cover",
+    "contain",
+    "border-box",
+    "padding-box",
+    "content-box",
+    "text",
+];
+
+/// Reads `background`. PRISM draws no background images yet, so images,
+/// positions, sizes and the rest are read and dropped, and only the
+/// color, which may only be in the last layer, is kept.
+fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let ty = &sh.longhands[0].info().ty;
+    let mut color = None;
+    while !input.at_end() {
+        if let Some(c) = ty.parse(input) {
+            if color.replace(c).is_some() {
+                return None;
+            }
+            continue;
+        }
+        match input.next()? {
+            // A color before a comma was not in the last layer.
+            Tok::Comma if color.is_some() => return None,
+            Tok::Comma
+            | Tok::Url(_)
+            | Tok::Number { .. }
+            | Tok::Percent(_)
+            | Tok::Dimension { .. }
+            | Tok::Delim('/') => {}
+            Tok::Ident(w) if BACKGROUND_WORDS.iter().any(|b| w.eq_ignore_ascii_case(b)) => {}
+            // `url()`, gradients and other images.
+            Tok::Function(_) => {
+                input.block();
+            }
+            _ => return None,
+        }
+    }
+    Some(vec![
+        color.unwrap_or_else(|| sh.longhands[0].initial().clone()),
+    ])
+}
+
+/// Reads `flex`: `none`, or a grow factor and maybe a shrink factor, and
+/// a basis, the factors and the basis in either order.
+fn flex(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let [grow_prop, _, basis_prop] = sh.longhands else {
+        return None;
+    };
+    let basis_ty = &basis_prop.info().ty;
+    if input.try_keyword(&["none"]).is_some() {
+        let auto = Value::Keyword(crate::props::kw::flex_basis::AUTO);
+        return Some(vec![Value::Number(0.0), Value::Number(0.0), auto]);
+    }
+    let factors = |input: &mut Input| {
+        let grow = grow_prop.info().ty.parse(input)?;
+        Some((grow, grow_prop.info().ty.parse(input)))
+    };
+    let mut nums = factors(input);
+    let basis = basis_ty.parse(input);
+    if nums.is_none() && basis.is_some() {
+        nums = factors(input);
+    }
+    let basis = match (basis, &nums) {
+        (Some(b), _) => b,
+        (None, Some(_)) => Value::Length(0.0, Unit::Percent),
+        (None, None) => return None,
+    };
+    let (grow, shrink) = nums.unwrap_or((Value::Number(1.0), None));
+    Some(vec![grow, shrink.unwrap_or(Value::Number(1.0)), basis])
+}
+
+/// Reads `font`: a style and a weight in either order (`normal` can stand
+/// for either), a size, maybe `/` and a line height, and the family.
+/// What it leaves out goes back to its initial value.
+fn font(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let [style, weight, size, line_height, family] = sh.longhands else {
+        return None;
+    };
+    let mut values: Vec<Value> = sh.longhands.iter().map(|p| p.initial().clone()).collect();
+    let mut set = [false; 2];
+    for _ in 0..2 {
+        if input.try_keyword(&["normal"]).is_some() {
+            continue;
+        }
+        let read = [style, weight].iter().enumerate().find_map(|(i, prop)| {
+            let v = (!set[i]).then(|| prop.info().ty.parse(input)).flatten()?;
+            Some((i, v))
+        });
+        let Some((i, v)) = read else { break };
+        set[i] = true;
+        values[i] = v;
+    }
+    values[2] = size.info().ty.parse(input)?;
+    if let Some(Tok::Delim('/')) = input.peek() {
+        input.next();
+        values[3] = line_height.info().ty.parse(input)?;
+    }
+    values[4] = family.info().ty.parse(input)?;
+    Some(values)
+}
+
+/// The end a `grid-row` without a `/` gets: the same name if the start is
+/// only a name, or else `auto`.
+fn end_for(start: &Value) -> Value {
+    match start {
+        Value::Grid(g)
+            if matches!(
+                &**g,
+                Grid::Line(Line {
+                    span: false,
+                    number: 0,
+                    name: Some(_)
+                })
+            ) =>
+        {
+            start.clone()
+        }
+        _ => Value::Keyword(0),
+    }
+}
+
+/// Joins longhand values (in the order of `sh.longhands`) into the
+/// shorthand's value as CSS text, or `None` if one value cannot say it,
+/// like `border` with different sides. `computed` says whether the
+/// values are computed ones, which list every part of a border side.
+pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Option<String> {
+    let text = |i: usize| sh.longhands[i].info().ty.to_css(values[i]);
+    let same = |a: usize, b: usize| values[a] == values[b];
+    Some(match sh.split {
+        Split::Box4 => {
+            let count = match (same(3, 1), same(2, 0), same(1, 0)) {
+                (true, true, true) => 1,
+                (true, true, false) => 2,
+                (true, false, _) => 3,
+                _ => 4,
+            };
+            (0..count).map(text).collect::<Vec<_>>().join(" ")
+        }
+        Split::Pair if same(0, 1) => text(0),
+        Split::Pair => format!("{} {}", text(0), text(1)),
+        Split::Side => side_text(sh, values, 1, computed),
+        Split::Any => {
+            let parts: Vec<String> = (0..values.len())
+                .filter(|&i| values[i] != sh.longhands[i].initial())
+                .map(text)
+                .collect();
+            match parts.is_empty() {
+                true => text(0),
+                false => parts.join(" "),
+            }
+        }
+        Split::Flex => (0..3).map(text).collect::<Vec<_>>().join(" "),
+        Split::Font => {
+            let mut parts: Vec<String> = (0..2)
+                .filter(|&i| values[i] != sh.longhands[i].initial())
+                .map(text)
+                .collect();
+            parts.push(match values[3] == sh.longhands[3].initial() {
+                true => text(2),
+                false => format!("{}/{}", text(2), text(3)),
+            });
+            parts.push(text(4));
+            parts.join(" ")
+        }
+        Split::Background => text(0),
+        Split::Animation => animation_text(sh, values, computed)?,
+        Split::Slash if *values[1] == end_for(values[0]) => text(0),
+        Split::Slash => format!("{} / {}", text(0), text(1)),
+        Split::Border => {
+            let sides_match = (0..12).all(|i| values[i] == values[i - i % 4]);
+            if !sides_match {
+                return None;
+            }
+            side_text(sh, values, 4, computed)
+        }
+    })
+}
+
+/// `animation` from its longhands' lists, which must be as long as each
+/// other: for each animation the duration, easing, delay, count,
+/// direction, fill mode, play state and name. Specified values leave out
+/// parts that are initial, but keep the duration when the delay is set.
+fn animation_text(sh: &Shorthand, values: &[&Value], computed: bool) -> Option<String> {
+    let lists: Vec<&[Value]> = values
+        .iter()
+        .map(|v| match v {
+            Value::List(l) => Some(&l[..]),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let n = lists[0].len();
+    if lists.iter().any(|l| l.len() != n) {
+        return None;
+    }
+    // The longhands' places, in the order the text gives them.
+    const ORDER: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, 0];
+    let animations: Vec<String> = (0..n)
+        .map(|i| {
+            let initial = |p: usize| match sh.longhands[p].initial() {
+                Value::List(l) => lists[p][i] == l[0],
+                _ => false,
+            };
+            let parts: Vec<String> = ORDER
+                .iter()
+                .filter(|&&p| computed || !initial(p) || (p == 1 && !initial(3)))
+                .map(|&p| match sh.longhands[p].info().ty {
+                    crate::values::Type::List(inner) => inner.to_css(&lists[p][i]),
+                    ref t => t.to_css(&lists[p][i]),
+                })
+                .collect();
+            match parts.is_empty() {
+                true => "none".to_owned(),
+                false => parts.join(" "),
+            }
+        })
+        .collect();
+    Some(animations.join(", "))
+}
+
+fn side_text(sh: &Shorthand, values: &[&Value], step: usize, computed: bool) -> String {
+    let parts: Vec<String> = (0..3)
+        .map(|i| i * step)
+        .filter(|&i| computed || values[i] != sh.longhands[i].initial())
+        .map(|i| sh.longhands[i].info().ty.to_css(values[i]))
+        .collect();
+    match parts.is_empty() {
+        // Everything is initial: say the style, `none`.
+        true => sh.longhands[step].info().ty.to_css(values[step]),
+        false => parts.join(" "),
+    }
+}

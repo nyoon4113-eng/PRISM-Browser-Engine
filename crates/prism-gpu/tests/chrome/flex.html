@@ -1,0 +1,14 @@
+<!doctype html>
+<style>
+body { margin: 0; }
+.row { display: flex; gap: 10px; padding: 10px; background: #eee; height: 120px; }
+.row div { flex: 1; background: #48c; }
+.row div:nth-child(2) { flex: 2; background: #c84; }
+.col { display: flex; flex-direction: column; justify-content: space-between; width: 200px; height: 240px; margin: 20px; background: #ddd; }
+.col div { height: 40px; background: #6a6; }
+.wrap { display: flex; flex-wrap: wrap; width: 330px; margin: 0 20px; background: #fec; }
+.wrap div { width: 100px; height: 50px; margin: 5px; background: #a5a; }
+</style>
+<div class=row><div></div><div></div><div></div></div>
+<div class=col><div></div><div></div><div></div></div>
+<div class=wrap><div></div><div></div><div></div><div></div><div></div></div>

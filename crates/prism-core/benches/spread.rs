@@ -51,6 +51,7 @@ fn main() {
         guess_ns: 1000.0,
         gpu: false,
         run,
+        simd: None,
     }]);
     let events = router.take_events().unwrap();
     let beams = best(|| {

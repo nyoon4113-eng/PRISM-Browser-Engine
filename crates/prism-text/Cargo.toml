@@ -1,0 +1,27 @@
+[package]
+name = "prism-text"
+description = "PRISM's text stage: finds fonts, shapes text into glyphs and says where lines may break."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+memmap2 = "0.9"
+prism-core = { path = "../prism-core" }
+prism-css = { path = "../prism-css" }
+prism-layout = { path = "../prism-layout" }
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-script = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+dwrote = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+prism-dom = { path = "../prism-dom" }
+
+[[bench]]
+name = "text"
+harness = false

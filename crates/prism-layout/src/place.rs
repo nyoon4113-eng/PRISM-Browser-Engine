@@ -1,0 +1,286 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The last pass, in page order on one thread: where every box is on the
+//! page, with relative offsets, and absolutely positioned boxes placed in
+//! their containing blocks (CSS 2.1 10.3.7 and 10.6.4).
+
+use crate::grid::self_align;
+use crate::layout::{Cx, Extra, Fit, View, layout_tree, set_width};
+use crate::style::{Align, Lp, Position, Size};
+use crate::tree::{ABS, Kind, NONE, positioned};
+use prism_css::kw;
+
+/// Sets `page` for every box, placing absolute boxes on the way.
+pub fn place(cx: &Cx, v: &mut View) {
+    let n = cx.boxes.len();
+    // What relative offsets add up to at each box, ancestors included.
+    let mut rel = vec![[0.0f32; 2]; n];
+    let mut stack = vec![0u32];
+    v.set(0).page = [0.0, 0.0];
+    while let Some(b) = stack.pop() {
+        let d = cx.boxes.get(b);
+        if b != 0 {
+            let p = d.parent;
+            let mut r = rel[p as usize];
+            if d.has(ABS) {
+                // Placed on the page as it is: what is inside counts from it.
+                absolute(cx, v, b, &rel);
+                r = [0.0, 0.0];
+            } else {
+                if matches!(d.style.position, Position::Relative | Position::Sticky) {
+                    let off = offset(cx, v, b);
+                    r = [r[0] + off[0], r[1] + off[1]];
+                }
+                let o = v.get(b);
+                let lp = if o.lp == NONE { p } else { o.lp };
+                let base = v.get(lp);
+                let lr = rel[lp as usize];
+                let page = [
+                    base.page[0] - lr[0] + o.x + r[0],
+                    base.page[1] - lr[1] + o.y + base.shift + r[1],
+                ];
+                v.set(b).page = page;
+            }
+            rel[b as usize] = r;
+        }
+        let kids: Vec<u32> = cx.boxes.children(b).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+}
+
+/// The containing block of an absolute box: the padding box of its
+/// nearest positioned ancestor, or the window. Gives the box and the
+/// rectangle on the page.
+fn containing_block(cx: &Cx, v: &View, b: u32) -> (u32, [f32; 4]) {
+    let d = cx.boxes.get(b);
+    let mut up = d.parent;
+    if d.style.position != Position::Fixed {
+        while up != NONE && up != 0 && !positioned(cx.style(up)) {
+            up = cx.boxes.get(up).parent;
+        }
+    } else {
+        up = 0;
+    }
+    if up == NONE || up == 0 {
+        return (0, [0.0, 0.0, cx.viewport[0], cx.viewport[1]]);
+    }
+    let o = v.get(up);
+    let x = o.page[0] + o.border[3];
+    let y = o.page[1] + o.border[0];
+    // A grid's absolute child sits in the area its lines name.
+    if let Some(Extra::Grid(g)) = o.extra.as_deref()
+        && up == d.parent
+        && let Some((_, [ax, ay, aw, ah])) = g.abs.iter().find(|a| a.0 == b)
+    {
+        return (up, [x + ax, y + ay, *aw, *ah]);
+    }
+    let w = (o.w - o.border[1] - o.border[3]).max(0.0);
+    let h = (o.h - o.border[0] - o.border[2]).max(0.0);
+    (up, [x, y, w, h])
+}
+
+fn inset(lp: Option<Lp>, base: f32) -> Option<f32> {
+    lp.map(|l| l.of(base))
+}
+
+/// Sizes and places an absolute box, and lays out what is in it.
+fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
+    let s = cx.style(b);
+    let (cb, [cbx, cby, cbw, cbh]) = containing_block(cx, v, b);
+    // Where it would have been in the flow.
+    let o = v.get(b);
+    let sref = if o.lp == NONE {
+        cx.boxes.get(b).parent
+    } else {
+        o.lp
+    };
+    let so = v.get(sref);
+    let sr = rel[sref as usize];
+    let pr = rel[cx.boxes.get(b).parent as usize];
+    let static_x = so.page[0] - sr[0] + pr[0] + o.static_pos[0];
+    let static_y = so.page[1] - sr[1] + pr[1] + so.shift + o.static_pos[1];
+    // In a grid area, the static position is the area's corner.
+    let parent = cx.boxes.get(b).parent;
+    let area = cb == parent && cx.kind(parent) == Kind::Grid;
+    let (static_x, static_y) = match area {
+        true => (cbx, cby),
+        false => (static_x, static_y),
+    };
+    let area_len = |axis: usize| area.then_some([cbw, cbh][axis]);
+    let [left, right, top, bottom] = [
+        inset(s.inset[3], cbw),
+        inset(s.inset[1], cbw),
+        inset(s.inset[0], cbh),
+        inset(s.inset[2], cbh),
+    ];
+    // Width.
+    let room = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0);
+    set_width(cx, v, b, cbw, cbh, Fit::Shrink(room));
+    let o = v.get(b).clone();
+    let auto_ml = s.margin[3].is_none();
+    let auto_mr = s.margin[1].is_none();
+    let (mut ml, mut mr) = (
+        if auto_ml { 0.0 } else { o.margin[3] },
+        if auto_mr { 0.0 } else { o.margin[1] },
+    );
+    let mut w = o.w;
+    let auto_w = s.width == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    if auto_w && left.is_some() && right.is_some() {
+        let bp = o.bp()[0];
+        let content = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml - mr - bp;
+        w = crate::layout::clamp_width(cx, v, b, content, cbw, bp) + bp;
+    }
+    let x = match (left, right) {
+        (Some(l), Some(r)) => {
+            let free = cbw - l - r - w - ml - mr;
+            match (auto_ml, auto_mr) {
+                (true, true) if free >= 0.0 => {
+                    ml = free / 2.0;
+                    mr = free / 2.0;
+                }
+                (true, true) => mr = free,
+                (true, false) => ml = free,
+                (false, true) => mr = free,
+                (false, false) => {}
+            }
+            l + ml
+        }
+        (Some(l), None) => l + ml,
+        (None, Some(r)) => cbw - r - mr - w,
+        (None, None) => static_x - cbx + ml + static_shift(cx, v, b, 0, ml + w + mr, area_len(0)),
+    };
+    // Height, if the insets decide it.
+    let mut fixed_h = f32::NAN;
+    let auto_h = s.height == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    let (mt, mb) = (
+        s.margin[0].map_or(0.0, |m| m.of(cbw)),
+        s.margin[2].map_or(0.0, |m| m.of(cbw)),
+    );
+    if let (true, Some(t), Some(bt)) = (auto_h, top, bottom) {
+        let bp = o.bp()[1];
+        let content = (cbh - t - bt - mt - mb - bp).max(0.0);
+        fixed_h = crate::layout::clamp_height(cx, v, b, content, f32::NAN) + bp;
+    }
+    {
+        let out = v.set(b);
+        out.w = w;
+        out.margin[3] = ml;
+        out.margin[1] = mr;
+        out.margin[0] = mt;
+        out.margin[2] = mb;
+        out.avail_h = cbh;
+        out.fixed_h = fixed_h;
+    }
+    layout_tree(cx, v, b);
+    let o = v.get(b).clone();
+    let h = o.h;
+    let (auto_mt, auto_mb) = (s.margin[0].is_none(), s.margin[2].is_none());
+    let mut mt = mt;
+    let y = match (top, bottom) {
+        (Some(t), Some(bt)) => {
+            let free = cbh - t - bt - h - mt - mb;
+            match (auto_mt, auto_mb) {
+                (true, true) if free >= 0.0 => mt = free / 2.0,
+                (true, false) => mt = free,
+                _ => {}
+            }
+            t + mt
+        }
+        (Some(t), None) => t + mt,
+        (None, Some(bt)) => cbh - bt - mb - h,
+        (None, None) => static_y - cby + mt + static_shift(cx, v, b, 1, mt + h + mb, area_len(1)),
+    };
+    let cbo = v.get(cb);
+    let (bx, by) = if cb == 0 {
+        (0.0, 0.0)
+    } else {
+        (cbo.border[3], cbo.border[0])
+    };
+    let page = [cbx + x, cby + y];
+    let out = v.set(b);
+    out.margin[0] = mt;
+    out.x = x + bx;
+    out.y = y + by;
+    out.lp = cb;
+    out.page = page;
+}
+
+/// How far an absolute child of a flex or grid container moves from its
+/// static position's corner along `axis`, to sit where the container's
+/// alignment would put it as its only item; `size` is its margin box, and
+/// `area` the length of its grid area when that is its containing block.
+fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32, area: Option<f32>) -> f32 {
+    let p = cx.boxes.get(b).parent;
+    let (ps, cs, po) = (cx.style(p), cx.style(b), v.get(p));
+    let (factor, room) = match cx.kind(p) {
+        Kind::Flex => {
+            let cross = match cs.align_self {
+                Align::Auto => ps.align_items,
+                a => a,
+            };
+            let wrap_reverse = ps.flex_wrap == kw::flex_wrap::WRAP_REVERSE;
+            let (main, rev) = (ps.justify_content, ps.main_reverse());
+            let factor = match (ps.column(), axis) {
+                (false, 0) => edge(main, true, rev ^ ps.rtl),
+                (false, _) => edge(cross, false, wrap_reverse),
+                (true, 0) => edge(cross, true, wrap_reverse ^ ps.rtl),
+                (true, _) => edge(main, false, rev),
+            };
+            let room = [po.content_w(), po.content_h()][axis];
+            (factor, room)
+        }
+        Kind::Grid => {
+            let factor = if axis == 0 {
+                edge(self_align(ps.justify_items, cs.justify_self), true, ps.rtl)
+            } else {
+                edge(self_align(ps.align_items, cs.align_self), false, false)
+            };
+            let padding_box = [
+                po.w - po.border[1] - po.border[3],
+                po.h - po.border[0] - po.border[2],
+            ];
+            (factor, area.unwrap_or(padding_box[axis]))
+        }
+        _ => return 0.0,
+    };
+    factor * (room - size)
+}
+
+/// Where alignment `a` puts a box in its room, from 0 (the left or top)
+/// to 1, with the start side on the right or bottom when `flipped`.
+fn edge(a: Align, horizontal: bool, flipped: bool) -> f32 {
+    let end = match a {
+        Align::Center | Align::SpaceAround | Align::SpaceEvenly => return 0.5,
+        Align::Left if horizontal => return 0.0,
+        Align::Right if horizontal => return 1.0,
+        Align::End | Align::FlexEnd | Align::LastBaseline => 1.0,
+        _ => 0.0,
+    };
+    if flipped { 1.0 - end } else { end }
+}
+
+/// How far `position: relative` moves a box.
+fn offset(cx: &Cx, v: &View, b: u32) -> [f32; 2] {
+    let s = cx.style(b);
+    if s.position == Position::Sticky {
+        return [0.0, 0.0];
+    }
+    let d = cx.boxes.get(b);
+    let cb = v.get(d.parent);
+    let (w, h) = (cb.content_w(), cb.avail_h);
+    let h = if h.is_nan() { cb.content_h() } else { h };
+    let x = match (inset(s.inset[3], w), inset(s.inset[1], w)) {
+        (Some(l), Some(r)) if s.rtl => -r.max(-l),
+        (Some(l), _) => l,
+        (None, Some(r)) => -r,
+        (None, None) => 0.0,
+    };
+    let y = match (inset(s.inset[0], h), inset(s.inset[2], h)) {
+        (Some(t), _) => t,
+        (None, Some(bt)) => -bt,
+        (None, None) => 0.0,
+    };
+    [x, y]
+}

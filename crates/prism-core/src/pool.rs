@@ -18,9 +18,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use Priority::*;
+
+/// How long a thread out of work waits for more before it sleeps.
+const LINGER: Duration = Duration::from_micros(300);
 
 /// How each class of lane picks work.
 struct LaneRule {
@@ -95,6 +98,8 @@ pub struct Event {
     /// When it started, in nanoseconds since the router was made.
     pub start_ns: u64,
     pub dur_ns: u64,
+    /// Whether its handler panicked on any of its items.
+    pub failed: bool,
 }
 
 /// The `lane` of a beam that did not run.
@@ -285,6 +290,11 @@ impl Shared {
                 self.run(me, task, stolen);
                 continue;
             }
+            // Only lanes that steal linger: the GPU lane would spin on a
+            // core the CPU lanes need, waiting for work it can't take.
+            if rule.steals && self.linger(|| self.has_work(me, rule)) {
+                continue;
+            }
             let guard = lock(&self.sleep);
             if self.stop.load(Acquire) {
                 return;
@@ -293,6 +303,21 @@ impl Shared {
                 drop(self.wake.wait(guard));
             }
         }
+    }
+
+    /// Stays awake for a moment until `ready` holds, giving the core to
+    /// other threads meanwhile. Says whether it held. Jobs often come in
+    /// quick runs (like the levels of a page), and a sleeping thread takes
+    /// far longer to wake, above all in a virtual machine.
+    fn linger(&self, ready: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + LINGER;
+        while Instant::now() < until && !self.stop.load(Acquire) {
+            if ready() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        ready()
     }
 
     /// Lanes this lane may steal from, nearest first.
@@ -367,24 +392,27 @@ impl Shared {
             }
         }
         let dur_ns = start.elapsed().as_nanos() as u64;
+        let items = ranges
+            .iter()
+            .fold(0u32, |n, r| n.saturating_add(r.end - r.start));
+        // A crashed beam's time says nothing about its cost, but it is
+        // still shown, so a crash is easy to find in the visualizer.
         if !failed {
-            let items = ranges
-                .iter()
-                .fold(0u32, |n, r| n.saturating_add(r.end - r.start));
             self.cost.learn(task.kind, items, dur_ns);
-            let _ = self.trace.try_send(Event {
-                job: task.job,
-                kind: task.kind,
-                priority: task.priority,
-                route: task.route,
-                lane: me as u16,
-                stolen,
-                parts: task.parts,
-                items,
-                start_ns: start.duration_since(self.epoch).as_nanos() as u64,
-                dur_ns,
-            });
         }
+        let _ = self.trace.try_send(Event {
+            job: task.job,
+            kind: task.kind,
+            priority: task.priority,
+            route: task.route,
+            lane: me as u16,
+            stolen,
+            parts: task.parts,
+            items,
+            start_ns: start.duration_since(self.epoch).as_nanos() as u64,
+            dur_ns,
+            failed,
+        });
         if self.pending.fetch_sub(1, AcqRel) == 1 {
             let _sleeping = lock(&self.sleep);
             self.idle.notify_all();

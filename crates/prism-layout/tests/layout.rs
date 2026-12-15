@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Layout of small pages, with the fixed-size test font (every letter is
+//! as wide as the font is tall, like Ahem).
+
+use prism_css::{Styler, select};
+use prism_dom::Dom;
+use prism_layout::{Layout, Page};
+
+fn lay_out(html: &str, beams: bool) -> (Dom, Page) {
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(beams).layout(&dom, &styler, [800.0, 600.0]);
+    (dom, page)
+}
+
+/// The border box of the first element matching `sel`.
+fn rect(dom: &Dom, page: &Page, sel: &str) -> [f32; 4] {
+    let node = select(dom, sel)[0];
+    page.rect(node).expect("the element has a box")
+}
+
+const BASE: &str = "<style>body{margin:0;font-size:10px;line-height:10px}</style>";
+
+#[test]
+fn blocks_stack() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='height:20px;margin:5px 10px'></div><div id=b style='height:30px;padding:2px'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [10.0, 5.0, 780.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [0.0, 30.0, 800.0, 34.0]);
+}
+
+#[test]
+fn margins_collapse() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='margin-bottom:20px;height:10px'></div><div id=b style='margin-top:30px;height:10px'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#b")[1], 40.0);
+}
+
+#[test]
+fn text_wraps() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div id=a style='width:50px'>aaa bbb ccc</div>"),
+        false,
+    );
+    // Each word is 30px; two words with a space are 70px, so one a line.
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 50.0, 30.0]);
+}
+
+#[test]
+fn inline_block_shrinks() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div><span id=a style='display:inline-block;padding:1px'>xxxx</span></div>"
+        ),
+        false,
+    );
+    let r = rect(&dom, &page, "#a");
+    assert_eq!([r[2], r[3]], [42.0, 12.0]);
+}
+
+#[test]
+fn flex_row_grows() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;width:300px'><div id=a style='flex:1'></div><div id=b style='flex:2;height:10px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 100.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [100.0, 0.0, 200.0, 10.0]);
+}
+
+#[test]
+fn flex_column_centers() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100px;width:100px'><div id=a style='width:20px;height:20px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [40.0, 80.0, 20.0, 20.0]);
+}
+
+#[test]
+fn grid_tracks() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:100px 1fr;width:300px;gap:10px'><div id=a style='height:20px'></div><div id=b></div><div id=c style='grid-column:1/3;height:5px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 100.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [110.0, 0.0, 190.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#c"), [0.0, 30.0, 300.0, 5.0]);
+}
+
+#[test]
+fn table_columns() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='border-spacing:0'><tr><td id=a>xx</td><td id=b>xxxx</td></tr><tr><td id=c colspan=2>x</td></tr></table>"
+        ),
+        false,
+    );
+    let (a, b, c) = (
+        rect(&dom, &page, "#a"),
+        rect(&dom, &page, "#b"),
+        rect(&dom, &page, "#c"),
+    );
+    // The UA sheet gives cells 1px padding.
+    assert_eq!([a[2], b[2]], [22.0, 42.0]);
+    assert_eq!(b[0], a[0] + 22.0);
+    assert_eq!(c[2], 64.0);
+    assert_eq!(c[1], a[1] + a[3]);
+}
+
+#[test]
+fn floats_push_text() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:100px'><div id=f style='float:left;width:30px;height:20px'></div><span id=t>xx</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#f"), [0.0, 0.0, 30.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#t")[0], 30.0);
+}
+
+#[test]
+fn absolute_and_relative() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative;left:5px;top:7px;margin:10px;height:50px'><div id=a style='position:absolute;right:0;bottom:0;width:10px;height:10px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [785.0, 57.0, 10.0, 10.0]);
+}
+
+#[test]
+fn beams_match_one_thread() {
+    let mut html = String::from(BASE);
+    for i in 0..300 {
+        html.push_str(&format!(
+            "<div style='display:flex'><p style='flex:1'>item {i} words words</p><span style='display:inline-block;width:{}px'>x</span></div>",
+            i % 50
+        ));
+    }
+    let (_, one) = lay_out(&html, false);
+    let (_, many) = lay_out(&html, true);
+    assert_eq!(one.out.len(), many.out.len());
+    for (a, b) in one.out.iter().zip(&many.out) {
+        assert_eq!([a.page, [a.w, a.h]], [b.page, [b.w, b.h]]);
+    }
+}
+
+#[test]
+fn floats_side_by_side() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='float:left;width:20px;height:10px;margin-right:2px'></div><div id=b style='float:left;width:20px;height:10px'></div><div id=c style='float:right;width:20px;height:10px'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 20.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [22.0, 0.0, 20.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#c"), [780.0, 0.0, 20.0, 10.0]);
+}

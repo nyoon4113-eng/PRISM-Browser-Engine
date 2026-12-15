@@ -1,0 +1,1341 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Inline layout: text and inline boxes flowing into lines.
+//!
+//! A block whose children sit in lines owns a paragraph: the text of all
+//! its inline descendants, with spaces collapsed, shaped in one go by the
+//! [`Shaper`](crate::text::Shaper) when its widths are measured (step 1).
+//! Step 3 breaks the paragraph into lines that fit the block's width,
+//! lines them up vertically by `vertical-align` and horizontally by
+//! `text-align`, and keeps the result as fragments for paint.
+
+use crate::block::Floats;
+use crate::layout::{
+    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, set_width, sides,
+    used_height,
+};
+use crate::style::{BoxStyle, LEFT, Size, VAlign};
+use crate::text::{Break, Metrics, Run, Shaped};
+use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
+use prism_css::kw;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// One step of a paragraph, in text order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    /// A piece of shaped text, by its place in [`Shaped::pieces`].
+    Piece(u32),
+    /// The start and end of an inline box.
+    Open(u32),
+    Close(u32),
+    /// An inline-block, image or other box that sits in a line whole.
+    Atomic(u32),
+    Float(u32),
+    Abs(u32),
+    /// `<br>`.
+    Break(u32),
+    /// A block inside an inline box: a line of its own.
+    Block(u32),
+}
+
+/// A shaped paragraph.
+#[derive(Debug)]
+pub struct Para {
+    pub text: String,
+    pub shaped: Shaped,
+    pub segs: Vec<Seg>,
+    /// The text box each run of `shaped` came from.
+    pub run_box: Vec<u32>,
+}
+
+/// A paragraph broken into lines.
+#[derive(Debug, Default)]
+pub struct Lines {
+    pub lines: Vec<Line>,
+    pub frags: Vec<Frag>,
+}
+
+/// One line, from the top of its block's border box.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub y: f32,
+    pub h: f32,
+    /// From the line's top.
+    pub baseline: f32,
+    pub frags: Range<u32>,
+}
+
+/// Something drawn in a line, placed from the top-left corner of the
+/// paragraph's block (its border box).
+#[derive(Debug, Clone)]
+pub struct Frag {
+    pub kind: FragKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Where the baseline is, from the block's top.
+    pub baseline: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragKind {
+    /// Glyphs of a text box: a range of [`Shaped::glyphs`].
+    Text { b: u32, glyphs: Range<u32> },
+    /// The part of an inline box on this line, with padding and border;
+    /// `first` and `last` say whether it starts and ends here.
+    Inline { b: u32, first: bool, last: bool },
+}
+
+/// Gives the paragraph of `b`, building and shaping it if needed.
+fn para(cx: &Cx, v: &mut View, b: u32) -> Arc<Extra> {
+    if let Some(e) = &v.get(b).extra
+        && matches!(**e, Extra::Lines(..))
+    {
+        return e.clone();
+    }
+    let p = build(cx, b);
+    let e = Arc::new(Extra::Lines(p, None));
+    v.set(b).extra = Some(e.clone());
+    e
+}
+
+fn para_of(extra: &Extra) -> &Para {
+    match extra {
+        Extra::Lines(p, _) => p,
+        _ => unreachable!("only blocks with lines have paragraphs"),
+    }
+}
+
+/// Collects and shapes the paragraph of block `b`.
+fn build(cx: &Cx, b: u32) -> Para {
+    let mut c = Collect {
+        cx,
+        text: String::new(),
+        runs: Vec::new(),
+        run_box: Vec::new(),
+        segs: Vec::new(),
+        space: true,
+    };
+    c.children(b);
+    // A collapsible space at the very end goes.
+    if c.space
+        && let Some(r) = c.runs.last_mut()
+        && r.range.end == c.text.len()
+        && c.text.ends_with(' ')
+        && cx.style(c.run_box[c.run_box.len() - 1]).space.collapse
+    {
+        c.text.pop();
+        r.range.end -= 1;
+    }
+    let style = cx.style(b);
+    let shaped = cx.shaper.shape(&c.text, &c.runs, style.rtl);
+    // Each run's pieces replace its place holder.
+    let mut by_run: Vec<Range<u32>> = vec![0..0; c.runs.len()];
+    let mut start = 0;
+    for (i, p) in shaped.pieces.iter().enumerate() {
+        let r = p.run as usize;
+        if i == 0 || shaped.pieces[i - 1].run as usize != r {
+            start = i as u32;
+        }
+        by_run[r] = start..i as u32 + 1;
+    }
+    let mut segs = Vec::with_capacity(shaped.pieces.len() + c.segs.len());
+    for s in c.segs {
+        match s {
+            // A run's place holder: Piece(run number).
+            Seg::Piece(run) => segs.extend(by_run[run as usize].clone().map(Seg::Piece)),
+            s => segs.push(s),
+        }
+    }
+    Para {
+        text: c.text,
+        shaped,
+        segs,
+        run_box: c.run_box,
+    }
+}
+
+struct Collect<'a> {
+    cx: &'a Cx<'a>,
+    text: String,
+    runs: Vec<Run>,
+    run_box: Vec<u32>,
+    segs: Vec<Seg>,
+    /// Whether the text so far ends in a space a following space would
+    /// collapse into (or is at a line start).
+    space: bool,
+}
+
+impl Collect<'_> {
+    fn children(&mut self, b: u32) {
+        let cx = self.cx;
+        for c in cx.boxes.children(b) {
+            let d = cx.boxes.get(c);
+            match d.kind {
+                Kind::Marker => {}
+                Kind::Text => self.text(c),
+                Kind::Break => {
+                    self.segs.push(Seg::Break(c));
+                    self.space = true;
+                }
+                _ if d.has(ABS) => self.segs.push(Seg::Abs(c)),
+                _ if d.has(FLOAT) => self.segs.push(Seg::Float(c)),
+                _ if d.has(BLOCK_IN_INLINE) => {
+                    self.segs.push(Seg::Block(c));
+                    self.space = true;
+                }
+                Kind::Inline => {
+                    self.segs.push(Seg::Open(c));
+                    self.children(c);
+                    self.segs.push(Seg::Close(c));
+                }
+                _ => {
+                    self.segs.push(Seg::Atomic(c));
+                    self.space = false;
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, b: u32) {
+        let s = self.cx.style(b);
+        let raw = self.cx.boxes.text_of(b);
+        let start = self.text.len();
+        let transform = s.text_transform;
+        let mut word_start = self.text.is_empty() || self.space;
+        let push = |out: &mut String, ch: char, word_start: bool| {
+            use kw::text_transform as t;
+            match transform {
+                t::UPPERCASE => out.extend(ch.to_uppercase()),
+                t::LOWERCASE => out.extend(ch.to_lowercase()),
+                t::CAPITALIZE if word_start => out.extend(ch.to_uppercase()),
+                _ => out.push(ch),
+            }
+        };
+        let mut chars = raw.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let ch = if ch == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    continue;
+                }
+                '\n'
+            } else {
+                ch
+            };
+            if s.space.collapse {
+                match ch {
+                    '\n' if !s.space.join_lines => {
+                        // pre-line: a forced break, with the spaces before it gone.
+                        if self.text.len() > start && self.text.ends_with(' ') {
+                            self.text.pop();
+                        }
+                        self.text.push('\n');
+                        self.space = true;
+                    }
+                    ' ' | '\n' | '\t' | '\x0c' => {
+                        if !self.space {
+                            self.text.push(' ');
+                            self.space = true;
+                        }
+                    }
+                    _ => {
+                        push(&mut self.text, ch, word_start);
+                        self.space = false;
+                    }
+                }
+            } else {
+                push(&mut self.text, ch, word_start);
+                self.space = ch == '\n';
+            }
+            word_start = ch.is_whitespace() || ch == '-';
+        }
+        if self.text.len() == start {
+            return;
+        }
+        let run = self.runs.len() as u32;
+        self.runs.push(Run {
+            range: start..self.text.len(),
+            font: s.font.clone(),
+            letter_spacing: s.letter_spacing,
+            word_spacing: s.word_spacing.of(s.font.size),
+            break_all: s.break_all,
+            keep_all: s.keep_all,
+        });
+        self.run_box.push(b);
+        self.segs.push(Seg::Piece(run));
+    }
+}
+
+/// The width an inline box adds where it starts and where it ends:
+/// margin, border and padding.
+fn edges(v: &View, b: u32) -> (f32, f32) {
+    let o = v.get(b);
+    (
+        o.margin[3] + o.border[3] + o.padding[3],
+        o.margin[1] + o.border[1] + o.padding[1],
+    )
+}
+
+/// Whether lines may wrap after piece `i`.
+fn piece_break(cx: &Cx, p: &Para, i: u32) -> Break {
+    let piece = &p.shaped.pieces[i as usize];
+    match piece.brk {
+        Break::Allowed if !cx.style(p.run_box[piece.run as usize]).space.wrap => Break::No,
+        b => b,
+    }
+}
+
+/// Step 1: shapes the paragraph and measures its narrowest and widest.
+pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
+    let e = para(cx, v, b);
+    let p = para_of(&e);
+    let wrap = cx.style(b).space.wrap;
+    let indent = cx.style(b).text_indent.px;
+    let (mut min, mut max) = (0.0f32, 0.0f32);
+    let (mut chunk, mut line) = (indent, indent);
+    let mut hang = 0.0;
+    for &s in &p.segs {
+        match s {
+            Seg::Piece(i) => {
+                let piece = &p.shaped.pieces[i as usize];
+                chunk += piece.width;
+                line += piece.width;
+                hang = piece.space;
+                match piece_break(cx, p, i) {
+                    Break::No => {}
+                    Break::Allowed => {
+                        min = min.max(chunk - piece.space);
+                        chunk = 0.0;
+                    }
+                    Break::Mandatory => {
+                        min = min.max(chunk - piece.space);
+                        max = max.max(line - piece.space);
+                        (chunk, line, hang) = (0.0, 0.0, 0.0);
+                    }
+                }
+            }
+            Seg::Open(c) => {
+                let l = edges_px(cx, c).0;
+                chunk += l;
+                line += l;
+                hang = 0.0;
+            }
+            Seg::Close(c) => {
+                let r = edges_px(cx, c).1;
+                chunk += r;
+                line += r;
+                hang = 0.0;
+            }
+            Seg::Atomic(c) | Seg::Float(c) => {
+                let (cmin, cmax) = (contribution(cx, v, c, false), contribution(cx, v, c, true));
+                if wrap {
+                    min = min.max(chunk - hang).max(cmin);
+                    chunk = 0.0;
+                } else {
+                    chunk += cmin;
+                }
+                line += cmax;
+                hang = 0.0;
+            }
+            Seg::Break(_) | Seg::Block(_) => {
+                min = min.max(chunk - hang);
+                max = max.max(line - hang);
+                if let Seg::Block(c) = s {
+                    min = min.max(contribution(cx, v, c, false));
+                    max = max.max(contribution(cx, v, c, true));
+                }
+                (chunk, line, hang) = (0.0, 0.0, 0.0);
+            }
+            Seg::Abs(_) => {}
+        }
+    }
+    min = min.max(chunk - hang);
+    max = max.max(line - hang);
+    (min, max)
+}
+
+/// An inline box's start and end widths from its style alone (lengths,
+/// not percentages), for measuring before widths are known.
+fn edges_px(cx: &Cx, b: u32) -> (f32, f32) {
+    let s = cx.style(b);
+    let m = |i: usize| s.margin[i].map_or(0.0, |m| m.px);
+    (
+        m(3) + s.border[3] + s.padding[3].px,
+        m(1) + s.border[1] + s.padding[1].px,
+    )
+}
+
+/// Step 2: sizes the boxes that sit in the lines, and the sides of the
+/// inline boxes.
+pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
+    let e = para(cx, v, b);
+    let p = para_of(&e);
+    let out = v.get(b);
+    let cbw = out.content_w();
+    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    for &s in &p.segs {
+        match s {
+            Seg::Open(c) => {
+                let (margin, padding, border) = sides(cx, c, cbw);
+                let o = v.set(c);
+                o.margin = margin;
+                o.padding = padding;
+                o.border = border;
+            }
+            Seg::Atomic(c) | Seg::Float(c) => {
+                let fit = if cx.kind(c) == Kind::Replaced {
+                    Fit::Fill
+                } else {
+                    Fit::Shrink(cbw)
+                };
+                set_width(cx, v, c, cbw, cbh, fit);
+                if cx.kind(c) == Kind::Replaced {
+                    // Replaced boxes in lines keep their auto margins at 0.
+                    let o = v.set(c);
+                    for i in [1, 3] {
+                        if cx.style(c).margin[i].is_none() {
+                            o.margin[i] = 0.0;
+                        }
+                    }
+                }
+            }
+            Seg::Block(c) => set_width(cx, v, c, cbw, cbh, Fit::Fill),
+            _ => {}
+        }
+    }
+}
+
+/// An item placed on a line.
+#[derive(Debug, Clone)]
+struct Item {
+    seg: Seg,
+    /// For pieces: the glyphs, which an emergency break may split.
+    glyphs: Range<u32>,
+    w: f32,
+    /// Spaces at the end that hang past the line's end.
+    hang: f32,
+    level: u8,
+}
+
+/// What a line needs to know about each inline box on it.
+#[derive(Debug, Clone, Copy)]
+struct BoxMetrics {
+    /// Ascent and descent of its font.
+    a: f32,
+    d: f32,
+    /// Half the leading: (line height - (a + d)) / 2.
+    half_leading: f32,
+    x_height: f32,
+    font_size: f32,
+    line_height: f32,
+}
+
+fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
+    let m: Metrics = cx.shaper.metrics(&s.font);
+    let lh = s.line_height_px(m.normal_line());
+    BoxMetrics {
+        a: m.ascent,
+        d: m.descent,
+        half_leading: (lh - (m.ascent + m.descent)) / 2.0,
+        x_height: m.x_height,
+        font_size: s.font.size,
+        line_height: lh,
+    }
+}
+
+/// Step 3: breaks the paragraph into lines and places everything on them.
+/// With floats, `bx` and `by` say where `b`'s border box is among them.
+pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) {
+    let e = para(cx, v, b);
+    let p = para_of(&e);
+    let s = cx.style(b);
+    let out = v.get(b).clone();
+    let (x0, y0) = (out.content_x(), out.content_y());
+    let width = out.content_w();
+    let root = metrics_of(cx, s);
+    let strut = root.line_height;
+    let mut lb = LineBuilder {
+        cx,
+        p,
+        b,
+        x0,
+        lines: Lines::default(),
+        y: 0.0,
+        open: Vec::new(),
+        first: true,
+        root,
+    };
+    let mut items: Vec<Item> = Vec::new();
+    let mut i = 0;
+    let segs = &p.segs;
+    // The room on the current line: its left edge and width.
+    let room = |y: f32, floats: &Option<(&mut Floats, f32, f32)>| -> (f32, f32) {
+        match floats {
+            Some((fl, bx, by)) if !fl.is_empty() => {
+                let l = bx + x0;
+                let (bl, br) = fl.band(by + y0 + y, by + y0 + y + strut, l, l + width);
+                (bl - l, (br - bl).max(0.0))
+            }
+            _ => (0.0, width),
+        }
+    };
+    let indent = s.text_indent.of(width);
+    let (mut left, mut avail) = room(0.0, &floats);
+    let mut line_w = if lb.first { indent } else { 0.0 };
+    let mut done_floats: Vec<u32> = Vec::new();
+    while i < segs.len() {
+        let seg = segs[i];
+        let mut force = false;
+        match seg {
+            Seg::Piece(k) => {
+                let piece = &p.shaped.pieces[k as usize];
+                items.push(Item {
+                    seg,
+                    glyphs: piece.glyphs.clone(),
+                    w: piece.width,
+                    hang: piece.space,
+                    level: piece.level,
+                });
+                line_w += piece.width;
+                force = piece_break(cx, p, k) == Break::Mandatory;
+            }
+            Seg::Open(c) | Seg::Close(c) => {
+                let (l, r) = edges(v, c);
+                let w = if matches!(seg, Seg::Open(_)) { l } else { r };
+                items.push(Item {
+                    seg,
+                    glyphs: 0..0,
+                    w,
+                    hang: 0.0,
+                    level: u8::from(s.rtl),
+                });
+                line_w += w;
+            }
+            Seg::Atomic(c) => {
+                let w = v.get(c).outer_w();
+                items.push(Item {
+                    seg,
+                    glyphs: 0..0,
+                    w,
+                    hang: 0.0,
+                    level: u8::from(s.rtl),
+                });
+                line_w += w;
+            }
+            Seg::Float(c) => {
+                if let Some((fl, bx, by)) = floats.as_mut() {
+                    if !done_floats.contains(&c) {
+                        done_floats.push(c);
+                        let co = v.get(c).clone();
+                        let l = *bx + x0;
+                        let used = line_w - items.last().map_or(0.0, |it| it.hang);
+                        // On this line if it fits beside what is there, else below it.
+                        let y = if co.outer_w() <= avail - used + 0.01 {
+                            lb.y
+                        } else {
+                            lb.y + strut
+                        };
+                        let side = cx.style(c).float;
+                        let (fx, fy) =
+                            fl.place(side, co.outer_w(), co.outer_h(), *by + y0 + y, l, l + width);
+                        let o = v.set(c);
+                        o.x = fx - *bx + co.margin[3];
+                        o.y = fy - *by + co.margin[0];
+                        o.lp = b;
+                        let (nl, na) = room(lb.y, &floats);
+                        left = nl;
+                        avail = na;
+                    }
+                } else {
+                    let co = v.get(c).clone();
+                    let o = v.set(c);
+                    o.x = if cx.style(c).float == LEFT {
+                        x0 + co.margin[3]
+                    } else {
+                        x0 + width - co.w - co.margin[1]
+                    };
+                    o.y = y0 + lb.y + co.margin[0];
+                    o.lp = b;
+                }
+                items.push(Item {
+                    seg,
+                    glyphs: 0..0,
+                    w: 0.0,
+                    hang: 0.0,
+                    level: 0,
+                });
+            }
+            Seg::Abs(_) => items.push(Item {
+                seg,
+                glyphs: 0..0,
+                w: 0.0,
+                hang: 0.0,
+                level: 0,
+            }),
+            Seg::Break(_) => {
+                items.push(Item {
+                    seg,
+                    glyphs: 0..0,
+                    w: 0.0,
+                    hang: 0.0,
+                    level: 0,
+                });
+                force = true;
+            }
+            Seg::Block(_) => force = true,
+        }
+        i += 1;
+        let visible = line_w - items.last().map_or(0.0, |it| it.hang);
+        if visible > avail + 0.01 && !force {
+            match last_break(cx, p, &items, s.space.wrap) {
+                Some(at) => {
+                    // Break at the last chance; the rest starts the next line.
+                    let rest = items.split_off(at);
+                    lb.line(v, &items, left, avail, false, &mut floats, indent);
+                    items = rest;
+                    line_w = items.iter().map(|it| it.w).sum();
+                    (left, avail) = room(lb.y, &floats);
+                    continue;
+                }
+                _ => {
+                    // Floats beside an empty line leave too little room:
+                    // go below them.
+                    if let Some((fl, _, by)) = floats.as_ref()
+                        && items.iter().all(|it| {
+                            matches!(it.seg, Seg::Piece(_) | Seg::Open(_) | Seg::Close(_))
+                        })
+                        && let Some(next) = fl.next_y(*by + y0 + lb.y)
+                        && avail < width
+                    {
+                        lb.y = next - *by - y0;
+                        (left, avail) = room(lb.y, &floats);
+                        continue;
+                    }
+                    if let Some(split) = emergency(cx, p, &items, avail) {
+                        let rest = items.split_off(split.0);
+                        let mut rest = rest;
+                        if let Some((cut, tail)) = split.1 {
+                            items.push(cut);
+                            rest[0] = tail;
+                        }
+                        lb.line(v, &items, left, avail, false, &mut floats, indent);
+                        items = rest;
+                        line_w = items.iter().map(|it| it.w).sum();
+                        (left, avail) = room(lb.y, &floats);
+                        continue;
+                    }
+                }
+            }
+        }
+        if force {
+            lb.line(v, &items, left, avail, true, &mut floats, indent);
+            items.clear();
+            if let Seg::Block(c) = seg {
+                lb.block(v, c);
+            }
+            (left, avail) = room(lb.y, &floats);
+            line_w = 0.0;
+        }
+    }
+    if !items.is_empty() {
+        lb.line(v, &items, left, avail, true, &mut floats, indent);
+    }
+    let lines = lb.lines;
+    let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
+    let mut content = content;
+    if cx.has(b, BFC) {
+        if let Some((fl, _, by)) = floats.as_ref()
+            && cx.has(b, crate::tree::FLOATS)
+        {
+            content = content.max(fl.bottom() - by - y0);
+        }
+        // Floats in the lines are inside too.
+        for &s in &p.segs {
+            if let Seg::Float(c) = s {
+                let co = v.get(c);
+                content = content.max(co.y + co.h + co.margin[2] - y0);
+            }
+        }
+    }
+    let baseline = lines.lines.first().map_or(f32::NAN, |l| l.y + l.baseline);
+    let last_baseline = lines.lines.last().map_or(f32::NAN, |l| l.y + l.baseline);
+    let h = used_height(cx, v, b, content);
+    let empty = lines.lines.iter().all(|l| l.h == 0.0);
+    let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
+    let through = empty
+        && content == 0.0
+        && !cx.has(b, BFC)
+        && auto_height
+        && out.padding[0] + out.padding[2] + out.border[0] + out.border[2] == 0.0
+        && matches!(s.min_height, Size::Auto);
+    let para_arc = match &*e {
+        Extra::Lines(_, _) => e.clone(),
+        _ => unreachable!(),
+    };
+    let o = v.set(b);
+    o.h = h;
+    o.baseline = if empty { f32::NAN } else { baseline };
+    o.last_baseline = if empty { f32::NAN } else { last_baseline };
+    o.mt = Collapse::of(o.margin[0]);
+    o.mb = Collapse::of(o.margin[2]);
+    o.through = through;
+    if through {
+        o.mt = o.mt.join(o.mb);
+        o.mb = o.mt;
+    }
+    // Keep the paragraph and add its lines.
+    let Extra::Lines(_, _) = &*para_arc else {
+        unreachable!()
+    };
+    o.extra = Some(Arc::new(Extra::Lines(
+        match Arc::try_unwrap(para_arc) {
+            Ok(Extra::Lines(p, _)) => p,
+            Ok(_) => unreachable!(),
+            Err(shared) => clone_para(&shared),
+        },
+        Some(lines),
+    )));
+    marker(cx, v, b);
+}
+
+fn clone_para(e: &Extra) -> Para {
+    let p = para_of(e);
+    Para {
+        text: p.text.clone(),
+        shaped: p.shaped.clone(),
+        segs: p.segs.clone(),
+        run_box: p.run_box.clone(),
+    }
+}
+
+/// The last place before its end where a line holding `items` may break:
+/// how many items go on the line.
+fn last_break(cx: &Cx, p: &Para, items: &[Item], wrap: bool) -> Option<usize> {
+    let mut last = None;
+    let mut at = None;
+    for (j, it) in items.iter().enumerate() {
+        match it.seg {
+            Seg::Piece(k) if piece_break(cx, p, k) == Break::Allowed => at = Some(j + 1),
+            // A box that ends right where the line may break ends on it.
+            Seg::Close(_) if at == Some(j) => at = Some(j + 1),
+            Seg::Atomic(_) if wrap => {
+                if j > 0 {
+                    last = Some(j);
+                }
+                at = Some(j + 1);
+            }
+            _ => {}
+        }
+        if let Some(a) = at
+            && a > 0
+            && a < items.len()
+        {
+            last = Some(a);
+        }
+    }
+    last
+}
+
+/// Splits a word too long for any line, if its style lets it break
+/// anywhere: gives how many items fit, and the two halves of the item
+/// that is cut.
+#[allow(clippy::type_complexity)]
+fn emergency(
+    cx: &Cx,
+    p: &Para,
+    items: &[Item],
+    avail: f32,
+) -> Option<(usize, Option<(Item, Item)>)> {
+    let mut w = 0.0;
+    for (j, it) in items.iter().enumerate() {
+        if w + it.w <= avail + 0.01 {
+            w += it.w;
+            continue;
+        }
+        let Seg::Piece(k) = it.seg else {
+            return (j > 0).then_some((j, None));
+        };
+        let piece = &p.shaped.pieces[k as usize];
+        if !cx.style(p.run_box[piece.run as usize]).break_anywhere {
+            return None;
+        }
+        let mut cut = it.glyphs.start;
+        let mut cw = 0.0;
+        while cut < it.glyphs.end {
+            let g = p.shaped.glyphs[cut as usize].advance;
+            if w + cw + g > avail + 0.01 && (cut > it.glyphs.start || j > 0) {
+                break;
+            }
+            cw += g;
+            cut += 1;
+        }
+        if cut == it.glyphs.start {
+            return (j > 0).then_some((j, None));
+        }
+        if cut == it.glyphs.end {
+            return Some((j + 1, None));
+        }
+        let head = Item {
+            glyphs: it.glyphs.start..cut,
+            w: cw,
+            hang: 0.0,
+            ..it.clone()
+        };
+        let tail = Item {
+            glyphs: cut..it.glyphs.end,
+            w: it.w - cw,
+            ..it.clone()
+        };
+        return Some((j + 1, Some((head, tail))));
+    }
+    None
+}
+
+struct LineBuilder<'a> {
+    cx: &'a Cx<'a>,
+    p: &'a Para,
+    b: u32,
+    x0: f32,
+    lines: Lines,
+    /// The top of the next line, from the content box's top.
+    y: f32,
+    /// Inline boxes still open from earlier lines.
+    open: Vec<u32>,
+    first: bool,
+    root: BoxMetrics,
+}
+
+impl LineBuilder<'_> {
+    /// A block inside an inline: placed on its own line.
+    fn block(&mut self, v: &mut View, c: u32) {
+        let out = v.get(self.b).clone();
+        let co = v.get(c).clone();
+        let o = v.set(c);
+        o.x = out.content_x() + co.margin[3];
+        o.y = out.content_y() + self.y + co.margin[0];
+        o.lp = self.b;
+        self.y += co.outer_h();
+        self.first = false;
+    }
+
+    /// Places one line's items.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        v: &mut View,
+        items: &[Item],
+        left: f32,
+        avail: f32,
+        last: bool,
+        _floats: &mut Option<(&mut Floats, f32, f32)>,
+        indent: f32,
+    ) {
+        let cx = self.cx;
+        let s = cx.style(self.b);
+        let out = v.get(self.b).clone();
+        let y0 = out.content_y();
+        // Which inline box holds each item, and the boxes on this line.
+        let mut stack = self.open.clone();
+        let mut parent_of = Vec::with_capacity(items.len());
+        let mut on_line: Vec<u32> = stack.clone();
+        let mut content = false;
+        for it in items {
+            match it.seg {
+                Seg::Open(c) => {
+                    parent_of.push(stack.last().copied().unwrap_or(NONE));
+                    stack.push(c);
+                    on_line.push(c);
+                    let o = v.get(c);
+                    if o.margin[3]
+                        + o.border[3]
+                        + o.padding[3]
+                        + o.margin[1]
+                        + o.border[1]
+                        + o.padding[1]
+                        != 0.0
+                    {
+                        content = true;
+                    }
+                }
+                Seg::Close(c) => {
+                    if let Some(at) = stack.iter().rposition(|&x| x == c) {
+                        stack.remove(at);
+                    }
+                    parent_of.push(stack.last().copied().unwrap_or(NONE));
+                }
+                Seg::Piece(_) => {
+                    parent_of.push(stack.last().copied().unwrap_or(NONE));
+                    if it.w - it.hang > 0.0
+                        || !s.space.collapse
+                        || !it.glyphs.is_empty() && it.hang == 0.0
+                    {
+                        content = true;
+                    }
+                }
+                Seg::Atomic(_) | Seg::Break(_) => {
+                    parent_of.push(stack.last().copied().unwrap_or(NONE));
+                    content = true;
+                }
+                _ => parent_of.push(stack.last().copied().unwrap_or(NONE)),
+            }
+        }
+        // Spaces-only text in a collapsing style makes no line.
+        let has_text = items
+            .iter()
+            .any(|it| matches!(it.seg, Seg::Piece(_)) && it.w - it.hang > 0.0);
+        content |= has_text;
+        let first_line = self.first;
+        if !content {
+            // Nothing to show: absolute boxes still note where they are.
+            for it in items {
+                if let Seg::Abs(c) = it.seg {
+                    let o = v.set(c);
+                    o.static_pos = [out.content_x() + left, y0 + self.y];
+                    o.lp = self.b;
+                }
+            }
+            self.open = stack;
+            return;
+        }
+        self.first = false;
+        // Vertical: each inline box's baseline, from the root's (down is +).
+        let mut shift: Vec<(u32, f32, f32, f32)> = Vec::new(); // box, shift, above, below
+        let find = |shift: &Vec<(u32, f32, f32, f32)>, c: u32| -> f32 {
+            shift.iter().find(|e| e.0 == c).map_or(0.0, |e| e.1)
+        };
+        let metrics = |c: u32| {
+            if c == NONE {
+                self.root
+            } else {
+                metrics_of(cx, cx.style(c))
+            }
+        };
+        let parent_box = |c: u32| -> u32 {
+            let mut p = cx.boxes.get(c).parent;
+            while p != NONE && p != self.b && cx.kind(p) != Kind::Inline {
+                p = cx.boxes.get(p).parent;
+            }
+            if p == self.b { NONE } else { p }
+        };
+        let mut top_aligned: Vec<(usize, f32, f32, bool)> = Vec::new();
+        let (mut top, mut bottom) = (
+            -(self.root.a + self.root.half_leading),
+            self.root.d + self.root.half_leading,
+        );
+        for &c in &on_line {
+            let m = metrics(c);
+            let pm = metrics(parent_box(c));
+            let above = m.a + m.half_leading;
+            let below = m.d + m.half_leading;
+            let rel = valign(cx.style(c).vertical_align, &m, &pm, above, below);
+            let base = find(&shift, parent_box(c));
+            match rel {
+                None => {
+                    top_aligned.push((
+                        shift.len(),
+                        above,
+                        below,
+                        cx.style(c).vertical_align == VAlign::Top,
+                    ));
+                    shift.push((c, 0.0, above, below));
+                }
+                Some(r) => {
+                    let sh = base + r;
+                    top = top.min(sh - above);
+                    bottom = bottom.max(sh + below);
+                    shift.push((c, sh, above, below));
+                }
+            }
+        }
+        // Atomic boxes.
+        let mut atomics: Vec<(usize, u32, f32, f32, f32)> = Vec::new(); // item, box, shift, above, below
+        for (j, it) in items.iter().enumerate() {
+            let Seg::Atomic(c) = it.seg else { continue };
+            let co = v.get(c);
+            let d = cx.boxes.get(c);
+            let use_last = d.kind == Kind::Block;
+            let bl = if use_last {
+                co.last_baseline
+            } else {
+                co.baseline
+            };
+            let above = if bl.is_nan() || (use_last && d.style.clips) {
+                co.outer_h()
+            } else {
+                co.margin[0] + bl
+            };
+            let below = co.outer_h() - above;
+            let pb = parent_of[j];
+            let pm = metrics(pb);
+            let m = BoxMetrics {
+                a: above,
+                d: below,
+                half_leading: 0.0,
+                line_height: co.outer_h(),
+                ..pm
+            };
+            let base = find(&shift, pb);
+            match valign(d.style.vertical_align, &m, &pm, above, below) {
+                None => {
+                    top_aligned.push((
+                        usize::MAX - atomics.len(),
+                        above,
+                        below,
+                        d.style.vertical_align == VAlign::Top,
+                    ));
+                    atomics.push((j, c, 0.0, above, below));
+                }
+                Some(r) => {
+                    let sh = base + r;
+                    top = top.min(sh - above);
+                    bottom = bottom.max(sh + below);
+                    atomics.push((j, c, sh, above, below));
+                }
+            }
+        }
+        // Boxes aligned to the line's top or bottom.
+        for &(_, above, below, _) in &top_aligned {
+            if above + below > bottom - top {
+                bottom = top + above + below;
+            }
+        }
+        for &(at, above, below, to_top) in &top_aligned {
+            let sh = if to_top { top + above } else { bottom - below };
+            if at >= usize::MAX - atomics.len() && at > shift.len() {
+                atomics[usize::MAX - at].2 = sh;
+            } else {
+                shift[at].1 = sh;
+            }
+        }
+        let height = bottom - top;
+        let baseline = -top;
+        let line_y = y0 + self.y;
+        // Horizontal: widths, then alignment.
+        let total: f32 = items.iter().map(|it| it.w).sum::<f32>()
+            - items
+                .iter()
+                .rev()
+                .find(|it| {
+                    !matches!(
+                        it.seg,
+                        Seg::Close(_) | Seg::Abs(_) | Seg::Float(_) | Seg::Break(_)
+                    )
+                })
+                .map_or(0.0, |it| it.hang)
+            + if first_line { indent } else { 0.0 };
+        let free = avail - total;
+        let align = {
+            use kw::text_align as t;
+            let ta = s.text_align;
+            let justify = ta == t::JUSTIFY && !last || ta == t::JUSTIFY_ALL;
+            match ta {
+                t::LEFT => 0,
+                t::RIGHT => 2,
+                t::CENTER => 1,
+                t::END => {
+                    if s.rtl {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                _ if justify => 3,
+                _ if ta == t::JUSTIFY => {
+                    if s.rtl {
+                        2
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    if s.rtl {
+                        2
+                    } else {
+                        0
+                    }
+                }
+            }
+        };
+        let mut x = left + if first_line { indent } else { 0.0 };
+        let mut extra = 0.0;
+        match align {
+            1 => x += (free / 2.0).max(0.0),
+            2 => x += free.max(0.0),
+            3 if free > 0.0 => {
+                let gaps = items[..items.len().saturating_sub(1)]
+                    .iter()
+                    .filter(|it| matches!(it.seg, Seg::Piece(_)) && it.hang > 0.0)
+                    .count();
+                if gaps > 0 {
+                    extra = free / gaps as f32;
+                }
+            }
+            _ => {}
+        }
+        // Visual order: right-to-left runs reversed.
+        let order = visual_order(items);
+        let mut xs = vec![0.0f32; items.len()];
+        let n = items.len();
+        for &j in &order {
+            xs[j] = x;
+            x += items[j].w;
+            if extra > 0.0
+                && j + 1 < n
+                && matches!(items[j].seg, Seg::Piece(_))
+                && items[j].hang > 0.0
+            {
+                x += extra;
+            }
+        }
+        let frag_start = self.lines.frags.len() as u32;
+        let bx = self.x0;
+        // Inline box fragments: from where they open (or the line start)
+        // to where they close (or the line end).
+        let base_y = line_y + baseline;
+        for &(c, sh, _, _) in &shift {
+            let m = metrics(c);
+            let o = v.get(c).clone();
+            let open_at = items.iter().position(|it| it.seg == Seg::Open(c));
+            let close_at = items.iter().position(|it| it.seg == Seg::Close(c));
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            let mut inside = open_at.is_none();
+            for (j, it) in items.iter().enumerate() {
+                if Some(j) == open_at {
+                    inside = true;
+                    lo = lo.min(xs[j] + o.margin[3]);
+                    hi = hi.max(xs[j] + o.margin[3]);
+                    continue;
+                }
+                if Some(j) == close_at {
+                    lo = lo.min(xs[j] + it.w - o.margin[1]);
+                    hi = hi.max(xs[j] + it.w - o.margin[1]);
+                    break;
+                }
+                if inside {
+                    lo = lo.min(xs[j]);
+                    hi = hi.max(xs[j] + it.w - if j + 1 == n { it.hang } else { 0.0 });
+                }
+            }
+            if lo > hi {
+                lo = x;
+                hi = x;
+            }
+            let fy = base_y + sh - m.a - o.padding[0] - o.border[0];
+            let fh = m.a + m.d + o.padding[0] + o.padding[2] + o.border[0] + o.border[2];
+            self.lines.frags.push(Frag {
+                kind: FragKind::Inline {
+                    b: c,
+                    first: open_at.is_some(),
+                    last: close_at.is_some(),
+                },
+                x: bx + lo,
+                y: fy,
+                w: hi - lo,
+                h: fh,
+                baseline: base_y + sh,
+            });
+            grow(v, c, self.b, bx + lo, fy, hi - lo, fh, open_at.is_some());
+        }
+        for (j, it) in items.iter().enumerate() {
+            match it.seg {
+                Seg::Piece(k) => {
+                    let piece = &self.p.shaped.pieces[k as usize];
+                    let tb = self.p.run_box[piece.run as usize];
+                    let sh = find(&shift, parent_of[j]);
+                    let m = metrics(parent_of[j]);
+                    let fy = base_y + sh - m.a;
+                    self.lines.frags.push(Frag {
+                        kind: FragKind::Text {
+                            b: tb,
+                            glyphs: it.glyphs.clone(),
+                        },
+                        x: bx + xs[j],
+                        y: fy,
+                        w: it.w,
+                        h: m.a + m.d,
+                        baseline: base_y + sh,
+                    });
+                    let first = !v.get(tb).lp.eq(&self.b)
+                        || self
+                            .lines
+                            .frags
+                            .iter()
+                            .all(|f| !matches!(f.kind, FragKind::Text { b, .. } if b == tb));
+                    grow(
+                        v,
+                        tb,
+                        self.b,
+                        bx + xs[j],
+                        fy,
+                        it.w - if j + 1 == n { it.hang } else { 0.0 },
+                        m.a + m.d,
+                        first && !self.text_seen(tb),
+                    );
+                }
+                Seg::Abs(c) => {
+                    let o = v.set(c);
+                    o.static_pos = [bx + xs[j], line_y];
+                    o.lp = self.b;
+                }
+                _ => {}
+            }
+        }
+        for &(j, c, sh, above, _) in &atomics {
+            let co = v.get(c).clone();
+            let o = v.set(c);
+            o.x = bx + xs[j] + co.margin[3];
+            o.y = base_y + sh - above + co.margin[0];
+            o.lp = self.b;
+        }
+        self.lines.lines.push(Line {
+            y: line_y,
+            h: height,
+            baseline,
+            frags: frag_start..self.lines.frags.len() as u32,
+        });
+        self.y += height;
+        self.open = stack;
+    }
+
+    /// Whether a text box already has a fragment on an earlier line.
+    fn text_seen(&self, tb: u32) -> bool {
+        let last = self.lines.lines.last().map_or(0, |l| l.frags.end) as usize;
+        self.lines.frags[..last]
+            .iter()
+            .any(|f| matches!(f.kind, FragKind::Text { b, .. } if b == tb))
+    }
+}
+
+/// Grows the rectangle of a text or inline box to take in one more
+/// fragment; `first` starts it afresh.
+#[allow(clippy::too_many_arguments)]
+fn grow(v: &mut View, c: u32, owner: u32, x: f32, y: f32, w: f32, h: f32, first: bool) {
+    let o: &mut Out = v.set(c);
+    if first || o.lp != owner {
+        o.x = x;
+        o.y = y;
+        o.w = w;
+        o.h = h;
+        o.lp = owner;
+        return;
+    }
+    let (x1, y1) = ((o.x + o.w).max(x + w), (o.y + o.h).max(y + h));
+    o.x = o.x.min(x);
+    o.y = o.y.min(y);
+    o.w = x1 - o.x;
+    o.h = y1 - o.y;
+}
+
+/// How far `vertical-align` moves a box's baseline down from its
+/// parent's; `None` for `top` and `bottom`, which depend on the line.
+fn valign(va: VAlign, m: &BoxMetrics, parent: &BoxMetrics, above: f32, below: f32) -> Option<f32> {
+    Some(match va {
+        VAlign::Baseline => 0.0,
+        VAlign::Sub => parent.font_size / 5.0 + 1.0,
+        VAlign::Super => -(parent.font_size / 3.0 + 1.0),
+        VAlign::TextTop => -parent.a + above,
+        VAlign::TextBottom => parent.d - below,
+        VAlign::Middle => -parent.x_height / 2.0 - (below - above) / 2.0,
+        VAlign::Shift(lp) => -lp.of(m.line_height),
+        VAlign::Top | VAlign::Bottom => return None,
+    })
+}
+
+/// The order items are drawn in, left to right: runs of right-to-left
+/// text reversed (rule L2 of the bidi algorithm).
+fn visual_order(items: &[Item]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let max = items.iter().map(|it| it.level).max().unwrap_or(0);
+    if max == 0 {
+        return order;
+    }
+    let min_odd = items
+        .iter()
+        .map(|it| it.level)
+        .filter(|l| l % 2 == 1)
+        .min()
+        .unwrap_or(1);
+    for level in (min_odd..=max).rev() {
+        let mut i = 0;
+        while i < order.len() {
+            if items[order[i]].level >= level {
+                let start = i;
+                while i < order.len() && items[order[i]].level >= level {
+                    i += 1;
+                }
+                order[start..i].reverse();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    order
+}
+
+/// Places a list item's marker beside its first line.
+pub fn marker(cx: &Cx, v: &mut View, b: u32) {
+    let d = cx.boxes.get(b);
+    let first = d.first;
+    if first == NONE || cx.kind(first) != Kind::Marker {
+        return;
+    }
+    let text = cx.boxes.text_of(first).to_owned();
+    let s = cx.style(first);
+    let run = Run {
+        range: 0..text.len(),
+        font: s.font.clone(),
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaped = cx.shaper.shape(&text, std::slice::from_ref(&run), s.rtl);
+    let w: f32 = shaped.pieces.iter().map(|p| p.width).sum();
+    let m = metrics_of(cx, s);
+    let out = v.get(b);
+    let baseline = if out.baseline.is_nan() {
+        out.content_y() + m.half_leading + m.a
+    } else {
+        out.baseline
+    };
+    let x = if s.rtl {
+        out.w - out.content_x() + 8.0
+    } else {
+        out.content_x() - w
+    };
+    let glyphs = 0..shaped.glyphs.len() as u32;
+    let lines = Lines {
+        lines: vec![Line {
+            y: baseline - m.a,
+            h: m.a + m.d,
+            baseline: m.a,
+            frags: 0..1,
+        }],
+        frags: vec![Frag {
+            kind: FragKind::Text { b: first, glyphs },
+            x: 0.0,
+            y: 0.0,
+            w,
+            h: m.a + m.d,
+            baseline: m.a,
+        }],
+    };
+    let para = Para {
+        text,
+        shaped,
+        segs: Vec::new(),
+        run_box: vec![first],
+    };
+    let o = v.set(first);
+    o.x = x;
+    o.y = baseline - m.a;
+    o.w = w;
+    o.h = m.a + m.d;
+    o.lp = b;
+    o.extra = Some(Arc::new(Extra::Lines(para, Some(lines))));
+}

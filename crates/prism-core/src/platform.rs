@@ -2,9 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The three Windows calls the router needs. On other systems they do nothing.
+//! The Windows calls the router and Calibrate need. On other systems the
+//! router's calls do nothing, and [`power`] reads what Linux offers.
 
-pub use imp::{cpu_sets, pin, set_eco};
+pub use imp::{cpu_sets, pin, power, set_eco};
+
+/// Whether the computer is plugged in, and how long since the last key
+/// press or mouse move. `None` where the system does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    pub plugged_in: Option<bool>,
+    pub idle: Option<std::time::Duration>,
+}
 
 #[cfg(windows)]
 mod imp {
@@ -12,6 +21,25 @@ mod imp {
     use std::ptr::null_mut;
 
     type Handle = *mut c_void;
+
+    /// Windows' `SYSTEM_POWER_STATUS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct PowerStatus {
+        ac_line: u8,
+        battery_flag: u8,
+        battery_percent: u8,
+        saver: u8,
+        battery_seconds: u32,
+        full_battery_seconds: u32,
+    }
+
+    /// Windows' `LASTINPUTINFO`.
+    #[repr(C)]
+    struct LastInput {
+        size: u32,
+        tick: u32,
+    }
 
     /// `ThreadPowerThrottling` in Windows' `THREAD_INFORMATION_CLASS`.
     const THREAD_POWER_THROTTLING: i32 = 3;
@@ -38,6 +66,33 @@ mod imp {
         fn GetCurrentThread() -> Handle;
         fn SetThreadSelectedCpuSets(thread: Handle, ids: *const u32, count: u32) -> i32;
         fn SetThreadInformation(thread: Handle, class: i32, info: *const c_void, size: u32) -> i32;
+        fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+        fn GetTickCount() -> u32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetLastInputInfo(info: *mut LastInput) -> i32;
+    }
+
+    /// Mains power from `GetSystemPowerStatus` (1 means plugged in, 255
+    /// unknown), idle time from the tick of the last input.
+    pub fn power() -> super::Power {
+        let mut status = PowerStatus::default();
+        // SAFETY: `status` is a writable SYSTEM_POWER_STATUS.
+        let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+        let plugged_in = (ok && status.ac_line != 255).then_some(status.ac_line == 1);
+        let mut last = LastInput {
+            size: size_of::<LastInput>() as u32,
+            tick: 0,
+        };
+        // SAFETY: `last` is a LASTINPUTINFO with its size filled in.
+        let idle = (unsafe { GetLastInputInfo(&mut last) } != 0).then(|| {
+            // SAFETY: GetTickCount takes nothing and cannot fail.
+            let now = unsafe { GetTickCount() };
+            std::time::Duration::from_millis(u64::from(now.wrapping_sub(last.tick)))
+        });
+        super::Power { plugged_in, idle }
     }
 
     /// The raw CPU set list, parsed by `topology`.
@@ -101,4 +156,21 @@ mod imp {
     pub fn pin(_cpu_sets: &[u32]) {}
 
     pub fn set_eco(_on: bool) {}
+
+    /// Plugged in when some mains supply in `/sys/class/power_supply` is
+    /// online; unknown without one. Idle time is not known.
+    pub fn power() -> super::Power {
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+        let mains: Vec<bool> = std::fs::read_dir("/sys/class/power_supply")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| read(e.path().join("type")).trim() == "Mains")
+            .map(|e| read(e.path().join("online")).trim() == "1")
+            .collect();
+        super::Power {
+            plugged_in: (!mains.is_empty()).then(|| mains.contains(&true)),
+            idle: None,
+        }
+    }
 }

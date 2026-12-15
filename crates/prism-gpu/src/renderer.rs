@@ -1,0 +1,431 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The renderer: keeps the tiles of one page and draws frames of it.
+
+use crate::atlas::{Atlas, LAYER};
+use crate::compose::{Compose, Layer, Quad};
+use crate::draw::{Painter, Place};
+use crate::gpu::{Error, Gpu};
+use crate::platform;
+use prism_paint::{DisplayList, TILE, Tiles};
+use prism_text::FontDb;
+use std::sync::Arc;
+use std::time::Instant;
+use vello::kurbo::{Affine, Rect};
+use vello::peniko::{Color, Mix};
+use vello::wgpu::{self, Texture, TextureFormat, TextureView};
+use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
+
+/// Rows of tiles above and below the screen drawn ahead of time, in frames
+/// that had nothing else to draw.
+const AHEAD: f32 = 1.0;
+
+/// What a frame took.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Drawn {
+    /// Tiles drawn because they came into view.
+    pub painted: usize,
+    /// Tiles drawn ahead of time, just off the screen.
+    pub ahead: usize,
+    /// Animations are still running, so the next frame will differ.
+    pub moving: bool,
+}
+
+pub struct Renderer {
+    painter: Painter,
+    vello: vello::Renderer,
+    scene: Scene,
+    /// Where tiles are drawn before they are copied into the atlas.
+    scratch: Texture,
+    scratch_view: TextureView,
+    atlas: Atlas,
+    compose: Compose,
+    /// The items lifted out of the tiles (fixed and animated boxes, and
+    /// what they may pass under), drawn over the page each frame they
+    /// change.
+    overlay: Option<Overlay>,
+    list: Arc<DisplayList>,
+    tiles: Tiles,
+    /// Some lifted items scroll with the page.
+    lifted_scroll: bool,
+    /// When the page was first shown: its animations' clock.
+    start: Option<Instant>,
+    size: [u32; 2],
+    scale: f32,
+    frame: u64,
+}
+
+struct Overlay {
+    texture: Texture,
+    layers: TextureView,
+    /// Drawn, and at this scroll.
+    drawn: Option<f32>,
+}
+
+impl Renderer {
+    /// A renderer for screens of `size` pixels that draws to textures of
+    /// `format` (not sRGB). `scale` is how many pixels a CSS pixel is.
+    /// `fonts` is the font list the page's text was shaped with.
+    pub fn new(
+        gpu: &Gpu,
+        fonts: Arc<FontDb>,
+        format: TextureFormat,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<Renderer, Error> {
+        let device = &gpu.device;
+        let vello = vello::Renderer::new(
+            device,
+            RendererOptions {
+                use_cpu: platform::vello_on_cpu(gpu.is_software()),
+                antialiasing_support: AaSupport::area_only(),
+                // Its shaders compile on all the processor's cores at once.
+                num_init_threads: std::thread::available_parallelism().ok(),
+                pipeline_cache: None,
+            },
+        )
+        .map_err(|e| format!("vello: {e}"))?;
+        let scratch = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scratch"),
+            size: wgpu::Extent3d {
+                width: LAYER,
+                height: LAYER,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let size = size.map(|n| n.max(1));
+        let (tile, slots) = atlas_for(size, scale);
+        let mut renderer = Renderer {
+            painter: Painter::new(fonts),
+            vello,
+            scene: Scene::new(),
+            scratch_view: scratch.create_view(&Default::default()),
+            scratch,
+            atlas: Atlas::new(device, tile, slots),
+            compose: Compose::new(device, format),
+            overlay: None,
+            list: Arc::new(DisplayList::default()),
+            tiles: Tiles::new(true),
+            lifted_scroll: false,
+            start: None,
+            size,
+            scale,
+            frame: 0,
+        };
+        renderer.resize(gpu, size, scale);
+        Ok(renderer)
+    }
+
+    /// Shows a new display list of the page. Only the tiles that changed
+    /// are drawn again. Its animations run from when the first list was
+    /// shown.
+    pub fn show(&mut self, list: Arc<DisplayList>) {
+        self.tiles.update(&list);
+        self.lifted_scroll = list
+            .lifted
+            .iter()
+            .any(|&i| !list.groups[list.items[i as usize].group as usize].fixed);
+        self.list = list;
+        self.start.get_or_insert_with(Instant::now);
+        if let Some(o) = &mut self.overlay {
+            o.drawn = None;
+        }
+    }
+
+    pub fn list(&self) -> &Arc<DisplayList> {
+        &self.list
+    }
+
+    /// The screen's new size in pixels, and how many pixels a CSS pixel
+    /// is.
+    pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2], scale: f32) {
+        let size = size.map(|n| n.max(1));
+        let (tile, slots) = atlas_for(size, scale);
+        if tile != self.atlas.tile || slots > self.atlas.slots() {
+            self.atlas = Atlas::new(&gpu.device, tile, slots);
+            self.tiles = Tiles::new(true);
+            self.tiles.update(&self.list);
+        }
+        if self.overlay.is_none() || size != self.size {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("lifted boxes"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let layers = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            self.overlay = Some(Overlay {
+                texture,
+                layers,
+                drawn: None,
+            });
+        }
+        if let Some(o) = &mut self.overlay {
+            o.drawn = None;
+        }
+        self.size = size;
+        self.scale = scale;
+    }
+
+    /// How many pixels a CSS pixel is, rounded so a tile is a whole number
+    /// of pixels.
+    pub fn scale(&self) -> f32 {
+        self.atlas.tile as f32 / TILE
+    }
+
+    /// The farthest the page scrolls down, in CSS pixels.
+    pub fn bottom(&self) -> f32 {
+        (self.list.size[1] - self.size[1] as f32 / self.scale()).max(0.0)
+    }
+
+    /// Draws the page scrolled down by `scroll` CSS pixels to `target`, a
+    /// texture of the screen's size, with its animations where they are
+    /// now. Draws the tiles that come into view; when there are none,
+    /// draws the next ones ahead instead.
+    pub fn draw(&mut self, gpu: &Gpu, target: &TextureView, scroll: f32) -> Drawn {
+        let time = self.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        self.draw_at(gpu, target, scroll, time)
+    }
+
+    /// [`Renderer::draw`], with the animations `time` seconds in. Once
+    /// they are all over, the page settles back into the tiles.
+    pub fn draw_at(&mut self, gpu: &Gpu, target: &TextureView, scroll: f32, time: f32) -> Drawn {
+        let moving = self.list.running(time);
+        if !moving && self.list.groups.iter().any(|g| g.motion.is_some()) {
+            self.show(Arc::new(self.list.settled(time)));
+        }
+        self.frame += 1;
+        let s = self.scale();
+        let tile = self.atlas.tile;
+        // Whole pixels, so each pixel of a tile lands on one of the screen.
+        let offset = (scroll.clamp(0.0, self.bottom()) * s).round();
+        let view = [
+            0.0,
+            offset / s,
+            self.size[0] as f32 / s,
+            self.size[1] as f32 / s,
+        ];
+        let shown: Vec<u32> = self.tiles.in_view(view).collect();
+        for &t in &shown {
+            self.atlas.find(t, self.frame);
+        }
+        let painted = self.tiles.to_paint(view);
+        let ahead = match painted.is_empty() {
+            true => self.tiles.to_paint([
+                view[0],
+                view[1] - AHEAD * TILE,
+                view[2],
+                view[3] + 2.0 * AHEAD * TILE,
+            ]),
+            false => Vec::new(),
+        };
+        let mut drawing = painted.clone();
+        drawing.extend(&ahead);
+        self.draw_tiles(gpu, &drawing);
+        self.draw_overlay(gpu, offset / s, time, moving);
+
+        let quads: Vec<Quad> = shown
+            .iter()
+            .filter_map(|&t| {
+                let slot = self.atlas.find(t, self.frame)?;
+                let [x, y, ..] = self.tiles.rect(t);
+                let [sx, sy, layer] = self.atlas.origin(slot).map(|n| n as f32);
+                let t = tile as f32;
+                Some([x * s, y * s - offset, t, t, sx, sy, layer, 0.0])
+            })
+            .collect();
+        let over = [[
+            0.0,
+            0.0,
+            self.size[0] as f32,
+            self.size[1] as f32,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]];
+        let overlay = self.overlay.as_ref().expect("made by resize");
+        let mut layers = vec![Layer {
+            pixels: &self.atlas.view,
+            quads: &quads,
+            blend: false,
+        }];
+        if !self.list.lifted.is_empty() {
+            layers.push(Layer {
+                pixels: &overlay.layers,
+                quads: &over,
+                blend: true,
+            });
+        }
+        self.compose.draw(
+            &gpu.device,
+            &gpu.queue,
+            target,
+            self.size,
+            self.list.background,
+            &layers,
+        );
+        Drawn {
+            painted: painted.len(),
+            ahead: ahead.len(),
+            moving,
+        }
+    }
+
+    /// Draws tiles with vello, as many at a time as fit in the scratch
+    /// texture, and copies them into their atlas slots.
+    fn draw_tiles(&mut self, gpu: &Gpu, tiles: &[u32]) {
+        let tile = self.atlas.tile;
+        let per_row = LAYER / tile;
+        let s = f64::from(self.scale());
+        for batch in tiles.chunks((per_row * per_row) as usize) {
+            self.scene.reset();
+            let mut slots = Vec::with_capacity(batch.len());
+            for (i, &t) in batch.iter().enumerate() {
+                let (slot, old) = self.atlas.place(t, self.frame);
+                if let Some(old) = old {
+                    self.tiles.forget(old);
+                }
+                slots.push(slot);
+                let cell = [i as u32 % per_row, i as u32 / per_row].map(|n| f64::from(n * tile));
+                let side = f64::from(tile);
+                let [x, y, ..] = self.tiles.rect(t).map(f64::from);
+                let to = Affine::translate((cell[0], cell[1]))
+                    * Affine::scale(s)
+                    * Affine::translate((-x, -y));
+                let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
+                self.scene
+                    .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
+                let place = Place {
+                    to,
+                    scroll: 0.0,
+                    time: 0.0,
+                };
+                self.painter.draw(
+                    &mut self.scene,
+                    &self.list,
+                    self.tiles.items(t).iter().copied(),
+                    place,
+                );
+                self.scene.pop_layer();
+            }
+            let n = batch.len() as u32;
+            let [r, g, b, a] = self.list.background;
+            let rendered = self.vello.render_to_texture(
+                &gpu.device,
+                &gpu.queue,
+                &self.scene,
+                &self.scratch_view,
+                &RenderParams {
+                    base_color: Color::from_rgba8(r, g, b, a),
+                    width: n.min(per_row) * tile,
+                    height: n.div_ceil(per_row) * tile,
+                    antialiasing_method: AaConfig::Area,
+                },
+            );
+            if let Err(e) = rendered {
+                eprintln!("prism-gpu: drawing tiles failed: {e}");
+                return;
+            }
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for (i, slot) in slots.into_iter().enumerate() {
+                let [x, y, z] = self.atlas.origin(slot);
+                let i = i as u32;
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.scratch,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: i % per_row * tile,
+                            y: i / per_row * tile,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.atlas.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x, y, z },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: tile,
+                        height: tile,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// Draws the lifted items at `scroll` and `time`, if they changed:
+    /// while animations are `moving`, and when the page scrolled under
+    /// items that scroll with it.
+    fn draw_overlay(&mut self, gpu: &Gpu, scroll: f32, time: f32, moving: bool) {
+        let Some(overlay) = &mut self.overlay else {
+            return;
+        };
+        let same = match overlay.drawn {
+            Some(at) => !moving && (at == scroll || !self.lifted_scroll),
+            None => false,
+        };
+        if same || self.list.lifted.is_empty() {
+            return;
+        }
+        overlay.drawn = Some(scroll);
+        self.scene.reset();
+        let place = Place {
+            to: Affine::scale(f64::from(self.atlas.tile as f32 / TILE)),
+            scroll,
+            time,
+        };
+        let items = self.list.lifted.iter().copied();
+        self.painter.draw(&mut self.scene, &self.list, items, place);
+        let view = overlay.texture.create_view(&Default::default());
+        let rendered = self.vello.render_to_texture(
+            &gpu.device,
+            &gpu.queue,
+            &self.scene,
+            &view,
+            &RenderParams {
+                base_color: Color::TRANSPARENT,
+                width: self.size[0],
+                height: self.size[1],
+                antialiasing_method: AaConfig::Area,
+            },
+        );
+        if let Err(e) = rendered {
+            eprintln!("prism-gpu: drawing lifted boxes failed: {e}");
+        }
+    }
+}
+
+/// How big the tiles of the atlas are for a screen of `size` pixels and
+/// `scale` pixels to a CSS pixel, and how many it needs: room for the
+/// screen's tiles, the rows ahead above and below, and as many again to
+/// keep tiles scrolled past.
+fn atlas_for(size: [u32; 2], scale: f32) -> (u32, u32) {
+    let tile = ((TILE * scale).round() as u32).clamp(16, LAYER);
+    let [cols, rows] = size.map(|n| n.div_ceil(tile) + 1);
+    (tile, 2 * cols * (rows + 2 * AHEAD as u32))
+}

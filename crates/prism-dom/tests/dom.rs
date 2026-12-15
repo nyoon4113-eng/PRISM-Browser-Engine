@@ -317,3 +317,14 @@ fn many_beams_can_read_one_page() {
     });
     assert_eq!(counts.iter().sum::<usize>(), 2000);
 }
+
+#[test]
+fn the_style_column_holds_record_numbers_and_is_not_an_edit() {
+    let (mut dom, ul, [a, ..]) = list();
+    assert_eq!(dom.style(a), None);
+    dom.set_style(a, 7);
+    dom.set_style(ul, 7);
+    assert_eq!((dom.style(a), dom.style(ul)), (Some(7), Some(7)));
+    assert_eq!(dom.dirty(a), 0);
+    assert!(dom.take_changes().is_empty());
+}

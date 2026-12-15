@@ -1,0 +1,20 @@
+[package]
+name = "prism-layout"
+description = "PRISM's layout stage: works out where every box on a page goes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+prism-core = { path = "../prism-core" }
+prism-css = { path = "../prism-css" }
+prism-dom = { path = "../prism-dom" }
+
+[[bench]]
+name = "wpt"
+harness = false
+
+[[bench]]
+name = "layout"
+harness = false
