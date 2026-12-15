@@ -123,6 +123,26 @@ fn grid_named_areas() {
 }
 
 #[test]
+fn align_content_and_inline_images() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:100px;align-content:center'><div id=a style='height:20px'></div></div><div style='height:50px;align-content:end'>x<span id=b>y</span></div><div style='width:300px'>y<img id=c style='width:20px;height:10px'>y</div><div style='border:1px solid'><div id=e style='height:30px'><div id=d style='margin-top:10px'></div></div></div>"
+        ),
+        false,
+    );
+    // The 20px block sits in the middle of the 100px container.
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    // The line of text sits at the bottom of its 50px block.
+    let b = rect(&dom, &page, "#b");
+    assert_eq!(b[1] + b[3], 150.0);
+    // An image shares the line with the text around it.
+    let c = rect(&dom, &page, "#c");
+    assert!(c[0] > 0.0 && c[1] < 170.0, "{c:?}");
+    // An empty box whose margin joins its parent's sits at the parent's top.
+    assert_eq!(rect(&dom, &page, "#d")[1], rect(&dom, &page, "#e")[1]);
+}
+
+#[test]
 fn grid_right_to_left_auto_fit_and_baselines() {
     let (dom, page) = lay_out(
         &format!(

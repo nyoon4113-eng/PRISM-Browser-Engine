@@ -8,7 +8,7 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{BoxStyle, Display, Position};
+use crate::style::{Align, BoxStyle, Display, Position};
 use prism_css::{Styler, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
@@ -403,6 +403,7 @@ impl Builder<'_> {
                 Kind::Flex | Kind::Grid | Kind::Table | Kind::Cell | Kind::Caption
             )
             || matches!(parent_kind, Kind::Flex | Kind::Grid)
+            || (data.kind == Kind::Block && s.align_content != Align::Normal)
         {
             data.flags |= BFC;
         }

@@ -16,7 +16,7 @@ use crate::inline;
 use crate::layout::{
     Collapse, Cx, Fit, View, contribution, definite_height, relayout, set_width, used_height,
 };
-use crate::style::{LEFT, RIGHT, Size};
+use crate::style::{Align, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
 
 /// The floats of one block formatting context, as margin boxes in the
@@ -167,24 +167,62 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
 /// Step 3: stacks the children and works out the height. The root of a
 /// formatting context with floats lays its flow out again with them.
 pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f32)>) {
-    match floats {
+    let content = match floats {
         Some(fl) => stack(cx, v, b, Some(fl)),
         None if cx.has(b, FLOATS) => {
             let out = v.get(b);
             let (x, y) = (-out.content_x(), -out.content_y());
             let mut fl = Floats::default();
-            stack(cx, v, b, Some((&mut fl, x, y)));
+            stack(cx, v, b, Some((&mut fl, x, y)))
         }
         None => stack(cx, v, b, None),
+    };
+    let out = v.get(b);
+    let dy = content_shift(cx, b, out.h - out.bp()[1], content);
+    if dy != 0.0 && !cx.has(b, IFC) {
+        shift_kids(cx, v, b, dy);
     }
+}
+
+/// How far `align-content` moves `b`'s content down, when the content box
+/// (`room` high) is taller than what is inside (`content` high).
+/// Content that does not fit stays at the start unless the alignment is
+/// `unsafe`.
+pub(crate) fn content_shift(cx: &Cx, b: u32, room: f32, content: f32) -> f32 {
+    let s = cx.style(b);
+    let free = room - content;
+    let dy = match s.align_content {
+        Align::Center | Align::SpaceAround | Align::SpaceEvenly => free / 2.0,
+        Align::End | Align::FlexEnd | Align::LastBaseline => free,
+        _ => 0.0,
+    };
+    match dy.is_nan() || (dy < 0.0 && !s.align_content_unsafe) {
+        true => 0.0,
+        false => dy,
+    }
+}
+
+/// Moves `b`'s children and baselines down by `dy`.
+pub(crate) fn shift_kids(cx: &Cx, v: &mut View, b: u32, dy: f32) {
+    for c in cx.boxes.children(b) {
+        let o = v.set(c);
+        if cx.has(c, ABS) {
+            o.static_pos[1] += dy;
+        } else {
+            o.y += dy;
+        }
+    }
+    let o = v.set(b);
+    o.baseline += dy;
+    o.last_baseline += dy;
 }
 
 /// Lays out `b`'s children in order and sets its height. With floats,
 /// `bx` and `by` say where `b`'s border box is in the formatting context.
-fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) {
+/// Returns the height of the content.
+fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) -> f32 {
     if cx.has(b, IFC) {
-        inline::finish(cx, v, b, floats);
-        return;
+        return inline::finish(cx, v, b, floats);
     }
     let s = cx.style(b);
     let out = v.get(b);
@@ -247,7 +285,14 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
         let co = v.get(c).clone();
         if co.through && d.style.clear == 0 {
             pending = pending.join(co.mt).join(co.mb);
-            let (x, y) = (cx0 + co.margin[3], cy0 + cursor + pending.value());
+            // Margins that collapse into the parent's leave the empty box
+            // at the parent's content top.
+            let off = if first && top_collapses {
+                0.0
+            } else {
+                cursor + pending.value()
+            };
+            let (x, y) = (cx0 + co.margin[3], cy0 + off);
             let o = v.set(c);
             o.x = x;
             o.y = y;
@@ -358,4 +403,5 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     o.through = through && h == 0.0;
     o.baseline = baseline;
     o.last_baseline = last_baseline;
+    content
 }

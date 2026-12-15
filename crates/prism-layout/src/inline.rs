@@ -386,23 +386,9 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
                 o.padding = padding;
                 o.border = border;
             }
-            Seg::Atomic(c) | Seg::Float(c) => {
-                let fit = if cx.kind(c) == Kind::Replaced {
-                    Fit::Fill
-                } else {
-                    Fit::Shrink(cbw)
-                };
-                set_width(cx, v, c, cbw, cbh, fit);
-                if cx.kind(c) == Kind::Replaced {
-                    // Replaced boxes in lines keep their auto margins at 0.
-                    let o = v.set(c);
-                    for i in [1, 3] {
-                        if cx.style(c).margin[i].is_none() {
-                            o.margin[i] = 0.0;
-                        }
-                    }
-                }
-            }
+            // Boxes in lines take no room beyond their margins, so they
+            // shrink to fit; a replaced box's width comes from its image.
+            Seg::Atomic(c) | Seg::Float(c) => set_width(cx, v, c, cbw, cbh, Fit::Shrink(cbw)),
             Seg::Block(c) => set_width(cx, v, c, cbw, cbh, Fit::Fill),
             _ => {}
         }
@@ -449,7 +435,8 @@ fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
 
 /// Step 3: breaks the paragraph into lines and places everything on them.
 /// With floats, `bx` and `by` say where `b`'s border box is among them.
-pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) {
+/// Returns the height of the content.
+pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) -> f32 {
     let e = para(cx, v, b);
     let p = para_of(&e);
     let s = cx.style(b);
@@ -644,7 +631,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     if !items.is_empty() {
         lb.line(v, &items, left, avail, true, &mut floats, indent);
     }
-    let lines = lb.lines;
+    let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
     let mut content = content;
     if cx.has(b, BFC) {
@@ -661,9 +648,18 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             }
         }
     }
+    let h = used_height(cx, v, b, content);
+    // `align-content` moves the lines down in a taller box.
+    let dy = crate::block::content_shift(cx, b, h - out.bp()[1], content);
+    if dy != 0.0 {
+        lines.lines.iter_mut().for_each(|l| l.y += dy);
+        for f in &mut lines.frags {
+            f.y += dy;
+            f.baseline += dy;
+        }
+    }
     let baseline = lines.lines.first().map_or(f32::NAN, |l| l.y + l.baseline);
     let last_baseline = lines.lines.last().map_or(f32::NAN, |l| l.y + l.baseline);
-    let h = used_height(cx, v, b, content);
     let empty = lines.lines.iter().all(|l| l.h == 0.0);
     let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
     let through = empty
@@ -700,6 +696,32 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         Some(lines),
     )));
     marker(cx, v, b);
+    if dy != 0.0 {
+        shift_placed(cx, v, b, b, dy);
+    }
+    content
+}
+
+/// Moves down by `dy` every box in `under` that `b`'s lines placed, which
+/// is everything inside its inline boxes too.
+fn shift_placed(cx: &Cx, v: &mut View, b: u32, under: u32, dy: f32) {
+    let kids: Vec<u32> = cx.boxes.children(under).collect();
+    for c in kids {
+        if cx.kind(c) == Kind::Marker {
+            continue;
+        }
+        if v.get(c).lp == b {
+            let o = v.set(c);
+            if cx.has(c, ABS) {
+                o.static_pos[1] += dy;
+            } else {
+                o.y += dy;
+            }
+        }
+        if cx.kind(c) == Kind::Inline {
+            shift_placed(cx, v, b, c, dy);
+        }
+    }
 }
 
 fn clone_para(e: &Extra) -> Para {
