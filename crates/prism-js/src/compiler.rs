@@ -1110,6 +1110,7 @@ impl Compiler<'_> {
                 self.copy_block_func(f.name.as_deref().expect("named"))?
             }
             S::Func(_) | S::Empty => {}
+            S::Return(Some(e)) => self.return_value(e)?,
             S::Return(e) => {
                 let m = self.mark();
                 let r = match e {
@@ -1244,6 +1245,23 @@ impl Compiler<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// `return e`. `return c ? a : b` becomes two returns, one per branch,
+    /// so neither branch copies its value or jumps to a shared return.
+    fn return_value(&mut self, e: &Expr) -> R<()> {
+        if let E::Cond(test, a, b) = &e.kind {
+            self.line(e.line);
+            let skip = self.cond_jump(test, false)?;
+            self.return_value(a)?;
+            self.patch(skip);
+            return self.return_value(b);
+        }
+        let m = self.mark();
+        let r = self.expr(e, None)?;
+        self.exit(Exit::Return, Some(r))?;
+        self.release(m);
         Ok(())
     }
 

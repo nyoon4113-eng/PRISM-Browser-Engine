@@ -34,3 +34,12 @@ console.log(count, k);
 for (var s = "1"; s < 4; s++) console.log(typeof s, s);
 for (var z = 5; z < 3; z++) console.log("never");
 console.log(z);
+// return c ? a : b is compiled as two returns.
+function pick(c) { return c ? "yes" : c === 0 ? "zero" : "no"; }
+console.log(pick(1), pick(0), pick(null));
+function guarded(c) {
+  try { return c ? "a" : "b"; } finally { console.log("finally", c); }
+}
+console.log(guarded(true), guarded(false));
+function inLoop() { for (let i = 0; i < 3; i++) { if (i === 1) return i > 0 ? i : -1; } }
+console.log(inLoop());
