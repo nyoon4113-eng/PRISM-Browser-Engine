@@ -249,6 +249,13 @@ fn break_opportunities(text: &str, runs: &[Run]) -> Vec<Break> {
             BreakOpportunity::Allowed => Break::Allowed,
         };
     }
+    // Like Chrome, keep a slash with the letter or digit after it, so a
+    // web address like `https://example.org/` stays in one piece.
+    for (i, _) in text.match_indices('/') {
+        if text[i + 1..].starts_with(|c: char| c.is_alphanumeric()) && at[i + 1] == Break::Allowed {
+            at[i + 1] = Break::No;
+        }
+    }
     // A line ends at the end of the paragraph anyway; like the stand-in
     // shaper, only call it a break after a newline or a space.
     at[text.len()] = match text.chars().next_back() {
@@ -553,6 +560,13 @@ mod tests {
         assert_eq!(at[8], Break::Mandatory);
         assert_eq!(at[2], Break::No);
         assert_eq!(at[text.len()], Break::No);
+    }
+
+    #[test]
+    fn a_web_address_does_not_break_after_its_slashes() {
+        let text = "see https://en.example.org/wiki and/or 1/2";
+        let at = break_opportunities(text, &[run(0..text.len())]);
+        assert!((4..text.len()).all(|i| at[i] != Break::Allowed || text[..i].ends_with(' ')));
     }
 
     #[test]
