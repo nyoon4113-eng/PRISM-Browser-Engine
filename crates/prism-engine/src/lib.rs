@@ -130,7 +130,11 @@ impl Engine {
             doc.styler = Styler::new(self.beams);
             doc.page = None;
             doc.console.clear();
-            scripts(&doc.dom)
+            // With no script engine there is no need to look for scripts.
+            match self.make_script {
+                Some(_) => scripts(&doc.dom),
+                None => Vec::new(),
+            }
         };
         let window = Window(self.doc.clone());
         self.script = self.make_script.as_ref().map(|make| make(window));

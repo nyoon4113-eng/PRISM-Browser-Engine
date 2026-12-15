@@ -5,7 +5,8 @@
 //! What the engine costs over wiring the stages by hand, the way the
 //! viewer did before it used the engine. Both open the same page (read,
 //! style, lay out, build the display list), then lay it out again at a new
-//! width; each line is the best of a few turns, the two taking turns.
+//! width; each line is the best of 20 turns, the two taking turns going
+//! first.
 //! Then how fast scripts read layout through Refraction from a page they
 //! do not change, and how long the page's own scripts take. Set
 //! `PRISM_PAGE` to an HTML file to use it instead of a made-up page.
@@ -19,7 +20,7 @@ use prism_text::TextShaper;
 use std::sync::Arc;
 use std::time::Instant;
 
-const RUNS: usize = 10;
+const RUNS: usize = 20;
 const WIDE: [f32; 2] = [1280.0, 800.0];
 const NARROW: [f32; 2] = [1000.0, 800.0];
 /// Elements the Refraction page has, and how many times a script reads
@@ -113,11 +114,17 @@ fn main() {
         "the engine must draw the page exactly as the stages wired by hand do"
     );
     let (mut hand, mut eng) = ([f64::MAX; 2], [f64::MAX; 2]);
-    for _ in 0..RUNS {
-        let (open, width, _) = by_hand(&html, &mut layout, &mut held);
-        hand = [hand[0].min(open), hand[1].min(width)];
-        let (open, width, _) = through_engine(&html, &mut engine);
-        eng = [eng[0].min(open), eng[1].min(width)];
+    for turn in 0..RUNS {
+        // Each goes first in half the turns, so neither gets a warmer start.
+        for second in [false, true] {
+            if (turn % 2 == 0) == second {
+                let (open, width, _) = through_engine(&html, &mut engine);
+                eng = [eng[0].min(open), eng[1].min(width)];
+            } else {
+                let (open, width, _) = by_hand(&html, &mut layout, &mut held);
+                hand = [hand[0].min(open), hand[1].min(width)];
+            }
+        }
     }
 
     // Scripts that read layout from a page they do not change.
