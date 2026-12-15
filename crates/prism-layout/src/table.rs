@@ -274,6 +274,9 @@ struct CellWidths {
     fixed: bool,
     /// The fixed `width` as a border box, or 0.
     width: f32,
+    /// What a percentage `width` leaves out: the padding and border,
+    /// unless `box-sizing` is `border-box`.
+    pad: f32,
 }
 
 /// Measures cell `c`. Its `width` sets its widest but never its
@@ -306,6 +309,7 @@ fn cell_widths(cx: &Cx, v: &View, c: u32) -> CellWidths {
         pct,
         fixed: width.is_some(),
         width: width.unwrap_or(0.0),
+        pad: if s.border_box { 0.0 } else { bp },
     }
 }
 
@@ -353,7 +357,13 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
                 }
                 d.col_fixed[k] = m.fixed;
                 d.col_pct[k] = m.pct / n;
-                d.col_min[k] = if m.fixed { inside(m.width) } else { 0.0 };
+                // A percentage column also needs its cell's padding, but
+                // a spanning cell shares out only its percentage.
+                d.col_min[k] = match (m.fixed, m.pct > 0.0) {
+                    (true, _) => inside(m.width),
+                    (_, true) if at.cols == 1 => m.pad,
+                    _ => 0.0,
+                };
                 free_max[k] = if m.fixed { d.col_min[k] } else { inside(m.max) };
             }
             continue;
@@ -582,17 +592,20 @@ fn fixed_widths(d: &TableData, avail: f32) -> Vec<f32> {
         .filter(|&k| d.col_fixed[k])
         .map(|k| d.col_min[k])
         .sum();
-    let pct_sum: f32 = (0..n).filter(|&k| pct(k)).map(|k| d.col_pct[k]).sum();
+    // A percentage column wants its share of the table plus its cell's
+    // padding; if they want more than is left, all shrink alike.
+    let want = |k: usize| d.col_pct[k] * avail + d.col_min[k];
+    let pct_want: f32 = (0..n).filter(|&k| pct(k)).map(want).sum();
     let pct_room = (avail - set).max(0.0);
-    let scale = if pct_sum * avail > pct_room {
-        pct_room / (pct_sum * avail)
+    let scale = if pct_want > pct_room {
+        pct_room / pct_want
     } else {
         1.0
     };
     let mut w: Vec<f32> = (0..n)
         .map(|k| match (d.col_fixed[k], pct(k)) {
             (true, _) => d.col_min[k],
-            (_, true) => d.col_pct[k] * avail * scale,
+            (_, true) => want(k) * scale,
             _ => 0.0,
         })
         .collect();
@@ -603,15 +616,17 @@ fn fixed_widths(d: &TableData, avail: f32) -> Vec<f32> {
     let groups: [&dyn Fn(usize) -> Option<f32>; 3] = [
         &|k| (!d.col_fixed[k] && !pct(k)).then_some(1.0),
         &|k| d.col_fixed[k].then_some(d.col_min[k]),
-        &|k| pct(k).then_some(d.col_pct[k]),
+        &|k| pct(k).then_some(want(k)),
     ];
     share(&mut w, extra, &groups);
     w
 }
 
-/// Gives `extra` to the first of `groups` that has a column, by the
-/// weights it gives them (equally when they are all zero).
+/// Gives `extra` to the first of `groups` that has a column with weight,
+/// by the weights it gives them; if every group that has columns weighs
+/// nothing, the first shares equally (so a 0px column grows only last).
 fn share(w: &mut [f32], extra: f32, groups: &[&dyn Fn(usize) -> Option<f32>]) {
+    let mut first = None;
     for group in groups {
         let weights: Vec<Option<f32>> = (0..w.len()).map(group).collect();
         let count = weights.iter().flatten().count();
@@ -619,17 +634,23 @@ fn share(w: &mut [f32], extra: f32, groups: &[&dyn Fn(usize) -> Option<f32>]) {
             continue;
         }
         let total: f32 = weights.iter().flatten().sum();
+        if total <= 0.0 {
+            first.get_or_insert((weights, count));
+            continue;
+        }
         for (k, x) in weights.iter().enumerate() {
             if let Some(x) = x {
-                w[k] += extra
-                    * if total > 0.0 {
-                        x / total
-                    } else {
-                        1.0 / count as f32
-                    };
+                w[k] += extra * x / total;
             }
         }
         return;
+    }
+    if let Some((weights, count)) = first {
+        for (k, x) in weights.iter().enumerate() {
+            if x.is_some() {
+                w[k] += extra / count as f32;
+            }
+        }
     }
 }
 

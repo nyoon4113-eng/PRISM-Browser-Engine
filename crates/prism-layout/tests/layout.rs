@@ -619,3 +619,24 @@ fn empty_columns_merge_unless_a_col_gives_them_a_width() {
     assert_eq!(rect(&dom, &page, "#s")[2], 290.0);
     assert_eq!(rect(&dom, &page, "#t2")[2], 560.0);
 }
+
+#[test]
+fn fixed_tables_give_percent_columns_their_padding() {
+    // 136px to share: each percentage column wants its share plus 12px of
+    // padding (46, 32.4, 25.6), and the 32px left over goes by those
+    // widths. A 0px column grows only when nothing else can.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>table{{table-layout:fixed;border-spacing:8px}} td{{height:5px}}</style>\
+             <table style='width:168px'><tr><td id=a style='width:25%;padding:6px'></td>\
+             <td id=b style='width:15%;padding:6px'></td>\
+             <td id=c style='width:10%;padding:6px'></td></tr></table>\
+             <table style='width:124px'><tr><td id=z style='width:0;padding:0'></td>\
+             <td id=p style='width:50%;padding:0'></td></tr></table>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2].round();
+    assert_eq!([w("#a"), w("#b"), w("#c")], [60.0, 42.0, 33.0]);
+    assert_eq!([w("#z"), w("#p")], [0.0, 100.0]);
+}
