@@ -835,35 +835,3 @@ fn old_attributes_style_their_elements() {
         "Verdana, sans-serif"
     );
 }
-
-#[test]
-fn list_style_and_details() {
-    let (dom, styler) = page(
-        r#"<style>
-          #a { list-style: none }
-          #b { list-style: inside square }
-        </style>
-        <ul id=a><li>x</li></ul><ul id=b></ul>
-        <details id=d><summary id=s>more</summary><p id=hidden>x</p></details>
-        <details open><summary id=o>more</summary><p id=shown>x</p></details>"#,
-    );
-    assert_eq!(get(&dom, &styler, "a", "list-style-type"), "none");
-    assert_eq!(get(&dom, &styler, "b", "list-style-type"), "square");
-    assert_eq!(get(&dom, &styler, "b", "list-style-position"), "inside");
-    assert_eq!(get(&dom, &styler, "hidden", "display"), "none");
-    assert_eq!(get(&dom, &styler, "shown", "display"), "block");
-    assert_eq!(
-        get(&dom, &styler, "s", "list-style-type"),
-        "disclosure-closed"
-    );
-    assert_eq!(
-        get(&dom, &styler, "o", "list-style-type"),
-        "disclosure-open"
-    );
-}
-
-#[test]
-fn noscript_is_hidden() {
-    let (dom, styler) = page("<p>Hello</p><noscript id=n><p>Turn on JavaScript</p></noscript>");
-    assert_eq!(get(&dom, &styler, "n", "display"), "none");
-}

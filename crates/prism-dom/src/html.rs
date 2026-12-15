@@ -17,10 +17,9 @@
 //!   named ones are decoded; unknown names are kept as written.
 //!
 //! It skips the rarer rules: moving stray text out of tables, blocks inside
-//! formatting elements, `<template>`, frames, SVG and MathML. `<noscript>`
-//! holds markup, as in a browser with JavaScript off; the style sheet
-//! hides it, as browsers with JavaScript on do, since PRISM pages run
-//! scripts through `prism-js`.
+//! formatting elements, `<template>`, frames, SVG and MathML. PRISM runs no
+//! scripts yet, so `<noscript>` holds markup, as in a browser with
+//! JavaScript off.
 
 use crate::dom::{Dom, NodeId, NodeKind};
 use std::borrow::Cow;
