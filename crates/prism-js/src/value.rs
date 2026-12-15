@@ -11,6 +11,7 @@
 
 /// One JavaScript value in 64 bits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
 pub struct Value(pub(crate) u64);
 
 impl std::fmt::Debug for Value {

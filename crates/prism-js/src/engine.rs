@@ -93,6 +93,55 @@ impl Default for Options {
     }
 }
 
+/// How Ray code handed back to Glow.
+pub(crate) enum RayExit {
+    /// Continue at this bytecode offset.
+    At(usize),
+    /// The function returned this value.
+    Return(Value),
+    /// A call inside Ray threw this.
+    Throw(Throw),
+}
+
+/// Room for registers, set aside once and never moved: Ray code keeps
+/// pointers into it. The memory comes zeroed straight from the system
+/// (pages are only touched when used), and all-zero bits are the number
+/// +0, so every register starts as a valid value.
+fn new_registers(n: usize) -> Vec<Value> {
+    let layout = std::alloc::Layout::array::<Value>(n).expect("register space");
+    // SAFETY: `layout` is for `n` values; zeroed memory is `n` valid values
+    // (`Value` is a `u64`); and `Vec` frees it with the same layout.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout).cast::<Value>();
+        if p.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Vec::from_raw_parts(p, n, n)
+    }
+}
+
+/// Where Ray code finds the engine's fields: offsets from the engine's
+/// address, worked out by the compiler for this build.
+pub(crate) mod layout {
+    use super::{Engine, Frame};
+    pub const HEAP_BYTES: usize = std::mem::offset_of!(Engine, heap.bytes);
+    pub const NEXT_GC: usize = std::mem::offset_of!(Engine, heap.next_gc);
+    pub const FRAMES_LEN: usize = std::mem::offset_of!(Engine, frames.len);
+    pub const MAX_DEPTH: usize = std::mem::offset_of!(Engine, opts.max_depth);
+    pub const REGS_START: usize = std::mem::offset_of!(Engine, regs_start);
+    pub const REGS_END: usize = std::mem::offset_of!(Engine, regs_end);
+    pub const FRAMES_START: usize = std::mem::offset_of!(Engine, frames_start);
+    pub const RAY_VALUE: usize = std::mem::offset_of!(Engine, ray_value);
+    pub const FRAME_SIZE: usize = size_of::<Frame>();
+    pub const FRAME_FUNC: usize = std::mem::offset_of!(Frame, func);
+    pub const FRAME_PC: usize = std::mem::offset_of!(Frame, pc);
+    pub const FRAME_BASE: usize = std::mem::offset_of!(Frame, base);
+    pub const FRAME_ENV: usize = std::mem::offset_of!(Frame, env);
+    pub const FRAME_THIS: usize = std::mem::offset_of!(Frame, this);
+    pub const FRAME_RET: usize = std::mem::offset_of!(Frame, ret);
+    pub const FRAME_CONSTRUCT: usize = std::mem::offset_of!(Frame, construct);
+}
+
 /// A compiled function, by pointer.
 ///
 /// Every compiled function is kept in [`Engine::funcs`] for as long as the
@@ -121,7 +170,9 @@ impl std::ops::Deref for FuncRef {
     }
 }
 
-/// One active function call.
+/// One active function call. Its layout is fixed (`repr(C)`) because Ray
+/// code writes frames directly; see [`layout`].
+#[repr(C)]
 pub(crate) struct Frame {
     pub func: FuncRef,
     /// Where to continue in this function (saved when it calls another).
@@ -138,14 +189,30 @@ pub(crate) struct Frame {
 
 /// The stack of active calls. Popped frames keep their slot, so the next
 /// call fills in fields where they are instead of building a whole frame
-/// and copying it in (light "featherweight" calls).
-#[derive(Default)]
+/// and copying it in (light "featherweight" calls). Every slot is made at
+/// the start and the list never grows, so Ray code can write frames
+/// directly at a fixed address.
 pub(crate) struct Frames {
     all: Vec<Frame>,
     len: usize,
 }
 
 impl Frames {
+    /// Room for `depth` calls (plus a few for calls from Rust).
+    fn new(depth: usize) -> Frames {
+        let empty = || Frame {
+            // Never read: only frames below `len` are used.
+            func: FuncRef(std::ptr::NonNull::dangling()),
+            pc: 0,
+            base: 0,
+            env: Value::UNDEFINED,
+            this: Value::UNDEFINED,
+            ret: 0,
+            construct: false,
+        };
+        Frames { all: (0..depth + 8).map(|_| empty()).collect(), len: 0 }
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         self.len
@@ -172,13 +239,9 @@ impl Frames {
         ret: usize,
         construct: bool,
     ) {
-        match self.all.get_mut(self.len) {
-            Some(f) => {
-                (f.func, f.pc, f.base, f.env, f.this, f.ret, f.construct) =
-                    (func, 0, base, env, this, ret, construct);
-            }
-            None => self.all.push(Frame { func, pc: 0, base, env, this, ret, construct }),
-        }
+        let f = &mut self.all[self.len];
+        (f.func, f.pc, f.base, f.env, f.this, f.ret, f.construct) =
+            (func, 0, base, env, this, ret, construct);
         self.len += 1;
     }
     /// Ends the innermost call and returns its frame (still readable).
@@ -274,6 +337,13 @@ pub struct Engine {
     /// A throw on its way out of Ray code, and where Glow continues.
     pub(crate) ray_error: Option<Throw>,
     pub(crate) ray_pc: usize,
+    /// The value a Ray function returned (see `ray::RET`).
+    pub(crate) ray_value: Value,
+    /// Where the registers and frames start and end. They never move, so
+    /// Ray code reads these to make calls itself.
+    pub(crate) regs_start: usize,
+    pub(crate) regs_end: usize,
+    pub(crate) frames_start: usize,
     pub(crate) trail: Trail,
     /// Layout answers to give back while replaying a Light Trail.
     pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
@@ -323,10 +393,8 @@ impl Engine {
         let layout_atoms = LAYOUT_PROPS.iter().map(|(n, _)| heap.atom(n)).collect();
         let mut vm = Engine {
             heap,
-            // Room for the deepest stack, set aside once: Ray code keeps
-            // pointers into the registers, so they must never move.
-            regs: Vec::with_capacity(opts.max_depth.max(1) * 256),
-            frames: Frames::default(),
+            regs: new_registers(opts.max_depth.max(1) * 256),
+            frames: Frames::new(opts.max_depth),
             global,
             intr: Intrinsics {
                 object,
@@ -347,6 +415,10 @@ impl Engine {
             ray_runs: 0,
             ray_error: None,
             ray_pc: 0,
+            ray_value: Value::UNDEFINED,
+            regs_start: 0,
+            regs_end: 0,
+            frames_start: 0,
             trail: Trail::new(opts.trail),
             replaying: None,
             trail_full: opts.trail == TrailLevel::Full,
@@ -363,11 +435,14 @@ impl Engine {
             layout_atoms,
         };
         builtins::install(&mut vm);
+        vm.regs_start = vm.regs.as_ptr() as usize;
+        vm.regs_end = vm.regs_start + vm.regs.len() * size_of::<Value>();
+        vm.frames_start = vm.frames.all.as_ptr() as usize;
         vm
     }
 
     /// The top of the register stack in use.
-    fn reg_top(&self) -> usize {
+    pub(crate) fn reg_top(&self) -> usize {
         self.frames.last().map_or(0, |f| f.base + f.func.regs as usize)
     }
 
@@ -416,14 +491,15 @@ impl Engine {
     /// At the top of a loop: runs Ray code from here when the function has
     /// settled and Ray knows this whole loop. Returns where Glow goes on.
     #[inline(never)]
-    pub(crate) fn ray(&mut self, st: &St) -> Option<Result<usize, Throw>> {
+    pub(crate) fn ray(&mut self, st: &St) -> Option<RayExit> {
         if st.func.warm.get() != 0
             || self.heap.bytes >= self.heap.next_gc
             || self.nested >= MAX_NESTED
         {
             return None;
         }
-        let code = st.func.ray.get_or_init(|| crate::ray::compile(&st.func)).as_ref()?;
+        let direct = !self.trail.on();
+        let code = st.func.ray.get_or_init(|| crate::ray::compile(&st.func, direct)).as_ref()?;
         if !code.enters_at(st.pc) {
             return None;
         }
@@ -437,10 +513,10 @@ impl Engine {
         // helpers call back through it).
         let r = unsafe { code.run(regs, &raw mut (*vm).fuel, st.pc, vm) };
         self.nested -= 1;
-        Some(if r == crate::ray::THROW {
-            Err(self.ray_error.take().expect("a throw"))
-        } else {
-            Ok(r)
+        Some(match r {
+            crate::ray::THROW => RayExit::Throw(self.ray_error.take().expect("a throw")),
+            crate::ray::RET => RayExit::Return(self.ray_value),
+            pc => RayExit::At(pc),
         })
     }
 
@@ -586,11 +662,8 @@ impl Engine {
     /// space set aside at the start is a stack overflow.
     #[inline(always)]
     fn grow_regs(&mut self, need: usize) -> Result<(), Throw> {
-        if need > self.regs.capacity() {
+        if need > self.regs.len() {
             return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
-        }
-        if self.regs.len() < need {
-            self.regs.resize(need, Value::UNDEFINED);
         }
         Ok(())
     }
@@ -612,6 +685,7 @@ impl Engine {
         args: usize,
         pc: usize,
         next: usize,
+        site: Option<(&crate::ray::Ray, usize)>,
     ) -> u32 {
         // SAFETY: the caller vouches for `regs`.
         let callee = unsafe { *regs.add(callee) };
@@ -621,11 +695,13 @@ impl Engine {
         if func.warm.get() != 0 || self.nested >= MAX_NESTED {
             return 1;
         }
-        let Some(code) = func.ray.get_or_init(|| crate::ray::compile(&func)).as_ref() else {
+        let direct = !self.trail.on();
+        let Some(code) = func.ray.get_or_init(|| crate::ray::compile(&func, direct)).as_ref()
+        else {
             return 1;
         };
         let top = self.reg_top();
-        if !code.enters_at(0) || top + func.regs as usize > self.regs.capacity() {
+        if !code.enters_at(0) || top + func.regs as usize > self.regs.len() {
             return 1;
         }
         // From here on this is the call; it happens as in `call_op`.
@@ -641,6 +717,13 @@ impl Engine {
             Err(e) => return self.ray_throw(e, next),
         };
         self.warm_tick(&func);
+        // Next time, Ray code can make this call itself. Remembered before
+        // the call runs: if it collects garbage, the site is cleared again.
+        if let Some((caller, k)) = site
+            && argc == func.params as usize
+        {
+            caller.remember(k, callee, &func, env, this, code);
+        }
         self.nested += 1;
         let vm: *mut Engine = self;
         // SAFETY: as in `Engine::ray`: the new frame's registers, and the
@@ -653,12 +736,11 @@ impl Engine {
             self.trail_leave();
             self.ray_pc = next;
             return 2;
-        } else if func.code[r] == crate::ops::Op::Ret as u8 {
-            // Ray stopped at `Ret`: return as `ret_op` does.
-            let v = self.regs[new + func.code[r + 1] as usize];
+        } else if r == crate::ray::RET {
+            // The callee returned: end its frame as `ret_op` does.
             self.frames.pop();
             self.trail_leave();
-            v
+            self.ray_value
         } else {
             // Ray met something it does not know: Glow finishes the callee.
             self.frames.last_mut().expect("callee").pc = r;
@@ -669,6 +751,35 @@ impl Engine {
         };
         // SAFETY: the registers never move (see `grow_regs`).
         unsafe { *regs.add(dst) = v };
+        0
+    }
+
+    /// Finishes a call that Ray code made directly, when the callee's Ray
+    /// code threw (`code` is `THROW`) or stopped at bytecode offset `code`
+    /// (Glow runs the rest of the callee). Returns 0 when `regs[dst]` holds
+    /// the result, or 2 when the call threw (see `ray_call`).
+    ///
+    /// # Safety
+    /// As for `ray_call`.
+    pub(crate) unsafe fn ray_finish(
+        &mut self,
+        regs: *mut Value,
+        dst: usize,
+        code: usize,
+        next: usize,
+    ) -> u32 {
+        if code == crate::ray::THROW {
+            self.frames.pop();
+            self.trail_leave();
+            self.ray_pc = next;
+            return 2;
+        }
+        self.frames.last_mut().expect("callee").pc = code;
+        match self.glow(self.frames.len() - 1) {
+            // SAFETY: the registers never move (see `grow_regs`).
+            Ok(v) => unsafe { *regs.add(dst) = v },
+            Err(e) => return self.ray_throw(e, next),
+        }
         0
     }
 
@@ -817,6 +928,13 @@ impl Engine {
     /// Collects garbage. Everything in registers below `top`, every frame,
     /// the global object and the built-ins are roots.
     pub(crate) fn collect_garbage(&mut self, top: usize) -> (usize, usize) {
+        // A freed closure's slot can be reused by another closure, so Ray
+        // call sites forget what they called.
+        for f in &self.funcs {
+            if let Some(Some(r)) = f.ray.get() {
+                r.clear_sites();
+            }
+        }
         let i = &self.intr;
         let fixed =
             [self.global, i.object, i.function, i.array, i.string, i.number, i.boolean, i.node];

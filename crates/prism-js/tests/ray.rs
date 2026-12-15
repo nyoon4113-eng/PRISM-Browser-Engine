@@ -198,3 +198,28 @@ fn calls_spend_fuel_and_trail_like_glow() {
         }
     }
 }
+
+#[test]
+fn direct_calls_keep_the_frames_exact() {
+    // A throw passes up through direct Ray calls, many times; afterwards a
+    // new error's stack and the depth limit must be exactly as in Glow (a
+    // frame left behind would show up in both).
+    let src = "function boom() { throw new Error('x') }
+               function d(n) { return n < 1 ? boom() : d(n - 1) + 1 }
+               function deep(n) { return deep(n + 1) + 1 }
+               function later() { return null.y }
+               for (let k = 0; k < 50; k++) { try { d(20) } catch (e) {} }
+               try { later() } catch (e) { console.log(e.stack) }
+               function f3(n) {
+                 if (n < 1) return null.z;
+                 return f3(n - 1)
+                   + 1;
+               }
+               try { f3(4) } catch (e) { console.log(e.stack) }
+               let depth = 0; function count(n) { depth = n; return count(n + 1) + 1 }
+               try { count(0) } catch (e) { console.log(e.name, depth) }";
+    let (glow, _) = run(src, false, u64::MAX);
+    let (ray, runs) = run(src, true, u64::MAX);
+    assert_eq!(ray, glow);
+    assert!(runs > 0);
+}

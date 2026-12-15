@@ -22,19 +22,51 @@
 //! other systems Glow runs everything.
 
 use crate::compiler::Func;
-use crate::engine::Engine;
+use crate::engine::{Engine, layout as L};
 use crate::ops::{Op, Operand, TABLE, WINDOW, read};
 use crate::value::Value;
+use std::cell::Cell;
 
 /// What Ray code returns when a call inside it threw (see
 /// `Engine::ray_call`).
 pub const THROW: usize = u32::MAX as usize;
+/// What Ray code returns when its function returned; the value is in
+/// `Engine::ray_value`.
+pub const RET: usize = u32::MAX as usize - 1;
+
+/// What a call site remembers about the last function it called, so the
+/// next call to the same function can be made by Ray code alone (like
+/// V8's call inline caches). Empty when `callee` is `EMPTY`.
+#[repr(C)]
+#[derive(Default)]
+pub struct CallSite {
+    /// The closure called (its value bits).
+    callee: Cell<u64>,
+    /// Where its Ray code starts for a direct call.
+    entry: Cell<u64>,
+    func: Cell<u64>,
+    env: Cell<u64>,
+    this: Cell<u64>,
+    /// Its constants (address and count), how many variables start
+    /// undefined after them, and how many registers it needs.
+    consts: Cell<u64>,
+    nconsts: Cell<u32>,
+    nvars: Cell<u32>,
+    regs: Cell<u32>,
+}
+
+/// No value has these bits, so an empty call site never matches.
+const EMPTY: u64 = u64::MAX;
 
 /// Machine code for one function, and where Glow may enter it.
 pub struct Ray {
     code: exec::Code,
     /// Loop tops (bytecode offsets) whose whole loop Ray knows.
     entries: Vec<u32>,
+    /// One per `Call`, in order (empty when calls are not made directly).
+    sites: Box<[CallSite]>,
+    /// Where a direct call into this function starts, if it can.
+    direct: Option<usize>,
 }
 
 impl std::fmt::Debug for Ray {
@@ -44,6 +76,38 @@ impl std::fmt::Debug for Ray {
 }
 
 impl Ray {
+    /// Forgets every call site's callee. The collector calls this: a freed
+    /// closure's slot could be reused by another one.
+    pub fn clear_sites(&self) {
+        for s in &self.sites {
+            s.callee.set(EMPTY);
+        }
+    }
+
+    /// Remembers at call site `k` that the closure `callee` runs `func`,
+    /// whose Ray code is `code`. Only for a call with exactly as many
+    /// arguments as `func` has parameters.
+    pub fn remember(
+        &self,
+        k: usize,
+        callee: Value,
+        func: &Func,
+        env: Value,
+        this: Value,
+        code: &Ray,
+    ) {
+        let (Some(site), Some(entry)) = (self.sites.get(k), code.direct) else { return };
+        site.entry.set(code.code.ptr() as u64 + entry as u64);
+        site.func.set(func as *const Func as u64);
+        site.env.set(env.0);
+        site.this.set(this.0);
+        site.consts.set(func.consts.as_ptr() as u64);
+        site.nconsts.set(func.consts.len() as u32);
+        site.nvars.set((func.vars_end as usize - func.params as usize - func.consts.len()) as u32);
+        site.regs.set(func.regs as u32);
+        site.callee.set(callee.0);
+    }
+
     /// True when Glow can enter Ray at bytecode offset `pc`.
     #[inline]
     pub fn enters_at(&self, pc: usize) -> bool {
@@ -80,8 +144,9 @@ impl Ray {
 
 /// Builds Ray code for `func`, or `None` when it has no loop Ray knows
 /// completely (then entering Ray would only cost time) or the system is
-/// not supported.
-pub fn compile(func: &Func) -> Option<Ray> {
+/// not supported. With `direct`, Ray code makes calls to Ray functions
+/// itself (off while a Light Trail records calls).
+pub fn compile(func: &Func, direct: bool) -> Option<Ray> {
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return None;
     }
@@ -103,7 +168,11 @@ pub fn compile(func: &Func) -> Option<Ray> {
     if entries.is_empty() {
         return None;
     }
-    let mut a = Asm::default();
+    let calls = insts.iter().filter(|i| i.op == Op::Call).count();
+    let sites: Box<[CallSite]> = (0..if direct { calls } else { 0 })
+        .map(|_| CallSite { callee: Cell::new(EMPTY), ..CallSite::default() })
+        .collect();
+    let mut a = Asm { direct, sites: sites.as_ptr(), ..Asm::default() };
     // rbx keeps the engine for property access; it is saved here and put
     // back at every exit.
     a.bytes(&[0x53, 0x48, 0x89, 0xCB]); // push rbx; mov rbx, rcx
@@ -117,11 +186,19 @@ pub fn compile(func: &Func) -> Option<Ray> {
         a.jcc(0x84, Target::Pc(e as usize)); // je
     }
     a.bytes(&[0x5B, 0x89, 0xD0, 0xC3]); // pop rbx; mov eax, edx; ret
+    // A direct call from other Ray code: rbx, r8 and rsi are already set
+    // (rdi is the new frame's registers). rbx is saved to match the exits.
+    let direct = entries.contains(&0).then(|| {
+        let at = a.out.len();
+        a.bytes(&[0x53]); // push rbx
+        a.jmp(Target::Pc(0));
+        at
+    });
     for i in &insts {
         a.label(i.pc);
         a.inst(func, i);
     }
-    exec::Code::new(&a.finish()).map(|code| Ray { code, entries })
+    exec::Code::new(&a.finish()).map(|code| Ray { code, entries, sites, direct })
 }
 
 /// One decoded instruction.
@@ -214,6 +291,10 @@ enum Target {
 #[derive(Default)]
 struct Asm {
     out: Vec<u8>,
+    /// Make calls to Ray functions directly, through `sites`.
+    direct: bool,
+    sites: *const CallSite,
+    calls: usize,
     /// Machine code offset of each bytecode instruction.
     labels: std::collections::HashMap<usize, usize>,
     /// rel32 fields to fill in, and where they jump.
@@ -381,17 +462,223 @@ impl Asm {
             GetElem => self.helper(get_elem as *const () as u64, func, [a[0], a[1], a[2]], pc),
             GetGlobal => self.helper(get_global as *const () as u64, func, [a[0], a[1], 0], pc),
             // dst, callee | argc << 8, args | pc << 8
-            Call => self.helper(
-                call as *const () as u64,
-                func,
-                [a[0], a[1] | a[2] << 8, a[3] | (pc as i64) << 8],
-                pc,
-            ),
-            // Ray stops at `Ret`; Glow (or the Ray call that got here) returns.
-            Ret => self.exit(pc),
+            Call => {
+                let k = self.calls;
+                self.calls += 1;
+                self.call(func, a, pc, k);
+            }
+            // Return: the value goes to `Engine::ray_value`.
+            Ret => {
+                self.load(0, 7, 8 * a[0]); // mov rax, [rdi + 8v]
+                self.store(3, L::RAY_VALUE as i64, 0); // mov [rbx + RAY_VALUE], rax
+                self.bytes(&[0x5B, 0xB8]); // pop rbx; mov eax, RET
+                self.u32(RET as u32);
+                self.bytes(&[0xC3]); // ret
+            }
             // Anything else: Glow runs it.
             _ => self.exit(pc),
         }
+    }
+
+    // ----- general instructions: `r` and `base` are register numbers
+    // (rax 0, rcx 1, rdx 2, rbx 3, rsi 6, rdi 7, r8 8 ... r11 11), and memory
+    // is always [base + disp32] -----
+
+    /// The REX byte for a 64-bit (`w`) instruction with these registers.
+    fn rex(&mut self, w: bool, r: u8, b: u8) {
+        let x = 0x40 | (w as u8) << 3 | (r >> 3) << 2 | (b >> 3);
+        if x != 0x40 {
+            self.bytes(&[x]);
+        }
+    }
+    /// The ModRM byte (and SIB when needed) for [base + disp32].
+    fn mem(&mut self, r: u8, base: u8, disp: i64) {
+        self.bytes(&[0x80 | (r & 7) << 3 | (base & 7)]);
+        if base & 7 == 4 {
+            self.bytes(&[0x24]);
+        }
+        self.u32(disp as i32 as u32);
+    }
+    /// r = [base + disp] (64 bits).
+    fn load(&mut self, r: u8, base: u8, disp: i64) {
+        self.rex(true, r, base);
+        self.bytes(&[0x8B]);
+        self.mem(r, base, disp);
+    }
+    /// r = [base + disp] (32 bits, zero-extended).
+    fn load32(&mut self, r: u8, base: u8, disp: i64) {
+        self.rex(false, r, base);
+        self.bytes(&[0x8B]);
+        self.mem(r, base, disp);
+    }
+    /// [base + disp] = r.
+    fn store(&mut self, base: u8, disp: i64, r: u8) {
+        self.rex(true, r, base);
+        self.bytes(&[0x89]);
+        self.mem(r, base, disp);
+    }
+    /// [base + disp] = n (a 32-bit number, sign-extended).
+    fn store_imm(&mut self, base: u8, disp: i64, n: i64) {
+        self.rex(true, 0, base);
+        self.bytes(&[0xC7]);
+        self.mem(0, base, disp);
+        self.u32(n as i32 as u32);
+    }
+    /// cmp r, [base + disp].
+    fn cmp_mem(&mut self, r: u8, base: u8, disp: i64) {
+        self.rex(true, r, base);
+        self.bytes(&[0x3B]);
+        self.mem(r, base, disp);
+    }
+    /// r = base + disp.
+    fn lea(&mut self, r: u8, base: u8, disp: i64) {
+        self.rex(true, r, base);
+        self.bytes(&[0x8D]);
+        self.mem(r, base, disp);
+    }
+    /// r = n (64 bits).
+    fn imm64(&mut self, r: u8, n: u64) {
+        self.rex(true, 0, r);
+        self.bytes(&[0xB8 + (r & 7)]);
+        self.u64(n);
+    }
+    /// Adds `n` (1 or -1) to the 64-bit number at [base + disp].
+    fn bump(&mut self, base: u8, disp: i64, n: i64) {
+        self.rex(true, 0, base);
+        self.bytes(&[0xFF]);
+        self.mem(if n > 0 { 0 } else { 1 }, base, disp);
+    }
+    /// A jump to a place not written yet; returns it for `here`.
+    fn forward(&mut self, cc: Option<u8>) -> usize {
+        match cc {
+            Some(cc) => self.jcc(cc, Target::At(0)),
+            None => self.jmp(Target::At(0)),
+        }
+        self.fixups.len() - 1
+    }
+
+    /// A JavaScript call. When the call site remembers the callee, Ray code
+    /// makes the whole call itself: the same checks, frame and registers as
+    /// `Engine::enter_frame`, then a jump into the callee's Ray code.
+    /// Anything else goes through the `call` helper (which also fills the
+    /// call site), exactly as before.
+    fn call(&mut self, func: &Func, a: &[i64], pc: usize, k: usize) {
+        let (dst, callee, argc, args) = (a[0], a[1], a[2], a[3]);
+        let next =
+            pc + 1 + TABLE[Op::Call as usize].operands.iter().map(|o| o.size()).sum::<usize>();
+        let packed = [dst, callee | argc << 8 | (k as i64) << 16, args | (pc as i64) << 8];
+        if !self.direct {
+            return self.helper(call as *const () as u64, func, packed, pc);
+        }
+        // Only the address is taken: `k` is below the number of `Call`s,
+        // which is how many call sites there are.
+        let site = self.sites.wrapping_add(k) as u64;
+        let field = |off: usize| off as i64;
+        let mut slow = Vec::new();
+        self.load(0, 7, 8 * callee); // rax = the callee
+        self.imm64(10, site); // r10 = the call site
+        self.cmp_mem(0, 10, field(std::mem::offset_of!(CallSite, callee)));
+        slow.push(self.forward(Some(0x85))); // jne: another function
+        self.bytes(&[0x48, 0x83, 0x3E, 0x00]); // cmp qword [rsi], 0: no fuel
+        slow.push(self.forward(Some(0x84)));
+        self.load(0, 3, L::HEAP_BYTES as i64); // the collector is due
+        self.cmp_mem(0, 3, L::NEXT_GC as i64);
+        slow.push(self.forward(Some(0x83)));
+        self.load(11, 3, L::FRAMES_LEN as i64); // too deep
+        self.cmp_mem(11, 3, L::MAX_DEPTH as i64);
+        slow.push(self.forward(Some(0x83)));
+        self.lea(2, 7, 8 * func.regs as i64); // rdx = the new registers
+        self.load32(0, 10, field(std::mem::offset_of!(CallSite, regs)));
+        self.bytes(&[0x48, 0x8D, 0x04, 0xC2]); // lea rax, [rdx + rax*8]
+        self.cmp_mem(0, 3, L::REGS_END as i64); // no room for them
+        slow.push(self.forward(Some(0x87)));
+        // The call happens: spend fuel, save the caller's place, push the frame.
+        self.bytes(&[0x48, 0xFF, 0x0E]); // dec qword [rsi]
+        self.bytes(&[0x49, 0x69, 0xCB]); // imul rcx, r11, FRAME_SIZE
+        self.u32(L::FRAME_SIZE as u32);
+        self.rex(true, 1, 3);
+        self.bytes(&[0x03]);
+        self.mem(1, 3, L::FRAMES_START as i64); // add rcx, [rbx + FRAMES_START]
+        self.store_imm(1, L::FRAME_PC as i64 - L::FRAME_SIZE as i64, next as i64);
+        self.load(0, 10, field(std::mem::offset_of!(CallSite, func)));
+        self.store(1, L::FRAME_FUNC as i64, 0);
+        self.store_imm(1, L::FRAME_PC as i64, 0);
+        self.bytes(&[0x48, 0x89, 0xD0]); // mov rax, rdx
+        self.rex(true, 0, 3);
+        self.bytes(&[0x2B]);
+        self.mem(0, 3, L::REGS_START as i64); // sub rax, [rbx + REGS_START]
+        self.bytes(&[0x48, 0xC1, 0xE8, 0x03]); // shr rax, 3: the base
+        self.store(1, L::FRAME_BASE as i64, 0);
+        self.load(0, 10, field(std::mem::offset_of!(CallSite, env)));
+        self.store(1, L::FRAME_ENV as i64, 0);
+        self.load(0, 10, field(std::mem::offset_of!(CallSite, this)));
+        self.store(1, L::FRAME_THIS as i64, 0);
+        self.store_imm(1, L::FRAME_RET as i64, dst);
+        self.bytes(&[0xC6]);
+        self.mem(0, 1, L::FRAME_CONSTRUCT as i64);
+        self.bytes(&[0x00]); // mov byte [rcx + CONSTRUCT], 0
+        self.bump(3, L::FRAMES_LEN as i64, 1);
+        // Registers: the arguments, the constants, then undefined (r8).
+        for j in 0..argc {
+            self.load(0, 7, 8 * (args + j));
+            self.store(2, 8 * j, 0);
+        }
+        self.load(11, 10, field(std::mem::offset_of!(CallSite, consts)));
+        self.load32(1, 10, field(std::mem::offset_of!(CallSite, nconsts)));
+        self.lea(0, 2, 8 * argc);
+        let top = self.out.len();
+        self.bytes(&[0x85, 0xC9]); // test ecx, ecx
+        let done = self.forward(Some(0x84));
+        self.load(9, 11, 0);
+        self.store(0, 0, 9);
+        self.bytes(&[0x49, 0x83, 0xC3, 0x08, 0x48, 0x83, 0xC0, 0x08, 0xFF, 0xC9]); // r11 += 8; rax += 8; ecx -= 1
+        self.jmp(Target::At(top));
+        self.here(done);
+        self.load32(1, 10, field(std::mem::offset_of!(CallSite, nvars)));
+        let top = self.out.len();
+        self.bytes(&[0x85, 0xC9]); // test ecx, ecx
+        let done = self.forward(Some(0x84));
+        self.store(0, 0, 8);
+        self.bytes(&[0x48, 0x83, 0xC0, 0x08, 0xFF, 0xC9]); // rax += 8; ecx -= 1
+        self.jmp(Target::At(top));
+        self.here(done);
+        // Into the callee's Ray code.
+        self.bytes(&[0x57, 0x56, 0x41, 0x50, 0x48, 0x83, 0xEC, 0x08]); // push rdi, rsi, r8; keep 16-aligned
+        self.bytes(&[0x48, 0x89, 0xD7]); // mov rdi, rdx
+        self.bytes(&[0x41, 0xFF, 0x92]); // call [r10 + entry]
+        self.u32(std::mem::offset_of!(CallSite, entry) as u32);
+        self.bytes(&[0x48, 0x83, 0xC4, 0x08, 0x41, 0x58, 0x5E, 0x5F]); // pop them back
+        self.bytes(&[0x3D]);
+        self.u32(RET as u32); // cmp eax, RET
+        let other = self.forward(Some(0x85));
+        self.load(0, 3, L::RAY_VALUE as i64);
+        self.store(7, 8 * dst, 0);
+        self.bump(3, L::FRAMES_LEN as i64, -1);
+        let end = self.forward(None);
+        // The callee stopped early or threw: `after_call` finishes the call.
+        self.here(other);
+        self.bytes(&[0x41, 0x89, 0xC3]); // mov r11d, eax
+        self.bytes(&[0x48, 0x89, 0xFA, 0x57, 0x56, 0x41, 0x50, 0x48, 0x83, 0xEC, 0x08]);
+        self.bytes(&[0x48, 0x89, 0xDF, 0x48, 0xBE]); // mov rdi, rbx; mov rsi, func
+        self.u64(func as *const Func as u64);
+        self.bytes(&[0xB9]);
+        self.u32(dst as u32);
+        self.bytes(&[0x45, 0x89, 0xD8, 0x41, 0xB9]); // mov r8d, r11d; mov r9d, next
+        self.u32(next as u32);
+        self.bytes(&[0x48, 0xB8]);
+        self.u64(after_call as *const () as u64);
+        self.bytes(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x08, 0x41, 0x58, 0x5E, 0x5F]);
+        self.bytes(&[0x85, 0xC0]); // test eax, eax
+        let ok = self.forward(Some(0x84));
+        self.jmp(Target::Exit(THROW));
+        self.here(ok);
+        let end2 = self.forward(None);
+        for s in slow {
+            self.here(s);
+        }
+        self.helper(call as *const () as u64, func, packed, pc);
+        self.here(end);
+        self.here(end2);
     }
 
     /// xmm2 = 1.0 (keeps xmm1 free).
@@ -555,21 +842,39 @@ extern "C" fn get_global(
 }
 
 /// `regs[dst] = regs[callee](...)` for a JavaScript function: see
-/// `Engine::ray_call`. `x` packs the callee and the argument count, `y`
-/// the first argument and the instruction's own offset.
+/// `Engine::ray_call`. `x` packs the callee, the argument count and the
+/// call site; `y` the first argument and the instruction's own offset.
 extern "C" fn call(
     vm: *mut Engine,
-    _: *const Func,
+    f: *const Func,
     regs: *mut Value,
     dst: u32,
     x: u32,
     y: u32,
 ) -> u32 {
-    let (callee, argc, args, pc) =
-        ((x & 0xFF) as usize, (x >> 8) as usize, (y & 0xFF) as usize, (y >> 8) as usize);
+    let (callee, argc, site) = ((x & 0xFF) as usize, (x >> 8 & 0xFF) as usize, (x >> 16) as usize);
+    let (args, pc) = ((y & 0xFF) as usize, (y >> 8) as usize);
     let next = pc + 1 + TABLE[Op::Call as usize].operands.iter().map(|o| o.size()).sum::<usize>();
+    // The caller's own Ray code holds the call site.
+    let sites = unsafe { (*f).ray.get() }.and_then(|r| r.as_ref());
     // SAFETY: `regs` are the calling function's registers (see above).
-    unsafe { (*vm).ray_call(regs, dst as usize, callee, argc, args, pc, next) }
+    unsafe {
+        (*vm).ray_call(regs, dst as usize, callee, argc, args, pc, next, sites.map(|r| (r, site)))
+    }
+}
+
+/// Finishes a direct call whose callee's Ray code stopped early (`code`
+/// is where Glow continues it) or threw (`code` is `THROW`).
+extern "C" fn after_call(
+    vm: *mut Engine,
+    _: *const Func,
+    regs: *mut Value,
+    dst: u32,
+    code: u32,
+    next: u32,
+) -> u32 {
+    // SAFETY: as for `call`.
+    unsafe { (*vm).ray_finish(regs, dst as usize, code as usize, next as usize) }
 }
 
 /// `regs[dst] = regs[arr].length` for a real array.

@@ -263,8 +263,13 @@ macro_rules! ray_here {
         if $vm.ray_on && $st.func.warm.get() == 0 && !matches!($st.func.ray.get(), Some(None)) {
             match $vm.ray(&$st) {
                 None => {}
-                Some(Ok(pc)) => $st.pc = pc,
-                Some(Err(e)) => {
+                Some(crate::engine::RayExit::At(pc)) => $st.pc = pc,
+                Some(crate::engine::RayExit::Return(v)) => {
+                    if let Some(done) = $vm.ret_op(&mut $st, v) {
+                        return Ok(done);
+                    }
+                }
+                Some(crate::engine::RayExit::Throw(e)) => {
                     // A call inside Ray threw; Glow catches it after that call.
                     $st.pc = $vm.ray_pc;
                     t!($vm, $st, Err::<(), _>(e));

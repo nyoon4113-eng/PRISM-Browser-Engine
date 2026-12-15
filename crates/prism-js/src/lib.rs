@@ -99,7 +99,6 @@ impl Engine {
     }
 
     fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {
-        self.regs.truncate(self.frames.last().map_or(0, |f| f.base + f.func.regs as usize));
         match result {
             Ok(v) => Ok(v),
             Err(Throw::Abort(a)) => Err(JsError::Aborted(a)),
@@ -150,7 +149,7 @@ impl Engine {
     /// Runs the garbage collector now. Returns how many objects and
     /// strings it freed.
     pub fn collect(&mut self) -> (usize, usize) {
-        self.collect_garbage(self.regs.len())
+        self.collect_garbage(self.reg_top())
     }
 
     /// How many objects are alive (or not yet collected).

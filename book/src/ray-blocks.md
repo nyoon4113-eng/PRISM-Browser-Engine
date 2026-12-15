@@ -31,7 +31,16 @@ Ray does not know, Glow finishes that one call. A throw travels back out
 through the Ray calls to whichever Glow frame catches it.
 
 Ray code keeps pointers into the registers, so the registers are set
-aside once, for the deepest allowed stack, and never move.
+aside once, for the deepest allowed stack, and never move. The frames
+are set aside once too, with a fixed layout.
+
+Each call site also remembers the last function it called, like V8's
+call inline caches. The next call to the same function is made by Ray
+code alone: one compare checks the cache, then the machine code checks
+fuel, memory and depth, writes the frame and registers itself, and
+jumps into the callee's Ray code. Anything unusual (a different
+function, a Light Trail recording calls, no fuel left) takes the careful
+path through Rust instead, which also fills the cache.
 
 ## How Ray stays exactly right
 
@@ -57,4 +66,4 @@ Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
 1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 81 ms.
 On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
-85 ms; most of a call is still spent setting up its frame in Rust.
+38 ms, because Ray makes the calls itself.
