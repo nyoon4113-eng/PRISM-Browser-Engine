@@ -10,7 +10,7 @@
 
 use crate::color::{Rgba, rgba};
 use crate::list::ItemKind;
-use prism_css::{ComputedStyle, Extent, Image, Shape, Value};
+use prism_css::{ComputedStyle, Extent, Gradient, Shape, Value};
 use std::sync::Arc;
 
 /// A gradient fitted to one box, ready to draw.
@@ -87,104 +87,92 @@ pub fn shadows(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<([f3
     out
 }
 
-/// The gradient layers of a box's `background-image`, bottom one first.
-pub fn gradients(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<ItemKind> {
-    let Value::List(list) = css.background_image() else {
-        return Vec::new();
+/// A gradient layer of a box's `background-image`, filling `rect`.
+pub fn gradient(g: &Gradient, rect: [f32; 4], radii: [f32; 4]) -> Option<ItemKind> {
+    let [x, y, w, h] = rect;
+    // The middle of a radial or conic gradient, on the page.
+    let middle = match &g.at {
+        Some([across, down]) => [x + along(across, w), y + along(down, h)],
+        None => [x + w / 2.0, y + h / 2.0],
     };
-    let mut out = Vec::new();
-    // The first layer is drawn on top, so it comes last.
-    for v in list.iter().rev() {
-        let Value::Image(image) = v else { continue };
-        let Image::Gradient(g) = &**image else {
-            continue;
-        };
-        let [x, y, w, h] = rect;
-        // The middle of a radial or conic gradient, on the page.
-        let middle = match &g.at {
-            Some([across, down]) => [x + along(across, w), y + along(down, h)],
-            None => [x + w / 2.0, y + h / 2.0],
-        };
-        let (kind, from, to, length) = match &g.shape {
-            Shape::Radial { circle, size } => {
-                let r = ending(*circle, size, [middle[0] - x, middle[1] - y], w, h);
-                (BlendKind::Radial, middle, r, r[0])
-            }
-            Shape::Conic(start) => (BlendKind::Conic, middle, [*start, 1.0], 360.0),
-            shape => {
-                let [dx, dy] = direction(shape, w, h);
-                let length = (w * dx).abs() + (h * dy).abs();
-                let half = [dx * length / 2.0, dy * length / 2.0];
-                let middle = [x + w / 2.0, y + h / 2.0];
-                let from = [middle[0] - half[0], middle[1] - half[1]];
-                let to = [middle[0] + half[0], middle[1] + half[1]];
-                (BlendKind::Linear, from, to, length)
-            }
-        };
-        // Hints only move where the blend is halfway; PRISM blends evenly.
-        let stops: Vec<_> = g.stops.iter().filter(|s| s.color.is_some()).collect();
-        let places: Vec<Option<f32>> = stops
-            .iter()
-            .map(|s| match &s.at {
-                Some(Value::Percent(p)) => Some(p / 100.0),
-                Some(Value::Angle(deg, _)) => Some(deg / 360.0),
-                Some(Value::Px(n)) if length > 0.0 => Some(n / length),
-                _ => None,
-            })
-            .collect();
-        if places.is_empty() {
-            continue;
+    let (kind, from, to, length) = match &g.shape {
+        Shape::Radial { circle, size } => {
+            let r = ending(*circle, size, [middle[0] - x, middle[1] - y], w, h);
+            (BlendKind::Radial, middle, r, r[0])
         }
-        let colors = stops
-            .iter()
-            .filter_map(|s| s.color)
-            .map(|c| rgba(&Value::Color(c)));
-        let mut stops: Vec<(f32, Rgba)> = fill_places(&places).into_iter().zip(colors).collect();
-        if stops.len() == 1 {
-            // One color fills the whole box.
-            stops.push((stops[0].0 + 1.0, stops[0].1));
+        Shape::Conic(start) => (BlendKind::Conic, middle, [*start, 1.0], 360.0),
+        shape => {
+            let [dx, dy] = direction(shape, w, h);
+            let length = (w * dx).abs() + (h * dy).abs();
+            let half = [dx * length / 2.0, dy * length / 2.0];
+            let middle = [x + w / 2.0, y + h / 2.0];
+            let from = [middle[0] - half[0], middle[1] - half[1]];
+            let to = [middle[0] + half[0], middle[1] + half[1]];
+            (BlendKind::Linear, from, to, length)
         }
-        let (mut from, mut to) = (from, to);
-        if g.repeating && kind == BlendKind::Linear {
-            // Stretch the line to span only the stops, so it repeats them.
-            let (a, b) = (stops[0].0, stops[stops.len() - 1].0);
-            if b - a <= 1e-3 {
-                continue;
-            }
-            let along = |t: f32| {
-                [
-                    from[0] + (to[0] - from[0]) * t,
-                    from[1] + (to[1] - from[1]) * t,
-                ]
-            };
-            (from, to) = (along(a), along(b));
-            stops.iter_mut().for_each(|s| s.0 = (s.0 - a) / (b - a));
-        } else if g.repeating {
-            // Out from or around the middle, the stops repeat every last
-            // stop's distance or turn.
-            let b = stops[stops.len() - 1].0;
-            if b <= 1e-3 {
-                continue;
-            }
-            if kind == BlendKind::Radial {
-                to = [to[0] * b, to[1] * b];
-            } else {
-                to[1] = b;
-            }
-            stops.iter_mut().for_each(|s| s.0 /= b);
-        }
-        out.push(ItemKind::Gradient {
-            blend: Arc::new(Blend {
-                kind,
-                repeating: g.repeating,
-                from,
-                to,
-                stops,
-            }),
-            radii,
-        });
+    };
+    // Hints only move where the blend is halfway; PRISM blends evenly.
+    let stops: Vec<_> = g.stops.iter().filter(|s| s.color.is_some()).collect();
+    let places: Vec<Option<f32>> = stops
+        .iter()
+        .map(|s| match &s.at {
+            Some(Value::Percent(p)) => Some(p / 100.0),
+            Some(Value::Angle(deg, _)) => Some(deg / 360.0),
+            Some(Value::Px(n)) if length > 0.0 => Some(n / length),
+            _ => None,
+        })
+        .collect();
+    if places.is_empty() {
+        return None;
     }
-    out
+    let colors = stops
+        .iter()
+        .filter_map(|s| s.color)
+        .map(|c| rgba(&Value::Color(c)));
+    let mut stops: Vec<(f32, Rgba)> = fill_places(&places).into_iter().zip(colors).collect();
+    if stops.len() == 1 {
+        // One color fills the whole box.
+        stops.push((stops[0].0 + 1.0, stops[0].1));
+    }
+    let (mut from, mut to) = (from, to);
+    if g.repeating && kind == BlendKind::Linear {
+        // Stretch the line to span only the stops, so it repeats them.
+        let (a, b) = (stops[0].0, stops[stops.len() - 1].0);
+        if b - a <= 1e-3 {
+            return None;
+        }
+        let along = |t: f32| {
+            [
+                from[0] + (to[0] - from[0]) * t,
+                from[1] + (to[1] - from[1]) * t,
+            ]
+        };
+        (from, to) = (along(a), along(b));
+        stops.iter_mut().for_each(|s| s.0 = (s.0 - a) / (b - a));
+    } else if g.repeating {
+        // Out from or around the middle, the stops repeat every last
+        // stop's distance or turn.
+        let b = stops[stops.len() - 1].0;
+        if b <= 1e-3 {
+            return None;
+        }
+        if kind == BlendKind::Radial {
+            to = [to[0] * b, to[1] * b];
+        } else {
+            to[1] = b;
+        }
+        stops.iter_mut().for_each(|s| s.0 /= b);
+    }
+    Some(ItemKind::Gradient {
+        blend: Arc::new(Blend {
+            kind,
+            repeating: g.repeating,
+            from,
+            to,
+            stops,
+        }),
+        radii,
+    })
 }
 
 /// A length or percentage of `whole`, in pixels.

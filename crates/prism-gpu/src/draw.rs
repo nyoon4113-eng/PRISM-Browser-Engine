@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
-use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Mix};
+use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Image, ImageFormat, Mix};
 
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
@@ -21,6 +21,9 @@ use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Mix};
 pub struct Painter {
     fonts: Arc<FontDb>,
     loaded: HashMap<u32, Option<Font>>,
+    /// Decoded pictures, by their display-list key, kept from one frame to
+    /// the next so each is uploaded once.
+    images: HashMap<u64, Image>,
     /// The groups whose layers are open, whether each opened one, and
     /// where each one's items are drawn.
     open: Vec<(u32, bool, Affine)>,
@@ -45,6 +48,7 @@ impl Painter {
         Painter {
             fonts,
             loaded: HashMap::new(),
+            images: HashMap::new(),
             open: Vec::new(),
         }
     }
@@ -105,6 +109,26 @@ impl Painter {
                 }
                 ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
                 ItemKind::Shape(shape) => outline(scene, to, shape),
+                ItemKind::Picture {
+                    picture,
+                    key,
+                    place,
+                    repeat,
+                } => {
+                    let image = self.image(*key, picture);
+                    let extend = |r: bool| if r { Extend::Repeat } else { Extend::Pad };
+                    let image = image
+                        .with_x_extend(extend(repeat[0]))
+                        .with_y_extend(extend(repeat[1]));
+                    // From the picture's pixels to its first copy's place.
+                    let [px, py, pw, ph] = place.map(f64::from);
+                    let brush = Affine::translate((px, py))
+                        * Affine::scale_non_uniform(
+                            pw / f64::from(picture.width),
+                            ph / f64::from(picture.height),
+                        );
+                    scene.fill(Fill::NonZero, to, &image, Some(brush), &rect);
+                }
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -132,6 +156,20 @@ impl Painter {
             }
         }
         self.leave(scene, 0);
+    }
+
+    /// The picture named `key`, made ready for vello the first time it is
+    /// drawn. Its pixels are shared, not copied, when it is drawn again.
+    fn image(&mut self, key: u64, picture: &prism_image::Picture) -> Image {
+        // Pages rarely use many pictures; start again if one does.
+        if self.images.len() > 512 {
+            self.images.clear();
+        }
+        let image = self.images.entry(key).or_insert_with(|| {
+            let pixels = Blob::from(picture.pixels.clone());
+            Image::new(pixels, ImageFormat::Rgba8, picture.width, picture.height)
+        });
+        image.clone()
     }
 
     /// Closes the open layers that are not around `group` and opens the

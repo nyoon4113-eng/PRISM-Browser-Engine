@@ -8,7 +8,8 @@
 use crate::color::{Rgba, rgba};
 use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
-use prism_css::{Value, kw};
+use crate::pictures::{Area, Pictures};
+use prism_css::{Image, Value, kw};
 use prism_dom::Dom;
 use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
 use std::cmp::Ordering;
@@ -108,6 +109,17 @@ pub enum ItemKind {
     Gradient { blend: Arc<Blend>, radii: [f32; 4] },
     /// A shape from an `<svg>` picture, filled or stroked.
     Shape(Arc<crate::svg::Outline>),
+    /// A decoded picture (a PNG or GIF from `url(...)`): its first copy
+    /// fills `place` (x, y, width, height), and copies repeat from it
+    /// across and down where `repeat` says, inside the item's rectangle.
+    /// `key` names the picture and stays the same each time the page is
+    /// painted, so the GPU stage can keep it uploaded.
+    Picture {
+        picture: Arc<prism_image::Picture>,
+        key: u64,
+        place: [f32; 4],
+        repeat: [bool; 2],
+    },
     /// Glyphs of one font: the shaper's key for the font, its size in
     /// pixels, and a range of [`DisplayList::glyphs`].
     Glyphs {
@@ -139,6 +151,7 @@ impl DisplayList {
                 ..DisplayList::default()
             },
             canvas_from: NONE,
+            pictures: Pictures::default(),
         };
         if page.boxes.is_empty() {
             return b.list;
@@ -318,6 +331,7 @@ struct Builder<'a> {
     /// The box whose background became the canvas's, so it is not painted
     /// again.
     canvas_from: u32,
+    pictures: Pictures,
 }
 
 impl Builder<'_> {
@@ -546,13 +560,7 @@ impl Builder<'_> {
                 };
                 out.push(Item { rect, group, kind });
             }
-            let layers = match masked(&d.style.css) {
-                true => Vec::new(),
-                false => decor::gradients(&d.style.css, rect, radii),
-            };
-            for kind in layers {
-                out.push(Item { rect, group, kind });
-            }
+            self.layers(b, rect, radii, group, out);
         }
         let start = out.len();
         self.border(b, rect, o.border, group, out);
@@ -576,6 +584,50 @@ impl Builder<'_> {
                 border: widths[0],
                 border_color: colors[0],
             };
+        }
+    }
+
+    /// The `background-image` layers of a box, bottom one first, or the
+    /// `mask-image` layers its background color shows through.
+    fn layers(&mut self, b: u32, rect: [f32; 4], radii: [f32; 4], group: u32, out: &mut Vec<Item>) {
+        let page = self.page;
+        let css = &page.boxes.get(b).style.css;
+        let e = page.out[b as usize].border;
+        let padding = [
+            rect[0] + e[3],
+            rect[1] + e[0],
+            rect[2] - e[1] - e[3],
+            rect[3] - e[0] - e[2],
+        ];
+        let mut area = Area {
+            origin: padding,
+            clip: rect,
+            group,
+        };
+        let (list, tint) = match masked(css) {
+            false => (css.background_image(), None),
+            true => {
+                let color = rgba(css.background_color());
+                area.origin = rect;
+                (css.mask_image(), Some(color).filter(|c| c[3] > 0))
+            }
+        };
+        let Value::List(list) = list else { return };
+        if masked(css) && tint.is_none() {
+            return;
+        }
+        // The first layer is drawn on top, so it comes last.
+        for (i, v) in list.iter().enumerate().rev() {
+            let Value::Image(image) = v else { continue };
+            match &**image {
+                Image::Gradient(g) if tint.is_none() => {
+                    if let Some(kind) = decor::gradient(g, rect, radii) {
+                        out.push(Item { rect, group, kind });
+                    }
+                }
+                Image::Url(url) => self.pictures.layer(url, css, i, tint, &area, out),
+                Image::Gradient(_) => {}
+            }
         }
     }
 
@@ -813,8 +865,8 @@ fn background(page: &Page, b: u32) -> Rgba {
 }
 
 /// Whether the box shows only through a `mask-image`, like the icons many
-/// sites draw as a colored square cut to an SVG's shape. PRISM cannot
-/// cut to a shape yet, so it leaves such a background out: a full square
+/// sites draw as a colored square cut to an SVG's shape. Its background
+/// color is drawn as the mask's pictures, in `pictures`; a plain square
 /// of color is further from the page than nothing.
 fn masked(css: &prism_css::ComputedStyle) -> bool {
     matches!(css.mask_image(), Value::List(l) if l.iter().any(|v| matches!(v, Value::Image(_))))

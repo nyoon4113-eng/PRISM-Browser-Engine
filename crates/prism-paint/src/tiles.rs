@@ -421,6 +421,12 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
             });
             mix(h, u64::from(u32::from_ne_bytes(*styles)))
         }
+        ItemKind::Picture {
+            key, place, repeat, ..
+        } => mix(
+            mix_f32s(mix(h, *key), place),
+            u64::from(repeat[0]) | u64::from(repeat[1]) << 1,
+        ),
         ItemKind::Shape(shape) => {
             let h = mix(h, u64::from(u32::from_ne_bytes(shape.color)));
             let h = mix(
