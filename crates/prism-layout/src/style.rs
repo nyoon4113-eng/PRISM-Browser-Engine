@@ -388,6 +388,9 @@ pub struct BoxStyle {
     pub inline: bool,
     pub list_item: bool,
     pub position: Position,
+    /// Has a `transform`, which makes the box the containing block of the
+    /// absolute and fixed boxes inside it, as a positioned box is.
+    pub holds_fixed: bool,
     /// [`LEFT`], [`RIGHT`] or 0.
     pub float: u8,
     /// [`LEFT`] | [`RIGHT`], or 0.
@@ -571,6 +574,7 @@ impl BoxStyle {
             display: disp,
             inline,
             list_item,
+            holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
                 kw::position::ABSOLUTE => Position::Absolute,
@@ -736,6 +740,7 @@ impl BoxStyle {
             display,
             inline: false,
             list_item: false,
+            holds_fixed: false,
             position: Position::Static,
             float: 0,
             clear: 0,

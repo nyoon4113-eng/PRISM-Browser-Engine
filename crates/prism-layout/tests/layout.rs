@@ -816,3 +816,25 @@ fn grid_self_start_follows_the_item_and_safe_keeps_to_the_start() {
     let x = |id: &str| rect(&dom, &page, id)[0] - rect(&dom, &page, "#g")[0];
     assert_eq!([x("#a"), x("#b"), x("#c")], [80.0, -25.0, 0.0]);
 }
+
+#[test]
+fn transforms_hold_fixed_boxes_and_grid_children_start_at_the_content_corner() {
+    // #f is fixed inside a transformed box, so its 100% is that box's
+    // 150px, not the window. #s is held by #o, outside the grid, so it
+    // starts where the grid's content does: 5px border plus 15px padding.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=t style='width:150px;height:150px;transform:translate(10px,20px)'>\
+             <div id=f style='position:fixed;width:100%;height:10px'></div></div>\
+             <div id=o style='position:relative'><div id=g style='display:grid;\
+             border:5px solid;padding:10px 15px'><div id=s style='position:absolute;\
+             width:10px;height:10px'></div></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!(
+        [r("#f")[2], r("#s")[0] - r("#o")[0], r("#s")[1] - r("#o")[1]],
+        [150.0, 20.0, 15.0]
+    );
+}

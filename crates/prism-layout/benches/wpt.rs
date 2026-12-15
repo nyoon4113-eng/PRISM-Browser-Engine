@@ -401,24 +401,28 @@ impl Check<'_> {
     }
 
     /// `offsetLeft` and `offsetTop`: from the padding edge of the offset
-    /// parent, or from the page when that is the body or there is none.
+    /// parent, or from the page when that is the body or there is none. A
+    /// transformed ancestor counts as positioned, and is the only kind a
+    /// fixed box can have, as in Chrome.
     fn offset(&self, node: NodeId, at: [f32; 2]) -> [f32; 2] {
-        let position = |n| {
+        let value = |n, name| {
             self.styler
                 .style_of(self.dom, n)
-                .and_then(|s| s.value("position"))
+                .and_then(|s| s.value(name))
                 .unwrap_or_default()
         };
-        let own = position(node);
-        if own == "fixed" {
-            return at;
-        }
+        let own = value(node, "position");
+        let transformed = |a| !matches!(value(a, "transform").as_str(), "none" | "");
         let parent = std::iter::successors(self.dom.parent(node), |&a| self.dom.parent(a))
             .filter(|&a| self.dom.kind(a) == NodeKind::Element)
             .find(|&a| {
                 let name = self.dom.name(a);
+                if own == "fixed" {
+                    return transformed(a);
+                }
                 name == "body"
-                    || position(a) != "static"
+                    || value(a, "position") != "static"
+                    || transformed(a)
                     || (own == "static" && matches!(name, "td" | "th" | "table"))
             });
         match parent.filter(|&p| self.dom.name(p) != "body") {

@@ -51,17 +51,19 @@ pub fn place(cx: &Cx, v: &mut View) {
 }
 
 /// The containing block of an absolute box: the padding box of its
-/// nearest positioned ancestor, or the window. Gives the box and the
-/// rectangle on the page.
+/// nearest positioned or transformed ancestor, or the window. A fixed box
+/// skips positioned ancestors and stops only at a transformed one. Gives
+/// the box and the rectangle on the page.
 fn containing_block(cx: &Cx, v: &View, b: u32) -> (u32, [f32; 4]) {
     let d = cx.boxes.get(b);
+    let fixed = d.style.position == Position::Fixed;
     let mut up = d.parent;
-    if d.style.position != Position::Fixed {
-        while up != NONE && up != 0 && !positioned(cx.style(up)) {
-            up = cx.boxes.get(up).parent;
+    while up != NONE && up != 0 {
+        let s = cx.style(up);
+        if s.holds_fixed || (!fixed && positioned(s)) {
+            break;
         }
-    } else {
-        up = 0;
+        up = cx.boxes.get(up).parent;
     }
     if up == NONE || up == 0 {
         return (0, [0.0, 0.0, cx.viewport[0], cx.viewport[1]]);
@@ -101,12 +103,19 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     let pr = rel[cx.boxes.get(b).parent as usize];
     let static_x = so.page[0] - sr[0] + pr[0] + o.static_pos[0];
     let static_y = so.page[1] - sr[1] + pr[1] + so.shift + o.static_pos[1];
-    // In a grid area, the static position is the area's corner.
+    // In a grid area, the static position is the area's corner. Held by a
+    // box further out, it is the grid's content corner, as if the box were
+    // the grid's only item.
     let parent = cx.boxes.get(b).parent;
-    let area = cb == parent && cx.kind(parent) == Kind::Grid;
-    let (static_x, static_y) = match area {
-        true => (cbx, cby),
-        false => (static_x, static_y),
+    let grid = cx.kind(parent) == Kind::Grid;
+    let area = cb == parent && grid;
+    let pad = v.get(parent).padding;
+    let (static_x, static_y) = match (area, grid && sref == parent) {
+        (true, _) => (cbx, cby),
+        // Its right edge is the static x in right-to-left text.
+        (false, true) if cx.style(parent).rtl => (static_x - pad[1], static_y + pad[0]),
+        (false, true) => (static_x + pad[3], static_y + pad[0]),
+        (false, false) => (static_x, static_y),
     };
     let area_len = |axis: usize| area.then_some([cbw, cbh][axis]);
     let rtl = cx.style(cb).rtl;
