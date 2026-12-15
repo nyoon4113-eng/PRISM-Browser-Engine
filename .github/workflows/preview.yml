@@ -45,28 +45,24 @@ jobs:
       - run: cargo build --release -p prism-viewer
       - name: Render benchmark
         run: node bench/render/bench.mjs --print-pictures --runs 5
-      - name: Where the boxes of three pages go
+      - name: Where the boxes go, in PRISM and in Chrome
         run: |
-          mkdir -p crates/prism-viewer/examples
+          mkdir -p crates/prism-viewer/examples /tmp/boxes
           cat > crates/prism-viewer/examples/boxes.rs <<'RS'
-          use prism_css::{Prop, Styler};
+          use prism_css::Styler;
           use prism_dom::{Dom, NodeId, NodeKind};
           use prism_layout::{Layout, Page};
           use prism_text::TextShaper;
           use std::sync::Arc;
-          fn walk(dom: &Dom, st: &Styler, page: &Page, n: NodeId, depth: usize, lines: &mut usize) {
-              if *lines > 260 { return; }
+          fn walk(dom: &Dom, page: &Page, n: NodeId) {
               if dom.kind(n) == NodeKind::Element {
                   if let Some(r) = page.rect(n) {
-                      if r[1] > 1200.0 { return; }
                       let id = dom.attr(n, "id").map(|v| format!("#{v}")).unwrap_or_default();
-                      let class = dom.attr(n, "class").map(|v| format!(".{}", v.split_whitespace().collect::<Vec<_>>().join("."))).unwrap_or_default();
-                      let c = st.style_of(dom, n).unwrap();
-                      println!("{}{}{}{} {:?} fs={} lh={:?} d={:?} va={:?}", "  ".repeat(depth), dom.name(n), id, class, r.map(|v| v.round()), c.font_size_px(), c.get(Prop::LineHeight), c.get(Prop::Display), c.get(Prop::VerticalAlign));
-                      *lines += 1;
+                      let class = dom.attr(n, "class").and_then(|v| v.split_whitespace().next()).map(|v| format!(".{v}")).unwrap_or_default();
+                      println!("{}{}{} {} {} {} {}", dom.name(n), id, class, r[0].round(), r[1].round(), r[2].round(), r[3].round());
                   }
               }
-              for c in dom.children(n) { walk(dom, st, page, c, depth + 1, lines); }
+              for c in dom.children(n) { walk(dom, page, c); }
           }
           fn main() {
               let html = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
@@ -77,11 +73,35 @@ jobs:
               let mut layout = Layout::new(false);
               layout.set_shaper(Arc::new(TextShaper::default()));
               let (page, _) = layout.layout(&dom, &styler, [1280.0, 800.0]);
-              walk(&dom, &styler, &page, Dom::ROOT, 0, &mut 0);
+              let body = dom.children(Dom::ROOT).find(|&c| dom.name(c) == "html").and_then(|h| dom.children(h).find(|&c| dom.name(c) == "body")).unwrap();
+              walk(&dom, &page, body);
           }
           RS
-          printf '%b' '<!DOCTYPE html><style>body{margin:0;font:16px sans-serif} img{width:16px;height:16px;vertical-align:middle;margin-bottom:-5px}</style><div id=byline><a id=a href=x><img width=16 height=16 src=x alt=""></a>\n <span id=via> via </span><a href=y>someone</a></div><div id=r style="display:flex"><div id=rb style="margin:0 15px"><a href=p><span id=s1 style="padding:0 8px;line-height:50px"><svg style="width:1em;height:1em"></svg></span></a>\n <a href=g><span id=s2 style="padding:0 8px;line-height:50px"><svg style="width:1em;height:1em"></svg></span></a></div></div>' > /tmp/snip.html
-          for p in /tmp/snip bench/pages/rust-book bench/pages/lobsters; do echo "=== $p"; cargo run -q --release -p prism-viewer --example boxes -- $p.html | grep -v ' \[0.0, 0.0, 0.0, 0.0\]' | head -200; done
+          cat > /tmp/boxes/rects.js <<'JS'
+          addEventListener('load', () => {
+            const out = [];
+            const walk = (e) => {
+              if (e.getClientRects().length) {
+                const r = e.getBoundingClientRect();
+                const id = e.id ? '#' + e.id : '';
+                const c = (e.getAttribute('class') || '').trim().split(/\s+/)[0];
+                out.push(`${e.localName}${id}${c ? '.' + c : ''} ${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.width)} ${Math.round(r.height)}`);
+              }
+              for (const c of e.children) if (c.localName !== 'script') walk(c);
+            };
+            walk(document.body);
+            document.documentElement.innerHTML = '<body><pre id=rects></pre></body>';
+            document.getElementById('rects').textContent = out.join('\n');
+          });
+          JS
+          for p in github mdn bbc-news hacker-news; do
+            cp bench/pages/$p.html /tmp/boxes/$p.html
+            echo "<script src=rects.js></script>" >> /tmp/boxes/$p.html
+            cargo run -q --release -p prism-viewer --example boxes -- bench/pages/$p.html > /tmp/boxes/$p.prism
+            timeout 60 google-chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1280,800 --host-resolver-rules='MAP * ~NOTFOUND , EXCLUDE localhost' --allow-file-access-from-files --dump-dom file:///tmp/boxes/$p.html 2>/dev/null | sed -n '/<pre id="rects">/,/<\/pre>/p' | sed 's/<[^>]*>//g;s/&amp;/\&/g' > /tmp/boxes/$p.chrome
+            wc -l /tmp/boxes/$p.prism /tmp/boxes/$p.chrome
+          done
+          tar czf - -C /tmp/boxes $(cd /tmp/boxes && ls *.prism *.chrome) | base64 -w0 | fold -w 20000 | nl -nln | sed 's/^/BOXES /'
 
   profile:
     runs-on: ubuntu-latest
