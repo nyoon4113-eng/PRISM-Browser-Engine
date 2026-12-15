@@ -539,7 +539,11 @@ impl Builder<'_> {
                 };
                 out.push(Item { rect, group, kind });
             }
-            for kind in decor::gradients(&d.style.css, rect, radii) {
+            let layers = match masked(&d.style.css) {
+                true => Vec::new(),
+                false => decor::gradients(&d.style.css, rect, radii),
+            };
+            for kind in layers {
                 out.push(Item { rect, group, kind });
             }
         }
@@ -766,7 +770,19 @@ struct Text {
 }
 
 fn background(page: &Page, b: u32) -> Rgba {
-    rgba(page.boxes.get(b).style.css.background_color())
+    let css = &page.boxes.get(b).style.css;
+    match masked(css) {
+        true => [0; 4],
+        false => rgba(css.background_color()),
+    }
+}
+
+/// Whether the box shows only through a `mask-image`, like the icons many
+/// sites draw as a colored square cut to an SVG's shape. PRISM cannot
+/// cut to a shape yet, so it leaves such a background out: a full square
+/// of color is further from the page than nothing.
+fn masked(css: &prism_css::ComputedStyle) -> bool {
+    matches!(css.mask_image(), Value::List(l) if !l.is_empty())
 }
 
 /// The radii of a box's corners in pixels, shrunk together when

@@ -500,3 +500,14 @@ fn shadows_go_under_and_gradients_over_the_background() {
     assert!(near(blend.from, [20.0, 30.0]) && near(blend.to, [60.0, 30.0]));
     assert_eq!(blend.stops, [(0.0, RED), (1.0, BLUE)]);
 }
+
+#[test]
+fn a_masked_icon_paints_no_square() {
+    let p = Painted::new(
+        "<div style='width:16px;height:16px;background:#ff0000;\
+         -webkit-mask-image:url(icon.svg)'></div>\
+         <div style='width:16px;height:16px;background:#00ff00'></div>",
+    );
+    assert!(p.fills([255, 0, 0, 255]).is_empty());
+    assert_eq!(p.fills([0, 255, 0, 255]).len(), 1);
+}

@@ -78,6 +78,7 @@ box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
 background-image    | no  | none         | list image
 box-shadow          | no  | none         | list shadow
+mask-image          | no  | none         | list image
 border-top-left-radius     | no | 0 | length min0 percent
 border-top-right-radius    | no | 0 | length min0 percent
 border-bottom-right-radius | no | 0 | length min0 percent
@@ -197,6 +198,7 @@ grid-row-gap        | alias | row-gap
 grid-column-gap     | alias | column-gap
 word-wrap           | alias | overflow-wrap
 -webkit-transform   | alias | transform
+-webkit-mask-image  | alias | mask-image
 -webkit-transform-origin | alias | transform-origin
 -webkit-animation   | alias | animation
 
