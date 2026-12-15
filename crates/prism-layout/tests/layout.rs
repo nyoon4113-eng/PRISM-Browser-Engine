@@ -264,3 +264,14 @@ fn images_in_a_line_leave_room_beside_them() {
     // A floated image with a set width takes only that much room.
     assert_eq!(rect(&dom, &page, "#t")[0], 30.0);
 }
+
+#[test]
+fn center_centers_the_table_inside() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<center><table id=t style='width:200px'><tr><td>x</td></tr></table></center>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#t")[0], 300.0);
+}

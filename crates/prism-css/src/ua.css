@@ -85,6 +85,12 @@ pre, listing, xmp, plaintext { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 center { text-align: center; }
+/* Old pages center a table by putting it in <center> or an align=center
+   box: browsers center the boxes inside, not only the text. */
+center > table, div[align=center] > table, td[align=center] > table {
+  margin-left: auto;
+  margin-right: auto;
+}
 nobr { white-space: nowrap; }
 a:link { color: #0000ee; }
 a:link, a:visited, u, ins { text-decoration: underline; }
