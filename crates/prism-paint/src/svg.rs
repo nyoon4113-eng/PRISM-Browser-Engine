@@ -672,3 +672,36 @@ fn arc(out: &mut Vec<Seg>, from: Point, radii: [f32; 2], turn: f32, flags: [bool
         a = b;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::path;
+
+    #[test]
+    fn path_data_reads_as_written() {
+        assert_eq!(
+            path("M0 0L10 0 10 10z").len(),
+            path("M 0,0 L 10,0 L 10,10 Z").len()
+        );
+    }
+
+    /// A small fuzz test: random path data, some of it nonsense, never
+    /// panics (the same numbers on every run).
+    #[test]
+    fn random_path_data_never_panics() {
+        const PIECES: [&str; 16] = [
+            "M", "m", "L", "h", "V", "c", "S", "q", "T", "a", "Z", "1", "-2.5", ".5e3", ",", " ",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        for _ in 0..5_000 {
+            let mut d = String::new();
+            for _ in 0..20 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                d.push_str(PIECES[(seed % 16) as usize]);
+            }
+            path(&d);
+        }
+    }
+}
