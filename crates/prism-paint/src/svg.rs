@@ -105,7 +105,7 @@ pub fn outlines(
         None => [1.0, 0.0, 0.0, 1.0, x, y],
     };
     let start = Paint {
-        fill: Some(rgba(fill)).filter(|_| matches!(fill, Value::Color(_))),
+        fill: matches!(fill, Value::Color(_)).then(|| rgba(fill)),
         stroke: None,
         width: 1.0,
         even_odd: false,
@@ -361,7 +361,9 @@ fn shape(dom: &Dom, node: NodeId, name: &str) -> Vec<Seg> {
             // polygon and polyline
             let pts = attr(dom, node, "points").map(numbers).unwrap_or_default();
             let mut segs: Vec<Seg> = pts
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, p)| match i {
                     0 => Seg::Move([p[0], p[1]]),
