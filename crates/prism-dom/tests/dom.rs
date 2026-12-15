@@ -328,3 +328,24 @@ fn the_style_column_holds_record_numbers_and_is_not_an_edit() {
     assert_eq!(dom.dirty(a), 0);
     assert!(dom.take_changes().is_empty());
 }
+
+#[test]
+fn elements_are_found_by_id_and_by_row() {
+    let dom = Dom::from_html("<p id=a>1</p><div><span id=b>2</span><i id=b>3</i></div>");
+    let a = dom.element_by_id("a").expect("a");
+    assert_eq!(dom.name(a), "p");
+    let b = dom.element_by_id("b").expect("b");
+    assert_eq!(dom.name(b), "span", "the first one in document order");
+    assert_eq!(dom.element_by_id("c"), None);
+    assert_eq!(dom.element_by_id(""), None);
+    assert_eq!(dom.node_at(a.index() as u32), Some(a));
+    assert_eq!(dom.node_at(dom.node_count() as u32), None);
+}
+
+#[test]
+fn removed_elements_are_not_found_by_id() {
+    let mut dom = Dom::from_html("<p id=a>1</p>");
+    let a = dom.element_by_id("a").expect("a");
+    dom.remove(a);
+    assert_eq!(dom.element_by_id("a"), None);
+}

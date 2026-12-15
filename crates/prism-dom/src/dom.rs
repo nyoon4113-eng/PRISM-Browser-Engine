@@ -201,6 +201,20 @@ impl Dom {
         })
     }
 
+    /// The node in row `index`, if the page has that many rows. Code that
+    /// keeps nodes as plain numbers, like a script engine, turns them back
+    /// into nodes with this.
+    pub fn node_at(&self, index: u32) -> Option<NodeId> {
+        ((index as usize) < self.kind.len()).then_some(NodeId(index))
+    }
+
+    /// The first element in the page, in document order, whose `id` is `id`.
+    pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        let id = Some(self.words.find(id)?);
+        self.descendants(Self::ROOT)
+            .find(|n| self.ids[n.index()] == id)
+    }
+
     pub fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
         // A node has few attributes, so comparing names is quicker than
         // looking the name up among the page's words.
