@@ -705,3 +705,32 @@ fn editing_a_style_element_restyles_the_page() {
     styler.restyle(&mut dom);
     assert_eq!(get(&dom, &styler, "p", "width"), "auto");
 }
+
+#[test]
+fn old_html_attributes_give_hints_that_rules_beat() {
+    let (dom, styler) = page(
+        "<style>#b { width: 30px }</style>\
+         <table id=t cellspacing=0 cellpadding=4 border=2 width=50%>\
+         <tr valign=top><td id=a width=40 nowrap bgcolor=ff0000>x</td>\
+         <td id=b width=40 align=center>y</td></tr></table>\
+         <div id=d align=right>z</div>",
+    );
+    let cases = [
+        ("t", "border-spacing", "0px"),
+        ("t", "width", "50%"),
+        ("t", "border-top-width", "2px"),
+        ("t", "border-top-style", "outset"),
+        ("a", "padding-left", "4px"),
+        ("a", "border-top-style", "inset"),
+        ("a", "width", "40px"),
+        ("a", "white-space", "nowrap"),
+        ("a", "background-color", "rgb(255, 0, 0)"),
+        ("a", "vertical-align", "top"),
+        ("b", "width", "30px"),
+        ("b", "text-align", "center"),
+        ("d", "text-align", "right"),
+    ];
+    for (id, prop, want) in cases {
+        assert_eq!(get(&dom, &styler, id, prop), want, "#{id} {prop}");
+    }
+}

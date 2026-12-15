@@ -19,6 +19,7 @@
 //!   Bloom filter of ancestors to skip most rules at once.
 //! - `anim`: `@keyframes`, easing, `transform` functions, and each
 //!   element's animations.
+//! - `hints`: old HTML attributes that set style, like `cellspacing`.
 //! - `cascade`: picking the winning declaration for each property.
 //! - `style`: computed styles, inheritance and initial values.
 //! - `styler`: styling a page level by level on prism-core beams, with
@@ -29,6 +30,7 @@ mod bloom;
 mod cascade;
 mod color;
 mod grid;
+mod hints;
 mod props;
 mod selector;
 mod sheet;

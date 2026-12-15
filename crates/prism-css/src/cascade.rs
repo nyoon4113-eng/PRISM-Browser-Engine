@@ -70,6 +70,11 @@ impl Cascade {
     /// Sorts the rules of `ua` (the user-agent sheet) and `author` sheets.
     pub fn new(ua: Sheet, author: Vec<Sheet>) -> Cascade {
         let mut c = Cascade::default();
+        // Attributes that give presentational hints change the style as
+        // much as attributes that rules test.
+        for name in crate::hints::NAMES {
+            c.tested_names.insert(bloom::hash(bloom::ATTR, name));
+        }
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
         let mut order = 0u64;
         for (sheet, author) in sheets {
@@ -171,11 +176,17 @@ impl Cascade {
     }
 
     /// The winning value of every property, or `None` where no rule sets
-    /// it, given the rules that match (from [`matched`]) and the element's
+    /// it, given the rules that match (from [`matched`]), the element's
+    /// presentational hints (which come before every author rule) and its
     /// `style=""` declarations.
     ///
     /// [`matched`]: Cascade::matched
-    pub fn values<'a>(&'a self, matched: &[u32], inline: &'a [Decl]) -> [Option<&'a Value>; COUNT] {
+    pub fn values<'a>(
+        &'a self,
+        matched: &[u32],
+        hints: &'a [Decl],
+        inline: &'a [Decl],
+    ) -> [Option<&'a Value>; COUNT] {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u8; COUNT];
         let mut put = |decl: &'a Decl, level: u8| {
@@ -185,6 +196,9 @@ impl Cascade {
                 values[p] = Some(&decl.value);
             }
         };
+        for decl in hints {
+            put(decl, level(true, false, false));
+        }
         for &n in matched {
             let e = &self.entries[n as usize];
             for decl in e.decls.iter() {

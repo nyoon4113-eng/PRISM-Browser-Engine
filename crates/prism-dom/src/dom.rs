@@ -299,6 +299,17 @@ impl Dom {
         Some(self.words.get(value))
     }
 
+    /// [`Dom::name`] as its atom in [`Dom::words`], which is quicker to
+    /// compare than the text.
+    pub fn name_atom(&self, node: NodeId) -> Atom {
+        self.name[node.index()]
+    }
+
+    /// [`Dom::attrs`] as atoms in [`Dom::words`]: name and value pairs.
+    pub fn attr_atoms(&self, node: NodeId) -> &[(Atom, Atom)] {
+        self.attr_run(node)
+    }
+
     /// The element's `id`, if it has one.
     pub fn id(&self, node: NodeId) -> Option<&str> {
         self.ids[node.index()].map(|a| self.words.get(a))
