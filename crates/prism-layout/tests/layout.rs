@@ -274,4 +274,11 @@ fn center_centers_the_table_inside() {
         false,
     );
     assert_eq!(rect(&dom, &page, "#t")[0], 300.0);
+    // The same with margins written out, and a table that shrinks to fit.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<table id=t style='margin:0 auto'><tr><td>x</td></tr></table>"),
+        false,
+    );
+    let t = rect(&dom, &page, "#t");
+    assert!(t[0] > 300.0 && (t[0] * 2.0 + t[2] - 800.0).abs() < 1.0);
 }
