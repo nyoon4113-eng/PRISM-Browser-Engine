@@ -196,7 +196,7 @@ pub(crate) fn content_shift(cx: &Cx, b: u32, room: f32, content: f32) -> f32 {
         Align::End | Align::FlexEnd | Align::LastBaseline => free,
         _ => 0.0,
     };
-    match dy.is_nan() || (dy < 0.0 && !s.align_content_unsafe) {
+    match dy.is_nan() || (dy < 0.0 && s.unsafe_align & crate::style::UNSAFE_CONTENT == 0) {
         true => 0.0,
         false => dy,
     }

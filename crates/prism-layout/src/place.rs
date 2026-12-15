@@ -109,12 +109,28 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
         false => (static_x, static_y),
     };
     let area_len = |axis: usize| area.then_some([cbw, cbh][axis]);
-    let [left, right, top, bottom] = [
+    let rtl = cx.style(cb).rtl;
+    let [mut left, mut right, top, mut bottom] = [
         inset(s.inset[3], cbw),
         inset(s.inset[1], cbw),
         inset(s.inset[0], cbh),
         inset(s.inset[2], cbh),
     ];
+    // When the insets cross, the weaker one (at the end side) gives way so
+    // the room between them is zero rather than negative.
+    if let (Some(l), Some(r)) = (left, right)
+        && l + r > cbw
+    {
+        match rtl {
+            true => left = Some(cbw - r),
+            false => right = Some(cbw - l),
+        }
+    }
+    if let (Some(t), Some(bt)) = (top, bottom)
+        && t + bt > cbh
+    {
+        bottom = Some(cbh - t);
+    }
     // Width.
     let room = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0);
     set_width(cx, v, b, cbw, cbh, Fit::Shrink(room));
@@ -126,26 +142,36 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
         if auto_mr { 0.0 } else { o.margin[1] },
     );
     let mut w = o.w;
-    let auto_w = s.width == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    // A table shrinks to fit rather than filling the room.
+    let auto_w = s.width == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table);
     if auto_w && left.is_some() && right.is_some() {
         let bp = o.bp()[0];
-        let content = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml - mr - bp;
+        let content = room - ml - mr - bp;
         w = crate::layout::clamp_width(cx, v, b, content, cbw, bp) + bp;
     }
     let x = match (left, right) {
-        (Some(l), Some(r)) => {
-            let free = cbw - l - r - w - ml - mr;
+        (Some(l), Some(_)) => {
+            let free = room - w - ml - mr;
             match (auto_ml, auto_mr) {
-                (true, true) if free >= 0.0 => {
-                    ml = free / 2.0;
-                    mr = free / 2.0;
-                }
+                // Auto margins share the room, but never below zero on the
+                // start side.
+                (true, true) if free >= 0.0 => (ml, mr) = (free / 2.0, free / 2.0),
+                (true, true) if rtl => ml = free,
                 (true, true) => mr = free,
                 (true, false) => ml = free,
                 (false, true) => mr = free,
                 (false, false) => {}
             }
-            l + ml
+            let shift = match auto_ml || auto_mr {
+                true => 0.0,
+                false => {
+                    let a = abs_align(s.justify_self, true, rtl);
+                    let start = if rtl { 1.0 } else { 0.0 };
+                    let unsafe_ = s.unsafe_align & crate::style::UNSAFE_JUSTIFY != 0;
+                    aligned(a, start, free, unsafe_)
+                }
+            };
+            l + ml + shift
         }
         (Some(l), None) => l + ml,
         (None, Some(r)) => cbw - r - mr - w,
@@ -153,7 +179,8 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     };
     // Height, if the insets decide it.
     let mut fixed_h = f32::NAN;
-    let auto_h = s.height == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    // A table is as tall as its rows, whatever its insets say.
+    let auto_h = s.height == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table);
     let (mt, mb) = (
         s.margin[0].map_or(0.0, |m| m.of(cbw)),
         s.margin[2].map_or(0.0, |m| m.of(cbw)),
@@ -180,13 +207,26 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     let mut mt = mt;
     let y = match (top, bottom) {
         (Some(t), Some(bt)) => {
+            // Unlike across, auto margins down share the room even when it
+            // is negative.
             let free = cbh - t - bt - h - mt - mb;
-            match (auto_mt, auto_mb) {
-                (true, true) if free >= 0.0 => mt = free / 2.0,
-                (true, false) => mt = free,
-                _ => {}
-            }
-            t + mt
+            let shift = match (auto_mt, auto_mb) {
+                (true, true) => {
+                    mt = free / 2.0;
+                    0.0
+                }
+                (true, false) => {
+                    mt = free;
+                    0.0
+                }
+                (false, true) => 0.0,
+                (false, false) => {
+                    let a = abs_align(s.align_self, false, false);
+                    let unsafe_ = s.unsafe_align & crate::style::UNSAFE_SELF != 0;
+                    aligned(a, 0.0, free, unsafe_)
+                }
+            };
+            t + mt + shift
         }
         (Some(t), None) => t + mt,
         (None, Some(bt)) => cbh - bt - mb - h,
@@ -205,6 +245,22 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     out.y = y + by;
     out.lp = cb;
     out.page = page;
+}
+
+/// Where an absolute box's own `justify-self` or `align-self` puts it
+/// between its insets, from 0 (start) to 1 (end), across when `horizontal`.
+fn abs_align(a: Align, horizontal: bool, rtl: bool) -> f32 {
+    edge(a, horizontal, rtl && horizontal)
+}
+
+/// How far alignment `a` (0 to 1) moves a box with `free` room left over;
+/// a box that does not fit sits at `start` (0 or 1) unless the alignment
+/// is `unsafe`.
+fn aligned(a: f32, start: f32, free: f32, unsafe_: bool) -> f32 {
+    match free < 0.0 && !unsafe_ {
+        true => start * free,
+        false => a * free,
+    }
 }
 
 /// How far an absolute child of a flex or grid container moves from its

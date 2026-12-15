@@ -143,6 +143,23 @@ fn align_content_and_inline_images() {
 }
 
 #[test]
+fn absolute_insets_that_cross() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative;width:20px;height:20px'><div id=a style='position:absolute;inset:12px;margin:auto;width:18px;height:18px'></div><div id=b style='position:absolute;inset:10px;width:10px;height:10px;place-self:unsafe center'></div></div><div style='position:relative;width:20px;height:20px;direction:rtl'><div id=c style='position:absolute;inset:12px;margin:auto;width:18px;height:18px'></div></div>"
+        ),
+        false,
+    );
+    // The insets leave no room, so the end inset gives way: the box starts
+    // at the left inset and its auto margins centre it down.
+    assert_eq!(rect(&dom, &page, "#a")[..2], [12.0, 3.0]);
+    // Unsafe centring may move a box past its start inset.
+    assert_eq!(rect(&dom, &page, "#b")[..2], [5.0, 5.0]);
+    // Right to left, the box ends at the right inset instead.
+    assert_eq!(rect(&dom, &page, "#c")[0], -10.0);
+}
+
+#[test]
 fn grid_right_to_left_auto_fit_and_baselines() {
     let (dom, page) = lay_out(
         &format!(

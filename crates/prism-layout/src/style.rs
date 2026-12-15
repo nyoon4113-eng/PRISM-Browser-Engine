@@ -161,6 +161,21 @@ pub enum Align {
     Legacy,
 }
 
+/// `align-content` says `unsafe`.
+pub const UNSAFE_CONTENT: u8 = 1;
+/// `align-self` says `unsafe`.
+pub const UNSAFE_SELF: u8 = 2;
+/// `justify-self` says `unsafe`.
+pub const UNSAFE_JUSTIFY: u8 = 4;
+
+/// `bit` if the alignment value `v` says `unsafe`, else 0.
+fn unsafe_bit(v: &Value, bit: u8) -> u8 {
+    match v {
+        Value::Keyword(k) if k & prism_css::UNSAFE != 0 => bit,
+        _ => 0,
+    }
+}
+
 /// Turns an `align-*` / `justify-*` keyword (without the `safe` and
 /// `unsafe` bits) into an [`Align`], by the property's keyword names.
 fn align(v: &Value, words: &[&str]) -> Align {
@@ -383,8 +398,9 @@ pub struct BoxStyle {
     pub order: i32,
     pub justify_content: Align,
     pub align_content: Align,
-    /// `align-content: unsafe ...`: content may move past the start edge.
-    pub align_content_unsafe: bool,
+    /// Which alignments say `unsafe`, so content may move past the start
+    /// edge: [`UNSAFE_CONTENT`], [`UNSAFE_SELF`] and [`UNSAFE_JUSTIFY`].
+    pub unsafe_align: u8,
     pub align_items: Align,
     pub align_self: Align,
     pub justify_items: Align,
@@ -618,7 +634,9 @@ impl BoxStyle {
             order: number(c.order(), 0.0) as i32,
             justify_content: align(c.justify_content(), &JUSTIFY_CONTENT),
             align_content: align(c.align_content(), &CONTENT),
-            align_content_unsafe: matches!(c.align_content(), Value::Keyword(k) if k & prism_css::UNSAFE != 0),
+            unsafe_align: unsafe_bit(c.align_content(), UNSAFE_CONTENT)
+                | unsafe_bit(c.align_self(), UNSAFE_SELF)
+                | unsafe_bit(c.justify_self(), UNSAFE_JUSTIFY),
             align_items: align(c.align_items(), &ITEMS),
             align_self: align(c.align_self(), &SELF),
             justify_items: align(c.justify_items(), &JUSTIFY_ITEMS),
@@ -682,7 +700,7 @@ impl BoxStyle {
             order: 0,
             justify_content: Align::Normal,
             align_content: Align::Normal,
-            align_content_unsafe: false,
+            unsafe_align: 0,
             align_items: Align::Normal,
             align_self: Align::Auto,
             justify_items: Align::Legacy,
