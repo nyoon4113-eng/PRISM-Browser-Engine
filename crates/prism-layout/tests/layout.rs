@@ -426,3 +426,33 @@ fn cells_center_their_content_not_their_set_height() {
     );
     assert_eq!(rect(&dom, &page, "#a")[1], 45.5);
 }
+
+#[test]
+fn auto_margins_are_zero_when_a_block_overflows() {
+    // Chrome: a 113px box with `margin-left: auto` in a 70px parent
+    // starts at the parent's left edge.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:70px'>\
+             <div id=a style='width:113px;margin:0 2px 0 auto'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[0], 0.0);
+}
+
+#[test]
+fn a_wide_table_widens_an_empty_auto_column_before_a_fixed_one() {
+    // Chrome: the 72px column keeps its width and the other one takes
+    // the rest of the 328px table.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='width:328px;border:3px solid'><tr>\
+             <td id=a style='padding:0'><div style='height:19px'></div></td>\
+             <td id=b style='padding:5px;width:72px'></td></tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 234.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 82.0);
+}

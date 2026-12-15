@@ -466,11 +466,12 @@ pub fn set_width(cx: &Cx, v: &mut View, b: u32, cbw: f32, cbh: f32, fit: Fit) {
     // Auto margins take the room left over in the flow.
     if fit == Fit::Fill && !cbw.is_nan() {
         let rest = cbw - content - bp - margin[1] - margin[3];
-        match (s.margin[3].is_none(), s.margin[1].is_none()) {
+        // With no room left, auto margins are zero (CSS 2 section 10.3.3).
+        let autos = (s.margin[3].is_none(), s.margin[1].is_none());
+        match if rest < 0.0 { (false, false) } else { autos } {
             (true, true) => {
-                let half = if rest > 0.0 { rest / 2.0 } else { 0.0 };
-                margin[3] = half;
-                margin[1] = rest - half;
+                margin[3] = rest / 2.0;
+                margin[1] = rest - rest / 2.0;
             }
             (true, false) => margin[3] += rest,
             (false, true) => margin[1] += rest,

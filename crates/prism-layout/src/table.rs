@@ -531,15 +531,15 @@ fn auto_widths(d: &TableData, avail: f32) -> Vec<f32> {
         lo = hi;
     }
     // Wider than every column wants: auto columns with content take the
-    // rest by how wide they want to be, else fixed ones, else percentage
-    // ones by their share, else empty auto columns equally.
+    // rest by how wide they want to be, else empty auto columns equally
+    // (as Chrome does), else fixed ones, else percentage ones by share.
     let extra = avail - lo.iter().sum::<f32>();
     let auto = |k: usize| !pct(k) && !d.col_fixed[k];
     let groups: [&dyn Fn(usize) -> Option<f32>; 4] = [
         &|k| (auto(k) && d.col_max[k] > 0.0).then_some(d.col_max[k]),
+        &|k| auto(k).then_some(1.0),
         &|k| (!pct(k) && d.col_fixed[k]).then_some(d.col_max[k]),
         &|k| pct(k).then_some(d.col_pct[k]),
-        &|k| auto(k).then_some(1.0),
     ];
     share(&mut lo, extra, &groups);
     lo
