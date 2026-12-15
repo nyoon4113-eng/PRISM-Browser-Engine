@@ -104,7 +104,9 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet, layer: Option<&Arc<str>
                 let block = matches!(rest.get(end), Some(Tok::Open('{')));
                 let mut names = layer_names(&rest[1..end]);
                 if block && names.is_empty() {
-                    names.push(format!("\0{}", out.layers.len()));
+                    // Each nameless layer is its own, even across sheets.
+                    static NAMELESS: AtomicUsize = AtomicUsize::new(0);
+                    names.push(format!("\0{}", NAMELESS.fetch_add(1, Relaxed)));
                 }
                 for name in names.iter().take(if block { 1 } else { usize::MAX }) {
                     let full: Arc<str> = match layer {
