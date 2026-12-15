@@ -89,6 +89,10 @@ async function chrome() {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-extensions',
+    // Draw frames as soon as they are ready, not on a 60 Hz clock, so
+    // Chrome's time is its work and not time spent waiting for a tick.
+    '--disable-frame-rate-limit',
+    '--disable-gpu-vsync',
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost',
     `--user-data-dir=${profile}`,
     '--remote-debugging-port=0',
