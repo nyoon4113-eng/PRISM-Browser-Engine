@@ -125,10 +125,37 @@ fn main() {
         "total: {pass} of {total} tests pass ({:.1}%)",
         100.0 * pass as f64 / total.max(1) as f64
     );
+    let mut scores: Vec<(String, u32)> = tallies
+        .iter()
+        .map(|(folder, t)| {
+            (
+                format!("layout.{}.pass", folder.trim_start_matches("css/")),
+                t[0],
+            )
+        })
+        .collect();
+    scores.push(("layout.wpt.pass".into(), pass));
+    scores.push(("layout.wpt.tests".into(), total));
+    record(&scores);
     if !low.is_empty() {
         println!("below the floor: {}", low.join(", "));
         std::process::exit(1);
     }
+}
+
+/// Adds `name value` lines to the file `PRISM_SCORES` names, if set, for
+/// the CI ratchet (`bench/ratchet`).
+fn record(scores: &[(String, u32)]) {
+    let Some(path) = std::env::var_os("PRISM_SCORES").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let lines: String = scores.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("a scores file");
+    std::io::Write::write_all(&mut file, lines.as_bytes()).expect("room in the scores file");
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
