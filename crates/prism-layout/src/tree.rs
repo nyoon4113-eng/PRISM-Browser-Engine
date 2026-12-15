@@ -105,6 +105,18 @@ pub struct Boxes {
     /// subtree was built, so its subtree is the boxes from it up to there.
     /// 0 for anonymous boxes, made after the boxes they wrap.
     ends: Vec<u32>,
+    /// The `<col>` and `<colgroup>` widths of tables, in order: they make
+    /// no boxes, but tables size their columns by them.
+    pub columns: Vec<ColumnAt>,
+}
+
+/// One table column (or several, with `span`) that a `<col>` or
+/// `<colgroup>` describes.
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnAt {
+    pub table: u32,
+    pub span: u16,
+    pub width: crate::style::Size,
 }
 
 impl Boxes {
@@ -309,7 +321,13 @@ impl Builder<'_> {
             return;
         };
         let name = dom.name(node);
-        if matches!(style.display, Display::None | Display::Column)
+        if style.display == Display::Column {
+            if self.boxes.list.get(parent as usize).map(|p| p.kind) == Some(Kind::Table) {
+                self.column(node, &style, parent);
+            }
+            return;
+        }
+        if style.display == Display::None
             || matches!(
                 name,
                 "head" | "script" | "style" | "template" | "title" | "meta" | "link"
@@ -377,6 +395,33 @@ impl Builder<'_> {
         }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Records the columns that `<col>` or `<colgroup>` `node` describes
+    /// for `table`: a group with columns inside records those instead.
+    fn column(&mut self, node: NodeId, style: &BoxStyle, table: u32) {
+        let dom = self.dom;
+        let mut inner = false;
+        for child in dom.children(node) {
+            if dom.kind(child) == NodeKind::Element
+                && let Some(cs) = self.style(child)
+                && cs.display == Display::Column
+            {
+                inner = true;
+                self.column(child, &cs, table);
+            }
+        }
+        if !inner {
+            let span = dom
+                .attr(node, "span")
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .map_or(1, |n| n.clamp(1, 1000));
+            self.boxes.columns.push(ColumnAt {
+                table,
+                span,
+                width: style.width,
+            });
+        }
     }
 
     fn flag_out_of_flow(&mut self, b: u32) {

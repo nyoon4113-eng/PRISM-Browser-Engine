@@ -160,6 +160,28 @@ fn absolute_insets_that_cross() {
 }
 
 #[test]
+fn table_columns_and_rows() {
+    let t = "<table style='border-spacing:0'>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{padding:0}}</style>{t}<tr><td id=a style='width:50px'><div style='width:10px'></div></td></tr></table><div style='width:1px'>{t}<tr><td id=b style='width:50px'><div style='width:10px'></div></td></tr></table></div>{t}<col style='width:70px'><tr><td id=c>x</td><td id=d><div style='width:30px'></div></td></tr></table><table style='border-spacing:0;table-layout:fixed;width:200px'><tr><td id=e style='width:50px'><div style='width:120px'></div></td><td id=f></td></tr></table>{t}<tr><td id=g rowspan=2><div style='height:40px'></div></td><td><div style='height:10px'></div></td></tr><tr id=h><td><div style='height:30px'></div></td></tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 50.0);
+    // A cell's width sets how wide it wants to be, not how narrow it can be.
+    assert_eq!(rect(&dom, &page, "#b")[2], 10.0);
+    // A <col> sets its column's width.
+    assert_eq!(rect(&dom, &page, "#c")[2], 70.0);
+    assert_eq!(rect(&dom, &page, "#d")[2], 30.0);
+    // In fixed layout the first row's widths win and the rest is shared.
+    assert_eq!(rect(&dom, &page, "#e")[2], 50.0);
+    assert_eq!(rect(&dom, &page, "#f")[2], 150.0);
+    // Rows the spanning cell covers keep what they had: it already fits.
+    assert_eq!(rect(&dom, &page, "#h")[3], 30.0);
+}
+
+#[test]
 fn grid_right_to_left_auto_fit_and_baselines() {
     let (dom, page) = lay_out(
         &format!(
