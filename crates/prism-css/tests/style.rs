@@ -426,6 +426,8 @@ fn supports_layers_and_media_features() {
           @media (prefers-reduced-motion: no-preference) and (hover) { p { margin-left: 4px } }
           @media (width >= 600px) { p { padding-top: 5px } }
           @media (100px < width <= 200px) { p { padding-left: 9px } }
+          @media (width < calc(1rem * 2 + 15rem)) { p { padding-right: 9px } }
+          @media (width <= 100px) or (width > calc(10rem * 2)) { p { padding-bottom: 7px } }
         </style>
         <p id=p>p</p>"#,
     );
@@ -437,6 +439,8 @@ fn supports_layers_and_media_features() {
     assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
     assert_eq!(get(&dom, &styler, "p", "padding-top"), "5px");
     assert_eq!(get(&dom, &styler, "p", "padding-left"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "padding-right"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "padding-bottom"), "7px");
 }
 
 #[test]

@@ -332,15 +332,28 @@ fn media_query(toks: &[Tok], width: f32) -> bool {
         }
         need_and = true;
     }
+    // Features joined by `and`, or by `or` when there is no media type.
+    let no_type = !need_and;
+    let mut or = false;
     while !input.at_end() {
-        if need_and && input.try_keyword(&["and"]).is_none() {
-            return false;
+        if need_and {
+            match input.try_keyword(&["and", "or"]) {
+                Some(0) if !or => {}
+                Some(1) if no_type => or = true,
+                _ => return false,
+            }
         }
+        let first = !need_and;
         need_and = true;
         let Some(Tok::Open('(')) = input.next() else {
             return false;
         };
-        holds &= feature(input.block(), width);
+        let this = feature(input.block(), width);
+        holds = if or && !first {
+            holds || this
+        } else {
+            holds && this
+        };
     }
     holds != not
 }
@@ -378,7 +391,7 @@ fn feature(mut input: Input, width: f32) -> bool {
             // Range syntax: `(width >= 600px)`.
             return i == 2 && range(&mut input, width);
         };
-        let Some(px) = input.next().and_then(px) else {
+        let Some(px) = input.attempt(px) else {
             return false;
         };
         return input.at_end()
@@ -389,7 +402,7 @@ fn feature(mut input: Input, width: f32) -> bool {
             };
     }
     // `(600px <= width)` or `(400px < width < 900px)`.
-    let Some(px) = input.next().and_then(px) else {
+    let Some(px) = input.attempt(px) else {
         return false;
     };
     let Some(op) = operator(&mut input) else {
@@ -406,7 +419,7 @@ fn range(input: &mut Input, width: f32) -> bool {
     let Some(op) = operator(input) else {
         return false;
     };
-    let Some(px) = input.next().and_then(px) else {
+    let Some(px) = input.attempt(px) else {
         return false;
     };
     input.at_end() && compare(width, op, px)
@@ -432,9 +445,10 @@ fn compare(a: f32, (less, equal, more): (bool, bool, bool), b: f32) -> bool {
     (less && a < b) || (equal && a == b) || (more && a > b)
 }
 
-/// A length in a media query, in pixels.
-fn px(tok: &Tok) -> Option<f32> {
-    match tok {
+/// A length in a media query, in pixels. `em` and `rem` are 16px here,
+/// and `calc()` may add, take away, multiply and divide them.
+fn px(input: &mut Input) -> Option<f32> {
+    match input.next()? {
         Tok::Dimension { value, unit } => match &**unit {
             u if u.eq_ignore_ascii_case("px") => Some(*value),
             u if u.eq_ignore_ascii_case("em") || u.eq_ignore_ascii_case("rem") => {
@@ -442,9 +456,41 @@ fn px(tok: &Tok) -> Option<f32> {
             }
             _ => None,
         },
-        Tok::Number { value, .. } if *value == 0.0 => Some(0.0),
+        Tok::Number { value, .. } => Some(*value),
+        Tok::Function(f) if f.eq_ignore_ascii_case("calc") => sum(&mut input.block()),
+        Tok::Open('(') => sum(&mut input.block()),
         _ => None,
     }
+}
+
+/// Terms joined by `+` and `-`, in a media query's `calc()`.
+fn sum(input: &mut Input) -> Option<f32> {
+    let mut total = product(input)?;
+    while let Some(Tok::Delim(c @ ('+' | '-'))) = input.peek() {
+        input.next();
+        let next = product(input)?;
+        total = if *c == '+' {
+            total + next
+        } else {
+            total - next
+        };
+    }
+    input.at_end().then_some(total)
+}
+
+/// Lengths and numbers joined by `*` and `/`.
+fn product(input: &mut Input) -> Option<f32> {
+    let mut total = px(input)?;
+    while let Some(Tok::Delim(c @ ('*' | '/'))) = input.peek() {
+        input.next();
+        let next = px(input)?;
+        total = if *c == '*' {
+            total * next
+        } else {
+            total / next
+        };
+    }
+    Some(total)
 }
 
 /// The declarations of a `style=""` attribute or a CSSOM-like block,
