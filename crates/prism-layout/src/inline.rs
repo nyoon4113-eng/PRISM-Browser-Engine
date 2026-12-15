@@ -790,7 +790,9 @@ fn emergency(
             w: it.w - cw,
             ..it.clone()
         };
-        return Some((j + 1, Some((head, tail))));
+        // The line ends before item `j`: its head stays on this line and
+        // its tail starts the next one.
+        return Some((j, Some((head, tail))));
     }
     None
 }

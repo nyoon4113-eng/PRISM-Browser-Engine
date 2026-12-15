@@ -25,8 +25,9 @@
 //
 // How the times are compared. PRISM's time is its first full frame: the
 // page's bytes parsed, styled, laid out, painted and drawn on the GPU.
-// Chrome's is from the start of navigation to the frame after its load
-// event, read inside the page. Both are the middle of --runs runs after a
+// Chrome's is from the page's bytes being read (responseEnd) to the
+// frame after its load event, read inside the page; its own stage times
+// come from the DevTools protocol's performance counters. Both are the middle of --runs runs after a
 // warm-up run, in an already running browser.
 //
 // The 1-10 score: 10 x (0.6 x the average ink match + 0.4 x the speed
@@ -153,8 +154,7 @@ async function chrome() {
         async load(url) {
           const metrics = async () =>
             Object.fromEntries((await s('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
-          const before = await metrics();
-          const loaded = once('Page.loadEventFired', sessionId);
+                    const loaded = once('Page.loadEventFired', sessionId);
           await s('Page.navigate', { url });
           await loaded;
           const { result } = await s('Runtime.evaluate', {
@@ -164,13 +164,18 @@ async function chrome() {
               const nav = performance.getEntriesByType('navigation')[0];
               const fcp = performance.getEntriesByName('first-contentful-paint')[0];
               done({ frame: performance.now(), fcp: fcp ? fcp.startTime : null,
-                     dcl: nav.domContentLoadedEventEnd, load: nav.loadEventEnd });
+                     read: nav.responseEnd, load: nav.loadEventEnd });
             })))`,
           });
+          // The counters start again with each new page.
           const after = await metrics();
-          const d = (k) => ((after[k] || 0) - (before[k] || 0)) * 1000;
+          const d = (k) => (after[k] || 0) * 1000;
+          const v = result.value;
           return {
-            ...result.value,
+            ...v,
+            // From the page's bytes being read to its first full frame:
+            // the same span PRISM's time covers.
+            work: v.frame - v.read,
             style: d('RecalcStyleDuration'),
             layout: d('LayoutDuration'),
             script: d('ScriptDuration'),
@@ -211,7 +216,7 @@ for (const file of names) {
   const theirs = await tab.screenshot();
   await tab.close();
   const c = Object.fromEntries(
-    ['frame', 'fcp', 'style', 'layout', 'script', 'task'].map((k) => [
+    ['frame', 'work', 'fcp', 'style', 'layout', 'script', 'task'].map((k) => [
       k,
       runs[0][k] == null ? null : median(runs.map((r) => r[k])),
     ]),
@@ -235,12 +240,12 @@ for (const file of names) {
   const pic = sideBySide(ours, theirs);
   writeFileSync(join(OUT, `${name}.png`), pic);
   if (flag('--print-pictures')) {
-    console.log(`PICTURE-BEGIN ${name}.png`);
-    console.log(pic.toString('base64'));
-    console.log('PICTURE-END');
+    // In short numbered lines, so nothing printed meanwhile breaks them.
+    const b64 = pic.toString('base64');
+    for (let i = 0; i * 4000 < b64.length; i++) console.log(`PIC ${name} ${i} ${b64.slice(i * 4000, (i + 1) * 4000)}`);
   }
   rows.push({ name, kb: p.bytes / 1024, nodes: p.nodes, prism: p, chrome: c, score });
-  console.error(`${name}: ink ${pct(score.ink)}, PRISM ${f1(p.total)} ms, Chrome ${f1(c.frame)} ms`);
+  console.error(`${name}: ink ${pct(score.ink)}, PRISM ${f1(p.total)} ms, Chrome ${f1(c.work)} ms`);
 }
 browser.close();
 
@@ -249,7 +254,7 @@ const ok = rows.filter((r) => !r.failed);
 const avg = (f) => ok.reduce((s, r) => s + f(r), 0) / Math.max(ok.length, 1);
 const geo = (f) => Math.exp(ok.reduce((s, r) => s + Math.log(f(r)), 0) / Math.max(ok.length, 1));
 const inkAvg = rows.reduce((s, r) => s + (r.failed ? 0 : r.score.ink), 0) / Math.max(rows.length, 1);
-const speed = geo((r) => r.chrome.frame / r.prism.total);
+const speed = geo((r) => r.chrome.work / r.prism.total);
 const overall = 10 * (0.6 * inkAvg + 0.4 * Math.min(1, speed));
 const gpu = ok[0]?.prism.gpu ?? 'unknown';
 let md = `Chrome: ${browser.version}. PRISM drew on: ${gpu}. ${W}x${H}, median of ${RUNS} runs.\n\n`;
@@ -257,13 +262,13 @@ md += '| Page | KB | Nodes | Ink match | Pixel match | Square match | PRISM ms |
 md += '|---|--:|--:|--:|--:|--:|--:|--:|--:|\n';
 for (const r of rows) {
   if (r.failed) {
-    md += `| ${r.name} | | | failed | | | | ${f1(r.chrome.frame)} | |\n`;
+    md += `| ${r.name} | | | failed | | | | ${f1(r.chrome.work)} | |\n`;
     continue;
   }
-  md += `| ${r.name} | ${r.kb.toFixed(0)} | ${r.nodes} | ${pct(r.score.ink)} | ${pct(r.score.pixels)} | ${pct(r.score.squares)} | ${f1(r.prism.total)} | ${f1(r.chrome.frame)} | ${(r.chrome.frame / r.prism.total).toFixed(2)}x |\n`;
+  md += `| ${r.name} | ${r.kb.toFixed(0)} | ${r.nodes} | ${pct(r.score.ink)} | ${pct(r.score.pixels)} | ${pct(r.score.squares)} | ${f1(r.prism.total)} | ${f1(r.chrome.work)} | ${(r.chrome.work / r.prism.total).toFixed(2)}x |\n`;
 }
 md += `\nAverage ink match ${pct(inkAvg)}; speed share (Chrome / PRISM, geometric mean) ${speed.toFixed(2)}x; score ${overall.toFixed(1)} / 10.\n\n`;
-md += 'Stages in ms (PRISM: parse, style, layout, paint, raster | Chrome: style, layout, script, all tasks, first contentful paint, frame after load):\n\n';
+md += 'Stages in ms (PRISM: parse, style, layout, paint, raster | Chrome: style, layout, script, all tasks, then from navigation start: first contentful paint and the first full frame):\n\n';
 md += '| Page | P parse | P style | P layout | P paint | P raster | C style | C layout | C script | C tasks | C FCP | C frame |\n';
 md += '|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\n';
 for (const r of ok) {
