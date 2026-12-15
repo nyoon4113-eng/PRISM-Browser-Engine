@@ -39,6 +39,7 @@ mod style;
 mod styler;
 mod tokens;
 mod values;
+mod vars;
 
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
@@ -48,6 +49,7 @@ pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Report, Styler};
 pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};
+pub use vars::Customs;
 
 use prism_dom::{Dom, NodeId, NodeKind};
 

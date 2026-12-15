@@ -404,7 +404,11 @@ pub(crate) fn rule(prelude: &[Tok], body: &[Tok]) -> Option<Rule> {
     let mut rest = body;
     while let Some(open) = rest.iter().position(|t| *t == Tok::Open('{')) {
         let len = crate::values::block_len(&rest[open + 1..]);
-        let decls: Arc<[Decl]> = declarations(&rest[open + 1..open + 1 + len]).into();
+        // Keyframes don't take custom properties or var() yet.
+        let decls: Arc<[Decl]> = declarations(&rest[open + 1..open + 1 + len])
+            .into_iter()
+            .filter(|d| !matches!(d.value, Value::Custom(_) | Value::Pending(_)))
+            .collect();
         if let Some(offsets) = offsets(&rest[..open]) {
             frames.extend(offsets.into_iter().map(|at| (at, decls.clone())));
         }

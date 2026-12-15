@@ -15,6 +15,7 @@ use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
 use crate::values::{Input, Value, Wide, block_len};
+use crate::vars;
 use std::sync::Arc;
 
 /// One declaration, after shorthands are split: a longhand and its value.
@@ -121,22 +122,51 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
     let (Some(Tok::Ident(name)), Some(Tok::Colon)) = (input.next(), input.next()) else {
         return;
     };
+    let (toks, important) = strip_important(input.rest());
+    let decl = |prop, value| Decl {
+        prop,
+        value,
+        important,
+    };
+    // A custom property: any tokens, kept for `var()` to fetch. It rides
+    // in the list under the first property, which the cascade knows to
+    // take aside.
+    if name.starts_with("--") {
+        let custom = vars::Custom {
+            name: name.clone(),
+            toks: trim(toks).into(),
+        };
+        out.push(decl(Prop::ALL[0], Value::Custom(Arc::new(custom))));
+        return;
+    }
     let Some(name) = lookup(&name.to_ascii_lowercase()) else {
         return;
     };
-    let (toks, important) = strip_important(input.rest());
+    if vars::has_var(toks) {
+        let toks: Arc<[Tok]> = trim(toks).into();
+        let pending = |short| {
+            Value::Pending(Arc::new(vars::Pending {
+                toks: toks.clone(),
+                short,
+            }))
+        };
+        match name {
+            Name::Long(prop) => out.push(decl(prop, pending(None))),
+            Name::Short(sh) => out.extend(
+                (0..)
+                    .zip(sh.longhands)
+                    .map(|(i, &p)| decl(p, pending(Some((sh, i))))),
+            ),
+        }
+        return;
+    }
     let mut value = Input::new(toks);
     let wide = value
         .attempt(|v| {
             let w = v.try_keyword(&["inherit", "initial", "unset"])?;
             v.at_end().then_some(w)
         })
-        .map(|w| Value::Wide([Wide::Inherit, Wide::Initial, Wide::Unset][w as usize]));
-    let decl = |prop, value| Decl {
-        prop,
-        value,
-        important,
-    };
+        .map(|w| Value::Wide(Wide::ALL[w as usize]));
     match (name, wide) {
         (Name::Long(prop), Some(w)) => out.push(decl(prop, w)),
         (Name::Short(sh), Some(w)) => out.extend(sh.longhands.iter().map(|&p| decl(p, w.clone()))),
@@ -156,6 +186,26 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
                 );
             }
         }
+    }
+}
+
+/// The tokens without spaces at either end.
+fn trim(toks: &[Tok]) -> &[Tok] {
+    let start = toks
+        .iter()
+        .position(|t| *t != Tok::Space)
+        .unwrap_or(toks.len());
+    let end = toks
+        .iter()
+        .rposition(|t| *t != Tok::Space)
+        .map_or(start, |e| e + 1);
+    &toks[start..end]
+}
+
+impl Decl {
+    /// Whether this is a `--name: value` declaration.
+    pub(crate) fn is_custom(&self) -> bool {
+        matches!(self.value, Value::Custom(_))
     }
 }
 
@@ -262,7 +312,12 @@ impl Declarations {
     /// A property's value as CSS text, like `getPropertyValue` in a
     /// browser: empty if it is not set, or if a shorthand cannot say it.
     pub fn value(&self, name: &str) -> String {
-        let last = |prop: Prop| self.0.iter().rev().find(|d| d.prop == prop);
+        let last = |prop: Prop| {
+            self.0
+                .iter()
+                .rev()
+                .find(|d| d.prop == prop && !d.is_custom())
+        };
         match lookup(&name.to_ascii_lowercase()) {
             None => String::new(),
             Some(Name::Long(prop)) => {

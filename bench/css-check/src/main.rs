@@ -135,6 +135,17 @@ fn norm(value: &str) -> String {
     out
 }
 
+/// A `font-family` value as a plain list of names. Quotes are dropped,
+/// because the spec writes `Fira Sans` where Chrome writes `"Fira Sans"`,
+/// and `serif` reads as `Times New Roman`, the font Chrome names for it.
+fn families(value: &str) -> Vec<String> {
+    let name = |n: &str| match n.trim().trim_matches('"') {
+        "serif" => "Times New Roman".to_string(),
+        n => n.to_string(),
+    };
+    value.split(',').map(name).collect()
+}
+
 /// The values of a page that differ from Chrome's, as (element, property,
 /// PRISM's value, Chrome's value).
 fn differences(ours: &[String], theirs: &str) -> Vec<(usize, usize, String, String)> {
@@ -146,7 +157,11 @@ fn differences(ours: &[String], theirs: &str) -> Vec<(usize, usize, String, Stri
     let mut out = Vec::new();
     for (e, (a, b)) in ours.iter().zip(theirs).enumerate() {
         for (p, (x, y)) in a.split('|').zip(b.split('|')).enumerate() {
-            if norm(x) != norm(y) {
+            let same = match pages::PROPS[p] {
+                "font-family" => families(x) == families(y),
+                _ => norm(x) == norm(y),
+            };
+            if !same {
                 out.push((e, p, x.to_string(), y.to_string()));
             }
         }
@@ -211,7 +226,7 @@ fn compare(cases: &str, chrome: &str) {
         println!("  {name:<22} {count:>6}  {example}");
     }
     let mut scores = format!(
-        "csscheck.agree {a}\ncsscheck.values.agree {values_agree}\ninfo csscheck.cases {t}\n"
+        "csscheck.agree {a}\ncsscheck.props.agree {values_agree}\ninfo csscheck.cases {t}\n"
     );
     for (k, kind) in pages::KINDS.iter().enumerate() {
         let _ = writeln!(scores, "csscheck.{kind}.agree {}", agree[k]);

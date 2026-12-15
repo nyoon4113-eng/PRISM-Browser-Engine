@@ -41,6 +41,7 @@ blockquote, figure { margin-left: 40px; margin-right: 40px; }
 dd { margin-left: 40px; }
 menu, dir, ol, ul { padding-left: 40px; }
 ol ol, ol ul, ul ol, ul ul, menu ul, ul menu { margin-top: 0; margin-bottom: 0; }
+ul, menu, dir { list-style-type: disc; }
 ol { list-style-type: decimal; }
 ul ul, ol ul, menu ul, ul menu { list-style-type: circle; }
 ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }

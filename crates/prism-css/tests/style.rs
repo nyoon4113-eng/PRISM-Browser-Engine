@@ -747,3 +747,61 @@ fn old_html_attributes_give_hints_that_rules_beat() {
         assert_eq!(get(&dom, &styler, id, prop), want, "#{id} {prop}");
     }
 }
+
+#[test]
+fn custom_properties_feed_var() {
+    let (dom, styler) = page(
+        "<style>body { --gap: 7px; --fam: monospace } p { margin-top: var(--gap); \
+         padding: var(--gap) 2px; } #b { margin-top: var(--none, 3px) } \
+         #c { margin-top: var(--none) }</style><p id=a></p><p id=b></p><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "a", "padding-top"), "7px");
+    assert_eq!(get(&dom, &styler, "a", "padding-left"), "2px");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "3px");
+    // A var() with nothing to read acts as `unset`.
+    assert_eq!(get(&dom, &styler, "c", "margin-top"), "0px");
+}
+
+#[test]
+fn monospace_text_is_smaller_at_the_size_words() {
+    let (dom, styler) = page(
+        "<style>.m { font-family: monospace } #c { font-size: 2em }</style>\
+         <p id=a class=m></p><p id=b class=m style='font-size: large'></p>\
+         <p id=c class=m></p><p id=d class=m style='font-size: 16px'></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "font-size"), "13px");
+    assert_eq!(get(&dom, &styler, "b", "font-size"), "16px");
+    assert_eq!(get(&dom, &styler, "c", "font-size"), "26px");
+    // A size in pixels stays as written.
+    assert_eq!(get(&dom, &styler, "d", "font-size"), "16px");
+}
+
+#[test]
+fn flex_and_grid_items_are_block_level() {
+    let (dom, styler) = page(
+        "<div style='display: flex'><span id=a></span></div>\
+         <div style='display: grid'><em id=b style='display: inline-flex'></em></div>\
+         <div><span id=c></span></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "display"), "block");
+    assert_eq!(get(&dom, &styler, "b", "display"), "flex");
+    assert_eq!(get(&dom, &styler, "c", "display"), "inline");
+}
+
+#[test]
+fn values_compute_the_way_the_specs_say() {
+    let (dom, styler) = page(
+        "<ul id=a style='align-items: flex-end; word-spacing: normal; letter-spacing: 0'>\
+         <li id=b><ul id=c></ul></li></ul>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "list-style-type"), "disc");
+    assert_eq!(get(&dom, &styler, "c", "list-style-type"), "circle");
+    assert_eq!(get(&dom, &styler, "a", "align-items"), "flow-end");
+    assert_eq!(get(&dom, &styler, "a", "word-spacing"), "0px");
+    assert_eq!(get(&dom, &styler, "a", "letter-spacing"), "normal");
+    assert_eq!(
+        declared("font: oblique 4px/20px serif", "font-style"),
+        "oblique"
+    );
+}

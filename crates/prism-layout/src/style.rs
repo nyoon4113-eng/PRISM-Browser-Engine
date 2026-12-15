@@ -228,10 +228,11 @@ fn align(v: &Value, words: &[&str]) -> Align {
         "baseline" => Align::Baseline,
         "last baseline" => Align::LastBaseline,
         "center" | "legacy center" => Align::Center,
-        "start" | "self-start" | "flow-start" => Align::Start,
-        "end" | "self-end" | "flow-end" => Align::End,
-        "flex-start" => Align::FlexStart,
-        "flex-end" => Align::FlexEnd,
+        "start" | "self-start" => Align::Start,
+        "end" | "self-end" => Align::End,
+        // `flex-start` is the old name of `flow-start`, and reads as it.
+        "flow-start" => Align::FlexStart,
+        "flow-end" => Align::FlexEnd,
         "left" | "legacy left" => Align::Left,
         "right" | "legacy right" => Align::Right,
         "space-between" => Align::SpaceBetween,
@@ -243,7 +244,7 @@ fn align(v: &Value, words: &[&str]) -> Align {
 }
 
 // The keyword lists of the alignment properties, as in properties.txt.
-const ITEMS: [&str; 13] = [
+const ITEMS: [&str; 11] = [
     "normal",
     "stretch",
     "baseline",
@@ -253,12 +254,10 @@ const ITEMS: [&str; 13] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
 ];
-const SELF: [&str; 14] = [
+const SELF: [&str; 12] = [
     "auto",
     "normal",
     "stretch",
@@ -269,12 +268,10 @@ const SELF: [&str; 14] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
 ];
-const JUSTIFY_ITEMS: [&str; 19] = [
+const JUSTIFY_ITEMS: [&str; 17] = [
     "normal",
     "stretch",
     "baseline",
@@ -284,8 +281,6 @@ const JUSTIFY_ITEMS: [&str; 19] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
     "left",
@@ -295,7 +290,7 @@ const JUSTIFY_ITEMS: [&str; 19] = [
     "legacy right",
     "legacy center",
 ];
-const JUSTIFY_SELF: [&str; 16] = [
+const JUSTIFY_SELF: [&str; 14] = [
     "auto",
     "normal",
     "stretch",
@@ -306,8 +301,6 @@ const JUSTIFY_SELF: [&str; 16] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
     "left",
@@ -324,8 +317,8 @@ const CONTENT: [&str; 12] = [
     "center",
     "start",
     "end",
-    "flex-start",
-    "flex-end",
+    "flow-start",
+    "flow-end",
 ];
 const JUSTIFY_CONTENT: [&str; 12] = [
     "normal",
@@ -336,8 +329,8 @@ const JUSTIFY_CONTENT: [&str; 12] = [
     "center",
     "start",
     "end",
-    "flex-start",
-    "flex-end",
+    "flow-start",
+    "flow-end",
     "left",
     "right",
 ];

@@ -26,6 +26,7 @@ use crate::props::COUNT;
 use crate::selector::Selector;
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
+use crate::vars::Custom;
 use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
@@ -186,10 +187,15 @@ impl Cascade {
         matched: &[u32],
         hints: &'a [Decl],
         inline: &'a [Decl],
-    ) -> [Option<&'a Value>; COUNT] {
+    ) -> ([Option<&'a Value>; COUNT], Vec<&'a Custom>) {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u8; COUNT];
+        let mut customs = Vec::new();
         let mut put = |decl: &'a Decl, level: u8| {
+            if let Value::Custom(c) = &decl.value {
+                customs.push((level, &**c));
+                return;
+            }
             let p = decl.prop as usize;
             if level >= levels[p] {
                 levels[p] = level;
@@ -208,7 +214,10 @@ impl Cascade {
         for decl in inline {
             put(decl, level(true, true, decl.important));
         }
-        values
+        // Weakest first, in order within a level, so the last one of a
+        // name wins.
+        customs.sort_by_key(|c| c.0);
+        (values, customs.into_iter().map(|c| c.1).collect())
     }
 
     /// Whether the selectors in `tested` give `el` the same results.
