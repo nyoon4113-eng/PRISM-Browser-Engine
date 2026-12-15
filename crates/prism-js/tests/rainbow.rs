@@ -42,6 +42,7 @@ const CASES: &[(&str, &str, &str)] = &[
     ("function t(a, b) { if (!(a > b)) return 1 } t(0.5, 2)", "JmpGt", "num, int"),
     ("function t(a, b) { if (a >= b) return 1 } t(1, null)", "JmpNotGe", "int, nullish"),
     ("function t(a, b) { if (!(a >= b)) return 1 } t(1, null)", "JmpGe", "int, nullish"),
+    ("function t(a) { for (let i = 0; i < a; i++); } t(2)", "IncJmpLt", "int, int"),
     ("function t(a) { return -a } t('3')", "Neg", "str"),
     ("function t(a) { return +a } t(true)", "Plus", "bool"),
     ("function t(a) { return ~a } t(1.5)", "BitNot", "num"),

@@ -1169,6 +1169,26 @@ impl Compiler<'_> {
                 if let Some(i) = init {
                     self.stmt(i)?;
                 }
+                if !per_turn
+                    && let (Some(t), Some(u)) = (test, update)
+                    && let Some((r, limit)) = self.counting_loop(t, u)
+                {
+                    // Test once on the way in, then `IncJmpLt` at the bottom
+                    // does the update and the test together.
+                    self.push_jumps(true, true);
+                    let exit = self.cond_jump(t, false)?;
+                    let top = self.pc();
+                    self.stmt(body)?;
+                    self.patch_continues();
+                    let m = self.mark();
+                    let y = self.expr(limit, None)?;
+                    self.jump_back(Op::IncJmpLt, &[r as i64, y as i64], top);
+                    self.release(m);
+                    self.patch(exit);
+                    self.pop_jumps();
+                    self.exit_block();
+                    return Ok(());
+                }
                 self.push_jumps(true, true);
                 let to_test = self.jump(Op::Jmp, &[]);
                 let top = self.pc();
@@ -1225,6 +1245,28 @@ impl Compiler<'_> {
             }
         }
         Ok(())
+    }
+
+    /// For `i < limit` and `i++` (or `++i`), where `i` is a plain register
+    /// variable and `limit` a number or another such variable: `i`'s
+    /// register and `limit`. Reading `limit` before or after the `++` then
+    /// gives the same value, so the two can be one instruction.
+    fn counting_loop<'e>(&mut self, test: &'e Expr, update: &Expr) -> Option<(u8, &'e Expr)> {
+        let (E::Binary(Bin::Lt, a, limit), E::Update { inc: true, target, .. }) =
+            (&test.kind, &update.kind)
+        else {
+            return None;
+        };
+        let (E::Ident(i), E::Ident(j)) = (&a.kind, &target.kind) else { return None };
+        let Var::Reg(r, false, DeclKind::Var | DeclKind::Let) = self.resolve(i) else {
+            return None;
+        };
+        let plain = match &limit.kind {
+            E::Num(_) => true,
+            E::Ident(n) => n != i && matches!(self.resolve(n), Var::Reg(_, false, _)),
+            _ => false,
+        };
+        (i == j && plain).then_some((r, &**limit))
     }
 
     fn push_jumps(&mut self, is_loop: bool, plain_break: bool) {

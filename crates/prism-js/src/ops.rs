@@ -469,6 +469,14 @@ instructions! { vm, st, start;
     JmpGe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x >= y, ge_slow) }
     /// Jump unless `a >= b`.
     JmpNotGe(a: reg, b: reg, f: fb, off: jmp) Two { cmp_jump!(vm, st, start, a, b, f, off, false, |x, y| x >= y, ge_slow) }
+    /// `a += 1`, then jump back if `a < b`: the bottom of a counting loop
+    /// like `for (let i = 0; i < n; i++)`, in one instruction. Records the
+    /// colors of the new `a` and of `b`.
+    IncJmpLt(a: reg, b: reg, f: fb, off: jmp) Two {
+        let x = reg!(vm, st, a);
+        reg!(vm, st, a) = Value::num(num!(vm, st, x) + 1.0);
+        cmp_jump!(vm, st, start, a, b, f, off, true, |x, y| x < y, lt_slow)
+    }
     /// Jump if `c` is neither `null` nor `undefined` (for `??`).
     JmpNotNullish(c: reg, off: jmp) Zero { if !reg!(vm, st, c).is_nullish() { st.pc = start; jump!(vm, st, off); } }
     /// Make an empty object.

@@ -30,13 +30,12 @@ fn a_loop_uses_registers_in_place() {
 function count (id 1, line 1): 1 params, 3 registers
      0  LoadInt       r1, 0
      3  LoadInt       r2, 0
-     6  Jmp           -> 22
-    11  Add           r1, r1, r2            ; int, int
-    17  Inc           r2, r2                ; int
-    22  JmpLt         r2, r0, -> 11         ; int, int
-    31  Ret           r1
-    33  LoadUndef     r2
-    35  Ret           r2"
+     6  JmpNotLt      r2, r0, -> 30         ; int, int
+    15  Add           r1, r1, r2            ; int, int
+    21  IncJmpLt      r2, r0, -> 15         ; int, int
+    30  Ret           r1
+    32  LoadUndef     r2
+    34  Ret           r2"
     );
 }
 

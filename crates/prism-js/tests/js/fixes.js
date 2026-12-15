@@ -20,3 +20,17 @@ console.log(tryIt(function () { return new console.log("x"); }));
 function F() {}
 F.prototype = 5;
 console.log(tryIt(function () { return {} instanceof F; }), tryIt(function () { return 1 instanceof F; }));
+// Counting loops: the update and the test run as one instruction.
+var seen = [];
+for (let i = 0; i < 10; i++) {
+  if (i === 2) continue;
+  if (i === 7) break;
+  seen.push(i);
+}
+console.log(seen.join(","));
+var n = 3, count = 0;
+for (var k = 0; k < n; k++) { count++; if (k === 0) n = 5; }
+console.log(count, k);
+for (var s = "1"; s < 4; s++) console.log(typeof s, s);
+for (var z = 5; z < 3; z++) console.log("never");
+console.log(z);
