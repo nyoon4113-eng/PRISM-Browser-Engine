@@ -60,7 +60,7 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
         rest = rest.get(12 + len..)?;
         match kind {
             b"IHDR" if data.len() == 13 => header = Some(ihdr(data)?),
-            b"PLTE" => palette = data.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+            b"PLTE" => palette = data.as_chunks::<3>().0.to_vec(),
             b"tRNS" => {
                 let be = |i: usize| data.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
                 match header.as_ref()?.color {
