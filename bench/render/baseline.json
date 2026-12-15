@@ -1,0 +1,45 @@
+{
+  "speed": 1.69,
+  "pages": {
+    "bbc-news": {
+      "content": 0.142,
+      "ms": 49.3
+    },
+    "books-shop": {
+      "content": 0.515,
+      "ms": 30.8
+    },
+    "github": {
+      "content": 0.0,
+      "ms": 87.4
+    },
+    "hacker-news": {
+      "content": 0.105,
+      "ms": 33.5
+    },
+    "lobsters": {
+      "content": 0.05,
+      "ms": 27.2
+    },
+    "mdn": {
+      "content": 0.007,
+      "ms": 29.3
+    },
+    "python-org": {
+      "content": 0.317,
+      "ms": 43.9
+    },
+    "rust-blog": {
+      "content": 0.268,
+      "ms": 38.9
+    },
+    "rust-book": {
+      "content": 0.032,
+      "ms": 19.2
+    },
+    "wikipedia": {
+      "content": 0.07,
+      "ms": 64.9
+    }
+  }
+}

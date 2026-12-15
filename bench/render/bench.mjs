@@ -282,22 +282,26 @@ writeFileSync(join(OUT, 'report.md'), md);
 const now = Object.fromEntries(
   rows.map((r) => [r.name, r.failed ? { content: 0, ms: null } : { content: +r.score.content.toFixed(4), ms: +r.prism.total.toFixed(2) }]),
 );
-writeFileSync(join(OUT, 'scores.json'), JSON.stringify({ score: +overall.toFixed(2), pages: now }, null, 2));
+const result = { score: +overall.toFixed(2), speed: +speed.toFixed(3), pages: now };
+writeFileSync(join(OUT, 'scores.json'), JSON.stringify(result, null, 2));
+console.log(`SCORES ${JSON.stringify(result)}`);
 if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `## Render benchmark\n\n${md}`, { flag: 'a' });
 
 // ---- the gate: the scores never go down ----
 if (flag('--save-baseline')) {
-  writeFileSync(BASELINE, `${JSON.stringify({ pages: now }, null, 2)}\n`);
+  writeFileSync(BASELINE, `${JSON.stringify({ speed: result.speed, pages: now }, null, 2)}\n`);
 } else if (existsSync(BASELINE)) {
-  const base = JSON.parse(readFileSync(BASELINE, 'utf8')).pages;
+  const base = JSON.parse(readFileSync(BASELINE, 'utf8'));
   const worse = [];
-  for (const [name, b] of Object.entries(base)) {
+  for (const [name, b] of Object.entries(base.pages)) {
     const n = now[name];
     if (!n) worse.push(`${name}: missing`);
     else if (n.content < b.content - 0.005) worse.push(`${name}: content match ${pct(b.content)} -> ${pct(n.content)}`);
-    // Times on shared CI machines wander, so only a clear slowdown fails.
-    else if (b.ms && n.ms > b.ms * 1.5 + 5) worse.push(`${name}: ${b.ms} ms -> ${n.ms} ms`);
   }
+  // One page's time on a shared CI machine wanders by half, so the gate is
+  // the speed share over all pages, which both browsers share the machine
+  // for, and only a clear drop fails.
+  if (base.speed && speed < base.speed * 0.75) worse.push(`speed share ${base.speed}x -> ${speed.toFixed(2)}x`);
   if (worse.length) {
     console.error(`The render benchmark got worse:\n  ${worse.join('\n  ')}`);
     process.exit(1);
