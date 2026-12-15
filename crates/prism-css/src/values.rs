@@ -717,7 +717,7 @@ impl Type {
             Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
             Value::Pending(p) => p.text.to_string(),
             Value::Shadow(s) => decor::shadow_css(s, |v| self.to_css(v)),
-            Value::Image(i) => decor::image_css(i),
+            Value::Image(i) => decor::image_css(i, |v| self.to_css(v)),
         }
     }
 }

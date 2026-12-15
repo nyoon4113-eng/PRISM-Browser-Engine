@@ -10,22 +10,33 @@
 
 use crate::color::{Rgba, rgba};
 use crate::list::ItemKind;
-use prism_css::{ComputedStyle, Image, Shape, Value};
+use prism_css::{ComputedStyle, Image, Shape, Size, Value};
 use std::sync::Arc;
 
 /// A gradient fitted to one box, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blend {
-    /// Out from a middle (`radial-gradient`) instead of along a line.
-    pub radial: bool,
+    /// Along a line, out from a middle or around a middle.
+    pub kind: BlendKind,
     /// The stops repeat past both ends.
     pub repeating: bool,
-    /// For a line: where it starts and ends, on the page. For a middle:
-    /// the middle, on the page, and the ellipse's radii across and down.
+    /// For a line: where it starts and ends, on the page. Out from a
+    /// middle: the middle, on the page, and the ellipse's radii across
+    /// and down. Around a middle: the middle, then the angle it starts
+    /// at (degrees clockwise from up) and the part of a turn the stops
+    /// cover.
     pub from: [f32; 2],
     pub to: [f32; 2],
     /// Colors and where they sit, from 0 (`from`) to 1 (`to`), in order.
     pub stops: Vec<(f32, Rgba)>,
+}
+
+/// The three kinds of gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlendKind {
+    Linear,
+    Radial,
+    Conic,
 }
 
 /// The outer shadows of a box whose border box is `rect`, bottom one
@@ -88,40 +99,53 @@ pub fn gradients(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<It
         let Image::Gradient(g) = &**image else {
             continue;
         };
-        let radial = matches!(g.shape, Shape::Radial { .. });
         let [x, y, w, h] = rect;
-        let middle = [x + w / 2.0, y + h / 2.0];
-        let (from, to, length) = match g.shape {
-            Shape::Radial { circle } => {
-                let r = (w * w + h * h).sqrt() / 2.0;
-                let radii = match circle {
-                    true => [r, r],
-                    false => [w / 2.0 * 2f32.sqrt(), h / 2.0 * 2f32.sqrt()],
-                };
-                (middle, radii, radii[0])
+        // The middle of a radial or conic gradient, on the page.
+        let middle = match &g.at {
+            Some([across, down]) => [x + along(across, w), y + along(down, h)],
+            None => [x + w / 2.0, y + h / 2.0],
+        };
+        let (kind, from, to, length) = match &g.shape {
+            Shape::Radial { circle, size } => {
+                let r = ending(*circle, size, [middle[0] - x, middle[1] - y], w, h);
+                (BlendKind::Radial, middle, r, r[0])
             }
+            Shape::Conic(start) => (BlendKind::Conic, middle, [*start, 1.0], 360.0),
             shape => {
                 let [dx, dy] = direction(shape, w, h);
                 let length = (w * dx).abs() + (h * dy).abs();
                 let half = [dx * length / 2.0, dy * length / 2.0];
+                let middle = [x + w / 2.0, y + h / 2.0];
                 let from = [middle[0] - half[0], middle[1] - half[1]];
                 let to = [middle[0] + half[0], middle[1] + half[1]];
-                (from, to, length)
+                (BlendKind::Linear, from, to, length)
             }
         };
-        let places: Vec<Option<f32>> = g
-            .stops
+        // Hints only move where the blend is halfway; PRISM blends evenly.
+        let stops: Vec<_> = g.stops.iter().filter(|s| s.color.is_some()).collect();
+        let places: Vec<Option<f32>> = stops
             .iter()
             .map(|s| match &s.at {
                 Some(Value::Percent(p)) => Some(p / 100.0),
+                Some(Value::Angle(deg, _)) => Some(deg / 360.0),
                 Some(Value::Px(n)) if length > 0.0 => Some(n / length),
                 _ => None,
             })
             .collect();
-        let colors = g.stops.iter().map(|s| rgba(&Value::Color(s.color)));
+        if places.is_empty() {
+            continue;
+        }
+        let colors = stops
+            .iter()
+            .filter_map(|s| s.color)
+            .map(|c| rgba(&Value::Color(c)));
         let mut stops: Vec<(f32, Rgba)> = fill_places(&places).into_iter().zip(colors).collect();
+        if stops.len() == 1 {
+            // One color fills the whole box.
+            stops.push((stops[0].0 + 1.0, stops[0].1));
+        }
         let (mut from, mut to) = (from, to);
-        if g.repeating && !radial {
+        if g.repeating && kind == BlendKind::Linear {
             // Stretch the line to span only the stops, so it repeats them.
             let (a, b) = (stops[0].0, stops[stops.len() - 1].0);
             if b - a <= 1e-3 {
@@ -136,17 +160,22 @@ pub fn gradients(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<It
             (from, to) = (along(a), along(b));
             stops.iter_mut().for_each(|s| s.0 = (s.0 - a) / (b - a));
         } else if g.repeating {
-            // A radial gradient repeats every last-stop's distance out.
+            // Out from or around the middle, the stops repeat every last
+            // stop's distance or turn.
             let b = stops[stops.len() - 1].0;
             if b <= 1e-3 {
                 continue;
             }
-            to = [to[0] * b, to[1] * b];
+            if kind == BlendKind::Radial {
+                to = [to[0] * b, to[1] * b];
+            } else {
+                to[1] = b;
+            }
             stops.iter_mut().for_each(|s| s.0 /= b);
         }
         out.push(ItemKind::Gradient {
             blend: Arc::new(Blend {
-                radial,
+                kind,
                 repeating: g.repeating,
                 from,
                 to,
@@ -158,9 +187,43 @@ pub fn gradients(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<It
     out
 }
 
+/// A length or percentage of `whole`, in pixels.
+fn along(v: &Value, whole: f32) -> f32 {
+    match v {
+        Value::Percent(p) => p / 100.0 * whole,
+        v => px(v),
+    }
+}
+
+/// A radial gradient's radii across and down, for a middle at `[mx, my]`
+/// inside a `w` by `h` box.
+fn ending(circle: bool, size: &Size, [mx, my]: [f32; 2], w: f32, h: f32) -> [f32; 2] {
+    let (near, far) = (
+        [mx.min(w - mx), my.min(h - my)],
+        [mx.max(w - mx), my.max(h - my)],
+    );
+    let (near, far) = (near.map(f32::abs), far.map(f32::abs));
+    let corner = |[a, b]: [f32; 2]| (a * a + b * b).sqrt();
+    match size {
+        Size::Radius(r) => [px(r); 2],
+        Size::Radii(a, b) => [along(a, w), along(b, h)],
+        // Sides: the circle's radius is the nearer (or farther) of the two.
+        Size::Reach(0) if circle => [near[0].min(near[1]); 2],
+        Size::Reach(1) if circle => [far[0].max(far[1]); 2],
+        Size::Reach(0) => near,
+        Size::Reach(1) => far,
+        // Corners: a circle reaches the corner; an ellipse keeps the
+        // sides' shape, grown by the square root of two.
+        Size::Reach(2) if circle => [corner(near); 2],
+        Size::Reach(_) if circle => [corner(far); 2],
+        Size::Reach(2) => near.map(|r| r * std::f32::consts::SQRT_2),
+        Size::Reach(_) => far.map(|r| r * std::f32::consts::SQRT_2),
+    }
+}
+
 /// Which way a linear gradient runs, as a unit vector (down is +y).
-fn direction(shape: Shape, w: f32, h: f32) -> [f32; 2] {
-    match shape {
+fn direction(shape: &Shape, w: f32, h: f32) -> [f32; 2] {
+    match *shape {
         // 0deg is up and angles turn clockwise.
         Shape::Linear(deg) => {
             let a = deg.to_radians();
@@ -172,7 +235,7 @@ fn direction(shape: Shape, w: f32, h: f32) -> [f32; 2] {
             let n = (dx * dx + dy * dy).sqrt().max(1e-6);
             [dx / n, dy / n]
         }
-        Shape::Radial { .. } => [0.0, 1.0],
+        _ => [0.0, 1.0],
     }
 }
 
@@ -243,7 +306,7 @@ mod tests {
     #[test]
     fn corners_join_the_other_corners() {
         // On a square box, "to bottom right" runs at 45 degrees.
-        let [dx, dy] = direction(Shape::Corner(1, 1), 10.0, 10.0);
+        let [dx, dy] = direction(&Shape::Corner(1, 1), 10.0, 10.0);
         assert!((dx - dy).abs() < 1e-6 && dx > 0.0);
     }
 }

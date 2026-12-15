@@ -393,7 +393,7 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
         }
         ItemKind::Gradient { blend, radii } => {
             let h = mix_f32s(mix_f32s(mix_f32s(h, radii), &blend.from), &blend.to);
-            let h = mix(h, u64::from(blend.radial) | u64::from(blend.repeating) << 1);
+            let h = mix(h, blend.kind as u64 | u64::from(blend.repeating) << 2);
             blend.stops.iter().fold(h, |h, (at, c)| {
                 mix(mix_f32s(h, &[*at]), u64::from(u32::from_ne_bytes(*c)))
             })

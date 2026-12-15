@@ -49,7 +49,7 @@ mod vars;
 
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
-pub use decor::{Gradient, Image, Shadow, Shape, Stop};
+pub use decor::{Gradient, Image, REACH, Shadow, Shape, Size, Stop};
 pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use selector::{AFTER, BEFORE};

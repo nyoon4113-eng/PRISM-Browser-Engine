@@ -6,6 +6,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - run: |
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
           git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*'
@@ -15,4 +17,9 @@ jobs:
           PRISM_WPT_FAILS: "1"
       - run: |
           grep -E '^fail: [a-z]+ (background-image|content|list-style-image|mask-image):' out.txt || true
-          grep -E 'mostly|^(background-image|content|list-style-image|mask-image) ' out.txt || true
+          grep -E 'mostly|^total|^(background-image|content|list-style-image|mask-image) ' out.txt || true
+          grep -E '^error|^warning' -A8 out.txt | head -80 || true
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core mesa-vulkan-drivers
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu --all-targets -- -D warnings
+        continue-on-error: true
+      - run: cargo test -p prism-css -p prism-paint

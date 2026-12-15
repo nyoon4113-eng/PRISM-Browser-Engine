@@ -34,7 +34,9 @@ pub(crate) fn parse(input: &mut Input) -> Option<Value> {
                         }
                         _ => return None,
                     },
-                    "counter" | "counters" | "url" | "image-set" | "linear-gradient" => {}
+                    "counter" => counter(&mut inner, false)?,
+                    "counters" => counter(&mut inner, true)?,
+                    "url" | "image-set" | "linear-gradient" => {}
                     _ => return None,
                 }
             }
@@ -45,6 +47,34 @@ pub(crate) fn parse(input: &mut Input) -> Option<Value> {
         }
     }
     Some(Value::List(parts.into()))
+}
+
+/// Checks the inside of `counter(name, style)`, or of `counters(name,
+/// "joiner", style)` when `joined`; the style may be left out.
+fn counter(input: &mut Input, joined: bool) -> Option<()> {
+    let style_ok = |w: &str| !["none", "inherit", "initial", "unset", "default"].contains(&w);
+    let Tok::Ident(name) = input.next()? else {
+        return None;
+    };
+    if !style_ok(&name.to_ascii_lowercase()) {
+        return None;
+    }
+    if joined {
+        matches!(input.next()?, Tok::Comma).then_some(())?;
+        matches!(input.next()?, Tok::Str(_)).then_some(())?;
+    }
+    if input.at_end() {
+        return Some(());
+    }
+    matches!(input.next()?, Tok::Comma).then_some(())?;
+    match input.next()? {
+        Tok::Ident(style) if style_ok(&style.to_ascii_lowercase()) => {}
+        Tok::Function(f) if f.eq_ignore_ascii_case("symbols") => {
+            input.block();
+        }
+        _ => return None,
+    }
+    input.at_end().then_some(())
 }
 
 /// The text a computed `content` value shows for element `el`.
