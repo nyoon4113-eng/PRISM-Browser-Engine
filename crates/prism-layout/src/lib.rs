@@ -36,6 +36,7 @@ pub use layout::{Extra, Out};
 pub use style::{Align, BoxStyle, Display, Lp, Position, Size, VAlign};
 pub use table::{CellAt, TableData};
 pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
+use tree::BLOCK_IN_INLINE;
 pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
 
 use layout::{Cx, View};
@@ -61,9 +62,40 @@ pub struct Page {
 impl Page {
     /// The border box of `node`'s first box on the page: x, y, width,
     /// height. `None` if it has no box (`display: none`, `contents`).
+    /// An inline box with blocks inside it covers those blocks too, as
+    /// `getBoundingClientRect` does in browsers.
     pub fn rect(&self, node: NodeId) -> Option<[f32; 4]> {
-        let o = &self.out[self.boxes.of(node)? as usize];
-        Some([o.page[0], o.page[1], o.w, o.h])
+        let b = self.boxes.of(node)?;
+        let o = &self.out[b as usize];
+        let own = [o.page[0], o.page[1], o.w, o.h];
+        if self.boxes.get(b).kind != Kind::Inline {
+            return Some(own);
+        }
+        let mut sum: Option<[f32; 4]> = None;
+        self.blocks_in(b, &mut sum);
+        Some(match sum {
+            None => own,
+            // The inline's own pieces count when they have width; the
+            // empty ones left beside the blocks do not.
+            Some(s) if o.w > 0.0 => union(s, own),
+            Some(s) => s,
+        })
+    }
+
+    /// Adds the blocks inside inline box `b` (and its inline boxes) to `sum`.
+    fn blocks_in(&self, b: u32, sum: &mut Option<[f32; 4]>) {
+        let mut c = self.boxes.get(b).first;
+        while c != NONE {
+            let d = self.boxes.get(c);
+            if d.has(BLOCK_IN_INLINE) {
+                let o = &self.out[c as usize];
+                let r = [o.page[0], o.page[1], o.w, o.h];
+                *sum = Some(sum.map_or(r, |s| union(s, r)));
+            } else if d.kind == Kind::Inline {
+                self.blocks_in(c, sum);
+            }
+            c = d.next;
+        }
     }
 
     /// The results of `node`'s first box.
@@ -78,6 +110,14 @@ impl Page {
             .map(|o| o.page[1] + o.h)
             .fold(self.viewport[1], f32::max)
     }
+}
+
+/// The smallest rectangle (x, y, width, height) holding both.
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    let r = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [x, y, r - x, bottom - y]
 }
 
 /// What a layout pass did.

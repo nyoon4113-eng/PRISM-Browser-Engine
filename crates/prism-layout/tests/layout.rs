@@ -974,3 +974,14 @@ fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
     assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
     assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
 }
+
+#[test]
+fn an_inline_with_a_block_inside_covers_the_block() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<a id=a><div id=d>xx</div></a><b id=b>xx<div>yy</div></b>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), rect(&dom, &page, "#d"));
+    // Text before the block counts too: two 10px lines.
+    assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
+}
