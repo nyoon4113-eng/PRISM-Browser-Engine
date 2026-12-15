@@ -309,13 +309,20 @@ fn an_image_that_did_not_load_shows_its_alt_text() {
     let (dom, page) = lay_out(
         &format!(
             "{BASE}<p><img id=a alt='hello' width=200 height=100 src=x></p>\
-             <img id=b alt='hello' width=200 height=100 src=x style='display:block'>"
+             <img id=b alt='hello' width=200 height=100 src=x style='display:block'>\
+             <div style='line-height:0'><img id=c alt='hello' src=x></div>"
         ),
         false,
     );
+    // The text comes after a 16px wide icon, and the box is as tall as
+    // the icon at least.
     let a = rect(&dom, &page, "#a");
-    assert!(a[2] > 0.0 && a[2] < 100.0 && a[3] <= 12.0, "{a:?}");
+    assert!(
+        a[2] > 16.0 && a[2] < 116.0 && a[3] >= 16.0 && a[3] <= 20.0,
+        "{a:?}"
+    );
     assert_eq!(rect(&dom, &page, "#b")[2..], [200.0, 100.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [a[2], 16.0]);
 }
 
 #[test]

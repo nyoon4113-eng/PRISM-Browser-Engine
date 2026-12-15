@@ -8,7 +8,7 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{BoxStyle, Display, Position};
+use crate::style::{BoxStyle, Display, LEFT, Lp, Position, Size};
 use prism_css::{Styler, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
@@ -343,14 +343,12 @@ impl Builder<'_> {
         }
         // Pictures do not load yet. Like Chrome with an image that did not
         // load, an inline <img> with alt text shows the text in its place,
-        // and its width and height no longer apply.
+        // in an inline-block as wide as the text after a 16px "broken
+        // picture" icon floated to its left; its width and height no
+        // longer apply.
         let alt = dom.attr(node, "alt").filter(|a| !a.trim().is_empty());
         if let (Some(alt), "img", Display::Inline) = (alt, name, style.display) {
-            let b = self.add(Kind::Inline, Some(node), style.clone(), parent);
-            let range = self.text(alt);
-            let t = self.add(Kind::Text, None, style, b);
-            self.boxes.list[t as usize].text = range;
-            self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+            self.alt_text(node, alt, &style, parent);
             return;
         }
         if let Some(natural) = replaced(dom, node, name) {
@@ -388,6 +386,30 @@ impl Builder<'_> {
             self.node(child, b);
         }
         self.pseudo(node, b, prism_css::AFTER);
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// The box that stands in for an `<img>` that did not load: see
+    /// [`Builder::node`].
+    fn alt_text(&mut self, node: NodeId, alt: &str, style: &Arc<BoxStyle>, parent: u32) {
+        let mut s = (**style).clone();
+        s.display = Display::Block;
+        s.inline = true;
+        (s.width, s.height, s.min_width, s.min_height) =
+            (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
+        (s.max_width, s.max_height, s.ratio) = (Size::None, Size::None, None);
+        let b = self.add(Kind::Block, Some(node), Arc::new(s), parent);
+        self.flag_out_of_flow(b);
+        let mut icon = BoxStyle::anonymous(style, Display::Block);
+        icon.float = LEFT;
+        (icon.width, icon.height) = (Size::Lp(Lp::px(16.0)), Size::Lp(Lp::px(16.0)));
+        let i = self.add(Kind::Block, None, Arc::new(icon), b);
+        self.flag_out_of_flow(i);
+        let range = self.text(alt);
+        let text = Arc::new(BoxStyle::anonymous(style, Display::Inline));
+        let t = self.add(Kind::Text, None, text, b);
+        self.boxes.list[t as usize].text = range;
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
     }
