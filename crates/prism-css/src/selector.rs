@@ -78,6 +78,63 @@ enum Pseudo {
     },
     /// Pseudo-classes for states PRISM does not have yet, like `:hover`.
     Never,
+    /// The state of a form control, read from its attributes.
+    Form(Form),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    /// `:enabled`: a control without `disabled`.
+    Enabled,
+    /// `:disabled`: a control with `disabled`.
+    Disabled,
+    /// `:checked`: a ticked box or radio button, or a chosen `<option>`.
+    Checked,
+    /// `:placeholder-shown`: an empty field showing its `placeholder`.
+    PlaceholderShown,
+}
+
+impl Form {
+    /// The attributes the state depends on.
+    const ATTRS: [&str; 6] = [
+        "disabled",
+        "checked",
+        "selected",
+        "type",
+        "placeholder",
+        "value",
+    ];
+
+    fn matches(self, el: NodeId, dom: &Dom) -> bool {
+        let name = dom.name(el);
+        let control = matches!(
+            name,
+            "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+        );
+        let has = |a: &str| dom.attr(el, a).is_some();
+        match self {
+            Form::Enabled => control && !has("disabled"),
+            Form::Disabled => control && has("disabled"),
+            Form::Checked => match name {
+                "input" => {
+                    let kind = dom.attr(el, "type").unwrap_or("");
+                    has("checked")
+                        && (kind.eq_ignore_ascii_case("checkbox")
+                            || kind.eq_ignore_ascii_case("radio"))
+                }
+                "option" => has("selected"),
+                _ => false,
+            },
+            Form::PlaceholderShown => {
+                let empty = match name {
+                    "input" => dom.attr(el, "value").is_none_or(str::is_empty),
+                    "textarea" => dom.first_child(el).is_none(),
+                    _ => false,
+                };
+                empty && has("placeholder")
+            }
+        }
+    }
 }
 
 /// Plain pseudo-classes, by name.
@@ -92,8 +149,13 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "root" => Pseudo::Root,
         "empty" => Pseudo::Empty,
         "link" | "any-link" => Pseudo::Link,
-        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
-        | "checked" | "disabled" | "enabled" | "placeholder-shown" => Pseudo::Never,
+        "enabled" => Pseudo::Form(Form::Enabled),
+        "disabled" => Pseudo::Form(Form::Disabled),
+        "checked" => Pseudo::Form(Form::Checked),
+        "placeholder-shown" => Pseudo::Form(Form::PlaceholderShown),
+        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target" => {
+            Pseudo::Never
+        }
         _ => return None,
     })
 }
@@ -519,6 +581,9 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
+                Pseudo::Form(_) => Form::ATTRS
+                    .iter()
+                    .for_each(|a| f(bloom::hash(bloom::ATTR, a))),
                 Pseudo::Not(list) | Pseudo::Is { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
@@ -641,6 +706,7 @@ impl Pseudo {
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Is { ref list, .. } => list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Never => false,
+            Pseudo::Form(state) => state.matches(el, dom),
         }
     }
 }

@@ -966,3 +966,22 @@ fn a_shadow_tree_keeps_its_rules_and_the_page_keeps_its_own() {
     let named = dom.parent(by_id(&dom, "b")).unwrap();
     assert_eq!(dom.children(named).count(), 1);
 }
+
+#[test]
+fn form_controls_match_their_state() {
+    let (dom, s) = page(
+        "<style>:enabled { padding-top: 1px } :disabled { padding-top: 2px }
+         :checked { padding-left: 3px } :placeholder-shown { padding-left: 4px }</style>
+         <input id=a placeholder=Find><input id=b disabled value=x placeholder=Find>
+         <input id=c type=checkbox checked><select><option id=d selected>one</select>
+         <div id=e disabled></div>",
+    );
+    assert_eq!(get(&dom, &s, "a", "padding-top"), "1px");
+    assert_eq!(get(&dom, &s, "a", "padding-left"), "4px");
+    assert_eq!(get(&dom, &s, "b", "padding-top"), "2px");
+    assert_eq!(get(&dom, &s, "b", "padding-left"), "0px");
+    assert_eq!(get(&dom, &s, "c", "padding-left"), "3px");
+    assert_eq!(get(&dom, &s, "d", "padding-left"), "3px");
+    // Only form controls are enabled or disabled.
+    assert_eq!(get(&dom, &s, "e", "padding-top"), "0px");
+}
