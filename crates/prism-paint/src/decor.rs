@@ -205,8 +205,8 @@ fn fill_places(given: &[Option<f32>]) -> Vec<f32> {
         let j = (i..n).find(|&j| at[j].is_some()).unwrap_or(n - 1);
         let end = at[j].unwrap_or(1.0);
         let steps = (j - i + 1) as f32;
-        for k in i..j {
-            out[k] = start + (end - start) * (k - i + 1) as f32 / steps;
+        for (step, slot) in out[i..j].iter_mut().enumerate() {
+            *slot = start + (end - start) * (step + 1) as f32 / steps;
         }
         i = j;
     }
