@@ -69,6 +69,9 @@ pub struct BoxData {
     pub text: Range<u32>,
     /// Replaced boxes: their natural width and height, NaN if unknown.
     pub natural: [f32; 2],
+    /// Replaced boxes: their natural width over height when known without
+    /// a natural size (an `<svg>` with only a `viewBox`), else NaN.
+    pub ratio: f32,
     /// Cells: how many columns and rows they span.
     pub span: [u16; 2],
 }
@@ -255,6 +258,7 @@ impl Builder<'_> {
             flags: 0,
             text: 0..0,
             natural: [f32::NAN; 2],
+            ratio: f32::NAN,
             span: [1, 1],
         });
         self.boxes
@@ -339,7 +343,16 @@ impl Builder<'_> {
         }
         if let Some(natural) = replaced(dom, node, name) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
-            self.boxes.list[b as usize].natural = natural;
+            let d = &mut self.boxes.list[b as usize];
+            d.natural = natural;
+            if name == "svg" {
+                d.ratio = view_ratio(dom, node);
+                // An <svg> sized only by its viewBox has no natural size.
+                if !d.ratio.is_nan() {
+                    d.natural = [dom.attr(node, "width"), dom.attr(node, "height")]
+                        .map(|a| a.and_then(svg_px).unwrap_or(f32::NAN));
+                }
+            }
             self.flag_out_of_flow(b);
             return;
         }
@@ -647,6 +660,33 @@ impl Builder<'_> {
         let part = |k: Kind| matches!(k, Kind::RowGroup | Kind::Caption);
         self.wrap_runs(b, |d| !part(d.kind), Kind::RowGroup);
     }
+}
+
+/// The width over height of an `<svg>`'s `viewBox`, NaN if it has none.
+fn view_ratio(dom: &Dom, node: NodeId) -> f32 {
+    let v: Vec<f32> = dom
+        .attr(node, "viewBox")
+        .or_else(|| dom.attr(node, "viewbox"))
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    match v[..] {
+        [_, _, w, h] if w > 0.0 && h > 0.0 => w / h,
+        _ => f32::NAN,
+    }
+}
+
+/// An `<svg>` width or height attribute in pixels: a plain number or
+/// `px`. Other units and percentages come from CSS instead.
+fn svg_px(v: &str) -> Option<f32> {
+    let v = v.trim();
+    v.strip_suffix("px")
+        .unwrap_or(v)
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 /// The natural size of a replaced element, if `name` is one.

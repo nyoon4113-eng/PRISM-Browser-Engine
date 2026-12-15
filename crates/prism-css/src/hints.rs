@@ -127,6 +127,11 @@ pub(crate) fn hints(dom: &Dom, el: NodeId, quirks: bool) -> String {
             }
         }
         "col" | "colgroup" => put(&mut out, "width", attr("width").and_then(length)),
+        // An <svg>'s width and height are CSS lengths, in any unit.
+        "svg" => {
+            put(&mut out, "width", attr("width").and_then(unit_length));
+            put(&mut out, "height", attr("height").and_then(unit_length));
+        }
         "img" | "iframe" | "video" | "canvas" | "embed" | "object" => {
             put(&mut out, "width", attr("width").and_then(length));
             put(&mut out, "height", attr("height").and_then(length));
@@ -226,6 +231,22 @@ fn length(v: &str) -> Option<String> {
         "px"
     };
     Some(format!("{n}{unit}"))
+}
+
+/// A length with its own unit, like `3em` or `24`, for `<svg>`.
+fn unit_length(v: &str) -> Option<String> {
+    let v = v.trim();
+    let digits = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let n: f32 = v[..digits].parse().ok()?;
+    let unit = v[digits..].trim().to_ascii_lowercase();
+    const UNITS: [&str; 12] = [
+        "", "px", "%", "em", "rem", "ex", "pt", "pc", "cm", "mm", "in", "vw",
+    ];
+    UNITS
+        .contains(&unit.as_str())
+        .then(|| format!("{n}{}", if unit.is_empty() { "px" } else { &unit }))
 }
 
 /// A whole number of pixels, like `cellpadding="4"`.

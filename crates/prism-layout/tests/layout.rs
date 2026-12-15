@@ -266,6 +266,24 @@ fn images_in_a_line_leave_room_beside_them() {
 }
 
 #[test]
+fn svg_takes_its_shape_from_the_view_box() {
+    // Only a viewBox: as wide as the page, as tall as its shape says.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<svg id=a viewBox='0 0 40 10' style='display:block'></svg>\
+             <svg id=b viewBox='0 0 40 10' style='display:block;height:20px'></svg>\
+             <svg id=c width='2em' height=10 style='display:block;font-size:10px'></svg>\
+             <svg id=d style='display:block'></svg>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [800.0, 200.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [80.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [20.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#d")[2..], [300.0, 150.0]);
+}
+
+#[test]
 fn center_centers_the_table_inside() {
     let (dom, page) = lay_out(
         &format!(

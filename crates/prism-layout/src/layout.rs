@@ -649,7 +649,9 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
     let d = cx.boxes.get(b);
     let s = &d.style;
     let [nw, nh] = d.natural;
-    let natural = (nw > 0.0 && nh > 0.0).then(|| nw / nh);
+    let natural = (nw > 0.0 && nh > 0.0)
+        .then(|| nw / nh)
+        .or((d.ratio > 0.0).then_some(d.ratio));
     let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
     // The ratio, and what to add to the content box to get the box it is
@@ -679,7 +681,13 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
         Some(width)
     };
     let height = size(s.height, cbh, bpy);
-    let fallback_w = if nw.is_nan() { 300.0 } else { nw };
+    // With a ratio but no natural size (an <svg> with only a viewBox),
+    // the box fills its container's width, as in browsers.
+    let fallback_w = match nw.is_nan() {
+        false => nw,
+        true if d.ratio > 0.0 && cbw.is_finite() => (cbw - bpx).max(0.0),
+        true => 300.0,
+    };
     let fallback_h = if nh.is_nan() { 150.0 } else { nh };
     match (width, height, ratio) {
         (Some(w), Some(h), _) => [w, h],

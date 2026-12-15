@@ -116,6 +116,8 @@ pub fn outlines(
     let mut walk = Walk {
         dom,
         current,
+        // Percentages in shapes are of the viewBox, or of the box itself.
+        view: view.map_or([w, h], |v| [v[2], v[3]]),
         out: &mut out,
     };
     let paint = walk.paint(svg, start);
@@ -126,6 +128,7 @@ pub fn outlines(
 struct Walk<'a> {
     dom: &'a Dom,
     current: Color,
+    view: [f32; 2],
     out: &'a mut Vec<Outline>,
 }
 
@@ -148,7 +151,7 @@ impl Walk<'_> {
             match name.as_str() {
                 "g" | "a" | "switch" => self.children(c, &m, paint, depth + 1),
                 "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line" => {
-                    let segs = shape(dom, c, &name);
+                    let segs = shape(dom, c, &name, self.view);
                     if !segs.is_empty() {
                         self.add(&segs, &m, paint);
                     }
@@ -305,12 +308,25 @@ fn transform(text: &str) -> Matrix {
 }
 
 /// The outline of a basic shape element, in its own coordinates.
-fn shape(dom: &Dom, node: NodeId, name: &str) -> Vec<Seg> {
+/// `view` is the width and height that percentages are of.
+fn shape(dom: &Dom, node: NodeId, name: &str, view: [f32; 2]) -> Vec<Seg> {
     let num = |a: &str| {
-        attr(dom, node, a)
-            .and_then(|v| numbers(v).first().copied())
-            .unwrap_or(0.0)
+        let v = attr(dom, node, a)?;
+        let n = numbers(v).first().copied()?;
+        if !v.trim_end().ends_with('%') {
+            return Some(n);
+        }
+        // Widths go across, heights down, and a radius is of the diagonal.
+        let of = match a.as_bytes()[0] {
+            b'x' | b'w' => view[0],
+            b'y' | b'h' => view[1],
+            _ if a == "rx" || a == "cx" => view[0],
+            _ if a == "ry" || a == "cy" => view[1],
+            _ => ((view[0] * view[0] + view[1] * view[1]) / 2.0).sqrt(),
+        };
+        Some(n / 100.0 * of)
     };
+    let num = |a: &str| num(a).unwrap_or(0.0);
     match name {
         "path" => attr(dom, node, "d").map(path).unwrap_or_default(),
         "rect" => {

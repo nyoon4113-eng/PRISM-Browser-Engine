@@ -525,6 +525,17 @@ fn shapes(p: &Painted) -> Vec<prism_paint::Outline> {
 }
 
 #[test]
+fn svg_percentages_are_of_the_picture() {
+    let p = Painted::new(&format!(
+        "{BASE}<svg width=30 height=10 style='display:block'>\
+         <rect width='100%' height='50%' fill='red'/></svg>"
+    ));
+    let s = shapes(&p);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].segs[2], prism_paint::Seg::Line([30.0, 5.0]));
+}
+
+#[test]
 fn svg_shapes_are_scaled_from_the_view_box_onto_the_page() {
     use prism_paint::Seg;
     let p = Painted::new(&format!(
