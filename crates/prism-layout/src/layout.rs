@@ -317,7 +317,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Table => table::intrinsic(cx, v, b),
         Kind::Replaced => {
             // Its own width limits apply later, to its contribution.
-            let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, f32::NAN)[0];
+            let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, fixed_parent_height(cx, b))[0];
             (w, w)
         }
         Kind::Block | Kind::Cell | Kind::Caption if d.has(IFC) => inline::intrinsic(cx, v, b),
@@ -621,6 +621,32 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     let h = s.height.definite(out.avail_h)?;
     let h = if s.border_box { h - bp } else { h };
     Some(clamp_height(cx, v, b, h, f32::NAN))
+}
+
+/// The content height of `b`'s parent when its style fixes it in pixels
+/// and a percentage height of `b` is a percentage of it: the parent is a
+/// block, a flex container or a grid with only its one implicit row.
+/// NaN otherwise. Widths are worked out before heights, so this is how
+/// a picture with `height: 100%` gets its width from the ratio early.
+fn fixed_parent_height(cx: &Cx, b: u32) -> f32 {
+    let p = cx.boxes.get(b).parent;
+    let s = cx.style(p);
+    let fits = match cx.kind(p) {
+        Kind::Block | Kind::Flex => true,
+        Kind::Grid => s.grid_rows.is_none(),
+        _ => false,
+    };
+    match s.height {
+        Size::Lp(lp) if fits && !lp.has_pct() => {
+            let bp = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+            if s.border_box {
+                (lp.px - bp).max(0.0)
+            } else {
+                lp.px
+            }
+        }
+        _ => f32::NAN,
+    }
 }
 
 /// The `aspect-ratio` of a box that is not replaced, and what to add to

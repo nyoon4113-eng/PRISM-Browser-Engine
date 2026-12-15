@@ -355,3 +355,17 @@ fn center_centers_the_table_inside() {
     let t = rect(&dom, &page, "#t");
     assert!(t[0] > 300.0 && (t[0] * 2.0 + t[2] - 800.0).abs() < 1.0);
 }
+
+#[test]
+fn a_picture_as_tall_as_a_fixed_height_parent_takes_its_width_from_the_ratio() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex'><h1 id=g style='display:grid;height:26px;margin:0'>\
+             <svg id=a viewBox='0 0 104 27' style='width:auto;height:100%'></svg></h1></div>"
+        ),
+        false,
+    );
+    let a = rect(&dom, &page, "#a");
+    assert!((a[2] - 100.15).abs() < 0.1 && a[3] == 26.0, "{a:?}");
+    assert!((rect(&dom, &page, "#g")[2] - 100.15).abs() < 0.1);
+}
