@@ -18,6 +18,7 @@ use crate::tokens::{Tok, tokenize};
 use crate::values::{Input, Value, Wide, block_len};
 use crate::vars::{self, Pending, Var};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// One declaration, after shorthands are split: a longhand and its value.
 #[derive(Debug, Clone)]
@@ -34,6 +35,9 @@ pub(crate) struct Rule {
     pub decls: Arc<[Decl]>,
     /// The rule's custom properties, like `--gap: 4px`.
     pub vars: Arc<[Var]>,
+    /// The cascade layer the rule is in, by its full dotted name, like
+    /// `base.reset`; `None` outside every `@layer`.
+    pub layer: Option<Arc<str>>,
 }
 
 /// A style sheet, read and ready to match.
@@ -41,6 +45,9 @@ pub(crate) struct Rule {
 pub struct Sheet {
     pub(crate) rules: Vec<Rule>,
     pub(crate) keyframes: Vec<Arc<anim::Rule>>,
+    /// Every layer name, in the order the sheet first names it. That
+    /// order decides which layer wins.
+    pub(crate) layers: Vec<Arc<str>>,
 }
 
 impl Sheet {
@@ -50,8 +57,9 @@ impl Sheet {
         let mut sheet = Sheet {
             rules: Vec::new(),
             keyframes: Vec::new(),
+            layers: Vec::new(),
         };
-        read_rules(&tokenize(css), width, &mut sheet);
+        read_rules(&tokenize(css), width, &mut sheet, None);
         sheet
     }
 
@@ -60,7 +68,7 @@ impl Sheet {
     }
 }
 
-fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
+fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet, layer: Option<&Arc<str>>) {
     let mut rest = toks;
     while let Some(first) = rest.first() {
         if matches!(first, Tok::Space | Tok::Bad) {
@@ -82,18 +90,34 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
         match first {
             Tok::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
                 if media_matches(&rest[1..end], width) {
-                    read_rules(body, width, out);
+                    read_rules(body, width, out, layer);
                 }
             }
             Tok::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
                 if supports(Input::new(&rest[1..end])) {
-                    read_rules(body, width, out);
+                    read_rules(body, width, out, layer);
                 }
             }
-            // Layers change which rule wins only between layers; reading
-            // their rules in order is close to what browsers do.
+            // `@layer a, b;` only names layers, fixing their order;
+            // `@layer a { ... }` (or with no name) holds rules.
             Tok::AtKeyword(name) if name.eq_ignore_ascii_case("layer") => {
-                read_rules(body, width, out);
+                let block = matches!(rest.get(end), Some(Tok::Open('{')));
+                let mut names = layer_names(&rest[1..end]);
+                if block && names.is_empty() {
+                    names.push(format!("\0{}", out.layers.len()));
+                }
+                for name in names.iter().take(if block { 1 } else { usize::MAX }) {
+                    let full: Arc<str> = match layer {
+                        Some(outer) => format!("{outer}.{name}").into(),
+                        None => name.as_str().into(),
+                    };
+                    if !out.layers.contains(&full) {
+                        out.layers.push(full.clone());
+                    }
+                    if block {
+                        read_rules(body, width, out, Some(&full));
+                    }
+                }
             }
             Tok::AtKeyword(name)
                 if name.eq_ignore_ascii_case("keyframes")
@@ -112,12 +136,28 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
                         selectors: selectors.into_iter().map(Arc::new).collect(),
                         decls: decls.into(),
                         vars: vars.into(),
+                        layer: layer.cloned(),
                     });
                 }
             }
         }
         rest = &rest[next.min(rest.len())..];
     }
+}
+
+/// The names in an `@layer` prelude, like `a, b.c`.
+fn layer_names(toks: &[Tok]) -> Vec<String> {
+    let mut names = vec![String::new()];
+    for t in toks {
+        match t {
+            Tok::Ident(part) => names.last_mut().unwrap().push_str(part),
+            Tok::Delim('.') => names.last_mut().unwrap().push('.'),
+            Tok::Comma => names.push(String::new()),
+            _ => {}
+        }
+    }
+    names.retain(|n| !n.is_empty());
+    names
 }
 
 /// Reads declarations like `color: red; margin: 0 !important`, leaving

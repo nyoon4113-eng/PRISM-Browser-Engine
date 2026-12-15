@@ -916,3 +916,25 @@ fn siblings_with_different_hints_keep_their_own_style() {
     assert_eq!(get(&dom, &styler, "r", "text-align"), "right");
     assert_eq!(get(&dom, &styler, "l", "text-align"), "start");
 }
+
+#[test]
+fn rules_in_no_layer_beat_layered_rules_and_later_layers_beat_earlier_ones() {
+    let (dom, s) = page(
+        "<style>@layer base, theme;
+         @layer theme { #a.x.y { padding-top: 1px } #b { padding-top: 7px !important } }
+         @layer base { #a.x.y.z { padding-top: 2px; padding-left: 3px }
+                       #b { padding-top: 6px !important } }
+         div { padding-top: 4px }
+         @layer base.inner { #a { padding-left: 5px } }
+         @layer { #c { padding-top: 8px } }
+         #c { padding-top: 9px }</style>
+         <div id=a class='x y z'></div><div id=b></div><div id=c></div>",
+    );
+    // An unlayered rule wins over any layered one, however specific.
+    assert_eq!(get(&dom, &s, "a", "padding-top"), "4px");
+    // A layer's own rules beat the layers nested in it.
+    assert_eq!(get(&dom, &s, "a", "padding-left"), "3px");
+    // For !important, the earlier layer wins.
+    assert_eq!(get(&dom, &s, "b", "padding-top"), "6px");
+    assert_eq!(get(&dom, &s, "c", "padding-top"), "9px");
+}
