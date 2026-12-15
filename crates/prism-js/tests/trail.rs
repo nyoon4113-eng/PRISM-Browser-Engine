@@ -136,3 +136,20 @@ fn replay_uses_the_saved_limits() {
     assert!(saved.ending.contains("ran too long"), "{}", saved.ending);
     replay(src, &saved).expect("stops at the same point");
 }
+
+#[test]
+fn many_functions_round_trip() {
+    // Function ids past 15 take more than one byte in the trail.
+    let src: String = (0..40).map(|k| format!("function f{k}() {{}} f{k}();")).collect();
+    let (_, file) = record(&src, Box::new(BufferHost::default()), at(TrailLevel::Summary));
+    let events = decode(&file.events).expect("decodes");
+    let entered: Vec<u32> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Enter { func, .. } => Some(*func),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entered, (0..=40).collect::<Vec<u32>>());
+    assert_eq!(scrub(&events, events.len()), Vec::<u32>::new());
+}

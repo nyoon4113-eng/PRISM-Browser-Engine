@@ -547,9 +547,9 @@ impl Engine {
     /// result when Glow should stop.
     pub(crate) fn ret_op(&mut self, st: &mut St, v: Value) -> Option<Value> {
         let f = self.frames.pop();
-        let (id, ret) = (f.func.id, f.ret);
+        let ret = f.ret;
         let v = if f.construct && !v.is_obj() { f.this } else { v };
-        self.trail_leave(id);
+        self.trail_leave();
         if self.frames.len() == st.stop {
             return Some(v);
         }
@@ -572,8 +572,8 @@ impl Engine {
                     return Ok(st);
                 }
             }
-            let id = self.frames.pop().func.id;
-            self.trail_leave(id);
+            self.frames.pop();
+            self.trail_leave();
             if self.frames.len() == st.stop {
                 return Err(err);
             }

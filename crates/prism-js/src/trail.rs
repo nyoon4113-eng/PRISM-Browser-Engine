@@ -47,7 +47,7 @@ pub enum Event {
 }
 
 const MAGIC: &[u8; 8] = b"PRISMTRL";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 /// The recorder.
 pub(crate) struct Trail {
@@ -87,32 +87,33 @@ impl Trail {
         self.level != TrailLevel::Off
     }
 
+    /// Writes one event. Each starts with one number: the kind in its low
+    /// 3 bits and the function (or node) above them, so most events from a
+    /// small script are one or two bytes.
+    #[inline]
     pub fn push(&mut self, e: Event) {
         let b = &mut self.bytes;
+        let head = |kind: u64, n: u32, b: &mut Vec<u8>| put(b, kind | (n as u64) << 3);
         match e {
+            Event::Enter { func, level: 0, lane: 0 } => head(0, func, b),
             Event::Enter { func, level, lane } => {
-                put(b, 0);
-                put(b, func as u64);
+                head(5, func, b);
                 b.extend([level, lane]);
             }
-            Event::Leave { func } => {
-                put(b, 1);
-                put(b, func as u64);
-            }
+            // The function left is always the innermost one, so it is not
+            // written: reading the trail back works it out.
+            Event::Leave { .. } => b.push(1),
             Event::Colors { func, slot, colors } => {
-                put(b, 2);
-                put(b, func as u64);
+                head(2, func, b);
                 put(b, slot as u64);
                 b.push(colors);
             }
             Event::Step { func, pc } => {
-                put(b, 3);
-                put(b, func as u64);
+                head(3, func, b);
                 put(b, pc as u64);
             }
             Event::Refract { node, answer } => {
-                put(b, 4);
-                put(b, node as u64);
+                head(4, node, b);
                 b.extend(answer.to_le_bytes());
             }
         }
@@ -123,16 +124,20 @@ impl Trail {
 pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
     let mut pos = 0;
     let mut out = Vec::new();
+    let mut stack = Vec::new();
     let byte = |pos: &mut usize| -> Result<u8, String> {
         *pos += 1;
         b.get(*pos - 1).copied().ok_or_else(|| "the trail ends too early".to_string())
     };
     while pos < b.len() {
-        let tag = get(b, &mut pos)?;
-        let func = get(b, &mut pos)? as u32;
-        out.push(match tag {
-            0 => Event::Enter { func, level: byte(&mut pos)?, lane: byte(&mut pos)? },
-            1 => Event::Leave { func },
+        let head = get(b, &mut pos)?;
+        let (kind, func) = (head & 7, (head >> 3) as u32);
+        out.push(match kind {
+            0 => Event::Enter { func, level: 0, lane: 0 },
+            5 => Event::Enter { func, level: byte(&mut pos)?, lane: byte(&mut pos)? },
+            1 => Event::Leave {
+                func: stack.pop().ok_or("the trail leaves a function it never entered")?,
+            },
             2 => Event::Colors { func, slot: get(b, &mut pos)? as u32, colors: byte(&mut pos)? },
             3 => Event::Step { func, pc: get(b, &mut pos)? as u32 },
             4 => {
@@ -143,8 +148,11 @@ pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
                     answer: u64::from_le_bytes(raw.try_into().expect("8")),
                 }
             }
-            _ => return Err(format!("unknown trail event {tag}")),
+            _ => return Err(format!("unknown trail event {kind}")),
         });
+        if let Some(Event::Enter { func, .. }) = out.last() {
+            stack.push(*func);
+        }
     }
     Ok(out)
 }
@@ -255,14 +263,20 @@ impl Engine {
     #[inline]
     pub(crate) fn trail_enter(&mut self, func: u32) {
         if self.trail.on() {
-            self.trail.push(Event::Enter { func, level: 0, lane: 0 });
+            // The usual case, written inline: one byte for one of the first
+            // 16 functions (the byte must stay below 0x80, see `put`).
+            if func < 16 {
+                self.trail.bytes.push((func as u8) << 3);
+            } else {
+                self.trail.push(Event::Enter { func, level: 0, lane: 0 });
+            }
         }
     }
 
     #[inline]
-    pub(crate) fn trail_leave(&mut self, func: u32) {
+    pub(crate) fn trail_leave(&mut self) {
         if self.trail.on() {
-            self.trail.push(Event::Leave { func });
+            self.trail.push(Event::Leave { func: 0 }); // One byte: the function is implied.
         }
     }
 
