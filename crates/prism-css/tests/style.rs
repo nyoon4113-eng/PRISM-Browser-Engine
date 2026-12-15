@@ -415,6 +415,31 @@ fn media_and_style_elements() {
 }
 
 #[test]
+fn supports_layers_and_media_features() {
+    let (dom, styler) = page(
+        r#"<style>
+          @supports (display: grid) and (not (display: nonsense)) { p { width: 1px } }
+          @supports (colour: red) { p { height: 9px } }
+          @supports selector(:is(a)) or (x: y) { p { min-width: 2px } }
+          @layer base { p { max-width: 3px } }
+          @media (prefers-color-scheme: dark) { p { margin-top: 9px } }
+          @media (prefers-reduced-motion: no-preference) and (hover) { p { margin-left: 4px } }
+          @media (width >= 600px) { p { padding-top: 5px } }
+          @media (100px < width <= 200px) { p { padding-left: 9px } }
+        </style>
+        <p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "p", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "p", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "min-width"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "max-width"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "p", "padding-top"), "5px");
+    assert_eq!(get(&dom, &styler, "p", "padding-left"), "0px");
+}
+
+#[test]
 fn look_alike_siblings_share_one_record() {
     // Titles differ, but no rule tests them, so they do not stop sharing.
     let items: String = (0..20)

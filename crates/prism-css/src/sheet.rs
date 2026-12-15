@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Style sheets: rules, declarations, `@media` and `@keyframes`.
+//! Style sheets: rules, declarations, `@media`, `@supports`, `@layer`
+//! and `@keyframes`.
 //!
 //! A sheet is a list of rules like `p.note { color: red }`. Each rule has
 //! selectors (before the `{`) and declarations (inside it). Anything PRISM
@@ -83,6 +84,16 @@ fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
                 if media_matches(&rest[1..end], width) {
                     read_rules(body, width, out);
                 }
+            }
+            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
+                if supports(Input::new(&rest[1..end])) {
+                    read_rules(body, width, out);
+                }
+            }
+            // Layers change which rule wins only between layers; reading
+            // their rules in order is close to what browsers do.
+            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("layer") => {
+                read_rules(body, width, out);
             }
             Tok::AtKeyword(name)
                 if name.eq_ignore_ascii_case("keyframes")
@@ -237,6 +248,51 @@ fn strip_important(toks: &[Tok]) -> (&[Tok], bool) {
     }
 }
 
+/// Whether an `@supports` condition holds: `(prop: value)` holds when
+/// PRISM reads that declaration, `selector(...)` when it reads that
+/// selector, joined with `not`, `and` and `or`.
+fn supports(mut input: Input) -> bool {
+    if input.try_keyword(&["not"]).is_some() {
+        return !supports_one(&mut input);
+    }
+    let mut holds = supports_one(&mut input);
+    while let Some(op) = input.try_keyword(&["and", "or"]) {
+        let next = supports_one(&mut input);
+        holds = if op == 0 {
+            holds && next
+        } else {
+            holds || next
+        };
+    }
+    holds && input.at_end()
+}
+
+/// One `(...)` or `selector(...)` of an `@supports` condition.
+fn supports_one(input: &mut Input) -> bool {
+    match input.next() {
+        Some(Tok::Open('(')) => {
+            let inner = input.block();
+            let toks = inner.rest();
+            // A nested condition, like `((a: b) or (c: d))`, or one test.
+            if matches!(Input::new(toks).peek(), Some(Tok::Open('(')))
+                || Input::new(toks).try_keyword(&["not"]).is_some()
+            {
+                return supports(Input::new(toks));
+            }
+            let (decls, vars) = declarations_and_vars(toks);
+            !decls.is_empty() || !vars.is_empty()
+        }
+        Some(Tok::Function(name)) if name.eq_ignore_ascii_case("selector") => {
+            parse_list(input.block().rest()).is_some()
+        }
+        Some(Tok::Function(_)) => {
+            input.block();
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Whether a media query list like `screen and (min-width: 600px), print`
 /// holds. PRISM is always a screen; widths are compared with the window,
 /// and other features are taken not to hold.
@@ -289,26 +345,106 @@ fn media_query(toks: &[Tok], width: f32) -> bool {
     holds != not
 }
 
-/// One `(name: value)` test. Only widths are known.
+/// One `(name: value)` or `(width >= 600px)` test. PRISM knows the
+/// window's width, and answers the common yes-or-no features the way a
+/// desktop browser in light mode would.
 fn feature(mut input: Input, width: f32) -> bool {
-    let Some(i) = input.try_keyword(&["min-width", "max-width", "width"]) else {
+    // Features that are the same on every desktop PRISM runs on.
+    const FIXED: &[(&str, &str)] = &[
+        ("prefers-color-scheme", "light"),
+        ("prefers-reduced-motion", "no-preference"),
+        ("prefers-contrast", "no-preference"),
+        ("hover", "hover"),
+        ("any-hover", "hover"),
+        ("pointer", "fine"),
+        ("any-pointer", "fine"),
+        ("orientation", "landscape"),
+        ("scripting", "enabled"),
+    ];
+    if let Some(Tok::Ident(name)) = input.peek()
+        && let Some(&(_, want)) = FIXED.iter().find(|f| f.0.eq_ignore_ascii_case(name))
+    {
+        input.next();
+        return match (input.next(), input.next()) {
+            (Some(Tok::Colon), Some(Tok::Ident(v))) => {
+                v.eq_ignore_ascii_case(want) && input.at_end()
+            }
+            (None, None) => true, // `(hover)` alone asks whether it is not `none`.
+            _ => false,
+        };
+    }
+    if let Some(i) = input.try_keyword(&["min-width", "max-width", "width"]) {
+        let Some(Tok::Colon) = input.next() else {
+            // Range syntax: `(width >= 600px)`.
+            return i == 2 && range(&mut input, width);
+        };
+        let Some(px) = input.next().and_then(px) else {
+            return false;
+        };
+        return input.at_end()
+            && match i {
+                0 => width >= px,
+                1 => width <= px,
+                _ => width == px,
+            };
+    }
+    // `(600px <= width)` or `(400px < width < 900px)`.
+    let Some(px) = input.next().and_then(px) else {
         return false;
     };
-    let px = match (input.next(), input.next()) {
-        (Some(Tok::Colon), Some(Tok::Dimension { value, unit })) => match &**unit {
-            u if u.eq_ignore_ascii_case("px") => *value,
-            u if u.eq_ignore_ascii_case("em") || u.eq_ignore_ascii_case("rem") => value * 16.0,
-            _ => return false,
-        },
-        (Some(Tok::Colon), Some(Tok::Number { value, .. })) if *value == 0.0 => 0.0,
-        _ => return false,
+    let Some(op) = operator(&mut input) else {
+        return false;
     };
-    input.at_end()
-        && match i {
-            0 => width >= px,
-            1 => width <= px,
-            _ => width == px,
-        }
+    if input.try_keyword(&["width"]).is_none() || !compare(px, op, width) {
+        return false;
+    }
+    input.at_end() || range(&mut input, width)
+}
+
+/// After `width`: `>= 600px` or the like.
+fn range(input: &mut Input, width: f32) -> bool {
+    let Some(op) = operator(input) else {
+        return false;
+    };
+    let Some(px) = input.next().and_then(px) else {
+        return false;
+    };
+    input.at_end() && compare(width, op, px)
+}
+
+/// `<`, `<=`, `>`, `>=` or `=`, as a pair of what it allows: (less, equal, more).
+fn operator(input: &mut Input) -> Option<(bool, bool, bool)> {
+    let Some(Tok::Delim(c)) = input.next() else {
+        return None;
+    };
+    let eq = input
+        .attempt(|i| matches!(i.next(), Some(Tok::Delim('='))).then_some(()))
+        .is_some();
+    match c {
+        '<' => Some((true, eq, false)),
+        '>' => Some((false, eq, true)),
+        '=' => Some((false, true, false)),
+        _ => None,
+    }
+}
+
+fn compare(a: f32, (less, equal, more): (bool, bool, bool), b: f32) -> bool {
+    (less && a < b) || (equal && a == b) || (more && a > b)
+}
+
+/// A length in a media query, in pixels.
+fn px(tok: &Tok) -> Option<f32> {
+    match tok {
+        Tok::Dimension { value, unit } => match &**unit {
+            u if u.eq_ignore_ascii_case("px") => Some(*value),
+            u if u.eq_ignore_ascii_case("em") || u.eq_ignore_ascii_case("rem") => {
+                Some(value * 16.0)
+            }
+            _ => None,
+        },
+        Tok::Number { value, .. } if *value == 0.0 => Some(0.0),
+        _ => None,
+    }
 }
 
 /// The declarations of a `style=""` attribute or a CSSOM-like block,
