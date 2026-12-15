@@ -1,7 +1,5 @@
 name: probe
-on:
-  push:
-    branches: [wpt-probe]
+on: [push, workflow_dispatch]
 jobs:
   wpt:
     runs-on: ubuntu-latest
@@ -14,5 +12,5 @@ jobs:
       - run: cargo bench -p prism-css --bench wpt > out.txt 2>&1 || true
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
-          PRISM_WPT_FAILS: 1
+          PRISM_WPT_FAILS: "1"
       - run: grep -E '^fail: [a-z]+ (background-image|content|list-style-image|mask-image):' out.txt || true
