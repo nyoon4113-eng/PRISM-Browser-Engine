@@ -281,7 +281,7 @@ pub(crate) fn image_css(image: &Image) -> String {
     };
     let mut parts = Vec::new();
     match g.shape {
-        Shape::Linear(deg) if deg == 180.0 => {}
+        Shape::Linear(180.0) => {}
         Shape::Linear(deg) => parts.push(format!("{}deg", num(deg))),
         Shape::Corner(x, y) => parts.push(format!(
             "to {} {}",
