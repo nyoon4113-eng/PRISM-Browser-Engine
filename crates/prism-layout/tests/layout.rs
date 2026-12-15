@@ -708,3 +708,25 @@ fn grid_items_shrink_to_their_minimum_contribution() {
     assert_eq!([w("#a"), w("#b"), w("#c")], [40.0, 10.0, 0.0]);
     assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
 }
+
+#[test]
+fn grid_auto_placement_counts_row_items_and_named_spans() {
+    // Items on a fixed row widen the grid before the others are placed, so
+    // #d fits beside #a in the first row. `span line` alone is one track;
+    // `span 2 line` from line 1 runs to the second line called `line`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-rows:50px;grid-auto-columns:100px}}</style>\
+             <div class=g><div id=a style='grid-row:1/span 2'></div>\
+             <div style='grid-row:2/span 2'></div><div style='grid-row:1/span 3'></div>\
+             <div id=d></div></div>\
+             <div class=g style='grid-template-columns:50px [line] 100px 20px [line]'>\
+             <div id=e style='grid-column:span line'></div>\
+             <div id=f style='grid-row:2;grid-column:1/span 2 line'></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!([r("#d")[0], r("#d")[1] - r("#a")[1]], [100.0, 0.0]);
+    assert_eq!([r("#e")[2], r("#f")[2]], [50.0, 170.0]);
+}

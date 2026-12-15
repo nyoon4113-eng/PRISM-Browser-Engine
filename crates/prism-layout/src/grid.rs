@@ -317,17 +317,53 @@ fn span(l: Option<&Line>) -> Option<i32> {
     l.filter(|l| l.span).map(|l| l.number.max(1))
 }
 
+/// How many tracks a span `l` crosses from line `from`, forward or back.
+/// `span 2 name` runs to the second line called `name`; lines past the
+/// explicit grid all count as having every name (CSS Grid 8.3.1).
+fn span_from(t: &Template, from: i32, l: Option<&Line>, forward: bool) -> i32 {
+    let Some(n) = span(l) else { return 1 };
+    let Some(name) = l.and_then(|l| l.name.as_deref()) else {
+        return n;
+    };
+    let explicit = t.defs.len() as i32;
+    let named = |i: i32| {
+        !(0..=explicit).contains(&i)
+            || t.names
+                .get(i as usize)
+                .is_some_and(|ns| ns.iter().any(|x| &**x == name))
+    };
+    let step = if forward { 1 } else { -1 };
+    let (mut i, mut seen) = (from, 0);
+    while seen < n {
+        i += step;
+        seen += named(i) as i32;
+    }
+    (i - from).abs()
+}
+
+/// A span alone, with no line to count from, crosses as many tracks as it
+/// says; a span to a named line counts as 1 (CSS Grid 8.3.1).
+fn lone_span(l: Option<&Line>) -> Option<i32> {
+    span(l).map(|n| {
+        if l.is_some_and(|l| l.name.is_some()) {
+            1
+        } else {
+            n
+        }
+    })
+}
+
 /// Where an item goes along one axis: a line, a span, or nothing yet.
 fn resolve(t: &Template, start: Option<&Line>, end: Option<&Line>) -> (Option<i32>, i32) {
     match (line(t, start, false), line(t, end, true)) {
         (Some(s), Some(e)) if e < s => (Some(e), s - e),
         (Some(s), Some(e)) => (Some(s), (e - s).max(1)),
-        (Some(s), None) => (Some(s), span(end).unwrap_or(1)),
+        (Some(s), None) => (Some(s), span_from(t, s, end, true)),
         (None, Some(e)) => {
-            let n = span(start).unwrap_or(1);
+            let n = span_from(t, e, start, false);
             (Some(e - n), n)
         }
-        (None, None) => (None, span(start).or(span(end)).unwrap_or(1)),
+        (None, None) => (None, lone_span(start).or(lone_span(end)).unwrap_or(1)),
     }
 }
 
@@ -344,8 +380,11 @@ fn abs_lines(t: &Template, start: Option<&Line>, end: Option<&Line>) -> [Option<
     match (line(t, start, false), line(t, end, true)) {
         (Some(s), Some(e)) if e < s => [Some(e), Some(s)],
         (Some(s), Some(e)) => [Some(s), Some(e.max(s + 1))],
-        (Some(s), None) => [Some(s), span(end).map(|n| s + n)],
-        (None, Some(e)) => [span(start).map(|n| e - n), Some(e)],
+        (Some(s), None) => [Some(s), span(end).map(|_| s + span_from(t, s, end, true))],
+        (None, Some(e)) => [
+            span(start).map(|_| e - span_from(t, e, start, false)),
+            Some(e),
+        ],
         (None, None) => [None, None],
     }
 }
@@ -459,7 +498,7 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
     let mark = |used: &mut Vec<Vec<bool>>, ma: i32, ms: i32, mi: i32, mis: i32| {
         for r in ma..ma + ms {
             while used.len() <= r as usize {
-                used.push(vec![false; minor_count]);
+                used.push(Vec::new());
             }
             let row = &mut used[r as usize];
             for c in mi..mi + mis {
@@ -500,6 +539,11 @@ fn place(cx: &Cx, b: u32, w: f32, h: f32) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs
             placed[i] = Some((ma, ms, c, mis));
         }
     }
+    // Items placed on their row (or column) above widen the grid too.
+    let minor_count = placed
+        .iter()
+        .flatten()
+        .fold(minor_count, |n, p| n.max((p.2 + p.3) as usize));
     let (mut cur_ma, mut cur_mi) = (0i32, 0i32);
     for (i, w) in want.iter().enumerate() {
         if placed[i].is_some() {
