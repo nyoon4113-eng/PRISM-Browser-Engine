@@ -218,6 +218,21 @@ impl Boxes {
     }
 }
 
+/// The kind of box an element with this display makes.
+fn kind_of(display: Display) -> Kind {
+    match display {
+        Display::Inline => Kind::Inline,
+        Display::Flex => Kind::Flex,
+        Display::Grid => Kind::Grid,
+        Display::Table => Kind::Table,
+        Display::RowGroup => Kind::RowGroup,
+        Display::Row => Kind::Row,
+        Display::Cell => Kind::Cell,
+        Display::Caption => Kind::Caption,
+        _ => Kind::Block,
+    }
+}
+
 struct Builder<'a> {
     dom: &'a Dom,
     styler: &'a Styler,
@@ -317,20 +332,7 @@ impl Builder<'_> {
             }
             return;
         }
-        // Flex and grid items are blocks, whatever their display.
-        let parent_kind = self.boxes.list[parent as usize].kind;
-        let style = if matches!(parent_kind, Kind::Flex | Kind::Grid)
-            && (style.inline || style.display == Display::Inline)
-        {
-            let mut s = (*style).clone();
-            s.inline = false;
-            if s.display == Display::Inline {
-                s.display = Display::Block;
-            }
-            Arc::new(s)
-        } else {
-            style
-        };
+        let style = self.blockify(parent, style);
         if name == "br" {
             self.add(Kind::Break, Some(node), style, parent);
             return;
@@ -341,17 +343,7 @@ impl Builder<'_> {
             self.flag_out_of_flow(b);
             return;
         }
-        let kind = match style.display {
-            Display::Inline => Kind::Inline,
-            Display::Flex => Kind::Flex,
-            Display::Grid => Kind::Grid,
-            Display::Table => Kind::Table,
-            Display::RowGroup => Kind::RowGroup,
-            Display::Row => Kind::Row,
-            Display::Cell => Kind::Cell,
-            Display::Caption => Kind::Caption,
-            _ => Kind::Block,
-        };
+        let kind = kind_of(style.display);
         let list_item = style.list_item;
         let b = self.add(kind, Some(node), style, parent);
         if kind == Kind::Cell {
@@ -366,8 +358,52 @@ impl Builder<'_> {
         if list_item {
             self.marker(b, node);
         }
+        self.pseudo(node, b, prism_css::BEFORE);
         for child in dom.children(node) {
             self.node(child, b);
+        }
+        self.pseudo(node, b, prism_css::AFTER);
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Flex and grid items are blocks, whatever their display.
+    fn blockify(&self, parent: u32, style: Arc<BoxStyle>) -> Arc<BoxStyle> {
+        let parent_kind = self.boxes.list[parent as usize].kind;
+        if !matches!(parent_kind, Kind::Flex | Kind::Grid)
+            || !(style.inline || style.display == Display::Inline)
+        {
+            return style;
+        }
+        let mut s = (*style).clone();
+        s.inline = false;
+        if s.display == Display::Inline {
+            s.display = Display::Block;
+        }
+        Arc::new(s)
+    }
+
+    /// Adds the `::before` or `::after` box of `node`, if it has one, as
+    /// the last child of `parent` (the box of `node`).
+    fn pseudo(&mut self, node: NodeId, parent: u32, which: u8) {
+        let Some((css, text)) = self.styler.pseudo(self.dom, node, which) else {
+            return;
+        };
+        let style = self.blockify(parent, Arc::new(BoxStyle::new(css)));
+        let kind = match style.display {
+            Display::None | Display::Column | Display::Contents => return,
+            // An empty table, as the "clearfix" trick makes, is a block
+            // as tall as nothing; a table of text is close to a block too.
+            Display::Table => Kind::Block,
+            Display::RowGroup | Display::Row | Display::Cell | Display::Caption => Kind::Block,
+            d => kind_of(d),
+        };
+        let b = self.add(kind, None, style.clone(), parent);
+        self.flag_out_of_flow(b);
+        if !text.is_empty() {
+            let range = self.text(&text);
+            let t = self.add(Kind::Text, None, style, b);
+            self.boxes.list[t as usize].text = range;
         }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;

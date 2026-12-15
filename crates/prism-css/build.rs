@@ -258,7 +258,8 @@ fn value_type(words: &[&str]) -> String {
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
         | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "easing"
-        | "transform" | "origin" | "names" | "count" | "ratio" | "shadow" | "image" | "areas" => {
+        | "transform" | "origin" | "names" | "count" | "ratio" | "shadow" | "image" | "areas"
+        | "content" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),

@@ -141,6 +141,7 @@ grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
 grid-template-areas | no  | none         | areas
+content             | no  | normal       | content
 transform           | no  | none         | transform
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names

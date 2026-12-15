@@ -11,8 +11,9 @@
 //!   `cssparser` crate is used.
 //! - `props`: the property table, written by `build.rs` from
 //!   `properties.txt`. Adding a property is one row there.
-//! - `values`, `color`, `grid` and `decor` (shadows and gradients):
-//!   reading values, and working out computed ones.
+//! - `values`, `color`, `grid`, `decor` (shadows and gradients) and
+//!   `content` (the text of `::before` and `::after`): reading values,
+//!   and working out computed ones.
 //! - `sheet` and `shorthand`: rules, declarations, `@media` and
 //!   `@keyframes`.
 //! - `selector` and `bloom`: matching selectors right to left, with a
@@ -24,12 +25,14 @@
 //! - `cascade`: picking the winning declaration for each property.
 //! - `style`: computed styles, inheritance and initial values.
 //! - `styler`: styling a page level by level on prism-core beams, with
-//!   style sharing and restyling only what changed.
+//!   style sharing and restyling only what changed. `::before` and
+//!   `::after` are styled when layout asks for them.
 
 mod anim;
 mod bloom;
 mod cascade;
 mod color;
+mod content;
 mod decor;
 mod grid;
 mod hints;
@@ -48,6 +51,7 @@ pub use color::Color;
 pub use decor::{Gradient, Image, Shadow, Shape, Stop};
 pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
+pub use selector::{AFTER, BEFORE};
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Report, Styler};
@@ -64,6 +68,11 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
         return Vec::new();
     };
     dom.descendants(Dom::ROOT)
-        .filter(|&n| dom.kind(n) == NodeKind::Element && list.iter().any(|s| s.matches(n, dom)))
+        .filter(|&n| {
+            dom.kind(n) == NodeKind::Element
+                && list
+                    .iter()
+                    .any(|s| s.pseudo == selector::ELEMENT && s.matches(n, dom))
+        })
         .collect()
 }

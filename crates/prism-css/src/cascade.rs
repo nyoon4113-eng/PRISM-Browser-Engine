@@ -24,7 +24,7 @@
 use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
-use crate::selector::Selector;
+use crate::selector::{ELEMENT, Selector};
 use crate::sheet::{Decl, Sheet};
 use crate::values::Value;
 use crate::vars::Var;
@@ -44,14 +44,21 @@ struct Entry {
     key: u64,
 }
 
-/// Every rule of every sheet, sorted into buckets.
+/// Rules sorted by the most telling part of their last compound.
 #[derive(Default)]
-pub(crate) struct Cascade {
-    entries: Vec<Entry>,
+struct Buckets {
     by_id: Map<Box<str>, Vec<u32>>,
     by_class: Map<Box<str>, Vec<u32>>,
     by_tag: Map<Box<str>, Vec<u32>>,
     other: Vec<u32>,
+}
+
+/// Every rule of every sheet, sorted into buckets.
+#[derive(Default)]
+pub(crate) struct Cascade {
+    entries: Vec<Entry>,
+    /// The buckets for elements, for `::before` and for `::after`.
+    buckets: [Buckets; 3],
     /// For each name (id, class, attribute) that some rule tests on an
     /// ancestor, or on an earlier sibling: those rules. Changing such a
     /// name on an element can change the style of elements below it, or
@@ -105,11 +112,12 @@ impl Cascade {
     ) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
+        let b = &mut self.buckets[usize::from(selector.pseudo)];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
-            (Some(id), ..) => self.by_id.entry(id.clone()).or_default(),
-            (_, Some(class), _) => self.by_class.entry(class.clone()).or_default(),
-            (_, _, Some(tag)) => self.by_tag.entry(tag.clone()).or_default(),
-            _ => &mut self.other,
+            (Some(id), ..) => b.by_id.entry(id.clone()).or_default(),
+            (_, Some(class), _) => b.by_class.entry(class.clone()).or_default(),
+            (_, _, Some(tag)) => b.by_tag.entry(tag.clone()).or_default(),
+            _ => &mut b.other,
         };
         bucket.push(n);
         selector.outer_names(&mut |h, below, after| {
@@ -156,6 +164,26 @@ impl Cascade {
         ancestors: &Bloom,
         tested: &mut Vec<(u32, bool)>,
     ) -> Vec<u32> {
+        self.matched_for(ELEMENT, el, dom, ancestors, tested)
+    }
+
+    /// Whether any rule styles pseudo-element `pseudo` (like `::before`).
+    pub fn styles_pseudo(&self, pseudo: u8) -> bool {
+        let b = &self.buckets[usize::from(pseudo)];
+        !(b.by_id.is_empty() && b.by_class.is_empty() && b.by_tag.is_empty() && b.other.is_empty())
+    }
+
+    /// The rules for `el`'s pseudo-element `pseudo` (or for `el` itself,
+    /// with [`ELEMENT`]) that match, in cascade order.
+    pub fn matched_for(
+        &self,
+        pseudo: u8,
+        el: NodeId,
+        dom: &Dom,
+        ancestors: &Bloom,
+        tested: &mut Vec<(u32, bool)>,
+    ) -> Vec<u32> {
+        let b = &self.buckets[usize::from(pseudo)];
         let mut found: Vec<u32> = Vec::new();
         let mut look = |list: Option<&Vec<u32>>| {
             for &n in list.into_iter().flatten() {
@@ -170,17 +198,17 @@ impl Cascade {
             }
         };
         if let Some(id) = dom.id(el) {
-            look(self.by_id.get(id));
+            look(b.by_id.get(id));
         }
         let mut seen: Vec<&str> = Vec::new();
         for class in dom.classes(el) {
             if !seen.contains(&class) {
                 seen.push(class);
-                look(self.by_class.get(class));
+                look(b.by_class.get(class));
             }
         }
-        look(self.by_tag.get(dom.name(el)));
-        look(Some(&self.other));
+        look(b.by_tag.get(dom.name(el)));
+        look(Some(&b.other));
         found.sort_unstable_by_key(|&n| self.entries[n as usize].key);
         found
     }

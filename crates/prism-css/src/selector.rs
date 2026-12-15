@@ -117,10 +117,20 @@ pub(crate) struct Selector {
     pub specificity: u32,
     /// Hashes of names its ancestors must have, for the Bloom filter.
     pub ancestor_hashes: Vec<u32>,
-    /// Whether it can never match, like `p::before`, because PRISM does not
-    /// make boxes for pseudo-elements yet.
+    /// Whether it can never match, like `p::first-line`, because PRISM
+    /// does not make boxes for that pseudo-element.
     pub never: bool,
+    /// The pseudo-element it styles: [`ELEMENT`] for the element itself,
+    /// [`BEFORE`] or [`AFTER`] for the boxes `content` puts around it.
+    pub pseudo: u8,
 }
+
+/// The element itself, not a pseudo-element.
+pub const ELEMENT: u8 = 0;
+/// `::before`: a box at the start of the element.
+pub const BEFORE: u8 = 1;
+/// `::after`: a box at the end of the element.
+pub const AFTER: u8 = 2;
 
 /// Reads a comma-separated selector list. One bad selector spoils the
 /// whole list, as CSS says.
@@ -172,8 +182,11 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
     let mut never = false;
+    let mut pseudo = ELEMENT;
     loop {
-        compounds.push(p.compound(&mut never)?);
+        // A pseudo-element must be in the last compound.
+        never |= pseudo != ELEMENT;
+        compounds.push(p.compound(&mut never, &mut pseudo)?);
         let spaced = p.skip_space();
         let combinator = match p.toks.get(p.pos) {
             None => break,
@@ -192,7 +205,9 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     }
     compounds.reverse();
     combinators.reverse();
-    let specificity = compounds.iter().map(Compound::specificity).sum();
+    // A pseudo-element counts like a tag.
+    let specificity =
+        compounds.iter().map(Compound::specificity).sum::<u32>() + u32::from(pseudo != ELEMENT);
     let ancestor_hashes = ancestor_hashes(&compounds, &combinators);
     Some(Selector {
         compounds,
@@ -200,6 +215,7 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
         specificity,
         ancestor_hashes,
         never,
+        pseudo,
     })
 }
 
@@ -250,7 +266,7 @@ impl<'a> Reader<'a> {
         &rest[..len]
     }
 
-    fn compound(&mut self, never: &mut bool) -> Option<Compound> {
+    fn compound(&mut self, never: &mut bool, pseudo: &mut u8) -> Option<Compound> {
         let mut c = Compound::default();
         let start = self.pos;
         match self.peek() {
@@ -271,15 +287,18 @@ impl<'a> Reader<'a> {
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
                 Some(Tok::Colon) => match self.next()? {
                     // `::before` and other pseudo-elements.
-                    Tok::Colon => {
-                        *never = true;
-                        match self.next()? {
-                            Tok::Ident(_) => {}
-                            Tok::Function(_) => _ = self.block(),
-                            _ => return None,
+                    Tok::Colon => match self.next()? {
+                        Tok::Ident(name) => element_pseudo(name, never, pseudo),
+                        Tok::Function(_) => {
+                            *never = true;
+                            _ = self.block();
                         }
+                        _ => return None,
+                    },
+                    Tok::Ident(name) if is_old_pseudo_element(name) => {
+                        element_pseudo(name, never, pseudo);
                     }
-                    Tok::Ident(name) => c.pseudos.push(plain_pseudo(name, never)?),
+                    Tok::Ident(name) => c.pseudos.push(named_pseudo(&name.to_ascii_lowercase())?),
                     Tok::Function(name) => c.pseudos.push(function_pseudo(name, self.block())?),
                     _ => return None,
                 },
@@ -296,22 +315,36 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn plain_pseudo(name: &str, never: &mut bool) -> Option<Pseudo> {
-    let name = name.to_ascii_lowercase();
-    // Old one-colon spellings of pseudo-elements.
-    if ["before", "after", "first-line", "first-letter"].contains(&name.as_str()) {
-        *never = true;
-        return Some(Pseudo::Never);
-    }
-    named_pseudo(&name)
+/// The pseudo-elements CSS 2 wrote with one colon, like `:before`.
+fn is_old_pseudo_element(name: &str) -> bool {
+    ["before", "after", "first-line", "first-letter"]
+        .iter()
+        .any(|p| name.eq_ignore_ascii_case(p))
+}
+
+/// Notes a pseudo-element: `::before` and `::after` are styled; the
+/// others, and a second pseudo-element, never match.
+fn element_pseudo(name: &str, never: &mut bool, pseudo: &mut u8) {
+    let which = match name.to_ascii_lowercase().as_str() {
+        "before" => BEFORE,
+        "after" => AFTER,
+        _ => ELEMENT,
+    };
+    *never |= which == ELEMENT || *pseudo != ELEMENT;
+    *pseudo = which;
 }
 
 fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
     match name.as_str() {
-        "not" => return Some(Pseudo::Not(parse_list(args)?)),
+        // Pseudo-elements cannot be inside these.
+        "not" => {
+            let list = parse_list(args)?;
+            return (list.iter().all(|s| s.pseudo == ELEMENT)).then_some(Pseudo::Not(list));
+        }
         "is" | "matches" | "-webkit-any" | "where" => {
-            let list = parse_forgiving(args);
+            let mut list = parse_forgiving(args);
+            list.retain(|s| s.pseudo == ELEMENT);
             let counts = name != "where";
             return Some(Pseudo::Is { list, counts });
         }

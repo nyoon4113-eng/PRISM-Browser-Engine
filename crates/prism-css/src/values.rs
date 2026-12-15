@@ -237,6 +237,9 @@ pub(crate) enum Type {
     GridLine,
     /// `grid-template-areas`: `none` or strings of cell names.
     Areas,
+    /// `content`: `normal`, `none`, or the text of `::before` and
+    /// `::after` (see `content.rs`).
+    Content,
     /// Values of the inner type, separated by commas, like the
     /// `animation-*` properties take.
     List(&'static Type),
@@ -314,6 +317,7 @@ impl Type {
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
             Type::Tracks | Type::Transform | Type::Names | Type::Areas => &["none"],
+            Type::Content => &["normal", "none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
@@ -414,6 +418,7 @@ impl Type {
             Type::AutoTracks => grid::tracks(input, false),
             Type::GridLine => grid::line(input),
             Type::Areas => grid::areas(input),
+            Type::Content => input.attempt(crate::content::parse),
             Type::Length { min0, percent, .. } => length(input, *min0, *percent),
             Type::LineWidth => length(input, true, false),
             Type::FontSize => length(input, true, true),
@@ -567,6 +572,7 @@ impl Type {
                 return parts.join(" ");
             }
             (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Content, Value::List(parts)) => return crate::content::to_css(parts),
             (Type::Ratio, Value::List(parts)) => {
                 let n = parts.len();
                 let lead = if n == 3 { "auto " } else { "" };

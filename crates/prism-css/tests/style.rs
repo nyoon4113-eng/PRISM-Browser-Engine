@@ -5,7 +5,7 @@
 //! Tests for the style stage: the property table, values, selectors,
 //! the cascade, inheritance, style sharing and restyling.
 
-use prism_css::{COUNT, Declarations, Prop, Styler};
+use prism_css::{AFTER, BEFORE, COUNT, Declarations, Prop, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
 
 fn page(html: &str) -> (Dom, Styler) {
@@ -834,4 +834,44 @@ fn old_attributes_style_their_elements() {
         get(&dom, &styler, "f", "font-family"),
         "Verdana, sans-serif"
     );
+}
+
+#[test]
+fn before_and_after_get_their_own_style_and_text() {
+    let (dom, styler) = page(
+        r#"<style>
+          p { color: rgb(1, 2, 3) }
+          #a::before { content: "[" attr(title) "] "; font-weight: bold }
+          #a:after { content: open-quote "x" close-quote; color: red }
+          #b::before { content: none }
+          #c::before { color: blue }
+          .row::after { content: ""; display: table; clear: both }
+          #d::before::after, #d::first-line { content: "never" }
+          :is(#d::before) { color: red }
+        </style>
+        <p id=a title="Hi">text</p><p id=b>b</p><p id=c>c</p>
+        <div id=e class=row></div><p id=d>d</p>"#,
+    );
+    let (before, text) = styler.pseudo(&dom, by_id(&dom, "a"), BEFORE).unwrap();
+    assert_eq!(text, "[Hi] ");
+    assert_eq!(before.value("font-weight").as_deref(), Some("700"));
+    // Inherited from the element.
+    assert_eq!(before.value("color").as_deref(), Some("rgb(1, 2, 3)"));
+    let (after, text) = styler.pseudo(&dom, by_id(&dom, "a"), AFTER).unwrap();
+    assert_eq!(text, "\u{201c}x\u{201d}");
+    assert_eq!(after.value("color").as_deref(), Some("rgb(255, 0, 0)"));
+    // `none`, and no `content` at all, make no box.
+    assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
+    assert!(styler.pseudo(&dom, by_id(&dom, "c"), BEFORE).is_none());
+    let (row, text) = styler.pseudo(&dom, by_id(&dom, "e"), AFTER).unwrap();
+    assert_eq!(
+        (text.as_str(), row.value("clear").as_deref()),
+        ("", Some("both"))
+    );
+    assert!(styler.pseudo(&dom, by_id(&dom, "d"), BEFORE).is_none());
+    assert!(styler.pseudo(&dom, by_id(&dom, "d"), AFTER).is_none());
+    // Pseudo-element rules leave the element itself alone.
+    let d = styler.style_of(&dom, by_id(&dom, "d")).unwrap();
+    assert_eq!(d.value("color").as_deref(), Some("rgb(1, 2, 3)"));
+    assert!(prism_css::select(&dom, "p::before").is_empty());
 }

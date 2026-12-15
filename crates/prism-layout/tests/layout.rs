@@ -216,3 +216,22 @@ fn grid_template_sets_rows_columns_and_areas() {
     assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 40.0, 30.0]);
     assert_eq!(rect(&dom, &page, "#b"), [40.0, 0.0, 260.0, 30.0]);
 }
+
+#[test]
+fn before_and_after_make_boxes() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.row::after{{content:'';display:table;clear:both}} #a::before{{content:'ab'}}
+             #b::after{{content:'xyz';display:block;height:7px}}</style>
+             <div id=r class=row><div style='float:left;width:30px;height:20px'></div></div>
+             <div><span id=a style='display:inline-block'>cd</span></div><div id=b>x</div>"
+        ),
+        false,
+    );
+    // The clearfix box below the float makes the row as tall as it.
+    assert_eq!(rect(&dom, &page, "#r")[3], 20.0);
+    // `ab` comes before `cd`: four letters of 10px.
+    assert_eq!(rect(&dom, &page, "#a")[2], 40.0);
+    // A line of text, then the 7px `::after` block.
+    assert_eq!(rect(&dom, &page, "#b")[3], 17.0);
+}

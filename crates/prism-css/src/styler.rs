@@ -369,6 +369,33 @@ impl Styler {
         self.read().records[number as usize].0.clone()
     }
 
+    /// The style and text of element `el`'s `::before` (with
+    /// [`BEFORE`](crate::BEFORE)) or `::after` box, if it has one: some rule
+    /// styles it, and its `content` is not `normal` or `none`. Worked out
+    /// when asked, since few elements have them; `el` must be styled.
+    pub fn pseudo(&self, dom: &Dom, el: NodeId, which: u8) -> Option<(Arc<ComputedStyle>, String)> {
+        let st = self.read();
+        if !st.cascade.styles_pseudo(which) {
+            return None;
+        }
+        let ancestors = st.filters.get(dom.parent(el)?.index())?;
+        let matched = st
+            .cascade
+            .matched_for(which, el, dom, ancestors, &mut Vec::new());
+        if matched.is_empty() {
+            return None;
+        }
+        let declared = st.cascade.values(&matched, &[], &[]);
+        let custom = st.cascade.vars(&matched, &[]);
+        let own = &st.records[dom.style(el)? as usize].0;
+        let style = ComputedStyle::compute(&declared, &custom, own, false, &st.env);
+        let crate::Value::List(_) = style.content() else {
+            return None;
+        };
+        let text = crate::content::text(style.content(), dom, el);
+        Some((Arc::new(style), text))
+    }
+
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
     /// at the next [`Styler::style_page`].
     pub fn set_viewport(&mut self, width: f32, height: f32) {
