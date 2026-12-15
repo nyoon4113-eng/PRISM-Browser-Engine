@@ -1,0 +1,29 @@
+# Temporary: runs the render benchmark on pushes to work branches before a
+# pull request is open. Removed again before the pull request is merged.
+name: Preview
+
+on:
+  push:
+    branches: [render-bench]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Save the pages and print them, packed, for copying into the repository
+        run: |
+          node bench/render/capture.mjs captured
+          ls -la captured
+          for f in captured/*.html; do
+            echo "PAGE-BEGIN $(basename "$f") $(sha256sum "$f" | cut -c1-64)"
+            gzip -9c "$f" | base64 -w 0
+            echo
+            echo "PAGE-END"
+          done
