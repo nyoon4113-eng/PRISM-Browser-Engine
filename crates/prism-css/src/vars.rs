@@ -32,11 +32,16 @@ pub(crate) struct Var {
 /// A declaration that uses `var()`, kept until an element's custom
 /// properties are known. For a shorthand, each longhand gets one, with
 /// its place among the shorthand's longhands.
-#[derive(Debug)]
 pub struct Pending {
     pub(crate) toks: Arc<[Tok]>,
     pub(crate) short: Option<(&'static Shorthand, u8)>,
     pub(crate) text: Box<str>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pending({:?})", self.text)
+    }
 }
 
 impl PartialEq for Pending {
