@@ -94,7 +94,17 @@ jobs:
             document.getElementById('rects').textContent = out.join('\n');
           });
           JS
-          for p in github mdn bbc-news hacker-news; do
+          cat > bench/pages/probe.html <<'HTML'
+          <!doctype html><html><head><style>body{margin:0;font-family:sans-serif} div{font-size:14px;line-height:1.6} img{vertical-align:middle} .b img{vertical-align:baseline}</style></head><body>
+          <div id=d1>From <img id=i1 src="x.png" alt="Page semi-protected" width=20 height=20></div>
+          <div id=d2 class=b>From <img id=i2 src="x.png" alt="Page semi-protected" width=20 height=20></div>
+          <div id=d3>From <img id=i3 src="x.png" alt="Page semi-protected"></div>
+          <div id=d4>From <img id=i4 src="x.png" alt="Page" width=10 height=10></div>
+          <div id=d5 style="font-size:16px;line-height:normal">From <img id=i5 src="x.png" alt="Page semi" width=20 height=20></div>
+          <div id=d6>From text</div>
+          </body></html>
+          HTML
+          for p in probe wikipedia github mdn bbc-news hacker-news; do
             cp bench/pages/$p.html /tmp/boxes/$p.html
             echo "<script src=rects.js></script>" >> /tmp/boxes/$p.html
             cargo run -q --release -p prism-viewer --example boxes -- bench/pages/$p.html > /tmp/boxes/$p.prism
