@@ -165,7 +165,8 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>, vars_out: &mut Vec<Var>) {
         match name {
             Name::Long(prop) => out.push(decl(prop, pending(None))),
             Name::Short(sh) => out.extend(
-                (0..sh.longhands.len()).map(|i| decl(sh.longhands[i], pending(Some((sh, i as u8))))),
+                (0..sh.longhands.len())
+                    .map(|i| decl(sh.longhands[i], pending(Some((sh, i as u8))))),
             ),
         }
         return;
@@ -213,7 +214,9 @@ pub(crate) fn read_pending(prop: Prop, p: &Pending, toks: &[Tok]) -> Option<Valu
     }
     match p.short {
         None => prop.info().ty.parse(&mut input).filter(|_| input.at_end()),
-        Some((sh, i)) => shorthand::expand(sh, &mut input)?.into_iter().nth(i as usize),
+        Some((sh, i)) => shorthand::expand(sh, &mut input)?
+            .into_iter()
+            .nth(i as usize),
     }
 }
 

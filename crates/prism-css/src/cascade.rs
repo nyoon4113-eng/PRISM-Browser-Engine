@@ -82,7 +82,12 @@ impl Cascade {
                 for selector in rule.selectors {
                     order += 1;
                     if !selector.never {
-                        c.add(selector, (rule.decls.clone(), rule.vars.clone()), author, order);
+                        c.add(
+                            selector,
+                            (rule.decls.clone(), rule.vars.clone()),
+                            author,
+                            order,
+                        );
                     }
                 }
             }
@@ -214,7 +219,11 @@ impl Cascade {
         let mut found: Vec<(u8, &Var)> = Vec::new();
         for &n in matched {
             let e = &self.entries[n as usize];
-            found.extend(e.vars.iter().map(|v| (level(e.author, false, v.important), v)));
+            found.extend(
+                e.vars
+                    .iter()
+                    .map(|v| (level(e.author, false, v.important), v)),
+            );
         }
         found.extend(inline.iter().map(|v| (level(true, true, v.important), v)));
         // Stable, so rules of one level stay in cascade order.

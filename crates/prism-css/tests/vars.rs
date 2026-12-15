@@ -68,9 +68,8 @@ fn custom_properties_use_each_other() {
 
 #[test]
 fn shorthands_with_var() {
-    let (dom, s) = styled(
-        "<style>:root { --s: 1px 2px } #a { margin: var(--s) 3px }</style><div id=a></div>",
-    );
+    let (dom, s) =
+        styled("<style>:root { --s: 1px 2px } #a { margin: var(--s) 3px }</style><div id=a></div>");
     assert_eq!(value(&dom, &s, "a", "margin-top"), "1px");
     assert_eq!(value(&dom, &s, "a", "margin-right"), "2px");
     assert_eq!(value(&dom, &s, "a", "margin-bottom"), "3px");
