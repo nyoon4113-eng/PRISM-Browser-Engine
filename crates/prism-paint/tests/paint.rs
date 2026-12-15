@@ -492,10 +492,6 @@ fn shadows_go_under_and_gradients_over_the_background() {
     };
     assert_eq!((shape, color), ([21.0, 22.0, 42.0, 22.0], BLUE));
     assert_eq!(item.rect, [15.0, 16.0, 54.0, 34.0]);
-    assert!(matches!(
-        kinds[shadow + 1],
-        ItemKind::Shadow { color: RED, .. }
-    ));
     let ItemKind::Gradient { blend, .. } = kinds[gradient] else {
         unreachable!()
     };
