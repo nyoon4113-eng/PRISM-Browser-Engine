@@ -49,23 +49,24 @@ jobs:
         run: |
           mkdir -p crates/prism-viewer/examples
           cat > crates/prism-viewer/examples/boxes.rs <<'RS'
-          use prism_css::Styler;
+          use prism_css::{Prop, Styler};
           use prism_dom::{Dom, NodeId, NodeKind};
           use prism_layout::{Layout, Page};
           use prism_text::TextShaper;
           use std::sync::Arc;
-          fn walk(dom: &Dom, page: &Page, n: NodeId, depth: usize, lines: &mut usize) {
+          fn walk(dom: &Dom, st: &Styler, page: &Page, n: NodeId, depth: usize, lines: &mut usize) {
               if *lines > 260 { return; }
               if dom.kind(n) == NodeKind::Element {
                   if let Some(r) = page.rect(n) {
                       if r[1] > 1200.0 { return; }
                       let id = dom.attr(n, "id").map(|v| format!("#{v}")).unwrap_or_default();
                       let class = dom.attr(n, "class").map(|v| format!(".{}", v.split_whitespace().collect::<Vec<_>>().join("."))).unwrap_or_default();
-                      println!("{}{}{}{} {:?}", "  ".repeat(depth), dom.name(n), id, class, r.map(|v| v.round()));
+                      let c = st.style_of(dom, n).unwrap();
+                      println!("{}{}{}{} {:?} fs={} lh={:?} d={:?} va={:?}", "  ".repeat(depth), dom.name(n), id, class, r.map(|v| v.round()), c.font_size_px(), c.get(Prop::LineHeight), c.get(Prop::Display), c.get(Prop::VerticalAlign));
                       *lines += 1;
                   }
               }
-              for c in dom.children(n) { walk(dom, page, c, depth + 1, lines); }
+              for c in dom.children(n) { walk(dom, st, page, c, depth + 1, lines); }
           }
           fn main() {
               let html = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
@@ -76,10 +77,11 @@ jobs:
               let mut layout = Layout::new(false);
               layout.set_shaper(Arc::new(TextShaper::default()));
               let (page, _) = layout.layout(&dom, &styler, [1280.0, 800.0]);
-              walk(&dom, &page, Dom::ROOT, 0, &mut 0);
+              walk(&dom, &styler, &page, Dom::ROOT, 0, &mut 0);
           }
           RS
-          for p in rust-book lobsters; do echo "=== $p"; cargo run -q --release -p prism-viewer --example boxes -- bench/pages/$p.html | grep -v ' \[0.0, 0.0, 0.0, 0.0\]' | head -200; done
+          printf '%b' '<!DOCTYPE html><style>body{margin:0;font:16px sans-serif} img{width:16px;height:16px;vertical-align:middle;margin-bottom:-5px}</style><div id=byline><a id=a href=x><img width=16 height=16 src=x alt=""></a>\n <span id=via> via </span><a href=y>someone</a></div><div id=r style="display:flex"><div id=rb style="margin:0 15px"><a href=p><span id=s1 style="padding:0 8px;line-height:50px"><svg style="width:1em;height:1em"></svg></span></a>\n <a href=g><span id=s2 style="padding:0 8px;line-height:50px"><svg style="width:1em;height:1em"></svg></span></a></div></div>' > /tmp/snip.html
+          for p in /tmp/snip bench/pages/rust-book bench/pages/lobsters; do echo "=== $p"; cargo run -q --release -p prism-viewer --example boxes -- $p.html | grep -v ' \[0.0, 0.0, 0.0, 0.0\]' | head -200; done
 
   profile:
     runs-on: ubuntu-latest
