@@ -784,9 +784,19 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
         };
         let have: f32 = span.map(|i| base[i]).sum::<f32>() + gap * (a.span - 1) as f32;
         if ask > have {
-            let add = (ask - have) / flex.len() as f32;
+            // By their flex factors, as `1fr 2fr` share in that ratio.
+            let fr = |i: usize| match defs[i].max {
+                Br::Fr(f) => f,
+                _ => 0.0,
+            };
+            let sum: f32 = flex.iter().map(|&i| fr(i)).sum();
             for &i in &flex {
-                base[i] += add;
+                base[i] += (ask - have)
+                    * if sum > 0.0 {
+                        fr(i) / sum
+                    } else {
+                        1.0 / flex.len() as f32
+                    };
             }
         }
     }

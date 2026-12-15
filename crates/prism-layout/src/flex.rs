@@ -322,11 +322,13 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             && !wraps(s);
         let fit = if stretch { Fit::Fill } else { Fit::Shrink(cbw) };
         set_width(cx, v, c, cbw, cbh, fit);
+        // Flex items keep the margins they set: the flow's rule that the
+        // end margin takes what is left does not apply, and auto ones are
+        // worked out later.
+        let (margin, _, _) = crate::layout::sides(cx, c, cbw);
         let o = v.set(c);
-        for i in 0..4 {
-            if st.margin[i].is_none() {
-                o.margin[i] = 0.0;
-            }
+        for (i, m) in margin.into_iter().enumerate() {
+            o.margin[i] = if st.margin[i].is_none() { 0.0 } else { m };
         }
         if column {
             // Percentage heights look at the container's height.
@@ -490,9 +492,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 for l in &mut line_cross {
                     *l += add;
                 }
-                Align::Start
+                Align::FlexStart
             }
             a => a,
+        };
+        // `start` and `end` keep their sides when `wrap-reverse` turns the
+        // lines over; only the flex values turn with them.
+        let ac = match (ac, s.flex_wrap == kw::flex_wrap::WRAP_REVERSE) {
+            (Align::Start, true) => Align::End,
+            (Align::End, true) => Align::Start,
+            (a, _) => a,
         };
         (cross_start, cross_between) = distribute(ac, free, d.lines.len());
     }

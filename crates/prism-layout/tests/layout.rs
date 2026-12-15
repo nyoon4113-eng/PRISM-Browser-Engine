@@ -471,3 +471,36 @@ fn a_spanning_item_grows_rows_up_to_their_limits_first() {
     assert_eq!(rect(&dom, &page, "#g")[3], 29.0);
     assert_eq!(rect(&dom, &page, "#a")[3], 0.0);
 }
+
+#[test]
+fn flex_lines_and_stretch_follow_chrome() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;flex-direction:column;flex-wrap:wrap-reverse;\
+             align-content:end'><div id=a style='width:126px;height:87px'></div></div>\
+             <div style='display:flex;flex-direction:column'>\
+             <div id=b style='height:77px;aspect-ratio:1/1'></div></div>"
+        ),
+        false,
+    );
+    // `end` stays at the right when wrap-reverse turns the lines over.
+    assert_eq!(rect(&dom, &page, "#a")[0], 800.0 - 126.0);
+    // A stretched item fills the line; its margin does not take the room.
+    assert_eq!(rect(&dom, &page, "#b")[2], 800.0);
+}
+
+#[test]
+fn items_crossing_fr_rows_share_by_flex_factor() {
+    // Chrome: the item spans rows of 3fr, 2fr and 3fr, so one fr is
+    // 119 / 8 and the five rows are 193.375px together.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;grid-template-columns:minmax(29px,2fr);\
+             grid-template-rows:3fr;grid-auto-rows:2fr 3fr;align-items:flex-start'>\
+             <div style='width:3px;grid-row:2'></div>\
+             <div style='width:96px;height:119px;grid-column:1;grid-row:span 3'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#g")[3], 193.375);
+}
