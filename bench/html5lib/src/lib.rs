@@ -31,7 +31,7 @@
 //! namespace, as `<svg svg>`, and a `<template>`'s contents sit under a
 //! line that says `content`.
 
-use prism_dom::{Dom, NodeId, NodeKind};
+use prism_dom::{Dom, Namespace, NodeId, NodeKind};
 
 /// One tree-construction test.
 #[derive(Debug, Clone, Default)]
@@ -57,10 +57,6 @@ pub enum Skip {
     ScriptOn,
     /// It reads a fragment, as `innerHTML` does; PRISM has no way to yet.
     Fragment,
-    /// Its tree holds what the Tiny DOM doesn't store: comments (and
-    /// processing instructions), a doctype, SVG or MathML elements, or a
-    /// template's contents.
-    Unstored,
 }
 
 impl Skip {
@@ -68,7 +64,6 @@ impl Skip {
         match self {
             Self::ScriptOn => "need scripting on",
             Self::Fragment => "read a fragment",
-            Self::Unstored => "need nodes the Tiny DOM doesn't store",
         }
     }
 }
@@ -79,19 +74,7 @@ impl Test {
         if self.scripting == Some(true) {
             return Some(Skip::ScriptOn);
         }
-        if self.fragment.is_some() {
-            return Some(Skip::Fragment);
-        }
-        let unstored = self.document.lines().any(|line| {
-            let node = line.trim_start();
-            node.starts_with("<!--")
-                || node.starts_with("<!DOCTYPE")
-                || node.starts_with("<?")
-                || node.starts_with("<svg ")
-                || node.starts_with("<math ")
-                || node == "content"
-        });
-        unstored.then_some(Skip::Unstored)
+        self.fragment.is_some().then_some(Skip::Fragment)
     }
 }
 
@@ -168,18 +151,69 @@ fn write_node(dom: &Dom, node: NodeId, depth: usize, out: &mut String) {
         NodeKind::Text => {
             out.push_str(&format!("{indent}\"{}\"\n", dom.name(node)));
         }
+        NodeKind::Comment => out.push_str(&format!("{indent}<!-- {} -->\n", dom.name(node))),
+        NodeKind::Doctype => {
+            let name = dom.name(node);
+            match dom.doctype_ids(node) {
+                (None, None) => out.push_str(&format!("{indent}<!DOCTYPE {name}>\n")),
+                (p, s) => out.push_str(&format!(
+                    "{indent}<!DOCTYPE {name} \"{}\" \"{}\">\n",
+                    p.unwrap_or(""),
+                    s.unwrap_or("")
+                )),
+            }
+        }
         NodeKind::Element => {
-            out.push_str(&format!("{indent}<{}>\n", dom.name(node)));
-            let mut attrs: Vec<(&str, &str)> = dom.attrs(node).collect();
+            let ns = dom.namespace(node);
+            let prefix = match ns {
+                Namespace::Html => "",
+                Namespace::Svg => "svg ",
+                Namespace::MathMl => "math ",
+            };
+            out.push_str(&format!("{indent}<{prefix}{}>\n", dom.name(node)));
+            let mut attrs: Vec<(String, &str)> = dom
+                .attrs(node)
+                .map(|(n, v)| (attr_name(n, ns), v))
+                .collect();
             attrs.sort_unstable();
             for (name, value) in attrs {
                 out.push_str(&format!("{indent}  {name}=\"{value}\"\n"));
+            }
+            if let Some(content) = dom.template_content(node) {
+                out.push_str(&format!("{indent}  content\n"));
+                for child in dom.children(content) {
+                    write_node(dom, child, depth + 2, out);
+                }
             }
             for child in dom.children(node) {
                 write_node(dom, child, depth + 1, out);
             }
         }
-        NodeKind::Document => {}
+        NodeKind::Document | NodeKind::Fragment => {}
+    }
+}
+
+/// An attribute's name as html5lib writes it: on SVG and MathML
+/// elements, the XLink, XML and XMLNS ones show their namespace, as
+/// `xlink href`.
+fn attr_name(name: &str, ns: Namespace) -> String {
+    const NAMESPACED: [&str; 11] = [
+        "xlink:actuate",
+        "xlink:arcrole",
+        "xlink:href",
+        "xlink:role",
+        "xlink:show",
+        "xlink:title",
+        "xlink:type",
+        "xml:lang",
+        "xml:space",
+        "xmlns",
+        "xmlns:xlink",
+    ];
+    if ns != Namespace::Html && NAMESPACED.contains(&name) {
+        name.replacen(':', " ", 1)
+    } else {
+        name.to_owned()
     }
 }
 
@@ -220,20 +254,14 @@ mod tests {
     }
 
     #[test]
-    fn spots_trees_the_tiny_dom_cannot_hold() {
-        for tree in [
-            "<!-- x -->",
-            "<?x ?>",
-            "<!DOCTYPE html>",
-            "  <svg svg>",
-            "  <math math>",
-            "  content",
-        ] {
-            let test = Test {
-                document: format!("<html>\n{tree}"),
-                ..Test::default()
-            };
-            assert_eq!(test.skip(), Some(Skip::Unstored), "{tree}");
-        }
+    fn writes_comments_doctypes_svg_and_templates() {
+        let dom = Dom::from_html(
+            "<!DOCTYPE html><!--a--><svg viewbox=1><path/></svg><template>t</template>",
+        );
+        assert_eq!(
+            dump(&dom),
+            "<!DOCTYPE html>\n<!-- a -->\n<html>\n  <head>\n  <body>\n    <svg svg>\n      \
+             viewBox=\"1\"\n      <svg path>\n    <template>\n      content\n        \"t\""
+        );
     }
 }

@@ -13,15 +13,17 @@
 //! - **Formatting that overlaps.** `<b>`, `<i>`, `<a>`, `<font>` and the
 //!   other formatting elements carry on past a block that closes them, and
 //!   `<b><i></b></i>` is untangled the way browsers do.
-//! - **Character references.** `&amp;`, `&#169;`, `&#xA9;` and the common
-//!   named ones are decoded; unknown names are kept as written.
+//! - **Character references.** `&amp;`, `&#169;`, `&#xA9;` and all the
+//!   named ones are decoded (see the `refs` module).
 //!
 //! It skips the rarer rules: moving stray text out of tables, blocks inside
 //! formatting elements, `<template>`, frames, SVG and MathML. PRISM runs no
 //! scripts yet, so `<noscript>` holds markup, as in a browser with
 //! JavaScript off.
 
-use crate::dom::{Dom, NodeId, NodeKind};
+use crate::dom::{Dom, Namespace, NodeId, NodeKind};
+use crate::foreign;
+use crate::refs::decode;
 use std::borrow::Cow;
 
 /// Elements that never have children.
@@ -97,19 +99,6 @@ const SPECIAL: [&str; 83] = [
     "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
 ];
 
-/// Named character references, the ones pages use most.
-#[rustfmt::skip]
-const NAMED: [(&str, char); 44] = [
-    ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", '\u{a0}'),
-    ("copy", '©'), ("reg", '®'), ("trade", '™'), ("mdash", '—'), ("ndash", '–'), ("hellip", '…'),
-    ("laquo", '«'), ("raquo", '»'), ("lsquo", '‘'), ("rsquo", '’'), ("ldquo", '“'), ("rdquo", '”'),
-    ("sbquo", '‚'), ("bdquo", '„'), ("bull", '•'), ("middot", '·'), ("times", '×'),
-    ("divide", '÷'), ("deg", '°'), ("plusmn", '±'), ("para", '¶'), ("sect", '§'), ("cent", '¢'),
-    ("pound", '£'), ("euro", '€'), ("yen", '¥'), ("frac12", '½'), ("frac14", '¼'), ("frac34", '¾'),
-    ("shy", '\u{ad}'), ("ensp", '\u{2002}'), ("emsp", '\u{2003}'), ("thinsp", '\u{2009}'),
-    ("zwnj", '\u{200c}'), ("zwj", '\u{200d}'), ("larr", '←'), ("rarr", '→'), ("minus", '−'),
-];
-
 /// A tag's attributes. Most names are already lowercase and most values
 /// have no references, so both borrow from the page.
 type Attrs<'a> = Vec<(Cow<'a, str>, Cow<'a, str>)>;
@@ -124,29 +113,24 @@ pub(crate) fn load(html: &str) -> Dom {
         };
         b.text(&rest[..lt]);
         rest = &rest[lt..];
-        if let Some(r) = rest.strip_prefix("<!--") {
-            rest = r.find("-->").map_or("", |end| &r[end + 3..]);
-        } else if rest.starts_with("<!") || rest.starts_with("<?") {
-            if rest
-                .get(2..9)
-                .is_some_and(|d| d.eq_ignore_ascii_case("doctype"))
-            {
-                b.quirks = false;
-            }
-            rest = after(rest, '>');
+        if rest.starts_with("<!")
+            || rest.starts_with("<?")
+            || rest.starts_with("</") && !rest[2..].starts_with(|c: char| c.is_ascii_alphabetic())
+        {
+            rest = b.markup(rest);
         } else if let Some(r) = rest.strip_prefix("</") {
-            let end = r.find('>').unwrap_or(r.len());
+            let end = find(r, b'>').unwrap_or(r.len());
             b.end(&lower(r[..end].trim()));
             rest = after(r, '>');
         } else if rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let (tag, attrs, r) = read_tag(&rest[1..]);
-            let element = b.start(&tag, &attrs);
+            let (tag, attrs, closed, r) = read_tag(&rest[1..]);
+            let element = b.start(&tag, &attrs, closed);
             rest = r;
-            if RAW.contains(&&*tag) {
+            if RAW.contains(&&*tag) && b.dom.namespace(element) == Namespace::Html {
                 let end = raw_end(rest, &tag);
                 let text = &rest[..end];
                 let text = match &*tag {
-                    "title" | "textarea" => decode(text),
+                    "title" | "textarea" => decode(text, false),
                     _ => Cow::Borrowed(text),
                 };
                 if !text.is_empty() {
@@ -166,16 +150,81 @@ pub(crate) fn load(html: &str) -> Dom {
     b.dom
 }
 
-/// Reads a start tag after its `<`: its name, its attributes, and the rest.
-fn read_tag(s: &str) -> (Cow<'_, str>, Attrs<'_>, &str) {
+/// Reads a comment after its `<!--`: its text, and the rest.
+fn read_comment(s: &str) -> (&str, &str) {
+    for start in ["->", ">"] {
+        if let Some(rest) = s.strip_prefix(start) {
+            return ("", rest);
+        }
+    }
+    let mut from = 0;
+    while let Some(at) = s[from..].find("--").map(|at| at + from) {
+        for end in [">", "!>"] {
+            if s[at + 2..].starts_with(end) {
+                return (&s[..at], &s[at + 2 + end.len()..]);
+            }
+        }
+        from = at + 1;
+    }
+    // The page ended inside the comment.
+    let text = ["--!", "--", "-"].iter().find_map(|t| s.strip_suffix(t));
+    (text.unwrap_or(s), "")
+}
+
+/// Reads a doctype after `<!DOCTYPE`: its name and its public and system
+/// ids, each `None` when missing, and the rest.
+fn read_doctype(s: &str) -> (String, Option<&str>, Option<&str>, &str) {
+    let end = s.find('>').unwrap_or(s.len());
+    let rest = s.get(end + 1..).unwrap_or("");
+    let s = s[..end].trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let name_end = s.find(|c: char| c.is_ascii_whitespace()).unwrap_or(s.len());
+    let name = s[..name_end].to_ascii_lowercase().replace('\0', "\u{fffd}");
+    let mut s = s[name_end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let (mut public, mut system) = (None, None);
+    let keyword = s.get(..6).map(str::to_ascii_lowercase);
+    match keyword.as_deref() {
+        Some("public") => {
+            s = &s[6..];
+            public = quoted(&mut s);
+            if public.is_some() {
+                system = quoted(&mut s);
+            }
+        }
+        Some("system") => {
+            s = &s[6..];
+            system = quoted(&mut s);
+        }
+        _ => {}
+    }
+    (name, public, system, rest)
+}
+
+/// A quoted doctype id at the start of `s`, moving `s` past it.
+fn quoted<'a>(s: &mut &'a str) -> Option<&'a str> {
+    let t = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let q = t.chars().next().filter(|&c| c == '"' || c == '\'')?;
+    let close = t[1..].find(q).map_or(t.len(), |e| e + 1);
+    *s = t.get(close + 1..).unwrap_or("");
+    Some(&t[1..close])
+}
+
+/// Reads a start tag after its `<`: its name, its attributes, whether it
+/// ends with `/>`, and the rest.
+fn read_tag(s: &str) -> (Cow<'_, str>, Attrs<'_>, bool, &str) {
     let name_end = s
         .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
         .unwrap_or(s.len());
     let tag = lower(&s[..name_end]);
     let mut attrs = Attrs::new();
     let mut rest = &s[name_end..];
+    let mut closed = false;
     loop {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if let Some(r) = rest.strip_prefix('/') {
+            closed = r.starts_with('>');
+            rest = r;
+            continue;
+        }
         if rest.is_empty() {
             break;
         }
@@ -195,7 +244,7 @@ fn read_tag(s: &str) -> (Cow<'_, str>, Attrs<'_>, &str) {
                 let r = r.trim_start_matches(|c: char| c.is_ascii_whitespace());
                 match r.chars().next() {
                     Some(q @ ('"' | '\'')) => {
-                        let end = r[1..].find(q).map_or(r.len(), |e| e + 1);
+                        let end = find(&r[1..], q as u8).map_or(r.len(), |e| e + 1);
                         rest = r.get(end + 1..).unwrap_or("");
                         &r[1..end]
                     }
@@ -211,10 +260,10 @@ fn read_tag(s: &str) -> (Cow<'_, str>, Attrs<'_>, &str) {
         };
         // The first of two attributes with the same name wins.
         if attrs.iter().all(|(n, _)| *n != name) {
-            attrs.push((name, decode(value)));
+            attrs.push((name, decode(value, true)));
         }
     }
-    (tag, attrs, rest)
+    (tag, attrs, closed, rest)
 }
 
 /// Builds the tree from tags and text, repairing it the way browsers do.
@@ -230,6 +279,8 @@ struct Builder {
     body: Option<NodeId>,
     /// No `<!DOCTYPE>` seen: old pages, where `<table>` stays inside `<p>`.
     quirks: bool,
+    /// After `</body>` (1) or `</html>` (2): where a comment goes.
+    ended: u8,
 }
 
 impl Builder {
@@ -242,7 +293,67 @@ impl Builder {
             head: None,
             body: None,
             quirks: true,
+            ended: 0,
         }
+    }
+
+    /// Where new nodes go: the current element, or a `<template>`'s
+    /// contents.
+    fn target(&self) -> NodeId {
+        let current = self.current();
+        self.dom.template_content(current).unwrap_or(current)
+    }
+
+    /// Reads a comment, doctype or bogus tag at the start of `rest`, and
+    /// returns what follows. Kept apart from the main loop, which sees
+    /// these rarely.
+    #[cold]
+    fn markup<'a>(&mut self, rest: &'a str) -> &'a str {
+        if let Some(r) = rest.strip_prefix("<!--") {
+            let (text, r) = read_comment(r);
+            self.comment(text);
+            r
+        } else if rest
+            .get(2..9)
+            .is_some_and(|d| d.eq_ignore_ascii_case("doctype"))
+            && rest.starts_with("<!")
+        {
+            self.doctype(&rest[9..])
+        } else if let Some(r) = rest.strip_prefix("</>") {
+            r
+        } else if rest.len() == 2 && rest.starts_with("</") {
+            self.text("</");
+            ""
+        } else {
+            // `<!x>`, `<?x>`, `</ x>` and `</1>` are read as comments,
+            // the `?` kept.
+            let skip = if rest.starts_with("<?") { 1 } else { 2 };
+            let end = rest.find('>').unwrap_or(rest.len());
+            self.comment(&rest[skip..end]);
+            after(rest, '>')
+        }
+    }
+
+    fn comment(&mut self, text: &str) {
+        let parent = match self.ended {
+            1 => self.html.unwrap_or(Dom::ROOT),
+            2 => Dom::ROOT,
+            _ => self.target(),
+        };
+        let node = self.dom.create_comment(text);
+        self.dom.link(parent, node, None);
+    }
+
+    /// Reads a doctype after `<!DOCTYPE` and returns the rest. Only one
+    /// before `<html>` counts.
+    fn doctype<'a>(&mut self, s: &'a str) -> &'a str {
+        let (name, public, system, rest) = read_doctype(s);
+        if self.html.is_none() && self.dom.first_child(Dom::ROOT).is_none_or(|_| self.quirks) {
+            self.quirks = false;
+            let node = self.dom.create_doctype(&name, public, system);
+            self.dom.link(Dom::ROOT, node, None);
+        }
+        rest
     }
 
     fn current(&self) -> NodeId {
@@ -282,14 +393,57 @@ impl Builder {
         self.in_scope(tag, stops).map(|i| self.pop_to(i)).is_some()
     }
 
-    /// Makes an element and puts it in the current element, not yet open.
-    fn element(&mut self, tag: &str, attrs: &Attrs) -> NodeId {
-        let element = self.dom.create_element(tag);
+    /// Makes an element in `ns`, with its attributes, not yet placed.
+    fn make(&mut self, tag: &str, attrs: &Attrs, ns: Namespace) -> NodeId {
+        let element = match foreign::tag(tag, ns) {
+            "template" => self.dom.create_template(ns),
+            tag => self.dom.create_element_ns(tag, ns),
+        };
         for (name, value) in attrs {
+            let name = match ns {
+                Namespace::Html => name,
+                _ => foreign::attr(name, ns),
+            };
             self.dom.put_attr(element, name, value);
         }
-        self.dom.link(self.current(), element, None);
         element
+    }
+
+    /// Makes an HTML element and puts it in the current element, not yet
+    /// open.
+    fn element(&mut self, tag: &str, attrs: &Attrs) -> NodeId {
+        let element = self.make(tag, attrs, Namespace::Html);
+        self.dom.link(self.target(), element, None);
+        element
+    }
+
+    /// Whether `node`'s children are HTML: true for HTML elements.
+    fn holds_html(&self, node: NodeId) -> bool {
+        let ns = self.dom.namespace(node);
+        ns == Namespace::Html
+            || foreign::holds_html(self.dom.name(node), ns, self.dom.attr(node, "encoding"))
+    }
+
+    /// The namespace a new `tag` goes in: SVG and MathML elements stay in
+    /// their family until an element that holds HTML.
+    fn namespace_for(&self, tag: &str, attrs: &Attrs) -> Namespace {
+        let current = self.current();
+        let ns = self.dom.namespace(current);
+        if ns != Namespace::Html
+            && !foreign::BREAKOUT.contains(&tag)
+            && !(tag == "font"
+                && attrs
+                    .iter()
+                    .any(|(n, _)| matches!(&**n, "color" | "face" | "size")))
+            && !self.holds_html(current)
+        {
+            return ns;
+        }
+        match tag {
+            "svg" => Namespace::Svg,
+            "math" => Namespace::MathMl,
+            _ => Namespace::Html,
+        }
     }
 
     fn open_new(&mut self, tag: &str) -> NodeId {
@@ -342,6 +496,9 @@ impl Builder {
             return;
         }
         let blank = text.bytes().all(|b| b.is_ascii_whitespace());
+        if !blank {
+            self.ended = 0;
+        }
         if self.body.is_none() {
             let current = self.current();
             if !blank {
@@ -354,20 +511,42 @@ impl Builder {
             self.reconstruct();
         }
         // Text right after text joins it, so a page never has two in a row.
-        let current = self.current();
+        let current = self.target();
         match self.dom.last_child(current) {
             Some(last) if self.dom.kind(last) == NodeKind::Text => {
-                self.dom.extend_text(last, &decode(text));
+                self.dom.extend_text(last, &decode(text, false));
             }
             _ => {
-                let node = self.dom.create_text(&decode(text));
+                let node = self.dom.create_text(&decode(text, false));
                 self.dom.link(current, node, None);
             }
         }
     }
 
-    /// Opens a start tag's element and returns it.
-    fn start(&mut self, tag: &str, attrs: &Attrs) -> NodeId {
+    /// Opens a start tag's element and returns it. `closed` is a tag that
+    /// ends in `/>`, which only SVG and MathML elements honor.
+    fn start(&mut self, tag: &str, attrs: &Attrs, closed: bool) -> NodeId {
+        self.ended = 0;
+        let ns = self.namespace_for(tag, attrs);
+        if ns != Namespace::Html {
+            self.ensure_body();
+            if !matches!(
+                self.dom.namespace(self.current()),
+                Namespace::Svg | Namespace::MathMl
+            ) {
+                self.reconstruct();
+            }
+            let element = self.make(tag, attrs, ns);
+            self.dom.link(self.target(), element, None);
+            if !closed {
+                self.open.push(element);
+            }
+            return element;
+        }
+        // An HTML tag that ends SVG or MathML closes it first.
+        while !self.holds_html(self.current()) {
+            self.open.pop();
+        }
         // Repeated `<html>`, `<head>` and `<body>` tags only add attributes.
         match tag {
             "html" => {
@@ -387,10 +566,7 @@ impl Builder {
         }
         let element = if self.body.is_none() && HEAD.contains(&tag) {
             let head = self.ensure_head();
-            let element = self.dom.create_element(tag);
-            for (name, value) in attrs {
-                self.dom.put_attr(element, name, value);
-            }
+            let element = self.make(tag, attrs, Namespace::Html);
             self.dom.link(head, element, None);
             element
         } else {
@@ -479,16 +655,28 @@ impl Builder {
     }
 
     fn end(&mut self, tag: &str) {
+        // In SVG or MathML, an end tag closes the nearest element with its
+        // name, whatever its capitals, until an HTML element.
+        for i in (1..self.open.len()).rev() {
+            let node = self.open[i];
+            if self.dom.namespace(node) == Namespace::Html {
+                break;
+            }
+            if self.dom.name(node).eq_ignore_ascii_case(tag) {
+                self.open.truncate(i);
+                return;
+            }
+        }
         match tag {
             // The body stays open for anything after these.
-            "body" | "html" => {}
+            "body" | "html" => self.ended = if tag == "body" { 1 } else { 2 },
             "head" => {
                 if let Some(i) = self.open.iter().rposition(|&n| Some(n) == self.head) {
                     self.pop_to(i);
                 }
             }
             "br" => {
-                self.start("br", &Attrs::new());
+                self.start("br", &Attrs::new(), false);
             }
             "p" => {
                 if !self.close("p", &BUTTON_SCOPE) {
@@ -603,56 +791,13 @@ fn lower(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// What follows the first `c`, an ASCII character, or nothing.
 fn after(s: &str, c: char) -> &str {
-    s.find(c).map_or("", |at| &s[at + c.len_utf8()..])
+    find(s, c as u8).map_or("", |at| &s[at + 1..])
 }
 
-/// Replaces character references with the characters they stand for.
-fn decode(s: &str) -> Cow<'_, str> {
-    if !s.contains('&') {
-        return Cow::Borrowed(s);
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        match reference(rest) {
-            Some((c, used)) => {
-                out.push(c);
-                rest = &rest[used..];
-            }
-            None => out.push('&'),
-        }
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
-/// The character a reference after `&` stands for, and the bytes it used.
-fn reference(s: &str) -> Option<(char, usize)> {
-    if let Some(num) = s.strip_prefix('#') {
-        let (digits, radix, skip) = match num.strip_prefix(['x', 'X']) {
-            Some(hex) => (hex, 16, 2),
-            None => (num, 10, 1),
-        };
-        let len = digits
-            .find(|c: char| !c.is_digit(radix))
-            .unwrap_or(digits.len());
-        if len == 0 {
-            return None;
-        }
-        let code = u32::from_str_radix(&digits[..len], radix).unwrap_or(u32::MAX);
-        let c = char::from_u32(code)
-            .filter(|&c| c != '\0')
-            .unwrap_or('\u{fffd}');
-        let semi = usize::from(digits[len..].starts_with(';'));
-        return Some((c, skip + len + semi));
-    }
-    let end = s.find(';')?;
-    let name = &s[..end];
-    NAMED
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|&(_, c)| (c, end + 1))
+/// Where the ASCII byte `b` first is. Tags are short, so a plain loop is
+/// quicker here than the standard library's general search.
+fn find(s: &str, b: u8) -> Option<usize> {
+    s.bytes().position(|c| c == b)
 }

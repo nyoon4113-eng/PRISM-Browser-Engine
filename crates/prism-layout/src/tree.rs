@@ -296,7 +296,9 @@ impl Builder<'_> {
                 self.boxes.list[b as usize].text = range;
                 return;
             }
-            NodeKind::Document => return,
+            NodeKind::Document | NodeKind::Comment | NodeKind::Doctype | NodeKind::Fragment => {
+                return;
+            }
             NodeKind::Element => {}
         }
         let Some(style) = self.style(node) else {

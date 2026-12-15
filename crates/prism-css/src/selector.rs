@@ -524,7 +524,10 @@ impl Pseudo {
             Pseudo::Root => dom
                 .parent(el)
                 .is_some_and(|p| dom.kind(p) == NodeKind::Document),
-            Pseudo::Empty => dom.first_child(el).is_none(),
+            // Comments don't count: `<p><!-- x --></p>` is empty.
+            Pseudo::Empty => !dom
+                .children(el)
+                .any(|c| matches!(dom.kind(c), NodeKind::Element | NodeKind::Text)),
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Never => false,
