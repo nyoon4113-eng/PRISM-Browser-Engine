@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "bench/html5lib", "bench/ratchet", "bench/tier1"]
+members = ["crates/*", "bench/html5lib", "bench/layout-check", "bench/ratchet", "bench/tier1"]
 resolver = "2"
 
 [workspace.package]
