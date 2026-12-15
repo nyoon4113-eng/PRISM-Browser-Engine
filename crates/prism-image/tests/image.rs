@@ -168,9 +168,9 @@ fn a_huge_picture_is_refused_before_its_memory_is_taken() {
 /// keeps a GIF's see-through palette color; PRISM leaves those pixels
 /// empty, since nothing of their color shows.
 fn clear_to_zero(mut pixels: Vec<u8>) -> Vec<u8> {
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         if px[3] == 0 {
-            px.fill(0);
+            *px = [0; 4];
         }
     }
     pixels

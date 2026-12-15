@@ -319,9 +319,8 @@ fn moved(o: &Outline, at: [f32; 2], scale: [f32; 2], tint: Option<Rgba>) -> Outl
 /// A picture in one color: `tint`, as see-through as the picture is.
 fn tinted(p: &Picture, [r, g, b, a]: Rgba) -> Picture {
     let mut out = p.clone();
-    for px in out.pixels.chunks_exact_mut(4) {
-        let alpha = (u16::from(px[3]) * u16::from(a) / 255) as u8;
-        px.copy_from_slice(&[r, g, b, alpha]);
+    for px in out.pixels.as_chunks_mut::<4>().0 {
+        *px = [r, g, b, (u16::from(px[3]) * u16::from(a) / 255) as u8];
     }
     out
 }
