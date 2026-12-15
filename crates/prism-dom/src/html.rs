@@ -162,6 +162,7 @@ pub(crate) fn load(html: &str) -> Dom {
     }
     // Even an empty page has a head and a body.
     b.ensure_body();
+    b.dom.set_quirks(b.quirks);
     b.dom.shrink();
     b.dom
 }

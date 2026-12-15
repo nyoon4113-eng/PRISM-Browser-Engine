@@ -100,6 +100,9 @@ pub struct Dom {
     dirty: Vec<u8>,
     /// Nodes with their own change flags, in the order they first changed.
     changed: Vec<NodeId>,
+    /// The page had no `<!DOCTYPE>`, so it is drawn the old way (quirks
+    /// mode).
+    quirks: bool,
 }
 
 impl Default for Dom {
@@ -126,6 +129,7 @@ impl Dom {
             style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
+            quirks: false,
         };
         dom.add(NodeKind::Document, "#document");
         dom
@@ -137,6 +141,16 @@ impl Dom {
     }
 
     // Reading.
+
+    /// Whether the page had no `<!DOCTYPE>` and is drawn the old way
+    /// (quirks mode).
+    pub fn quirks(&self) -> bool {
+        self.quirks
+    }
+
+    pub fn set_quirks(&mut self, quirks: bool) {
+        self.quirks = quirks;
+    }
 
     /// Every node ever made, including removed ones.
     pub fn node_count(&self) -> usize {

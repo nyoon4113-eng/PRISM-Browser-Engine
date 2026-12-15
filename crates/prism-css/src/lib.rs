@@ -32,6 +32,7 @@ mod cascade;
 mod color;
 mod decor;
 mod grid;
+mod hints;
 mod props;
 mod selector;
 mod sheet;

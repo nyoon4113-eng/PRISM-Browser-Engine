@@ -645,8 +645,13 @@ impl State {
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
         let matched = self.cascade.matched(el, dom, ancestors, tested);
+        let hint_text = crate::hints::hints(dom, el, dom.quirks());
+        let hints = match hint_text.as_str() {
+            "" => Vec::new(),
+            text => Declarations::parse(text).0,
+        };
         let compute = |matched: &[u32], inline: &Declarations| {
-            let declared = self.cascade.values(matched, &inline.0);
+            let declared = self.cascade.values(matched, &hints, &inline.0);
             let custom = self.cascade.vars(matched, &inline.1);
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
@@ -666,7 +671,16 @@ impl State {
         }
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
-        let text = dom.attr(el, "style").unwrap_or("");
+        let style_text = dom.attr(el, "style").unwrap_or("");
+        // Hints are part of the key too, after a character no CSS holds.
+        let both;
+        let text = match hint_text.as_str() {
+            "" => style_text,
+            hint => {
+                both = format!("{style_text}\u{0}{hint}");
+                &both
+            }
+        };
         let key = hash_of(&(parent_hash, &matched, text));
         let hit = |c: &&Cached| {
             equal(&c.parent, parent_style) && c.matched == matched && *c.inline == *text
@@ -674,9 +688,9 @@ impl State {
         if let Some(c) = cache.hits.get(&key).filter(hit) {
             return (c.style.clone(), c.hash);
         }
-        let (mut style, hash) = match text {
+        let (mut style, hash) = match style_text {
             "" => compute(&matched, &Declarations(Vec::new(), Vec::new())),
-            _ => compute(&matched, &Declarations::parse(text)),
+            _ => compute(&matched, &Declarations::parse(style_text)),
         };
         match cache.styles.get(&hash) {
             Some(same) if **same == *style => style = same.clone(),

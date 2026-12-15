@@ -6,7 +6,8 @@
 //!
 //! The order, from weakest to strongest:
 //!
-//! 1. the user-agent sheet (PRISM's built-in defaults),
+//! 1. the user-agent sheet (PRISM's built-in defaults), then the
+//!    element's presentational hints (`<td bgcolor>` and the like),
 //! 2. author sheets (the page's `<style>` elements),
 //! 3. the element's own `style=""` attribute,
 //! 4. author `!important`, 5. `style=""` `!important`,
@@ -185,11 +186,16 @@ impl Cascade {
     }
 
     /// The winning value of every property, or `None` where no rule sets
-    /// it, given the rules that match (from [`matched`]) and the element's
-    /// `style=""` declarations.
+    /// it, given the rules that match (from [`matched`]), the element's
+    /// presentational hints and its `style=""` declarations.
     ///
     /// [`matched`]: Cascade::matched
-    pub fn values<'a>(&'a self, matched: &[u32], inline: &'a [Decl]) -> [Option<&'a Value>; COUNT] {
+    pub fn values<'a>(
+        &'a self,
+        matched: &[u32],
+        hints: &'a [Decl],
+        inline: &'a [Decl],
+    ) -> [Option<&'a Value>; COUNT] {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u8; COUNT];
         let mut put = |decl: &'a Decl, level: u8| {
@@ -204,6 +210,10 @@ impl Cascade {
             for decl in e.decls.iter() {
                 put(decl, level(e.author, false, decl.important));
             }
+        }
+        // Hints beat the user-agent sheet, being on its level but later.
+        for decl in hints {
+            put(decl, level(false, false, false));
         }
         for decl in inline {
             put(decl, level(true, true, decl.important));

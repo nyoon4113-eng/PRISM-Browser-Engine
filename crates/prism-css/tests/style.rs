@@ -799,3 +799,39 @@ fn grid_areas_and_their_shorthands() {
     );
     assert_eq!(get(&dom, &styler, "f", "grid-template-areas"), "none");
 }
+
+#[test]
+fn old_attributes_style_their_elements() {
+    let (dom, styler) = page(
+        r#"<style>.mine { text-align: left }</style>
+        <center><table id=t bgcolor=#ff6600 width=85% cellpadding=3 border=0>
+          <tr><td id=a align=right valign=top nowrap>x</td>
+              <td id=b class=mine align=right bgcolor="red; color: blue">y</td></tr>
+        </table></center>
+        <font id=f color=green size=+1 face="Verdana, sans-serif">z</font>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "t", "background-color"),
+        "rgb(255, 102, 0)"
+    );
+    assert_eq!(get(&dom, &styler, "t", "width"), "85%");
+    // With no doctype, tables do not take `<center>`'s text-align.
+    assert_eq!(get(&dom, &styler, "t", "text-align"), "start");
+    assert_eq!(get(&dom, &styler, "a", "text-align"), "right");
+    assert_eq!(get(&dom, &styler, "a", "vertical-align"), "top");
+    assert_eq!(get(&dom, &styler, "a", "white-space"), "nowrap");
+    assert_eq!(get(&dom, &styler, "a", "padding-top"), "3px");
+    assert_eq!(get(&dom, &styler, "a", "border-top-style"), "none");
+    // The page's own rules beat hints, and a bad color is dropped whole.
+    assert_eq!(get(&dom, &styler, "b", "text-align"), "left");
+    assert_eq!(
+        get(&dom, &styler, "b", "background-color"),
+        "rgba(0, 0, 0, 0)"
+    );
+    assert_eq!(get(&dom, &styler, "f", "color"), "rgb(0, 128, 0)");
+    assert_eq!(get(&dom, &styler, "f", "font-size"), "18px");
+    assert_eq!(
+        get(&dom, &styler, "f", "font-family"),
+        "Verdana, sans-serif"
+    );
+}
