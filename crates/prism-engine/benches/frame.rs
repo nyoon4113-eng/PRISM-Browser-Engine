@@ -42,8 +42,14 @@ fn ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1e3
 }
 
-/// The stages wired by hand: (open ms, new width ms, display list).
-fn by_hand(html: &str, layout: &mut Layout) -> (f64, f64, DisplayList) {
+/// The stages wired by hand, the way the viewer's loader did: a new page
+/// replaces the one in `held`, and each pass's boxes are dropped once its
+/// display list is built. Gives (open ms, new width ms, display list).
+fn by_hand(
+    html: &str,
+    layout: &mut Layout,
+    held: &mut Option<(Dom, Styler)>,
+) -> (f64, f64, DisplayList) {
     let started = Instant::now();
     let mut dom = Dom::from_html(html);
     let mut styler = Styler::new(false);
@@ -51,19 +57,22 @@ fn by_hand(html: &str, layout: &mut Layout) -> (f64, f64, DisplayList) {
     styler.style_page(&mut dom);
     let (page, _) = layout.layout(&dom, &styler, WIDE);
     let list = DisplayList::build(&dom, &page);
+    drop(page);
+    let (dom, styler) = held.insert((dom, styler));
     let open = ms(started);
     let started = Instant::now();
     styler.set_viewport(NARROW[0], NARROW[1]);
-    styler.style_page(&mut dom);
-    let (page, _) = layout.layout(&dom, &styler, NARROW);
-    DisplayList::build(&dom, &page);
+    styler.style_page(dom);
+    let (page, _) = layout.layout(dom, styler, NARROW);
+    DisplayList::build(dom, &page);
+    drop(page);
     (open, ms(started), list)
 }
 
 /// The same through the engine.
 fn through_engine(html: &str, engine: &mut Engine) -> (f64, f64, DisplayList) {
-    engine.resize(WIDE);
     let started = Instant::now();
+    engine.resize(WIDE);
     engine.load(html);
     let list = engine.frame();
     let open = ms(started);
@@ -96,7 +105,8 @@ fn main() {
     let mut engine = Engine::new(parts(None), WIDE);
 
     // Both read the fonts they need once before the timed turns.
-    let hand_list = by_hand(&html, &mut layout).2;
+    let mut held = None;
+    let hand_list = by_hand(&html, &mut layout, &mut held).2;
     let engine_list = through_engine(&html, &mut engine).2;
     assert!(
         hand_list.items == engine_list.items && hand_list.glyphs == engine_list.glyphs,
@@ -104,7 +114,7 @@ fn main() {
     );
     let (mut hand, mut eng) = ([f64::MAX; 2], [f64::MAX; 2]);
     for _ in 0..RUNS {
-        let (open, width, _) = by_hand(&html, &mut layout);
+        let (open, width, _) = by_hand(&html, &mut layout, &mut held);
         hand = [hand[0].min(open), hand[1].min(width)];
         let (open, width, _) = through_engine(&html, &mut engine);
         eng = [eng[0].min(open), eng[1].min(width)];
@@ -120,10 +130,15 @@ fn main() {
     let started = Instant::now();
     js.frame();
     let pass = ms(started);
+    let find = format!(
+        "var els = []; for (let i = 0; i < {ELEMENTS}; i++) els.push(document.getElementById('e' + i));"
+    );
+    let started = Instant::now();
+    js.run_script(&find).expect("the script runs");
+    let finds = ms(started);
     let read = format!(
         "let sum = 0;
-         for (let r = 0; r < {READS}; r++)
-           for (let i = 0; i < {ELEMENTS}; i++) sum += document.getElementById('e' + i).offsetWidth;"
+         for (let r = 0; r < {READS}; r++) for (let i = 0; i < els.length; i++) sum += els[i].offsetWidth;"
     );
     let started = Instant::now();
     js.run_script(&read).expect("the script runs");
@@ -152,6 +167,10 @@ fn main() {
     };
     row("open the page", hand[0], eng[0]);
     row("new width", hand[1], eng[1]);
+    println!(
+        "getElementById   {ELEMENTS} in {finds:.2} ms, {:.0} ns each",
+        finds * 1e6 / ELEMENTS as f64
+    );
     let n = ELEMENTS * READS;
     println!(
         "layout reads     {n} in {reads:.2} ms, {:.0} ns each, from a page laid out once ({pass:.2} ms)",
