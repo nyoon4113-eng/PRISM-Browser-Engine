@@ -1,0 +1,182 @@
+# Every CSS property PRISM understands, one per row.
+#
+# Longhands:  name | inherited (yes or no) | initial value | value type
+# Shorthands: name | shorthand             | how it splits | longhands it sets
+# Aliases:    name | alias                 | the property it is another name for
+#
+# The build script (build.rs) turns this table into Rust code, so adding a
+# property is one new row. Rows are worked out in this order, so font-size
+# and color come first: em units and currentcolor in later rows need them.
+#
+# Value types (see src/values.rs):
+#   keywords a b c            one of the listed words
+#   length [min0] [percent] [words...]
+#                             a length; min0 refuses negative ones, percent
+#                             allows percentages, and any other words are
+#                             keywords the property also takes (like auto)
+#   line-width                a border width: a length, thin, medium or thick
+#   display a b c             like keywords, but also the two- and three-word
+#                             forms (`inline flow-root`); a+b is the value `a b`
+#   align a b c               an alignment word, maybe after `safe` or `unsafe`
+#   flags none a b c          `none`, or any of the other words, each once
+#   counter a b c             a list marker: a word, a quoted string, or the
+#                             name of a counter style
+#   integer [words...]        a whole number, or one of the words
+#   number [min0] [percent] [0to1]
+#                             a number; percent takes 50% as 0.5, and 0to1
+#                             keeps the computed value between 0 and 1
+#   spacing                   one or two lengths, like `border-spacing`
+#   tracks, auto-tracks       grid tracks, with or without line names
+#                             and repeat()
+#   grid-line                 where a grid item starts or ends
+#   list T ...                values of type T separated by commas
+#   time [min0]               a time, like 2s or 150ms
+#   easing                    linear, ease, cubic-bezier(), steps() and so on
+#   transform                 none, or functions like rotate(45deg)
+#   origin                    one or two of left, center, right, top, bottom,
+#                             lengths and percentages
+#   names                     none, or a @keyframes rule's name
+#   count                     a number, or infinite
+#   ratio                     auto, a ratio like 16 / 9, or both
+#   color, font-family, font-size, font-style, font-weight, line-height
+#
+# In keywords and align, a+b+c and b+a+c are the same value, and a=b means
+# the value a is another way to write b.
+
+font-size           | yes | medium       | font-size
+color               | yes | black        | color
+display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none
+position            | no  | static       | keywords static relative absolute fixed sticky
+width               | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
+height              | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
+min-width           | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
+min-height          | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
+max-width           | no  | none         | length min0 percent none min-content max-content fit-content stretch
+max-height          | no  | none         | length min0 percent none min-content max-content fit-content stretch
+aspect-ratio        | no  | auto         | ratio
+margin-top          | no  | 0            | length percent auto
+margin-right        | no  | 0            | length percent auto
+margin-bottom       | no  | 0            | length percent auto
+margin-left         | no  | 0            | length percent auto
+padding-top         | no  | 0            | length min0 percent
+padding-right       | no  | 0            | length min0 percent
+padding-bottom      | no  | 0            | length min0 percent
+padding-left        | no  | 0            | length min0 percent
+border-top-style    | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-right-style  | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-bottom-style | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-left-style   | no  | none         | keywords none hidden dotted dashed solid double groove ridge inset outset
+border-top-width    | no  | medium       | line-width
+border-right-width  | no  | medium       | line-width
+border-bottom-width | no  | medium       | line-width
+border-left-width   | no  | medium       | line-width
+border-top-color    | no  | currentcolor | color
+border-right-color  | no  | currentcolor | color
+border-bottom-color | no  | currentcolor | color
+border-left-color   | no  | currentcolor | color
+box-sizing          | no  | content-box  | keywords content-box border-box
+background-color    | no  | transparent  | color
+font-family         | yes | serif        | font-family
+font-weight         | yes | normal       | font-weight
+font-style          | yes | normal       | font-style
+line-height         | yes | normal       | line-height
+text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
+white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
+visibility          | yes | visible      | keywords visible hidden collapse
+overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
+overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
+direction           | yes | ltr          | keywords ltr rtl
+float               | no  | none         | keywords none left right inline-start inline-end
+clear               | no  | none         | keywords none left right both inline-start inline-end
+top                 | no  | auto         | length percent auto
+right               | no  | auto         | length percent auto
+bottom              | no  | auto         | length percent auto
+left                | no  | auto         | length percent auto
+z-index             | no  | auto         | integer auto
+vertical-align      | no  | baseline     | length percent baseline sub super text-top text-bottom middle top bottom
+text-indent         | yes | 0            | length percent
+letter-spacing      | yes | normal       | length percent normal
+word-spacing        | yes | normal       | length percent normal
+text-transform      | yes | none         | keywords none capitalize uppercase lowercase full-width full-size-kana
+overflow-wrap       | yes | normal       | keywords normal break-word anywhere
+word-break          | yes | normal       | keywords normal break-all keep-all break-word
+list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
+list-style-position | yes | outside      | keywords outside inside
+text-decoration-line | no | none         | flags none underline overline line-through blink
+text-decoration-thickness | no | auto    | length percent auto from-font
+text-decoration-style | no | solid       | keywords solid double dotted dashed wavy
+text-decoration-color | no | currentcolor | color
+opacity             | no  | 1            | number percent 0to1
+border-collapse     | yes | separate     | keywords separate collapse
+border-spacing      | yes | 0            | spacing
+table-layout        | no  | auto         | keywords auto fixed
+caption-side        | yes | top          | keywords top bottom
+order               | no  | 0            | integer
+flex-direction      | no  | row          | keywords row row-reverse column column-reverse
+flex-wrap           | no  | nowrap       | keywords nowrap wrap wrap-reverse
+flex-grow           | no  | 0            | number min0
+flex-shrink         | no  | 1            | number min0
+flex-basis          | no  | auto         | length min0 percent auto content min-content max-content fit-content
+justify-content     | no  | normal       | align normal space-between space-around space-evenly stretch center start end flex-start flex-end left right
+align-content       | no  | normal       | align normal baseline last+baseline space-between space-around space-evenly stretch center start end flex-start flex-end first+baseline=baseline
+align-items         | no  | normal       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
+align-self          | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
+justify-items       | no  | legacy       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right legacy legacy+left legacy+right legacy+center first+baseline=baseline
+justify-self        | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right first+baseline=baseline
+row-gap             | no  | normal       | length min0 percent normal
+column-gap          | no  | normal       | length min0 percent normal
+grid-template-columns | no | none        | tracks
+grid-template-rows  | no  | none         | tracks
+grid-auto-columns   | no  | auto         | auto-tracks
+grid-auto-rows      | no  | auto         | auto-tracks
+grid-auto-flow      | no  | row          | keywords row column dense column+dense row+dense=dense
+grid-row-start      | no  | auto         | grid-line
+grid-row-end        | no  | auto         | grid-line
+grid-column-start   | no  | auto         | grid-line
+grid-column-end     | no  | auto         | grid-line
+transform           | no  | none         | transform
+transform-origin    | no  | 50% 50%      | origin
+animation-name      | no  | none         | list names
+animation-duration  | no  | 0s           | list time min0
+animation-timing-function | no | ease    | list easing
+animation-delay     | no  | 0s           | list time
+animation-iteration-count | no | 1       | list count
+animation-direction | no  | normal       | list keywords normal reverse alternate alternate-reverse
+animation-fill-mode | no  | none         | list keywords none forwards backwards both
+animation-play-state | no | running      | list keywords running paused
+
+# Shorthands. box4 takes one to four values (top, right, bottom, left);
+# pair takes one or two; side takes a width, a style and a color in any
+# order; border is side for all four sides at once; any takes one value
+# for each longhand, in any order; flex is `flex`; slash is a start and an
+# end with a / between them; animation is animations separated by commas.
+margin              | shorthand | box4   | margin-top margin-right margin-bottom margin-left
+padding             | shorthand | box4   | padding-top padding-right padding-bottom padding-left
+border-width        | shorthand | box4   | border-top-width border-right-width border-bottom-width border-left-width
+border-style        | shorthand | box4   | border-top-style border-right-style border-bottom-style border-left-style
+border-color        | shorthand | box4   | border-top-color border-right-color border-bottom-color border-left-color
+border-top          | shorthand | side   | border-top-width border-top-style border-top-color
+border-right        | shorthand | side   | border-right-width border-right-style border-right-color
+border-bottom       | shorthand | side   | border-bottom-width border-bottom-style border-bottom-color
+border-left         | shorthand | side   | border-left-width border-left-style border-left-color
+border              | shorthand | border | border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color
+overflow            | shorthand | pair   | overflow-x overflow-y
+inset               | shorthand | box4   | top right bottom left
+flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
+flex-flow           | shorthand | any    | flex-direction flex-wrap
+gap                 | shorthand | pair   | row-gap column-gap
+grid-row            | shorthand | slash  | grid-row-start grid-row-end
+grid-column         | shorthand | slash  | grid-column-start grid-column-end
+font                | shorthand | font   | font-style font-weight font-size line-height font-family
+background          | shorthand | background | background-color
+text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color
+animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state
+
+# Older names that pages still use.
+grid-gap            | alias | gap
+grid-row-gap        | alias | row-gap
+grid-column-gap     | alias | column-gap
+word-wrap           | alias | overflow-wrap
+-webkit-transform   | alias | transform
+-webkit-transform-origin | alias | transform-origin
+-webkit-animation   | alias | animation

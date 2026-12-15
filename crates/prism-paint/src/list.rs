@@ -1,0 +1,750 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The display list: everything to draw on a page, in the order CSS says
+//! to draw it (CSS 2.1 appendix E).
+
+use crate::color::{Rgba, rgba};
+use crate::motion::{self, Matrix, Motion, union};
+use prism_css::{Value, kw};
+use prism_dom::Dom;
+use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
+use std::cmp::Ordering;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// What to draw on a page, front to back in `items`.
+#[derive(Debug, Clone, Default)]
+pub struct DisplayList {
+    /// How big the page is: at least the window, more if it scrolls.
+    pub size: [f32; 2],
+    /// The color under everything: the root's or the body's background,
+    /// or white.
+    pub background: Rgba,
+    /// Groups of items drawn together: clipped, see-through or fixed to
+    /// the window. Group 0 is the whole page; parents come before their
+    /// children.
+    pub groups: Vec<Group>,
+    pub items: Vec<Item>,
+    /// The glyphs of every `Glyphs` item.
+    pub glyphs: Vec<PlacedGlyph>,
+    /// The items the compositor draws over the page's tiles, in order:
+    /// fixed boxes, animated boxes, and what is painted after an animated
+    /// box where it can reach. They are not in the tiles.
+    pub lifted: Vec<u32>,
+}
+
+/// Items that are drawn together, as one layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    /// The group it sits in; [`NONE`] for group 0.
+    pub parent: u32,
+    /// How see-through the whole group is, 0 to 1 (`opacity`).
+    pub opacity: f32,
+    /// Nothing is drawn outside this rectangle (x, y, width, height): the
+    /// clips of all the group's parents, taken together.
+    pub clip: Option<[f32; 4]>,
+    /// The group stays put in the window when the page scrolls
+    /// (`position: fixed`), so it is not in the page's tiles.
+    pub fixed: bool,
+    /// Moves what is in the group (`transform`), inside its parent's
+    /// moves. Its clip is in the moved coordinates, and does not take in
+    /// the clips of the groups around it.
+    pub transform: Option<Matrix>,
+    /// The animations of the group's box, which the compositor runs; its
+    /// opacity and transform come from them.
+    pub motion: Option<Arc<Motion>>,
+    /// This group or one around it has [`Group::motion`]: its items are
+    /// lifted out of the tiles.
+    pub moving: bool,
+}
+
+/// One thing to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Where it is on the page: x, y, width, height. Nothing of it is drawn
+    /// outside.
+    pub rect: [f32; 4],
+    pub group: u32,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemKind {
+    /// Fill the rectangle with a color.
+    Fill(Rgba),
+    /// A border inside the rectangle: widths, colors and styles (keyword
+    /// numbers of `border-top-style`) of the top, right, bottom and left.
+    Border {
+        widths: [f32; 4],
+        colors: [Rgba; 4],
+        styles: [u8; 4],
+    },
+    /// Glyphs of one font: the shaper's key for the font, its size in
+    /// pixels, and a range of [`DisplayList::glyphs`].
+    Glyphs {
+        font: u32,
+        size: f32,
+        color: Rgba,
+        glyphs: Range<u32>,
+    },
+}
+
+/// A glyph and where its baseline starts on the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedGlyph {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl DisplayList {
+    /// Builds the display list of a laid-out page.
+    pub fn build(dom: &Dom, page: &Page) -> DisplayList {
+        let mut b = Builder {
+            page,
+            list: DisplayList {
+                size: page.viewport,
+                background: [255; 4],
+                groups: vec![Group::default()],
+                ..DisplayList::default()
+            },
+            canvas_from: NONE,
+        };
+        if page.boxes.is_empty() {
+            return b.list;
+        }
+        b.canvas(dom);
+        let right = page.out.iter().map(|o| o.page[0] + o.w).fold(0.0, f32::max);
+        b.list.size = [page.viewport[0].max(right), page.height()];
+        let mut layer = Layer::default();
+        b.root(0, &mut layer, 0);
+        b.list.items = layer.flatten();
+        b.list.lift();
+        b.list
+    }
+
+    /// Works out [`DisplayList::lifted`]: items in fixed or animated
+    /// groups, and then each later item that overlaps where a lifted
+    /// animated item can be, since it must still be drawn over it.
+    fn lift(&mut self) {
+        let groups = &self.groups;
+        // Each animated group's reach: where its items can be.
+        let mut reach: Vec<Option<[f32; 4]>> = vec![None; groups.len()];
+        for item in &self.items {
+            let g = &groups[item.group as usize];
+            if g.moving {
+                let r = &mut reach[item.group as usize];
+                *r = Some(r.map_or(item.rect, |r| union(r, item.rect)));
+            }
+        }
+        // Groups in animated ones report to the nearest animated one.
+        for g in (0..groups.len()).rev() {
+            if let (Some(r), None) = (reach[g], &groups[g].motion) {
+                let up = groups[g].parent as usize;
+                if up < groups.len() {
+                    reach[up] = Some(reach[up].map_or(r, |u| union(u, r)));
+                }
+                reach[g] = None;
+            }
+        }
+        for (g, r) in reach.iter_mut().enumerate() {
+            if let (Some(rect), Some(m)) = (*r, &groups[g].motion) {
+                *r = Some(m.reach(rect));
+            }
+        }
+        let mut zones: Vec<[f32; 4]> = reach.into_iter().flatten().collect();
+        let mut seen_moving = false;
+        let mut lifted = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            let g = &groups[item.group as usize];
+            let lift = g.fixed
+                || g.moving
+                || (seen_moving
+                    && self.shown(item).is_some_and(|r| {
+                        let over = zones.iter().any(|z| {
+                            let o = intersect(*z, r);
+                            o[2] > 0.0 && o[3] > 0.0
+                        });
+                        if over {
+                            zones.push(r);
+                        }
+                        over
+                    }));
+            seen_moving |= g.moving;
+            if lift {
+                lifted.push(i as u32);
+            }
+        }
+        self.lifted = lifted;
+    }
+
+    /// The list with its animations stopped where they are at `t`
+    /// seconds: each animated group gets that moment's opacity and
+    /// transform, and nothing is lifted for it any more.
+    pub fn settled(&self, t: f32) -> DisplayList {
+        let mut list = self.clone();
+        for g in &mut list.groups {
+            g.moving = false;
+            if let Some(m) = g.motion.take() {
+                let (opacity, matrix) = m.at(t);
+                g.opacity = opacity;
+                g.transform = Some(matrix);
+            }
+        }
+        list.lift();
+        list
+    }
+
+    /// Whether an animation can still change something after `t` seconds.
+    pub fn running(&self, t: f32) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.motion.as_ref().is_some_and(|m| m.running(t)))
+    }
+
+    /// The part of `item` that can show: its rectangle inside its group's
+    /// clip. `None` if nothing of it shows.
+    pub fn shown(&self, item: &Item) -> Option<[f32; 4]> {
+        let r = match self.groups[item.group as usize].clip {
+            Some(clip) => intersect(item.rect, clip),
+            None => item.rect,
+        };
+        if r[2] <= 0.0 || r[3] <= 0.0 {
+            return None;
+        }
+        // Moved by the transforms of its groups, innermost first.
+        let mut r = r;
+        let mut g = item.group;
+        while g != NONE {
+            let group = &self.groups[g as usize];
+            if let Some(m) = group.transform {
+                r = motion::bounds(m, r);
+            }
+            g = group.parent;
+        }
+        Some(r)
+    }
+}
+
+/// The overlap of two rectangles; its size is 0 or less if they do not
+/// meet.
+pub fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let x = a[0].max(b[0]);
+    let y = a[1].max(b[1]);
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - x;
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - y;
+    [x, y, w, h]
+}
+
+/// What paints in a stacking context, in steps: the root's background,
+/// then contexts below 0, blocks, floats, what is in lines, positioned
+/// boxes and contexts at 0, and contexts above 0.
+#[derive(Default)]
+struct Layer {
+    own: Vec<Item>,
+    below: Vec<(i32, Vec<Item>)>,
+    blocks: Vec<Item>,
+    floats: Vec<Item>,
+    inlines: Vec<Item>,
+    zero: Vec<Vec<Item>>,
+    above: Vec<(i32, Vec<Item>)>,
+}
+
+impl Layer {
+    fn flatten(mut self) -> Vec<Item> {
+        // Stable sorts keep page order between equal z-indexes.
+        self.below.sort_by_key(|l| l.0);
+        self.above.sort_by_key(|l| l.0);
+        let mut out = self.own;
+        out.extend(self.below.into_iter().flat_map(|l| l.1));
+        out.extend(self.blocks);
+        out.extend(self.floats);
+        out.extend(self.inlines);
+        out.extend(self.zero.into_iter().flatten());
+        out.extend(self.above.into_iter().flat_map(|l| l.1));
+        out
+    }
+}
+
+/// How a box takes part in painting.
+#[derive(Clone, Copy)]
+enum Role {
+    /// It makes a stacking context with this z-index.
+    Context(i32),
+    /// Positioned, with `z-index: auto`: painted whole, after the flow.
+    Positioned,
+    /// Floats and inline-blocks are painted whole, as if they made a
+    /// stacking context, but any real ones inside belong to the parent's.
+    Float,
+    Atomic,
+    /// Painted in steps with its parent.
+    Flow,
+}
+
+struct Builder<'a> {
+    page: &'a Page,
+    list: DisplayList,
+    /// The box whose background became the canvas's, so it is not painted
+    /// again.
+    canvas_from: u32,
+}
+
+impl Builder<'_> {
+    /// The canvas takes the root element's background, or the body's if
+    /// the root has none (CSS 2.1 14.2).
+    fn canvas(&mut self, dom: &Dom) {
+        let boxes = &self.page.boxes;
+        let Some(root) = boxes.children(0).next() else {
+            return;
+        };
+        let name = |b: u32| boxes.get(b).node.map(|n| dom.name(n));
+        let mut from = root;
+        if background(self.page, root)[3] == 0
+            && name(root) == Some("html")
+            && let Some(body) = boxes.children(root).find(|&c| name(c) == Some("body"))
+        {
+            from = body;
+        }
+        let color = background(self.page, from);
+        if color[3] > 0 {
+            self.list.background = color;
+        }
+        self.canvas_from = from;
+    }
+
+    fn role(&self, b: u32) -> Role {
+        let boxes = &self.page.boxes;
+        let d = boxes.get(b);
+        if matches!(d.kind, Kind::Text | Kind::Break | Kind::Marker) || b == 0 {
+            return Role::Flow;
+        }
+        let css = &d.style.css;
+        let z = match css.z_index() {
+            Value::Number(n) => Some(*n as i32),
+            _ => None,
+        };
+        let position = d.style.position;
+        let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
+        if opacity(css.opacity()) < 1.0
+            || position == Position::Fixed
+            || (d.kind != Kind::Inline && (!css.transform_funcs().is_empty() || animated(css)))
+            || (z.is_some() && (position != Position::Static || item))
+        {
+            Role::Context(z.unwrap_or(0))
+        } else if position != Position::Static {
+            Role::Positioned
+        } else if d.has(FLOAT) {
+            Role::Float
+        } else if d.is_inline_level() && d.kind != Kind::Inline {
+            Role::Atomic
+        } else {
+            Role::Flow
+        }
+    }
+
+    /// Adds `group` to the list, in its parent, and gives its number.
+    /// Its clip takes in its parent's, unless it moves.
+    fn group(&mut self, mut group: Group) -> u32 {
+        let up = &self.list.groups[group.parent as usize];
+        let moves = group.transform.is_some() || group.motion.is_some();
+        if !moves {
+            group.clip = match (up.clip, group.clip) {
+                (Some(a), Some(b)) => Some(intersect(a, b)),
+                (a, b) => a.or(b),
+            };
+        }
+        group.fixed |= up.fixed;
+        group.moving = up.moving || group.motion.is_some();
+        self.list.groups.push(group);
+        self.list.groups.len() as u32 - 1
+    }
+
+    /// The transform and animations of box `b`, as a group's.
+    fn motion(&self, b: u32) -> (Option<Matrix>, Option<Arc<Motion>>) {
+        let d = self.page.boxes.get(b);
+        let css = &d.style.css;
+        let funcs = css.transform_funcs();
+        if d.kind == Kind::Inline || (funcs.is_empty() && !animated(css)) {
+            return (None, None);
+        }
+        let o = &self.page.out[b as usize];
+        let rect = [o.page[0], o.page[1], o.w, o.h];
+        let origin = match css.transform_origin() {
+            Value::List(xy) if xy.len() >= 2 => {
+                let at = |v: &Value, whole: f32| match v {
+                    Value::Px(n) => *n,
+                    Value::Percent(p) => p * whole / 100.0,
+                    Value::PxPercent(n, p) => n + p * whole / 100.0,
+                    _ => whole / 2.0,
+                };
+                [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
+            }
+            _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
+        };
+        let animations = css.animations();
+        if animations.is_empty() {
+            return (Some(motion::transform_matrix(funcs, rect, origin)), None);
+        }
+        let motion = Motion {
+            rect,
+            origin,
+            opacity: opacity(css.opacity()),
+            transform: funcs.to_vec(),
+            animations,
+        };
+        (None, Some(Arc::new(motion)))
+    }
+
+    /// Paints `b` as the root of `layer`: its background and border first,
+    /// then what is inside it.
+    fn root(&mut self, b: u32, layer: &mut Layer, group: u32) {
+        self.decorate(b, group, &mut layer.own);
+        self.inside(b, layer, group);
+    }
+
+    /// Paints what is inside `b`: its lines, then its children.
+    fn inside(&mut self, b: u32, layer: &mut Layer, group: u32) {
+        let page = self.page;
+        let d = page.boxes.get(b);
+        let o = &page.out[b as usize];
+        let group = if d.style.clips && d.kind != Kind::Inline {
+            let clip = [
+                o.page[0] + o.border[3],
+                o.page[1] + o.border[0],
+                o.w - o.border[1] - o.border[3],
+                o.h - o.border[0] - o.border[2],
+            ];
+            self.group(Group {
+                parent: group,
+                clip: Some(clip),
+                ..Group::default()
+            })
+        } else {
+            group
+        };
+        if let Some(Extra::Lines(para, Some(lines))) = o.extra.as_deref() {
+            self.lines(b, para, lines, group, &mut layer.inlines);
+        }
+        for c in page.boxes.children(b) {
+            self.child(c, layer, group);
+        }
+    }
+
+    fn child(&mut self, c: u32, layer: &mut Layer, group: u32) {
+        match self.role(c) {
+            Role::Context(z) => {
+                let d = self.page.boxes.get(c);
+                let alpha = opacity(d.style.css.opacity());
+                let fixed = d.style.position == Position::Fixed;
+                let (transform, motion) = self.motion(c);
+                let group = match alpha < 1.0 || fixed || transform.is_some() || motion.is_some() {
+                    true => self.group(Group {
+                        parent: group,
+                        opacity: alpha,
+                        fixed,
+                        transform,
+                        motion,
+                        ..Group::default()
+                    }),
+                    false => group,
+                };
+                let mut sub = Layer::default();
+                self.root(c, &mut sub, group);
+                let items = sub.flatten();
+                match z.cmp(&0) {
+                    Ordering::Less => layer.below.push((z, items)),
+                    Ordering::Equal => layer.zero.push(items),
+                    Ordering::Greater => layer.above.push((z, items)),
+                }
+            }
+            role @ (Role::Positioned | Role::Float | Role::Atomic) => {
+                let mut sub = Layer::default();
+                self.root(c, &mut sub, group);
+                layer.below.append(&mut sub.below);
+                layer.above.append(&mut sub.above);
+                let zero = std::mem::take(&mut sub.zero);
+                let items = sub.flatten();
+                match role {
+                    Role::Positioned => layer.zero.push(items),
+                    Role::Float => layer.floats.extend(items),
+                    _ => layer.inlines.extend(items),
+                }
+                layer.zero.extend(zero);
+            }
+            Role::Flow => match self.page.boxes.get(c).kind {
+                Kind::Text | Kind::Break => {}
+                // Their backgrounds and text come with their paragraph's
+                // fragments.
+                Kind::Inline | Kind::Marker => self.inside(c, layer, group),
+                _ => {
+                    self.decorate(c, group, &mut layer.blocks);
+                    self.inside(c, layer, group);
+                }
+            },
+        }
+    }
+
+    /// The background and border of a box that is not in lines.
+    fn decorate(&mut self, b: u32, group: u32, out: &mut Vec<Item>) {
+        let d = self.page.boxes.get(b);
+        if b == 0 || d.kind == Kind::Inline || !visible(&d.style.css) {
+            return;
+        }
+        let o = &self.page.out[b as usize];
+        let rect = [o.page[0], o.page[1], o.w, o.h];
+        if b != self.canvas_from {
+            let color = background(self.page, b);
+            if color[3] > 0 {
+                out.push(Item {
+                    rect,
+                    group,
+                    kind: ItemKind::Fill(color),
+                });
+            }
+        }
+        self.border(b, rect, o.border, group, out);
+    }
+
+    fn border(&self, b: u32, rect: [f32; 4], widths: [f32; 4], group: u32, out: &mut Vec<Item>) {
+        if widths.iter().all(|&w| w <= 0.0) {
+            return;
+        }
+        let c = &self.page.boxes.get(b).style.css;
+        let colors = [
+            c.border_top_color(),
+            c.border_right_color(),
+            c.border_bottom_color(),
+            c.border_left_color(),
+        ]
+        .map(rgba);
+        let styles = [
+            c.border_top_style(),
+            c.border_right_style(),
+            c.border_bottom_style(),
+            c.border_left_style(),
+        ]
+        .map(keyword);
+        out.push(Item {
+            rect,
+            group,
+            kind: ItemKind::Border {
+                widths,
+                colors,
+                styles,
+            },
+        });
+    }
+
+    /// Paints the fragments of the lines of `owner`: inline boxes'
+    /// backgrounds and borders, and text with its decorations.
+    fn lines(&mut self, owner: u32, para: &Para, lines: &Lines, group: u32, out: &mut Vec<Item>) {
+        for f in &lines.frags {
+            match f.kind {
+                FragKind::Inline { b, first, last } => {
+                    let d = self.page.boxes.get(b);
+                    if !visible(&d.style.css) {
+                        continue;
+                    }
+                    let [x, y] = self.origin(b, owner);
+                    let rect = [x + f.x, y + f.y, f.w, f.h];
+                    let color = background(self.page, b);
+                    if color[3] > 0 {
+                        out.push(Item {
+                            rect,
+                            group,
+                            kind: ItemKind::Fill(color),
+                        });
+                    }
+                    // A box broken across lines has its start border only
+                    // on its first piece and its end border on its last.
+                    let mut widths = d.style.border;
+                    let (start, end) = if d.style.rtl { (1, 3) } else { (3, 1) };
+                    if !first {
+                        widths[start] = 0.0;
+                    }
+                    if !last {
+                        widths[end] = 0.0;
+                    }
+                    self.border(b, rect, widths, group, out);
+                }
+                FragKind::Text { b, ref glyphs } => {
+                    let d = self.page.boxes.get(b);
+                    if !visible(&d.style.css) {
+                        continue;
+                    }
+                    let [x, y] = self.origin(b, owner);
+                    let text = Text {
+                        x: x + f.x,
+                        top: y + f.y,
+                        h: f.h,
+                        baseline: y + f.baseline,
+                        size: d.style.font.size,
+                        color: rgba(d.style.css.color()),
+                        group,
+                    };
+                    let w = self.glyphs(&para.shaped, glyphs.clone(), &text, out);
+                    self.decorations(b, &text, w, out);
+                }
+            }
+        }
+    }
+
+    /// Where `b`'s fragments count from on the page: the top-left of its
+    /// paragraph's block, moved by any relative offsets between the two.
+    fn origin(&self, b: u32, owner: u32) -> [f32; 2] {
+        let o = &self.page.out[b as usize];
+        if o.lp == owner && b != owner {
+            [o.page[0] - o.x, o.page[1] - o.y]
+        } else {
+            self.page.out[owner as usize].page
+        }
+    }
+
+    /// Adds the glyphs of a text fragment, one item for each font; gives
+    /// how wide they are.
+    fn glyphs(&mut self, shaped: &Shaped, range: Range<u32>, t: &Text, out: &mut Vec<Item>) -> f32 {
+        let mut pen = t.x;
+        let mut run_x = pen;
+        let mut start = self.list.glyphs.len() as u32;
+        let mut font = None;
+        // Room for letters that reach past their advance, like italics.
+        let pad = t.size * 0.5;
+        let mut flush =
+            |list: &mut DisplayList, font: Option<u32>, start: u32, x0: f32, x1: f32| {
+                let end = list.glyphs.len() as u32;
+                if let Some(font) = font
+                    && end > start
+                    && t.color[3] > 0
+                {
+                    out.push(Item {
+                        rect: [x0 - pad, t.top - pad, x1 - x0 + 2.0 * pad, t.h + 2.0 * pad],
+                        group: t.group,
+                        kind: ItemKind::Glyphs {
+                            font,
+                            size: t.size,
+                            color: t.color,
+                            glyphs: start..end,
+                        },
+                    });
+                }
+            };
+        for g in &shaped.glyphs[range.start as usize..range.end as usize] {
+            let key = shaped.fonts.get(g.font as usize).copied().unwrap_or(0);
+            if font != Some(key) {
+                flush(&mut self.list, font, start, run_x, pen);
+                font = Some(key);
+                start = self.list.glyphs.len() as u32;
+                run_x = pen;
+            }
+            self.list.glyphs.push(PlacedGlyph {
+                id: g.id,
+                x: pen + g.x_offset,
+                y: t.baseline + g.y_offset,
+            });
+            pen += g.advance;
+        }
+        flush(&mut self.list, font, start, run_x, pen);
+        pen - t.x
+    }
+
+    /// Underlines, overlines and lines through: from the text's own box and
+    /// the boxes it is in, up to an out-of-flow or inline-block box, which
+    /// do not pass theirs on (CSS Text Decoration 3, 2.1).
+    fn decorations(&self, b: u32, t: &Text, w: f32, out: &mut Vec<Item>) {
+        use kw::text_decoration_line::{LINE_THROUGH, OVERLINE, UNDERLINE};
+        let boxes = &self.page.boxes;
+        let mut up = b;
+        let mut seen = std::ptr::null();
+        while up != NONE && up != 0 {
+            let d = boxes.get(up);
+            let css = &d.style.css;
+            if !std::ptr::eq(Arc::as_ptr(css), seen) {
+                seen = Arc::as_ptr(css);
+                let lines = keyword(css.text_decoration_line());
+                if lines != 0 {
+                    let color = rgba(css.text_decoration_color());
+                    let thick = match css.text_decoration_thickness() {
+                        Value::Px(px) => *px,
+                        _ => (t.size / 16.0).max(1.0),
+                    };
+                    let ys = [
+                        (UNDERLINE, t.baseline + t.size * 0.1),
+                        (OVERLINE, t.top),
+                        (LINE_THROUGH, t.baseline - t.size * 0.3 - thick / 2.0),
+                    ];
+                    for (flag, y) in ys {
+                        if lines & flag != 0 && color[3] > 0 {
+                            out.push(Item {
+                                rect: [t.x, y, w, thick],
+                                group: t.group,
+                                kind: ItemKind::Fill(color),
+                            });
+                        }
+                    }
+                }
+            }
+            let atomic = d.is_inline_level() && !matches!(d.kind, Kind::Inline | Kind::Text);
+            if d.has(ABS | FLOAT) || atomic {
+                break;
+            }
+            up = d.parent;
+        }
+    }
+}
+
+/// A text fragment being painted.
+struct Text {
+    x: f32,
+    top: f32,
+    h: f32,
+    baseline: f32,
+    size: f32,
+    color: Rgba,
+    group: u32,
+}
+
+fn background(page: &Page, b: u32) -> Rgba {
+    rgba(page.boxes.get(b).style.css.background_color())
+}
+
+fn visible(css: &prism_css::ComputedStyle) -> bool {
+    keyword(css.visibility()) == kw::visibility::VISIBLE
+}
+
+fn keyword(v: &Value) -> u8 {
+    match v {
+        Value::Keyword(k) => *k,
+        _ => 0,
+    }
+}
+
+/// Whether an element names a `@keyframes` rule that exists.
+fn animated(css: &prism_css::ComputedStyle) -> bool {
+    match css.animation_name() {
+        Value::List(names) => names.iter().any(|n| matches!(n, Value::Frames(_))),
+        _ => false,
+    }
+}
+
+fn opacity(v: &Value) -> f32 {
+    match v {
+        Value::Number(n) => n.clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+impl Default for Group {
+    fn default() -> Group {
+        Group {
+            parent: NONE,
+            opacity: 1.0,
+            clip: None,
+            fixed: false,
+            transform: None,
+            motion: None,
+            moving: false,
+        }
+    }
+}

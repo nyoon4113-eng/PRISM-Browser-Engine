@@ -21,6 +21,8 @@ const ROW: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
 const GRID: Color32 = Color32::from_rgb(0x25, 0x29, 0x31);
 const TEXT: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe1);
 const DIM: Color32 = Color32::from_rgb(0x7d, 0x85, 0x91);
+/// A beam whose handler panicked.
+const FAILED: Color32 = Color32::from_rgb(0xff, 0x4d, 0x5e);
 /// One colour per queue, from hot to cool, like light through a prism.
 const QUEUE: [Color32; 4] = [
     Color32::from_rgb(0xff, 0x7a, 0x45),
@@ -222,7 +224,12 @@ impl App {
             let x0 = x_at(b.start_ns);
             let x1 = x_at(b.start_ns + b.dur_ns).max(x0 + 1.0);
             let r = Rect::from_min_max(pos2(x0, top + 3.0), pos2(x1, top + row_h - 3.0));
-            painter.rect_filled(r, 1.0, QUEUE[b.priority as usize]);
+            let fill = if b.failed {
+                FAILED
+            } else {
+                QUEUE[b.priority as usize]
+            };
+            painter.rect_filled(r, 1.0, fill);
             if b.stolen {
                 painter.rect_filled(
                     Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 2.0)),
@@ -259,6 +266,9 @@ impl App {
         ui.label(RichText::new(part).color(DIM));
         if b.stolen {
             ui.label(RichText::new("stolen from a busier lane").color(DIM));
+        }
+        if b.failed {
+            ui.label(RichText::new("crashed: its handler panicked").color(FAILED));
         }
     }
 

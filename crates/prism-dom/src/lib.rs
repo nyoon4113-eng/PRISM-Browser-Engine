@@ -14,7 +14,8 @@
 //! - **One column per job.** Kind, tree links, name, attributes and change
 //!   flags each live in their own table. A pass that only needs the tree
 //!   reads only the tree column, so the CPU cache holds only what it needs.
-//!   Style, layout and paint columns join with their stages.
+//!   The style column holds each node's style record number, written by
+//!   `prism-css`; layout and paint columns join with their stages.
 //! - **Words stored once.** Tag names, attribute names and values, and short
 //!   text live once in [`Words`] and are referred to by an [`Atom`].
 //! - **One owner per page.** A [`Dom`] owns every table, so closing a page

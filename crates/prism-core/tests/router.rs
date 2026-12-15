@@ -29,6 +29,7 @@ fn kind(guess_ns: f64, gpu: bool, spin: Duration) -> (Kind, Log) {
             guess_ns,
             gpu,
             run,
+            simd: None,
         },
         log,
     )
@@ -64,6 +65,7 @@ impl Blocker {
                 guess_ns: 1e9,
                 gpu: false,
                 run,
+                simd: None,
             },
             b,
         )
@@ -89,6 +91,9 @@ const WHOLE: Policy = Policy {
     merge_below_ns: 0.0,
     gpu_min_items: 4096,
     max_split: 1,
+    subtree_share: 8,
+    groups_per_lane: 4,
+    fork_ns: 20_000.0,
 };
 
 fn sorted(log: &Log) -> Vec<u32> {
@@ -263,6 +268,47 @@ fn background_work_starts_on_e_cores_and_visible_work_on_p_cores() {
     );
 }
 
+/// Splits a job on four P-cores and returns how many beams it became.
+fn beams_on_four_lanes(items: u32) -> usize {
+    beams_on(&[P, P, P, P], items)
+}
+
+/// Splits a job on cores of these classes and returns how many beams it became.
+fn beams_on(classes: &[CoreClass], items: u32) -> usize {
+    let (k, log) = kind(1000.0, false, Duration::ZERO); // 1 µs per item
+    let topology = Topology::with_classes(classes);
+    let mut router = Router::with(vec![k], Policy::default(), &topology);
+    router.submit(Beam::new(0, Now, 0..items));
+    let events = ran(&mut router);
+    assert_eq!(sorted(&log), (0..items).collect::<Vec<_>>());
+    events.len()
+}
+
+#[test]
+fn small_jobs_still_use_every_lane() {
+    assert_eq!(beams_on_four_lanes(120), 4, "120 µs: one beam per lane");
+    assert_eq!(beams_on_four_lanes(30), 1, "30 µs: too small to share");
+}
+
+#[test]
+fn only_cpu_lanes_share_split_work() {
+    let gpu = CoreClass::Gpu;
+    assert_eq!(
+        beams_on(&[P, P, P, P, gpu], 120),
+        4,
+        "the GPU is not a CPU lane"
+    );
+}
+
+#[test]
+fn few_beams_round_up_to_fill_every_lane() {
+    assert_eq!(
+        beams_on_four_lanes(900),
+        8,
+        "5 beams would leave 3 lanes idle"
+    );
+}
+
 #[test]
 fn idle_lanes_steal_from_a_busy_lane() {
     // Visible beams all start on the only P-core; the E-cores must steal them.
@@ -291,4 +337,246 @@ fn the_cost_model_learns_from_runs() {
         router.wait();
     }
     assert!(router.cost_model().per_item(0) < 1000.0);
+}
+
+/// A kind that spins `spin` per item, `slow_lanes` times longer on the
+/// router's lanes than on the calling thread, with a SIMD form that
+/// spins half as long; both log their ranges.
+fn spinner(spin: Duration, slow_lanes: u32, simd: bool) -> (Kind, Log) {
+    let log = Log::default();
+    let handler = |spin: Duration| -> Handler {
+        let seen = log.clone();
+        Arc::new(move |items: Range<u32>| {
+            let on_lane = std::thread::current()
+                .name()
+                .is_some_and(|n| n.starts_with("prism-lane"));
+            let per = if on_lane { spin * slow_lanes } else { spin };
+            let until = Instant::now() + per * items.len() as u32;
+            while Instant::now() < until {}
+            seen.lock().unwrap().push(items);
+        })
+    };
+    let kind = Kind {
+        name: "spinner",
+        guess_ns: spin.as_nanos() as f64,
+        gpu: false,
+        run: handler(spin),
+        simd: simd.then(|| handler(spin / 2)),
+    };
+    (kind, log)
+}
+
+fn four_lanes(kind: Kind) -> Router {
+    Router::with(
+        vec![kind],
+        Policy::default(),
+        &Topology::with_classes(&[P; 4]),
+    )
+}
+
+#[test]
+fn tiny_jobs_run_on_the_calling_thread_and_big_ones_as_beams() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    // 10 µs of work: waking four cores would cost more than the work.
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::One);
+    // 20 ms of work: worth all four.
+    assert_eq!(
+        router.run(Beam::new(0, Now, 0..20_000), 20_000),
+        Mode::Beams
+    );
+    assert_eq!(sorted(&log).len(), 20_010);
+    assert_eq!(router.mode_counts(), [1, 0, 1, 0]);
+}
+
+#[test]
+fn kinds_with_a_simd_form_try_all_four_modes() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, true);
+    let mut router = four_lanes(k);
+    let mut modes: Vec<Mode> = (0..8)
+        .map(|_| router.run(Beam::new(0, Now, 0..4_000), 4_000))
+        .collect();
+    modes.sort_by_key(|&m| m as usize);
+    let twice: Vec<Mode> = Mode::ALL.into_iter().flat_map(|m| [m, m]).collect();
+    assert_eq!(modes, twice, "each mode is tried twice, once to warm up");
+    assert_eq!(sorted(&log).len(), 8 * 4_000);
+}
+
+#[test]
+fn picks_the_mode_its_timings_say_is_fastest_for_the_size() {
+    let (k, _) = spinner(Duration::from_micros(1), 1, true);
+    let mut router = four_lanes(k);
+    // Made-up timings: SIMD halves the cost of each item, beams split it
+    // four ways but cost 40 µs to start.
+    for items in [100, 1_000, 10_000] {
+        let n = f64::from(items);
+        router.learn(0, Mode::One, items, 100.0 * n);
+        router.learn(0, Mode::Simd, items, 50.0 * n);
+        router.learn(0, Mode::Beams, items, 40_000.0 + 25.0 * n);
+        router.learn(0, Mode::SimdBeams, items, 40_000.0 + 12.5 * n);
+    }
+    let mut pick = |items| router.choose(&Beam::new(0, Now, 0..items), items);
+    assert_eq!(pick(200), Mode::Simd);
+    assert_eq!(pick(5_000), Mode::SimdBeams);
+}
+
+#[test]
+fn learns_that_beams_do_not_pay_for_a_kind() {
+    // Three times slower on the lanes: beams lose even with four of them.
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut router = four_lanes(k);
+    let beam = Beam::new(0, Now, 0..2_000);
+    let first: Vec<Mode> = (0..4).map(|_| router.run(beam, 2_000)).collect();
+    let count = |m| first.iter().filter(|&&f| f == m).count();
+    assert_eq!((count(Mode::One), count(Mode::Beams)), (2, 2));
+    for _ in 0..5 {
+        assert_eq!(router.run(beam, 2_000), Mode::One);
+    }
+}
+
+#[test]
+fn a_job_of_one_item_is_never_shared_out() {
+    let (k, _) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    for _ in 0..3 {
+        assert_eq!(router.run(Beam::new(0, Now, 0..1), 50_000), Mode::One);
+    }
+}
+
+#[test]
+fn a_job_inside_chosen_work_runs_in_the_mode_given() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    assert_eq!(
+        router.run_in(Beam::new(0, Now, 0..10), 10, Mode::Beams),
+        Mode::Beams
+    );
+    assert_eq!(
+        router.run_in(Beam::new(0, Now, 0..1), 1, Mode::Beams),
+        Mode::One
+    );
+    assert_eq!(sorted(&log).len(), 11);
+    assert_eq!(router.mode_counts(), [1, 0, 1, 0]);
+}
+
+#[test]
+fn a_forced_mode_runs_whatever_the_predictions() {
+    let (k, log) = spinner(Duration::from_micros(1), 1, false);
+    let mut router = four_lanes(k);
+    router.force(Some(Mode::SimdBeams));
+    // No SIMD form: beams without it.
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::Beams);
+    router.force(None);
+    assert_eq!(router.run(Beam::new(0, Now, 0..10), 10), Mode::One);
+    assert_eq!(sorted(&log).len(), 20);
+}
+
+#[test]
+fn a_new_router_starts_from_saved_timings() {
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut router = four_lanes(k);
+    let beam = Beam::new(0, Now, 0..2_000);
+    for _ in 0..4 {
+        router.run(beam, 2_000);
+    }
+    let mut timings = Timings::default();
+    router.timings(&mut timings);
+    let timings = Timings::parse(&timings.to_text());
+
+    // A new router would try beams first: its guess is a quarter of the
+    // time plus waking the lanes. With the saved timings it knows better.
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut fresh = four_lanes(k);
+    assert_eq!(fresh.choose(&beam, 2_000), Mode::Beams);
+    let (k, _) = spinner(Duration::from_micros(1), 3 * 4, false);
+    let mut taught = four_lanes(k);
+    taught.use_timings(&timings);
+    assert_eq!(taught.run(beam, 2_000), Mode::One);
+}
+
+#[test]
+fn panic_does_not_strand_merged_ranges_or_waiters() {
+    let (mut k, log) = kind(1.0, false, Duration::ZERO);
+    let record = k.run.clone();
+    k.run = Arc::new(move |items| {
+        assert_ne!(items.start, 0);
+        record(items);
+    });
+    let mut router = Router::new(vec![k]);
+    for i in 0..2 {
+        router.submit(Beam::new(0, Now, i..i + 1));
+    }
+    router.wait();
+    assert_eq!(router.failed_ranges(), 1);
+    assert_eq!(sorted(&log), vec![1]);
+}
+
+#[test]
+fn crashed_beams_still_show_up() {
+    let (mut k, _) = kind(1.0, false, Duration::ZERO);
+    k.run = Arc::new(|items| assert_ne!(items.start, 0));
+    let mut router = Router::with(vec![k], WHOLE, &Topology::with_classes(&[P, P]));
+    router.submit(Beam::new(0, Now, 0..1));
+    router.submit(Beam::new(0, Now, 1..2));
+    let events = ran(&mut router);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events.iter().filter(|e| e.failed).count(), 1);
+}
+
+#[test]
+fn discarding_offscreen_work_preserves_visible_work() {
+    let (k, log) = kind(1.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    router.submit(Beam::new(0, Now, 0..1));
+    router.submit(Beam::new(0, Soon, 1..100).with(OFFSCREEN));
+    assert_eq!(router.discard_delayed(), 1);
+    assert_eq!(router.release_delayed(), 0);
+    router.wait();
+    assert_eq!(sorted(&log), vec![0]);
+}
+
+#[test]
+fn zero_cost_batches_are_bounded_and_lossless() {
+    let (k, log) = kind(0.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    for i in 0..3000 {
+        router.submit(Beam::new(0, Now, i..i + 1));
+    }
+    let events = ran(&mut router);
+    assert!(events.iter().all(|e| e.parts <= 1024));
+    assert_eq!(sorted(&log), (0..3000).collect::<Vec<_>>());
+}
+
+#[test]
+fn missing_cpu_and_zero_split_limit_keep_the_job_whole() {
+    for classes in [&[][..], &[CoreClass::Gpu][..]] {
+        let (k, log) = kind(500.0, false, Duration::ZERO);
+        let policy = Policy {
+            max_split: 0,
+            ..WHOLE
+        };
+        let mut router = Router::with(vec![k], policy, &Topology::with_classes(classes));
+        router.submit(Beam::new(0, Now, 10..50));
+        router.wait();
+        assert_eq!(router.lanes().len(), 2);
+        assert_eq!(sorted(&log), (10..50).collect::<Vec<_>>());
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn merging_keeps_each_priority_and_range() {
+    let (k, log) = kind(1.0, false, Duration::ZERO);
+    let mut router = Router::new(vec![k]);
+    router.submit(Beam::new(0, Background, 0..3));
+    router.submit(Beam::new(0, Now, 3..5));
+    let events = ran(&mut router);
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.priority == Background && e.items == 3)
+    );
+    assert!(events.iter().any(|e| e.priority == Now && e.items == 2));
+    assert_eq!(sorted(&log), (0..5).collect::<Vec<_>>());
 }

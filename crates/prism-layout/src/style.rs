@@ -1,0 +1,730 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The parts of a computed style that layout reads, unpacked once per
+//! style record into plain fields.
+
+use crate::text::Font;
+use prism_css::{ComputedStyle, Grid, Value, kw};
+use std::sync::Arc;
+
+/// A length plus a percentage of something, like `calc(10px + 5%)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Lp {
+    pub px: f32,
+    /// A fraction: 0.05 for 5%.
+    pub pct: f32,
+}
+
+impl Lp {
+    pub const ZERO: Lp = Lp { px: 0.0, pct: 0.0 };
+
+    pub fn px(px: f32) -> Lp {
+        Lp { px, pct: 0.0 }
+    }
+
+    /// The length, with percentages of `base`. A percentage of a size that
+    /// is not known (NaN) counts as 0.
+    pub fn of(self, base: f32) -> f32 {
+        if self.pct == 0.0 || base.is_nan() {
+            self.px
+        } else {
+            self.px + self.pct * base
+        }
+    }
+
+    pub fn has_pct(self) -> bool {
+        self.pct != 0.0
+    }
+
+    pub(crate) fn value(v: &Value) -> Option<Lp> {
+        Some(match v {
+            Value::Px(px) => Lp::px(*px),
+            Value::Percent(p) => Lp {
+                px: 0.0,
+                pct: p / 100.0,
+            },
+            Value::PxPercent(px, p) => Lp {
+                px: *px,
+                pct: p / 100.0,
+            },
+            Value::Number(n) => Lp::px(*n),
+            _ => return None,
+        })
+    }
+}
+
+/// A `width`, `height`, `min-*`, `max-*` or `flex-basis`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Size {
+    Auto,
+    /// `none`, for `max-*`.
+    None,
+    Lp(Lp),
+    MinContent,
+    MaxContent,
+    FitContent,
+    /// Fills the containing block, margins included.
+    Stretch,
+    /// `flex-basis: content`.
+    Content,
+}
+
+impl Size {
+    /// The size against a containing block size of `base`, if it is
+    /// definite there: a percentage of an unknown (NaN) size is not.
+    pub fn definite(self, base: f32) -> Option<f32> {
+        match self {
+            Size::Lp(lp) if !lp.has_pct() || !base.is_nan() => Some(lp.of(base)),
+            _ => None,
+        }
+    }
+
+    /// `width`-like values: `words` is the keyword order of the property,
+    /// whose first word is `auto` or `none`.
+    fn from(v: &Value, first: Size, words: &[Size]) -> Size {
+        match v {
+            Value::Keyword(0) => first,
+            Value::Keyword(k) => words.get(*k as usize - 1).copied().unwrap_or(first),
+            v => Lp::value(v).map_or(first, Size::Lp),
+        }
+    }
+}
+
+const SIZE_WORDS: [Size; 4] = [
+    Size::MinContent,
+    Size::MaxContent,
+    Size::FitContent,
+    Size::Stretch,
+];
+const BASIS_WORDS: [Size; 4] = [
+    Size::Content,
+    Size::MinContent,
+    Size::MaxContent,
+    Size::FitContent,
+];
+
+/// How a box sits among its neighbours and lays out what is inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    None,
+    Contents,
+    Inline,
+    /// A block container: `block`, `inline-block`, `flow-root`, `list-item`.
+    Block,
+    Flex,
+    Grid,
+    Table,
+    RowGroup,
+    Row,
+    Cell,
+    Caption,
+    /// `table-column` and `table-column-group`: no boxes of their own.
+    Column,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+/// A side of a float, or the sides a `clear` clears.
+pub const LEFT: u8 = 1;
+pub const RIGHT: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    End,
+    Center,
+    Stretch,
+    Baseline,
+    LastBaseline,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    /// `normal`, and `auto` where it means the parent's choice.
+    Normal,
+    Auto,
+    Left,
+    Right,
+    /// `flex-start` and `flex-end`: follow `flex-direction`.
+    FlexStart,
+    FlexEnd,
+    /// `self-start` and `self-end`: follow the item's own direction. Same
+    /// as start and end here, where everything is horizontal.
+    Legacy,
+}
+
+/// Turns an `align-*` / `justify-*` keyword (without the `safe` and
+/// `unsafe` bits) into an [`Align`], by the property's keyword names.
+fn align(v: &Value, words: &[&str]) -> Align {
+    let Value::Keyword(k) = v else {
+        return Align::Normal;
+    };
+    match words.get((*k & 63) as usize).copied().unwrap_or("normal") {
+        "auto" => Align::Auto,
+        "stretch" => Align::Stretch,
+        "baseline" => Align::Baseline,
+        "last baseline" => Align::LastBaseline,
+        "center" | "legacy center" => Align::Center,
+        "start" | "self-start" | "flow-start" => Align::Start,
+        "end" | "self-end" | "flow-end" => Align::End,
+        "flex-start" => Align::FlexStart,
+        "flex-end" => Align::FlexEnd,
+        "left" | "legacy left" => Align::Left,
+        "right" | "legacy right" => Align::Right,
+        "space-between" => Align::SpaceBetween,
+        "space-around" => Align::SpaceAround,
+        "space-evenly" => Align::SpaceEvenly,
+        "legacy" => Align::Legacy,
+        _ => Align::Normal,
+    }
+}
+
+// The keyword lists of the alignment properties, as in properties.txt.
+const ITEMS: [&str; 13] = [
+    "normal",
+    "stretch",
+    "baseline",
+    "last baseline",
+    "center",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+];
+const SELF: [&str; 14] = [
+    "auto",
+    "normal",
+    "stretch",
+    "baseline",
+    "last baseline",
+    "center",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+];
+const JUSTIFY_ITEMS: [&str; 19] = [
+    "normal",
+    "stretch",
+    "baseline",
+    "last baseline",
+    "center",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+    "left",
+    "right",
+    "legacy",
+    "legacy left",
+    "legacy right",
+    "legacy center",
+];
+const JUSTIFY_SELF: [&str; 16] = [
+    "auto",
+    "normal",
+    "stretch",
+    "baseline",
+    "last baseline",
+    "center",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+    "left",
+    "right",
+];
+const CONTENT: [&str; 12] = [
+    "normal",
+    "baseline",
+    "last baseline",
+    "space-between",
+    "space-around",
+    "space-evenly",
+    "stretch",
+    "center",
+    "start",
+    "end",
+    "flex-start",
+    "flex-end",
+];
+const JUSTIFY_CONTENT: [&str; 12] = [
+    "normal",
+    "space-between",
+    "space-around",
+    "space-evenly",
+    "stretch",
+    "center",
+    "start",
+    "end",
+    "flex-start",
+    "flex-end",
+    "left",
+    "right",
+];
+
+/// `vertical-align`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VAlign {
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    /// Raised by a length, or a percentage of the line height.
+    Shift(Lp),
+}
+
+/// `line-height`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    Number(f32),
+    Px(f32),
+}
+
+/// What `white-space` says about spaces and line breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// Runs of spaces become one.
+    pub collapse: bool,
+    /// Newlines become spaces.
+    pub join_lines: bool,
+    /// Lines may wrap.
+    pub wrap: bool,
+}
+
+/// Everything layout reads from one element's style.
+#[derive(Debug, Clone)]
+pub struct BoxStyle {
+    /// The whole computed style, for paint. Anonymous boxes keep their
+    /// parent's.
+    pub css: Arc<ComputedStyle>,
+    pub display: Display,
+    /// Whether the box sits in a line (`inline-block`, `inline-flex`...)
+    /// rather than on its own.
+    pub inline: bool,
+    pub list_item: bool,
+    pub position: Position,
+    /// [`LEFT`], [`RIGHT`] or 0.
+    pub float: u8,
+    /// [`LEFT`] | [`RIGHT`], or 0.
+    pub clear: u8,
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Size,
+    pub min_height: Size,
+    pub max_width: Size,
+    pub max_height: Size,
+    /// `aspect-ratio`: width over height, and whether `auto` came with it
+    /// (then a replaced element's own ratio wins).
+    pub ratio: Option<(f32, bool)>,
+    /// Top, right, bottom, left. `None` is `auto`.
+    pub margin: [Option<Lp>; 4],
+    pub padding: [Lp; 4],
+    /// Border widths, 0 where the style is `none` or `hidden`.
+    pub border: [f32; 4],
+    pub inset: [Option<Lp>; 4],
+    pub border_box: bool,
+    /// `overflow` is not `visible` (on either axis).
+    pub clips: bool,
+    pub font: Font,
+    pub line_height: LineHeight,
+    pub text_align: u8,
+    pub space: Space,
+    pub rtl: bool,
+    pub vertical_align: VAlign,
+    pub text_indent: Lp,
+    pub letter_spacing: f32,
+    pub word_spacing: Lp,
+    pub text_transform: u8,
+    /// `overflow-wrap: anywhere` or `break-word`, or `word-break:
+    /// break-word`: a word too long for its line may break anywhere.
+    pub break_anywhere: bool,
+    /// `word-break: break-all`.
+    pub break_all: bool,
+    /// `word-break: keep-all`.
+    pub keep_all: bool,
+    pub list_style_type: u8,
+    pub list_inside: bool,
+    // Flex
+    pub flex_direction: u8,
+    pub flex_wrap: u8,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Size,
+    pub order: i32,
+    pub justify_content: Align,
+    pub align_content: Align,
+    pub align_items: Align,
+    pub align_self: Align,
+    pub justify_items: Align,
+    pub justify_self: Align,
+    /// `row-gap` and `column-gap`; `None` is `normal`.
+    pub row_gap: Option<Lp>,
+    pub column_gap: Option<Lp>,
+    // Grid
+    pub grid_columns: Option<Arc<Grid>>,
+    pub grid_rows: Option<Arc<Grid>>,
+    pub grid_auto_columns: Option<Arc<Grid>>,
+    pub grid_auto_rows: Option<Arc<Grid>>,
+    pub grid_auto_flow: u8,
+    /// Row start, row end, column start, column end. `None` is `auto`.
+    pub grid_lines: [Option<Arc<Grid>>; 4],
+    // Tables
+    pub border_collapse: bool,
+    /// Across and down.
+    pub border_spacing: [f32; 2],
+    pub fixed_table: bool,
+    pub caption_bottom: bool,
+    pub visible: bool,
+}
+
+fn kw(v: &Value) -> u8 {
+    match v {
+        Value::Keyword(k) => *k,
+        _ => 0,
+    }
+}
+
+fn number(v: &Value, default: f32) -> f32 {
+    match v {
+        Value::Number(n) | Value::Px(n) => *n,
+        _ => default,
+    }
+}
+
+fn grid(v: &Value) -> Option<Arc<Grid>> {
+    match v {
+        Value::Grid(g) => Some(g.clone()),
+        _ => None,
+    }
+}
+
+fn gap(v: &Value) -> Option<Lp> {
+    match v {
+        Value::Keyword(_) => None,
+        v => Lp::value(v),
+    }
+}
+
+/// What `display` keyword `k` means: the box kind, whether it is
+/// inline-level, and whether it is a list item.
+fn display(k: u8) -> (Display, bool, bool) {
+    use kw::display as d;
+    match k {
+        d::INLINE | d::RUBY | d::RUBY_BASE | d::RUBY_TEXT => (Display::Inline, true, false),
+        d::BLOCK | d::FLOW_ROOT | d::RUN_IN | d::BLOCK_RUBY | d::RUN_IN_RUBY => {
+            (Display::Block, false, false)
+        }
+        d::INLINE_BLOCK => (Display::Block, true, false),
+        d::LIST_ITEM | d::FLOW_ROOT_LIST_ITEM | d::RUN_IN_LIST_ITEM => {
+            (Display::Block, false, true)
+        }
+        d::INLINE_LIST_ITEM => (Display::Inline, true, true),
+        d::INLINE_FLOW_ROOT_LIST_ITEM => (Display::Block, true, true),
+        d::TABLE => (Display::Table, false, false),
+        d::INLINE_TABLE => (Display::Table, true, false),
+        d::TABLE_ROW_GROUP | d::TABLE_HEADER_GROUP | d::TABLE_FOOTER_GROUP => {
+            (Display::RowGroup, false, false)
+        }
+        d::TABLE_ROW => (Display::Row, false, false),
+        d::TABLE_CELL => (Display::Cell, false, false),
+        d::TABLE_CAPTION => (Display::Caption, false, false),
+        d::TABLE_COLUMN | d::TABLE_COLUMN_GROUP => (Display::Column, false, false),
+        d::FLEX => (Display::Flex, false, false),
+        d::INLINE_FLEX => (Display::Flex, true, false),
+        d::GRID => (Display::Grid, false, false),
+        d::INLINE_GRID => (Display::Grid, true, false),
+        d::CONTENTS => (Display::Contents, false, false),
+        _ => (Display::None, false, false),
+    }
+}
+
+impl BoxStyle {
+    pub fn new(css: Arc<ComputedStyle>) -> BoxStyle {
+        let c = &*css;
+        let (disp, inline, list_item) = display(kw(c.display()));
+        let border = |style: &Value, width: &Value| match kw(style) {
+            // none, hidden
+            0 | 1 => 0.0,
+            _ => number(width, 0.0),
+        };
+        let lp = |v: &Value| Lp::value(v).unwrap_or(Lp::ZERO);
+        let auto = |v: &Value| match v {
+            Value::Keyword(_) => None,
+            v => Lp::value(v),
+        };
+        let size = |v: &Value| Size::from(v, Size::Auto, &SIZE_WORDS);
+        let max = |v: &Value| Size::from(v, Size::None, &SIZE_WORDS);
+        let ws = kw(c.white_space());
+        let space = {
+            use kw::white_space as w;
+            Space {
+                collapse: matches!(ws, w::NORMAL | w::NOWRAP | w::PRE_LINE),
+                join_lines: matches!(ws, w::NORMAL | w::NOWRAP),
+                wrap: !matches!(ws, w::NOWRAP | w::PRE),
+            }
+        };
+        let families = match c.font_family() {
+            Value::Families(f) => f.clone(),
+            _ => Arc::from([]),
+        };
+        let size_px = c.font_size_px();
+        let wb = kw(c.word_break());
+        let ow = kw(c.overflow_wrap());
+        let lines = |v: &Value| match v {
+            Value::Grid(g) => Some(g.clone()),
+            _ => None,
+        };
+        BoxStyle {
+            display: disp,
+            inline,
+            list_item,
+            position: match kw(c.position()) {
+                kw::position::RELATIVE => Position::Relative,
+                kw::position::ABSOLUTE => Position::Absolute,
+                kw::position::FIXED => Position::Fixed,
+                kw::position::STICKY => Position::Sticky,
+                _ => Position::Static,
+            },
+            float: match kw(c.float()) {
+                kw::float::LEFT | kw::float::INLINE_START => LEFT,
+                kw::float::RIGHT | kw::float::INLINE_END => RIGHT,
+                _ => 0,
+            },
+            clear: match kw(c.clear()) {
+                kw::clear::LEFT | kw::clear::INLINE_START => LEFT,
+                kw::clear::RIGHT | kw::clear::INLINE_END => RIGHT,
+                kw::clear::BOTH => LEFT | RIGHT,
+                _ => 0,
+            },
+            width: size(c.width()),
+            height: size(c.height()),
+            min_width: size(c.min_width()),
+            min_height: size(c.min_height()),
+            max_width: max(c.max_width()),
+            max_height: max(c.max_height()),
+            ratio: match c.aspect_ratio() {
+                Value::List(parts) => {
+                    let n = parts.len();
+                    let (w, h) = (number(&parts[n - 2], 0.0), number(&parts[n - 1], 0.0));
+                    (w > 0.0 && h > 0.0).then_some((w / h, n == 3))
+                }
+                _ => None,
+            },
+            margin: [
+                auto(c.margin_top()),
+                auto(c.margin_right()),
+                auto(c.margin_bottom()),
+                auto(c.margin_left()),
+            ],
+            padding: [
+                lp(c.padding_top()),
+                lp(c.padding_right()),
+                lp(c.padding_bottom()),
+                lp(c.padding_left()),
+            ],
+            border: [
+                border(c.border_top_style(), c.border_top_width()),
+                border(c.border_right_style(), c.border_right_width()),
+                border(c.border_bottom_style(), c.border_bottom_width()),
+                border(c.border_left_style(), c.border_left_width()),
+            ],
+            inset: [
+                auto(c.top()),
+                auto(c.right()),
+                auto(c.bottom()),
+                auto(c.left()),
+            ],
+            border_box: kw(c.box_sizing()) == kw::box_sizing::BORDER_BOX,
+            clips: kw(c.overflow_x()) != kw::overflow_x::VISIBLE
+                || kw(c.overflow_y()) != kw::overflow_y::VISIBLE,
+            font: Font {
+                families,
+                size: size_px,
+                weight: number(c.font_weight(), 400.0),
+                italic: kw(c.font_style()) != 0,
+            },
+            line_height: match c.line_height() {
+                Value::Number(n) => LineHeight::Number(*n),
+                Value::Px(px) => LineHeight::Px(*px),
+                _ => LineHeight::Normal,
+            },
+            text_align: kw(c.text_align()),
+            space,
+            rtl: kw(c.direction()) == kw::direction::RTL,
+            vertical_align: match c.vertical_align() {
+                Value::Keyword(k) => {
+                    use kw::vertical_align as v;
+                    match *k {
+                        v::SUB => VAlign::Sub,
+                        v::SUPER => VAlign::Super,
+                        v::TEXT_TOP => VAlign::TextTop,
+                        v::TEXT_BOTTOM => VAlign::TextBottom,
+                        v::MIDDLE => VAlign::Middle,
+                        v::TOP => VAlign::Top,
+                        v::BOTTOM => VAlign::Bottom,
+                        _ => VAlign::Baseline,
+                    }
+                }
+                v => VAlign::Shift(lp(v)),
+            },
+            text_indent: lp(c.text_indent()),
+            letter_spacing: auto(c.letter_spacing()).map_or(0.0, |l| l.of(size_px)),
+            word_spacing: auto(c.word_spacing()).unwrap_or(Lp::ZERO),
+            text_transform: kw(c.text_transform()),
+            break_anywhere: ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD,
+            break_all: wb == kw::word_break::BREAK_ALL,
+            keep_all: wb == kw::word_break::KEEP_ALL,
+            list_style_type: kw(c.list_style_type()),
+            list_inside: kw(c.list_style_position()) == kw::list_style_position::INSIDE,
+            flex_direction: kw(c.flex_direction()),
+            flex_wrap: kw(c.flex_wrap()),
+            flex_grow: number(c.flex_grow(), 0.0),
+            flex_shrink: number(c.flex_shrink(), 1.0),
+            flex_basis: Size::from(c.flex_basis(), Size::Auto, &BASIS_WORDS),
+            order: number(c.order(), 0.0) as i32,
+            justify_content: align(c.justify_content(), &JUSTIFY_CONTENT),
+            align_content: align(c.align_content(), &CONTENT),
+            align_items: align(c.align_items(), &ITEMS),
+            align_self: align(c.align_self(), &SELF),
+            justify_items: align(c.justify_items(), &JUSTIFY_ITEMS),
+            justify_self: align(c.justify_self(), &JUSTIFY_SELF),
+            row_gap: gap(c.row_gap()),
+            column_gap: gap(c.column_gap()),
+            grid_columns: grid(c.grid_template_columns()),
+            grid_rows: grid(c.grid_template_rows()),
+            grid_auto_columns: grid(c.grid_auto_columns()),
+            grid_auto_rows: grid(c.grid_auto_rows()),
+            grid_auto_flow: kw(c.grid_auto_flow()),
+            grid_lines: [
+                lines(c.grid_row_start()),
+                lines(c.grid_row_end()),
+                lines(c.grid_column_start()),
+                lines(c.grid_column_end()),
+            ],
+            border_collapse: kw(c.border_collapse()) == kw::border_collapse::COLLAPSE,
+            border_spacing: match c.border_spacing() {
+                Value::List(l) if l.len() == 2 => [number(&l[0], 0.0), number(&l[1], 0.0)],
+                _ => [0.0; 2],
+            },
+            fixed_table: kw(c.table_layout()) == kw::table_layout::FIXED,
+            caption_bottom: kw(c.caption_side()) == kw::caption_side::BOTTOM,
+            visible: kw(c.visibility()) == kw::visibility::VISIBLE,
+            css,
+        }
+    }
+
+    /// The style of an anonymous box inside `parent`: the parent's
+    /// inherited properties, and initial values for the rest.
+    pub fn anonymous(parent: &BoxStyle, display: Display) -> BoxStyle {
+        BoxStyle {
+            css: parent.css.clone(),
+            display,
+            inline: false,
+            list_item: false,
+            position: Position::Static,
+            float: 0,
+            clear: 0,
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::None,
+            max_height: Size::None,
+            margin: [Some(Lp::ZERO); 4],
+            padding: [Lp::ZERO; 4],
+            border: [0.0; 4],
+            inset: [None; 4],
+            border_box: false,
+            clips: false,
+            font: parent.font.clone(),
+            vertical_align: VAlign::Baseline,
+            flex_direction: 0,
+            flex_wrap: 0,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Size::Auto,
+            order: 0,
+            justify_content: Align::Normal,
+            align_content: Align::Normal,
+            align_items: Align::Normal,
+            align_self: Align::Auto,
+            justify_items: Align::Legacy,
+            justify_self: Align::Auto,
+            row_gap: None,
+            column_gap: None,
+            grid_columns: None,
+            grid_rows: None,
+            grid_auto_columns: None,
+            grid_auto_rows: None,
+            grid_auto_flow: 0,
+            grid_lines: [None, None, None, None],
+            fixed_table: false,
+            caption_bottom: parent.caption_bottom,
+            ..parent.clone()
+        }
+    }
+
+    /// Whether the box is taken out of the flow: floated or positioned
+    /// absolutely.
+    pub fn out_of_flow(&self) -> bool {
+        self.float != 0 || self.absolute()
+    }
+
+    pub fn absolute(&self) -> bool {
+        matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// The used line height in pixels, given the font's natural one.
+    pub fn line_height_px(&self, normal: f32) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => normal,
+            LineHeight::Number(n) => n * self.font.size,
+            LineHeight::Px(px) => px,
+        }
+    }
+
+    /// Whether the flex main axis is vertical.
+    pub fn column(&self) -> bool {
+        matches!(
+            self.flex_direction,
+            kw::flex_direction::COLUMN | kw::flex_direction::COLUMN_REVERSE
+        )
+    }
+
+    pub fn main_reverse(&self) -> bool {
+        matches!(
+            self.flex_direction,
+            kw::flex_direction::ROW_REVERSE | kw::flex_direction::COLUMN_REVERSE
+        )
+    }
+}

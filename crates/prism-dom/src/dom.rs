@@ -86,6 +86,16 @@ pub struct Dom {
     attrs: Vec<(u32, u32)>,
     /// Attribute name and value pairs, each element's in one run.
     attr_list: Vec<(Atom, Atom)>,
+    /// An element's `id`, if it has one, kept apart for style matching.
+    ids: Vec<Option<Atom>>,
+    /// An element's classes, split once: where its run starts in
+    /// `class_list`, and how many there are.
+    classes: Vec<(u32, u32)>,
+    class_list: Vec<Atom>,
+    /// The style column: the number of each node's computed style record.
+    /// Many nodes can share one record; the records themselves are kept by
+    /// the style stage (`prism-css`).
+    style: Vec<u32>,
     /// Change flags per node: [`STYLE`], [`LAYOUT`], [`PAINT`], [`BELOW`].
     dirty: Vec<u8>,
     /// Nodes with their own change flags, in the order they first changed.
@@ -110,6 +120,10 @@ impl Dom {
             name: Vec::new(),
             attrs: Vec::new(),
             attr_list: Vec::new(),
+            ids: Vec::new(),
+            classes: Vec::new(),
+            class_list: Vec::new(),
+            style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
         };
@@ -188,15 +202,46 @@ impl Dom {
     }
 
     pub fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
-        let name = self.words.find(name)?;
-        let value = self.attr_run(node).iter().find(|a| a.0 == name)?.1;
+        // A node has few attributes, so comparing names is quicker than
+        // looking the name up among the page's words.
+        let value = self
+            .attr_run(node)
+            .iter()
+            .find(|a| self.words.get(a.0) == name)?
+            .1;
         Some(self.words.get(value))
+    }
+
+    /// The element's `id`, if it has one.
+    pub fn id(&self, node: NodeId) -> Option<&str> {
+        self.ids[node.index()].map(|a| self.words.get(a))
+    }
+
+    /// The element's classes, in the order of its `class` attribute.
+    pub fn classes(&self, node: NodeId) -> impl Iterator<Item = &str> + '_ {
+        let (start, len) = self.classes[node.index()];
+        self.class_list[start as usize..(start + len) as usize]
+            .iter()
+            .map(|&a| self.words.get(a))
     }
 
     pub fn attrs(&self, node: NodeId) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.attr_run(node)
             .iter()
             .map(|&(name, value)| (self.words.get(name), self.words.get(value)))
+    }
+
+    /// The number of the node's style record, once the style stage has
+    /// worked it out.
+    pub fn style(&self, node: NodeId) -> Option<u32> {
+        let id = self.style[node.index()];
+        (id != NONE).then_some(id)
+    }
+
+    /// Sets the node's style record. This is the style stage writing its
+    /// result, not an edit, so it is not tracked.
+    pub fn set_style(&mut self, node: NodeId, style: u32) {
+        self.style[node.index()] = style;
     }
 
     // Building. A new node is not part of the page, and not tracked,
@@ -299,6 +344,9 @@ impl Dom {
         self.links.push(UNLINKED);
         self.name.push(self.words.add(name));
         self.attrs.push((self.attr_list.len() as u32, 0));
+        self.ids.push(None);
+        self.classes.push((0, 0));
+        self.style.push(NONE);
         self.dirty.push(0);
         node
     }
@@ -308,12 +356,30 @@ impl Dom {
         &self.attr_list[start as usize..(start + len) as usize]
     }
 
+    /// Adds `more` to the end of a text node, untracked, while loading.
+    pub(crate) fn extend_text(&mut self, node: NodeId, more: &str) {
+        let text = format!("{}{more}", self.name(node));
+        self.name[node.index()] = self.words.add(&text);
+    }
+
     pub(crate) fn put_attr(&mut self, node: NodeId, name: &str, value: &str) {
         assert_eq!(
             self.kind(node),
             NodeKind::Element,
             "only elements have attributes"
         );
+        match name {
+            "id" => self.ids[node.index()] = Some(self.words.add(value)),
+            "class" => {
+                let start = self.class_list.len() as u32;
+                for class in value.split_ascii_whitespace() {
+                    let atom = self.words.add(class);
+                    self.class_list.push(atom);
+                }
+                self.classes[node.index()] = (start, self.class_list.len() as u32 - start);
+            }
+            _ => {}
+        }
         let (name, value) = (self.words.add(name), self.words.add(value));
         let (start, len) = self.attrs[node.index()];
         let run = start as usize..(start + len) as usize;
@@ -402,6 +468,10 @@ impl Dom {
         self.name.shrink_to_fit();
         self.attrs.shrink_to_fit();
         self.attr_list.shrink_to_fit();
+        self.ids.shrink_to_fit();
+        self.classes.shrink_to_fit();
+        self.class_list.shrink_to_fit();
+        self.style.shrink_to_fit();
         self.dirty.shrink_to_fit();
     }
 }
