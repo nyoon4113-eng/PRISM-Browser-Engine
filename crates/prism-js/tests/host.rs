@@ -7,7 +7,7 @@
 
 mod common;
 
-use prism_js::{JsError, Layout, Options, Value};
+use prism_js::{JsError, Layout, Options, TrailLevel, Value};
 
 #[test]
 fn refraction_asks_the_host_with_the_right_node_and_question() {
@@ -119,4 +119,28 @@ fn scripts_share_globals_but_not_lets() {
     vm.run("var g = 1; let l = 2; function f() { return g }").expect("runs");
     vm.run("console.log(g, typeof l, f())").expect("runs");
     assert_eq!(*host.out.borrow(), "1 undefined 1\n");
+}
+
+#[test]
+fn document_finds_elements_through_the_host() {
+    let (mut vm, host) = common::engine(Options::default());
+    vm.run(
+        "const el = document.getElementById('n7');
+         console.log(el.offsetWidth, document.getElementById('nope'), typeof document);",
+    )
+    .expect("runs");
+    assert_eq!(*host.calls.borrow(), vec![(7, Layout::OffsetWidth)]);
+    assert_eq!(*host.out.borrow(), "70 null object\n");
+}
+
+#[test]
+fn element_lookups_replay_without_the_host() {
+    let source = "const a = document.getElementById('n3');
+         const b = document.getElementById('missing');
+         console.log(a.offsetWidth, b, document.getElementById('n4').offsetHeight)";
+    let opts = Options { trail: TrailLevel::Summary, ..Options::default() };
+    let (result, file) = prism_js::record(source, Box::new(common::Fake::default()), opts);
+    result.expect("runs");
+    assert_eq!(file.output, "30 null 5\n");
+    prism_js::replay(source, &file).expect("replays exactly");
 }

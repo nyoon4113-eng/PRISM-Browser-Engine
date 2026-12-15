@@ -4,9 +4,10 @@
 
 //! The host interface: everything PRISM JS asks of the browser around it.
 //!
-//! It is kept narrow on purpose. The engine prints through the host, and
-//! asks it layout questions through one function, [`Host::refract`].
-//! DOM nodes are opaque ids ([`NodeId`]); the engine never sees the DOM.
+//! It is kept narrow on purpose. The engine prints through the host,
+//! finds elements through [`Host::element_by_id`] and asks layout
+//! questions through one function, [`Host::refract`]. DOM nodes are opaque
+//! ids ([`NodeId`]); the engine never sees the DOM.
 //!
 //! **Refraction.** When a script reads layout, like `el.offsetHeight` or
 //! `el.getBoundingClientRect()`, the answer depends on layout. Every such
@@ -69,6 +70,11 @@ pub trait Host {
     fn print(&mut self, line: &str);
     /// Refraction: answers layout question `q` about node `node`.
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect;
+    /// `document.getElementById`: the element whose `id` is `id`. A host
+    /// without a page keeps this default and finds nothing.
+    fn element_by_id(&mut self, _id: &str) -> Option<NodeId> {
+        None
+    }
 }
 
 /// A host that prints to standard output and answers every layout
@@ -130,6 +136,23 @@ impl Engine {
             OffsetTop | ScrollTop => r.y,
             OffsetLeft | ScrollLeft => r.x,
         }
+    }
+
+    /// Asks the host for the element whose `id` is `id`. Like a layout
+    /// read, the answer goes into the Light Trail and comes back on replay.
+    pub(crate) fn element_by_id(&mut self, id: &str) -> Option<NodeId> {
+        let found = match &mut self.replaying {
+            Some(saved) => {
+                let n = saved.pop_front().unwrap_or(-1.0);
+                (n >= 0.0).then_some(n as NodeId)
+            }
+            None => self.host.element_by_id(id),
+        };
+        if self.trail.on() {
+            let answer = found.map_or(-1.0, f64::from).to_bits();
+            self.trail.push(crate::trail::Event::Refract { node: crate::trail::LOOKUP, answer });
+        }
+        found
     }
 
     /// Prints a line through the host (and into the Light Trail).

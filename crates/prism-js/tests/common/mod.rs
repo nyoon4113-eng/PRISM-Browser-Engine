@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// A fake browser: it keeps what the script prints and every layout
-/// question it is asked. Node `n` is `10 * n` pixels wide.
+/// question it is asked. Node `n` is `10 * n` pixels wide, and the
+/// element with id `"n7"` is node 7.
 #[derive(Clone, Default)]
 pub struct Fake {
     pub out: Rc<RefCell<String>>,
@@ -28,6 +29,9 @@ impl Host for Fake {
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect {
         self.calls.borrow_mut().push((node, q));
         Rect { x: 1.0, y: 2.0, width: 10.0 * node as f64, height: 5.0 }
+    }
+    fn element_by_id(&mut self, id: &str) -> Option<NodeId> {
+        id.strip_prefix('n')?.parse().ok()
     }
 }
 
