@@ -2,16 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The loader thread: reads a page, styles it, lays it out with the
-//! system's fonts and builds its display list for the compositor. When the
-//! window's width changes it lays the page out again; only the newest
-//! request is worked on.
+//! The loader thread: opens pages in prism-engine, with the system's fonts
+//! and PRISM JS plugged in, and hands each display list to the compositor.
+//! When the window's width changes the engine lays the page out again;
+//! only the newest request is worked on.
 
-use prism_css::Styler;
-use prism_dom::Dom;
+use prism_engine::{Engine, Parts};
 use prism_gpu::Msg;
-use prism_layout::Layout;
-use prism_paint::DisplayList;
 use prism_text::TextShaper;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -68,22 +65,21 @@ impl Drop for Loader {
     }
 }
 
-struct Page {
-    dom: Dom,
-    styler: Styler,
-}
-
-fn run(rx: Receiver<Job>, to: Sender<Msg>, mut viewport: [f32; 2]) {
-    let mut layout = Layout::new(false);
-    layout.set_shaper(Arc::new(TextShaper::default()));
-    let mut page: Option<Page> = None;
+fn run(rx: Receiver<Job>, to: Sender<Msg>, viewport: [f32; 2]) {
+    let parts = Parts {
+        shaper: Arc::new(TextShaper::default()),
+        beams: false,
+        script: Some(prism_engine::glow()),
+    };
+    let mut engine = Engine::new(parts, viewport);
+    let mut opened_any = false;
     while let Ok(job) = rx.recv() {
         // Only the newest page and size matter.
         let mut open = None;
         for job in std::iter::once(job).chain(rx.try_iter()) {
             match job {
                 Job::Open(path) => open = Some(path),
-                Job::Resize(size) => viewport = size,
+                Job::Resize(size) => engine.resize(size),
             }
         }
         let opened = open.is_some();
@@ -97,22 +93,19 @@ fn run(rx: Receiver<Job>, to: Sender<Msg>, mut viewport: [f32; 2]) {
                     "Drop a saved web page (an .html file) on this window to open it.",
                 ),
             };
-            page = Some(Page {
-                dom: Dom::from_html(&html),
-                styler: Styler::new(false),
-            });
+            engine.load(&html);
+            opened_any = true;
+            for line in engine.take_console() {
+                println!("{line}");
+            }
         }
-        let Some(Page { dom, styler }) = &mut page else {
+        if !opened_any {
             continue;
-        };
-        styler.set_viewport(viewport[0], viewport[1]);
-        styler.style_page(dom);
-        let (laid_out, _) = layout.layout(dom, styler, viewport);
-        let list = DisplayList::build(dom, &laid_out);
+        }
         if opened && to.send(Msg::ScrollTo(0.0)).is_err() {
             return;
         }
-        if to.send(Msg::Show(Arc::new(list))).is_err() {
+        if to.send(Msg::Show(Arc::new(engine.frame()))).is_err() {
             return;
         }
     }
