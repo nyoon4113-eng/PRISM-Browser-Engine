@@ -382,7 +382,7 @@ impl Engine {
     }
 
     /// Starts a call's frame.
-    #[inline]
+    #[inline(always)]
     fn push_frame(
         &mut self,
         func: Rc<Func>,

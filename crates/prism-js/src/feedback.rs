@@ -193,7 +193,7 @@ impl Engine {
 
     /// Where the global object keeps name `k` of the current function, or
     /// `None` when it has no such own property (yet).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn global_slot(&self, f: &Func, k: usize) -> Option<usize> {
         let cached = f.globals[k].get();
         if cached != u32::MAX {
