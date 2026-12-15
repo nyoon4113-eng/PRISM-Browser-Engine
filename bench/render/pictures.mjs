@@ -109,6 +109,10 @@ export function compare(ours, theirs, W, H) {
     counts.set(k, (counts.get(k) || 0) + 1);
   }
   const bg = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+  const bgRgb = [(bg >>> 24) & 255, (bg >>> 16) & 255, (bg >>> 8) & 255];
+  // Ink is a pixel that clearly stands out from the background in either
+  // picture. A pale tint does not count, or a blank picture would "match" it.
+  const stands = (img, o) => bgRgb.some((v, c) => Math.abs(img[o + c] - v) > NEAR);
   let same = 0, ink = 0, inkSame = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 4;
@@ -117,7 +121,7 @@ export function compare(ours, theirs, W, H) {
       Math.abs(ours[o + 1] - theirs[o + 1]) <= NEAR &&
       Math.abs(ours[o + 2] - theirs[o + 2]) <= NEAR;
     if (match) same++;
-    if (theirs.readUInt32BE(o) !== bg || ours.readUInt32BE(o) !== bg) {
+    if (stands(theirs, o) || stands(ours, o)) {
       ink++;
       if (match) inkSame++;
     }

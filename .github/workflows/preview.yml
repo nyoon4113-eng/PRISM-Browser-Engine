@@ -22,8 +22,14 @@ jobs:
           node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-viewer --all-targets -- -D warnings
-      - run: cargo test -p prism-viewer
+      - run: cargo clippy -p prism-viewer -p prism-layout --all-targets -- -D warnings
+      - run: cargo test -p prism-viewer -p prism-layout
+      - name: Sabotage check (the old line-break code must fail the new test)
+        run: |
+          sed -i 's/return Some((j, Some((head, tail))));/return Some((j + 1, Some((head, tail))));/' crates/prism-layout/src/inline.rs
+          git diff --stat
+          if cargo test -p prism-layout --test layout long_words_break_anywhere; then echo "sabotage was not caught"; exit 1; fi
+          git checkout crates/prism-layout/src/inline.rs
       - run: node --test bench/render/pictures.test.mjs
       - run: cargo build --release -p prism-viewer
       - name: Render benchmark

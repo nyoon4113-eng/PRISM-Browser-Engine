@@ -39,6 +39,13 @@ test('a missing box costs ink match but blank areas do not count', () => {
   assert.equal(s.inkShare, 0.25);
 });
 
+test('a pale tint is not ink, so a blank picture cannot match it', () => {
+  const chrome = box(box(blank(), 0, 0, 16, 8, [240, 240, 240]), 0, 8, 4, 12, [0, 0, 0]);
+  const s = compare(blank(), chrome, W, H);
+  assert.equal(s.ink, 0);
+  assert.equal(s.inkShare, 1 / 16);
+});
+
 test('small colour differences still match', () => {
   const a = box(blank(), 0, 0, 16, 16, [100, 100, 100]);
   const b = box(blank(), 0, 0, 16, 16, [120, 90, 100]);
