@@ -554,3 +554,28 @@ fn keyword_sizes_follow_chrome() {
     // shrink-to-fit parent fits the 50px it has.
     assert_eq!(rect(&dom, &page, "#img")[2], 50.0);
 }
+
+#[test]
+fn replaced_boxes_take_stretch_and_keyword_sizes() {
+    // Each canvas is 20 by 10 and sits in a block 200px wide and 100px
+    // high, with 5px margins.
+    let canvas = |id: &str, style: &str| {
+        format!(
+            "<div style='width:200px;height:100px'><canvas id={id} width=20 height=10 \
+             style='display:block;margin:5px;{style}'></canvas></div>"
+        )
+    };
+    let html = [
+        canvas("height", "height:stretch"),
+        canvas("min", "height:0;min-height:stretch"),
+        canvas("keyword", "width:max-content;height:100%"),
+    ]
+    .concat();
+    let (dom, page) = lay_out(&format!("{BASE}{html}"), false);
+    // `stretch` fills the height less the margins; the ratio sets the width.
+    assert_eq!(rect(&dom, &page, "#height")[2..], [180.0, 90.0]);
+    // A height raised by its limit carries over to the width too.
+    assert_eq!(rect(&dom, &page, "#min")[2..], [180.0, 90.0]);
+    // A content-keyword width comes from the height and the ratio.
+    assert_eq!(rect(&dom, &page, "#keyword")[2..], [200.0, 100.0]);
+}

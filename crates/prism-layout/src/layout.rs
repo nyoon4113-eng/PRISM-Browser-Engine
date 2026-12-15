@@ -514,6 +514,9 @@ fn content_width(
             let w = lp.of(cbw);
             Some(if s.border_box { w - bp } else { w })
         }
+        // A replaced box's content sizes are its size with no width set,
+        // which a set height and its ratio may decide.
+        Size::MinContent | Size::MaxContent | Size::FitContent if replaced => None,
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
@@ -690,19 +693,30 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
     };
     let to_h = |w: f32, r: f32| ((w + ox) / r - oy).max(0.0);
     let to_w = |h: f32, r: f32| ((h + oy) * r - ox).max(0.0);
-    let size = |size: Size, base: f32, bp: f32| {
-        size.definite(base)
-            .map(|x| if s.border_box { (x - bp).max(0.0) } else { x })
+    // What `stretch` gives on each axis: the containing block less the
+    // box's margins, borders and padding (none if the block is not sized).
+    let m = sides(cx, b, cbw)
+        .0
+        .map(|x| if x.is_nan() { 0.0 } else { x });
+    let fill =
+        |base: f32, margins: f32, bp: f32| (!base.is_nan()).then(|| (base - margins - bp).max(0.0));
+    let fill_w = fill(cbw, m[1] + m[3], bpx);
+    let fill_h = fill(cbh, m[0] + m[2], bpy);
+    let size = |size: Size, base: f32, bp: f32, fill: Option<f32>| match size {
+        Size::Stretch => fill,
+        size => size
+            .definite(base)
+            .map(|x| if s.border_box { (x - bp).max(0.0) } else { x }),
     };
     let natural_w = width == f32::INFINITY;
     // Its own min-content and max-content width (asked for with an
     // infinite `width`) leave out its `width`, which its contribution adds.
     let width = match (natural_w, width.is_nan()) {
         (true, _) => None,
-        (false, true) => size(s.width, cbw, bpx),
+        (false, true) => size(s.width, cbw, bpx, fill_w),
         (false, false) => Some(width),
     };
-    let height = size(s.height, cbh, bpy);
+    let height = size(s.height, cbh, bpy, fill_h);
     let fallback_w = if nw.is_nan() { 300.0 } else { nw };
     let fallback_h = if nh.is_nan() { 150.0 } else { nh };
     // A replaced box is as wide at its min-content size as at its
@@ -719,15 +733,20 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
         _ => fallback_h,
     };
     let keyword = |l: Size| matches!(l, Size::MinContent | Size::MaxContent | Size::FitContent);
-    let limit = |l: Size, base: f32, bp: f32, own: f32| match keyword(l) {
+    let limit = |l: Size, base: f32, bp: f32, own: f32, fill: Option<f32>| match keyword(l) {
         true => Some(own),
-        false => size(l, base, bp),
+        false => size(l, base, bp, fill),
     };
-    let width_limit = |l: Size| limit(l, cbw, bpx, own_w).filter(|_| !natural_w);
+    let width_limit = |l: Size| limit(l, cbw, bpx, own_w, fill_w).filter(|_| !natural_w);
     let min_w = width_limit(s.min_width).unwrap_or(0.0);
     let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
-    let min_h = limit(s.min_height, cbh, bpy, own_h).unwrap_or(0.0);
-    let max_h = limit(s.max_height, cbh, bpy, own_h).map_or(f32::INFINITY, |m| m.max(min_h));
+    let min_h = limit(s.min_height, cbh, bpy, own_h, fill_h).unwrap_or(0.0);
+    let max_h =
+        limit(s.max_height, cbh, bpy, own_h, fill_h).map_or(f32::INFINITY, |m| m.max(min_h));
+    // A set size keeps within its own limits before the ratio carries it
+    // to the other axis.
+    let width = width.map(|w| w.clamp(min_w, max_w));
+    let height = height.map(|h| h.clamp(min_h, max_h));
     match (width, height, ratio) {
         (Some(w), Some(h), _) => [w, h],
         (Some(w), None, Some(r)) => [w, to_h(w, r).clamp(min_h, max_h)],
