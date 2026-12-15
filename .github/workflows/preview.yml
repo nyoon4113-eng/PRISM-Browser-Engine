@@ -1,0 +1,77 @@
+name: Preview
+
+on:
+  push:
+    branches: [core-modular]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux first, then Windows: both must pass.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install the fonts the text tests use and a software GPU (Windows comes with both)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Build the engine without PRISM JS
+        run: cargo clippy -p prism-engine --no-default-features -- -D warnings
+      - run: cargo test
+      - name: Cargo.lock is up to date
+        run: git diff --exit-code Cargo.lock
+      - name: Save a Wikipedia article
+        shell: bash
+        run: curl -sSfL --retry 3 -A prism-ci -o page.html https://en.wikipedia.org/wiki/Web_browser
+      - name: Open that article through the engine and by hand
+        run: cargo bench -p prism-engine --bench frame
+        env:
+          PRISM_PAGE: ${{ github.workspace }}/page.html
+
+  js-speed:
+    # PRISM JS's speed before the Windows port of Ray and with it, on the
+    # same machine.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ed4c94de3371b3bbf59b53168712725053659da8
+          path: before
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Glow before
+        working-directory: before
+        run: cargo bench -p prism-js --bench glow
+      - name: Glow after
+        run: cargo bench -p prism-js --bench glow
+      - name: Glow before, again
+        working-directory: before
+        run: cargo bench -p prism-js --bench glow
+      - name: Glow after, again
+        run: cargo bench -p prism-js --bench glow
+
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prism-viewer
+      - name: Keep the program that opens saved pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: prism-viewer
+          path: target/release/prism-viewer.exe
