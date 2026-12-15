@@ -47,11 +47,7 @@ pub struct CallSite {
     func: Cell<u64>,
     env: Cell<u64>,
     this: Cell<u64>,
-    /// Its constants (address and count), how many variables start
-    /// undefined after them, and how many registers it needs.
-    consts: Cell<u64>,
-    nconsts: Cell<u32>,
-    nvars: Cell<u32>,
+    /// How many registers it needs.
     regs: Cell<u32>,
 }
 
@@ -101,9 +97,6 @@ impl Ray {
         site.func.set(func as *const Func as u64);
         site.env.set(env.0);
         site.this.set(this.0);
-        site.consts.set(func.consts.as_ptr() as u64);
-        site.nconsts.set(func.consts.len() as u32);
-        site.nvars.set((func.vars_end as usize - func.params as usize - func.consts.len()) as u32);
         site.regs.set(func.regs as u32);
         site.callee.set(callee.0);
     }
@@ -188,9 +181,19 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
     a.bytes(&[0x5B, 0x89, 0xD0, 0xC3]); // pop rbx; mov eax, edx; ret
     // A direct call from other Ray code: rbx, r8 and rsi are already set
     // (rdi is the new frame's registers). rbx is saved to match the exits.
+    // It writes its own constants and undefined variables (r8 is
+    // undefined), so callers only copy arguments.
     let direct = entries.contains(&0).then(|| {
         let at = a.out.len();
         a.bytes(&[0x53]); // push rbx
+        let params = func.params as i64;
+        for (j, c) in func.consts.iter().enumerate() {
+            a.imm64(0, c.0);
+            a.store(7, 8 * (params + j as i64), 0);
+        }
+        for r in params + func.consts.len() as i64..func.vars_end as i64 {
+            a.store(7, 8 * r, 8);
+        }
         a.jmp(Target::Pc(0));
         at
     });
@@ -620,30 +623,11 @@ impl Asm {
         self.mem(0, 1, L::FRAME_CONSTRUCT as i64);
         self.bytes(&[0x00]); // mov byte [rcx + CONSTRUCT], 0
         self.bump(3, L::FRAMES_LEN as i64, 1);
-        // Registers: the arguments, the constants, then undefined (r8).
+        // Registers: the arguments (the callee writes the rest).
         for j in 0..argc {
             self.load(0, 7, 8 * (args + j));
             self.store(2, 8 * j, 0);
         }
-        self.load(11, 10, field(std::mem::offset_of!(CallSite, consts)));
-        self.load32(1, 10, field(std::mem::offset_of!(CallSite, nconsts)));
-        self.lea(0, 2, 8 * argc);
-        let top = self.out.len();
-        self.bytes(&[0x85, 0xC9]); // test ecx, ecx
-        let done = self.forward(Some(0x84));
-        self.load(9, 11, 0);
-        self.store(0, 0, 9);
-        self.bytes(&[0x49, 0x83, 0xC3, 0x08, 0x48, 0x83, 0xC0, 0x08, 0xFF, 0xC9]); // r11 += 8; rax += 8; ecx -= 1
-        self.jmp(Target::At(top));
-        self.here(done);
-        self.load32(1, 10, field(std::mem::offset_of!(CallSite, nvars)));
-        let top = self.out.len();
-        self.bytes(&[0x85, 0xC9]); // test ecx, ecx
-        let done = self.forward(Some(0x84));
-        self.store(0, 0, 8);
-        self.bytes(&[0x48, 0x83, 0xC0, 0x08, 0xFF, 0xC9]); // rax += 8; ecx -= 1
-        self.jmp(Target::At(top));
-        self.here(done);
         // Into the callee's Ray code.
         self.bytes(&[0x57, 0x56, 0x41, 0x50, 0x48, 0x83, 0xEC, 0x08]); // push rdi, rsi, r8; keep 16-aligned
         self.bytes(&[0x48, 0x89, 0xD7]); // mov rdi, rdx
@@ -751,6 +735,19 @@ impl Asm {
     /// `dst = name`, a global whose place the function has already found:
     /// read from the global object's values by Ray code itself.
     fn global(&mut self, func: &Func, dst: i64, name: i64, pc: usize) {
+        // A global's place never changes once found (globals are never
+        // deleted), so a place already known is written in as a number.
+        let known = func.globals[name as usize].get();
+        if known != u32::MAX {
+            self.imm64(1, self.global as u64 * L::FAST_SIZE as u64);
+            self.rex(true, 1, 3);
+            self.bytes(&[0x03]);
+            self.mem(1, 3, L::FAST_PTR as i64); // rcx = the global object's fast entry
+            self.load(1, 1, L::FAST_SLOTS as i64);
+            self.load(0, 1, 8 * known as i64);
+            self.store(7, 8 * dst, 0);
+            return;
+        }
         let cached = func.globals[name as usize].as_ptr() as u64;
         self.imm64(11, cached);
         self.bytes(&[0x41, 0x8B, 0x03]); // mov eax, [r11]: where the global is
@@ -785,6 +782,46 @@ impl Asm {
         let ic = func.slots[slot as usize].ic.as_ptr() as u64;
         let mut miss = Vec::new();
         self.fast_entry(obj, &mut miss);
+        // The colors have settled, so the shape the cache holds now is the
+        // one this instruction meets: bet on it, written into the machine
+        // code (like V8's optimizing tiers). Another shape takes the miss
+        // path, which asks the cache as it is then.
+        let (shape, off) = func.slots[slot as usize].ic.get();
+        if shape != crate::feedback::NO_SHAPE {
+            self.bytes(&[0x81]);
+            self.mem(7, 1, L::FAST_SHAPE as i64);
+            self.u32(shape); // cmp dword [rcx + shape], the shape
+            miss.push(self.forward(Some(0x85)));
+            self.load(1, 1, L::FAST_SLOTS as i64); // rcx = the values
+            match (get, set) {
+                (Some(dst), _) => {
+                    self.load(0, 1, 8 * off as i64);
+                    self.store(7, 8 * dst, 0);
+                }
+                (_, Some(v)) => {
+                    self.load(2, 7, 8 * v);
+                    self.store(1, 8 * off as i64, 2);
+                }
+                _ => unreachable!("a get or a set"),
+            }
+        } else {
+            self.ic_dynamic(ic, get, set, &mut miss);
+        }
+        let done = self.forward(None);
+        for m in miss {
+            self.here(m);
+        }
+        match (get, set) {
+            (Some(dst), _) => self.helper(get_prop as *const () as u64, func, [dst, obj, slot], pc),
+            (_, Some(v)) => self.helper(set_prop as *const () as u64, func, [obj, v, slot], pc),
+            _ => unreachable!("a get or a set"),
+        }
+        self.here(done);
+    }
+
+    /// The inline cache read from memory (when it was still empty at
+    /// compile time).
+    fn ic_dynamic(&mut self, ic: u64, get: Option<i64>, set: Option<i64>, miss: &mut Vec<usize>) {
         self.imm64(11, ic); // r11 = the inline cache
         self.load32(0, 1, L::FAST_SHAPE as i64);
         self.rex(false, 0, 11);
@@ -804,16 +841,6 @@ impl Asm {
             }
             _ => unreachable!("a get or a set"),
         }
-        let done = self.forward(None);
-        for m in miss {
-            self.here(m);
-        }
-        match (get, set) {
-            (Some(dst), _) => self.helper(get_prop as *const () as u64, func, [dst, obj, slot], pc),
-            (_, Some(v)) => self.helper(set_prop as *const () as u64, func, [obj, v, slot], pc),
-            _ => unreachable!("a get or a set"),
-        }
-        self.here(done);
     }
 
     /// xmm2 = 1.0 (keeps xmm1 free).

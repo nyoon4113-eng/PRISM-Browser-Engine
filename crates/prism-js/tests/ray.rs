@@ -12,7 +12,13 @@ use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, record, repla
 /// Runs `src` and returns what it printed (and how it ended) and how many
 /// times Ray ran. `warm_up: 0` lets Ray compile every loop at once.
 fn run(src: &str, ray: bool, fuel: u64) -> (String, u64) {
-    let opts = Options { ray, warm_up: 0, fuel, ..Options::default() };
+    run_warm(src, ray, fuel, 0)
+}
+
+/// `run` with a warm-up: Glow runs each function `warm_up` times first, so
+/// its inline caches are filled when Ray compiles (as in real runs).
+fn run_warm(src: &str, ray: bool, fuel: u64, warm_up: u32) -> (String, u64) {
+    let opts = Options { ray, warm_up, fuel, ..Options::default() };
     let (mut vm, host) = common::engine(opts);
     let end = match vm.run(src) {
         Ok(_) => String::new(),
@@ -288,6 +294,32 @@ fn array_reads_in_machine_code_match() {
         let node = std::process::Command::new("node").arg("-e").arg(src).output();
         if let Ok(out) = node {
             assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
+        }
+    }
+}
+
+#[test]
+fn ray_after_a_warm_up_matches_glow() {
+    // After a warm-up the inline caches hold shapes, and Ray writes them
+    // into its machine code; every case must still match Glow exactly.
+    let cases = [
+        "const ps = []; for (let i = 0; i < 300; i++) ps.push({ x: i, y: 2 * i, hits: 0 });
+         function work(ps) { let s = 0; for (let i = 0; i < ps.length; i++) {
+           const p = ps[i]; p.hits = p.hits + 1; s = s + p.x + p.y - p.hits } return s }
+         let t = 0; for (let r = 0; r < 30; r++) t = t + work(ps); console.log(t, ps[7].hits)",
+        "const ps = []; for (let i = 0; i < 300; i++) ps.push(i < 150 ? { a: i } : { b: 1, a: i });
+         function work(ps) { let s = 0; for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.a; p.a = p.a + 1 } return s }
+         let t = 0; for (let r = 0; r < 10; r++) t = t + work(ps); console.log(t, ps[3].a, ps[200].a)",
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(18))",
+        "var g = 3; function h(n) { return n < 1 ? g : h(n - 1) + g } let s = 0;
+         for (let i = 0; i < 400; i++) { if (i > 200) g = 5; s = s + h(3) } console.log(s)",
+    ];
+    for src in cases {
+        let (glow, _) = run(src, false, u64::MAX);
+        for warm in [50, 200] {
+            let (ray, runs) = run_warm(src, true, u64::MAX, warm);
+            assert_eq!(ray, glow, "warm_up {warm}: {src}");
+            assert!(runs > 0, "Ray never ran (warm_up {warm}): {src}");
         }
     }
 }
