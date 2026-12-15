@@ -59,6 +59,7 @@ fn full_trail_has_one_step_per_instruction() {
         .iter()
         .filter(|e| matches!(e, Event::Step { .. }))
         .count();
-    // LoadInt, LoadInt, Add, Mov (the script's value), Ret.
-    assert_eq!(steps, 5);
+    // LoadInt, Add, Mov (the script's value), Ret. The 2 waits in a
+    // constant register, so it needs no instruction of its own.
+    assert_eq!(steps, 4);
 }

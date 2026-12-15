@@ -16,7 +16,6 @@ use crate::host::{Host, LAYOUT_PROPS};
 use crate::trail::{Trail, TrailLevel};
 use crate::value::Value;
 use std::cmp::Ordering;
-use std::ops::ControlFlow;
 use std::rc::Rc;
 
 /// Why a run was stopped. These cannot be caught by `catch`.
@@ -102,6 +101,59 @@ pub(crate) struct Frame {
     pub construct: bool,
 }
 
+/// The stack of active calls. Popped frames keep their slot, so the next
+/// call fills in fields where they are instead of building a whole frame
+/// and copying it in (light "featherweight" calls).
+#[derive(Default)]
+pub(crate) struct Frames {
+    all: Vec<Frame>,
+    len: usize,
+}
+
+impl Frames {
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    #[inline]
+    pub fn last(&self) -> Option<&Frame> {
+        self.len.checked_sub(1).map(|i| &self.all[i])
+    }
+    #[inline]
+    pub fn last_mut(&mut self) -> Option<&mut Frame> {
+        self.len.checked_sub(1).map(|i| &mut self.all[i])
+    }
+    /// The active frames, outermost first.
+    pub fn iter(&self) -> std::slice::Iter<'_, Frame> {
+        self.all[..self.len].iter()
+    }
+    #[inline]
+    pub fn push(
+        &mut self,
+        func: Rc<Func>,
+        base: usize,
+        env: Value,
+        this: Value,
+        ret: usize,
+        construct: bool,
+    ) {
+        match self.all.get_mut(self.len) {
+            Some(f) => {
+                (f.func, f.pc, f.base, f.env, f.this, f.ret, f.construct) =
+                    (func, 0, base, env, this, ret, construct);
+            }
+            None => self.all.push(Frame { func, pc: 0, base, env, this, ret, construct }),
+        }
+        self.len += 1;
+    }
+    /// Ends the innermost call and returns its frame (still readable).
+    #[inline]
+    pub fn pop(&mut self) -> &Frame {
+        self.len -= 1;
+        &self.all[self.len]
+    }
+}
+
 /// Glow's working state for the current frame, kept in local variables.
 pub(crate) struct St {
     pub func: Rc<Func>,
@@ -115,6 +167,22 @@ impl St {
     pub fn load(vm: &Engine, stop: usize) -> St {
         let f = vm.frames.last().expect("a frame to run");
         St { func: f.func.clone(), pc: f.pc, base: f.base, stop }
+    }
+    /// Continues the innermost frame (after a return). Sets each field in
+    /// place: building a new `St` and copying it made the CPU wait.
+    #[inline(always)]
+    pub fn resume(&mut self, vm: &Engine) {
+        let f = vm.frames.last().expect("a frame to run");
+        self.func = f.func.clone();
+        self.pc = f.pc;
+        self.base = f.base;
+    }
+    /// Starts running `func` from its first instruction, at `base`.
+    #[inline(always)]
+    pub fn enter(&mut self, func: Rc<Func>, base: usize) {
+        self.func = func;
+        self.pc = 0;
+        self.base = base;
     }
     /// The parts a call needs: `pc`, `base`, and the first free register.
     pub fn at(&self) -> At {
@@ -150,7 +218,7 @@ pub(crate) struct Intrinsics {
 pub struct Engine {
     pub(crate) heap: Heap,
     pub(crate) regs: Vec<Value>,
-    pub(crate) frames: Vec<Frame>,
+    pub(crate) frames: Frames,
     pub(crate) global: Value,
     pub(crate) intr: Intrinsics,
     /// Every compiled function, by id.
@@ -209,7 +277,7 @@ impl Engine {
         let mut vm = Engine {
             heap,
             regs: Vec::new(),
-            frames: Vec::new(),
+            frames: Frames::default(),
             global,
             intr: Intrinsics {
                 object,
@@ -278,20 +346,33 @@ impl Engine {
         if self.regs.len() < need {
             self.regs.resize(need, Value::UNDEFINED);
         }
-        for k in 0..func.regs as usize {
-            self.regs[base + k] = if k < func.params as usize {
-                args.get(k).copied().unwrap_or(Value::UNDEFINED)
-            } else {
-                Value::UNDEFINED
-            };
-        }
+        let (params, consts) = (func.params as usize, &func.consts);
+        let frame = &mut self.regs[base..need];
+        frame.fill(Value::UNDEFINED);
+        let n = args.len().min(params);
+        frame[..n].copy_from_slice(&args[..n]);
+        frame[params..params + consts.len()].copy_from_slice(consts);
         let stop = self.frames.len();
-        self.trail_enter(func.id);
-        self.frames.push(Frame { func, pc: 0, base, env, this, ret: 0, construct });
+        self.push_frame(func, base, env, this, 0, construct);
         self.nested += 1;
         let r = self.glow(stop);
         self.nested -= 1;
         r
+    }
+
+    /// Starts a call's frame.
+    #[inline]
+    fn push_frame(
+        &mut self,
+        func: Rc<Func>,
+        base: usize,
+        env: Value,
+        this: Value,
+        ret: usize,
+        construct: bool,
+    ) {
+        self.trail_enter(func.id);
+        self.frames.push(func, base, env, this, ret, construct);
     }
 
     /// Calls any function value with a `this` and arguments. Built-ins use
@@ -392,17 +473,10 @@ impl Engine {
                 let from = st.base + args;
                 self.regs.copy_within(from..from + n, base);
                 self.regs[base + n..need].fill(Value::UNDEFINED);
+                let k = base + func.params as usize;
+                self.regs[k..k + func.consts.len()].copy_from_slice(&func.consts);
                 self.frames.last_mut().expect("caller").pc = st.pc;
-                self.trail_enter(func.id);
-                self.frames.push(Frame {
-                    func: func.clone(),
-                    pc: 0,
-                    base,
-                    env,
-                    this,
-                    ret: dst,
-                    construct,
-                });
+                self.push_frame(func.clone(), base, env, this, dst, construct);
                 Ok(Some((func, base)))
             }
             Kind::Native(id) => {
@@ -436,18 +510,19 @@ impl Engine {
         }
     }
 
-    /// The `Ret` instruction: the caller's state, or `Break` with the
+    /// The `Ret` instruction: moves `st` back to the caller, or returns the
     /// result when Glow should stop.
-    pub(crate) fn ret_op(&mut self, stop: usize, v: Value) -> ControlFlow<Value, St> {
-        let f = self.frames.pop().expect("frame");
-        self.trail_leave(f.func.id);
+    pub(crate) fn ret_op(&mut self, st: &mut St, v: Value) -> Option<Value> {
+        let f = self.frames.pop();
+        let (id, ret) = (f.func.id, f.ret);
         let v = if f.construct && !v.is_obj() { f.this } else { v };
-        if self.frames.len() == stop {
-            return ControlFlow::Break(v);
+        self.trail_leave(id);
+        if self.frames.len() == st.stop {
+            return Some(v);
         }
-        let st = St::load(self, stop);
-        self.regs[st.base + f.ret] = v;
-        ControlFlow::Continue(st)
+        st.resume(self);
+        self.regs[st.base + ret] = v;
+        None
     }
 
     /// Finds the nearest `catch` or `finally` for a throw. Returns where
@@ -463,8 +538,8 @@ impl Engine {
                     return Ok(st);
                 }
             }
-            let f = self.frames.pop().expect("frame");
-            self.trail_leave(f.func.id);
+            let id = self.frames.pop().func.id;
+            self.trail_leave(id);
             if self.frames.len() == st.stop {
                 return Err(err);
             }
@@ -812,6 +887,9 @@ impl Engine {
     /// `v[k]`
     #[inline(never)]
     pub(crate) fn get_elem(&mut self, v: Value, k: Value) -> Result<Value, Throw> {
+        if let Some(x) = self.array_get(v, k) {
+            return Ok(x);
+        }
         if v.is_nullish() {
             let what = self.describe(v);
             return Err(self.error(ErrKind::Type, &format!("Cannot read properties of {what}")));
@@ -834,6 +912,26 @@ impl Engine {
                 self.get_named(v, a)
             }
             Err(a) => self.get_named(v, a),
+        }
+    }
+
+    /// The usual `v[k]`: an array read at a whole-number index it has.
+    /// Anything else returns `None` and takes the full path.
+    #[inline(always)]
+    pub(crate) fn array_get(&self, v: Value, k: Value) -> Option<Value> {
+        let (i, n) = (v.as_obj()?, k.is_num().then(|| k.as_num())?);
+        let Kind::Array(e) = &self.heap.obj(i).kind else { return None };
+        let x = *e.get(n as usize)?;
+        // `n as usize` also turns -1, 1.5 and NaN into indexes, so check it.
+        (n as usize as f64 == n && x != Value::HOLE).then_some(x)
+    }
+
+    /// `arr.length` for a real array, or `None`.
+    #[inline(always)]
+    pub(crate) fn array_length(&self, v: Value) -> Option<Value> {
+        match &self.heap.obj(v.as_obj()?).kind {
+            Kind::Array(e) => Some(Value::num(e.len() as f64)),
+            _ => None,
         }
     }
 

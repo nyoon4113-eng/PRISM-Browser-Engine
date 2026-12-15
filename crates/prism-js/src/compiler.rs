@@ -15,9 +15,13 @@ use crate::feedback::Slot;
 use crate::heap::{Atom, FxMap, Heap};
 use crate::lexer::SyntaxError;
 use crate::ops::{Op, Operand, TABLE, WINDOW};
+use crate::value::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
+
+/// Most number literals one function keeps in registers (see `Func::consts`).
+const MAX_CONSTS: usize = 16;
 
 /// A `catch` or `finally` handler: if an error happens at a position in
 /// `start < pc <= end`, put it in register `reg` and jump to `target`.
@@ -38,6 +42,9 @@ pub struct Func {
     /// The line where the function starts.
     pub line: u32,
     pub params: u8,
+    /// Number constants, kept in the registers right after the parameters.
+    /// A call copies them in when it starts.
+    pub consts: Vec<Value>,
     /// How many registers a call needs.
     pub regs: u16,
     pub arrow: bool,
@@ -75,26 +82,33 @@ pub(crate) fn compile(heap: &mut Heap, script: &[Stmt], first_id: u32) -> R<Rc<F
 
 // ----- walking the tree for names -----
 
-/// Calls `f(name, depth)` for every name the code mentions; `depth`
-/// counts how many functions deep the name is.
-fn walk_stmts(ss: &[Stmt], d: u32, f: &mut dyn FnMut(&str, u32)) {
+/// What the walkers report: a name the code mentions, or a number literal.
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    Name(&'a str),
+    Num(f64),
+}
+
+/// Calls `f(seen, depth)` for every name and number literal in the code;
+/// `depth` counts how many functions deep it is.
+fn walk_stmts(ss: &[Stmt], d: u32, f: &mut dyn FnMut(Seen, u32)) {
     for s in ss {
         walk_stmt(s, d, f);
     }
 }
 
-fn walk_fn(func: &Function, d: u32, f: &mut dyn FnMut(&str, u32)) {
+fn walk_fn(func: &Function, d: u32, f: &mut dyn FnMut(Seen, u32)) {
     if let Some(n) = &func.name {
-        f(n, d);
+        f(Seen::Name(n), d);
     }
     for p in &func.params {
-        f(p, d + 1);
+        f(Seen::Name(p), d + 1);
     }
     walk_stmts(&func.body, d + 1, f);
 }
 
-fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
-    let e = |x: &Expr, f: &mut dyn FnMut(&str, u32)| walk_expr(x, d, f);
+fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(Seen, u32)) {
+    let e = |x: &Expr, f: &mut dyn FnMut(Seen, u32)| walk_expr(x, d, f);
     match &s.kind {
         S::Expr(x) | S::Throw(x) | S::Return(Some(x)) => e(x, f),
         S::Decl(_, list) => {
@@ -127,7 +141,7 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
         S::Try { block, param, catch, finally } => {
             walk_stmts(block, d, f);
             if let Some(p) = param {
-                f(p, d);
+                f(Seen::Name(p), d);
             }
             for b in [catch, finally].into_iter().flatten() {
                 walk_stmts(b, d, f);
@@ -143,10 +157,10 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(&str, u32)) {
     }
 }
 
-fn walk_expr(x: &Expr, d: u32, f: &mut dyn FnMut(&str, u32)) {
-    let w = |x: &Expr, f: &mut dyn FnMut(&str, u32)| walk_expr(x, d, f);
+fn walk_expr(x: &Expr, d: u32, f: &mut dyn FnMut(Seen, u32)) {
+    let w = |x: &Expr, f: &mut dyn FnMut(Seen, u32)| walk_expr(x, d, f);
     match &x.kind {
-        E::Ident(n) => f(n, d),
+        E::Ident(n) => f(Seen::Name(n), d),
         E::Func(func) => walk_fn(func, d, f),
         E::Template(_, es) | E::Seq(es) => es.iter().for_each(|e| w(e, f)),
         E::Array(es) => es.iter().flatten().for_each(|e| w(e, f)),
@@ -160,6 +174,15 @@ fn walk_expr(x: &Expr, d: u32, f: &mut dyn FnMut(&str, u32)) {
         }
         E::Unary(_, a) | E::Member(a, _) | E::Update { target: a, .. } => w(a, f),
         E::Binary(_, a, b) | E::Logical(_, a, b) | E::Assign(_, a, b) | E::Index(a, b) => {
+            // A number read as an operand (`n - 1`, `a[0]`, `s += 2`) is
+            // reported; one only stored (`x = 0`) is not.
+            if matches!(x.kind, E::Binary(..) | E::Index(..) | E::Assign(AssignOp::Op(_), ..)) {
+                for side in [a, b] {
+                    if let E::Num(n) = side.kind {
+                        f(Seen::Num(n), d);
+                    }
+                }
+            }
             w(a, f);
             w(b, f);
         }
@@ -192,7 +215,7 @@ fn writes_last(x: &Expr) -> bool {
 
 fn mentions(x: &Expr, name: &str) -> bool {
     let mut found = false;
-    walk_expr(x, 0, &mut |n, _| found |= n == name);
+    walk_expr(x, 0, &mut |n, _| found |= matches!(n, Seen::Name(n) if n == name));
     found
 }
 
@@ -270,7 +293,10 @@ fn read_early(ss: &[Stmt], names: &[(String, DeclKind)]) -> HashSet<String> {
     let mut early = HashSet::new();
     for s in ss {
         walk_stmt(s, 0, &mut |n, _| {
-            if !declared.contains(n) && names.iter().any(|(m, _)| m == n) {
+            if let Seen::Name(n) = n
+                && !declared.contains(n)
+                && names.iter().any(|(m, _)| m == n)
+            {
                 early.insert(n.to_string());
             }
         });
@@ -546,17 +572,38 @@ impl Compiler<'_> {
         let id = self.next_id;
         self.next_id += 1;
         let mut captured = HashSet::new();
-        walk_stmts(body, 0, &mut |n, d| {
-            if d > 0 {
+        let mut consts: Vec<f64> = Vec::new();
+        let room = MAX_CONSTS.min(255usize.saturating_sub(f.params.len()));
+        walk_stmts(body, 0, &mut |n, d| match n {
+            Seen::Name(n) if d > 0 => {
                 captured.insert(n.to_string());
             }
+            // Number literals of this function (up to MAX_CONSTS) get
+            // registers filled when a call starts, so using one costs no
+            // instruction.
+            Seen::Num(x)
+                if d == 0
+                    && consts.len() < room
+                    && !consts.iter().any(|c| c.to_bits() == x.to_bits()) =>
+            {
+                consts.push(x);
+            }
+            _ => {}
         });
         if f.params.len() > 255 {
             return syntax("too many parameters", f.line);
         }
         let (params, arrow, line) = (f.params.len() as u8, f.arrow, f.line);
-        let func = Func { id, name: name.into(), line, params, arrow, ..Func::default() };
-        let regs = params as u16;
+        let func = Func {
+            id,
+            name: name.into(),
+            line,
+            params,
+            arrow,
+            consts: consts.iter().map(|&n| Value::num(n)).collect(),
+            ..Func::default()
+        };
+        let regs = params as u16 + consts.len() as u16;
         self.fns.push(FnCtx {
             f: func,
             captured,
@@ -740,7 +787,7 @@ impl Compiler<'_> {
         // lives in a small scope of its own around the closure.
         let self_scope = is_expr && f.name.is_some() && !f.params.contains(&name) && {
             let mut used = false;
-            walk_stmts(&f.body, 0, &mut |n, _| used |= n == name);
+            walk_stmts(&f.body, 0, &mut |n, _| used |= matches!(n, Seen::Name(n) if n == name));
             used
         };
         if self_scope {
@@ -1403,6 +1450,11 @@ impl Compiler<'_> {
         self.line(e.line);
         match &e.kind {
             E::Num(n) => {
+                let f = &self.c().f;
+                let k = f.consts.iter().position(|c| c.as_num().to_bits() == n.to_bits());
+                if let (None, Some(k)) = (dst, k) {
+                    return Ok(f.params + k as u8);
+                }
                 let d = self.target(dst)?;
                 self.load_num(d, *n)?;
                 Ok(d)
@@ -1486,12 +1538,13 @@ impl Compiler<'_> {
                 }
                 // `d` may be a variable the chain reads, so it is written last.
                 let t = if dst.is_none() { d } else { self.alloc()? };
-                self.expr(first, Some(t))?;
+                let mut acc = self.operand(first, chain.iter().any(|(_, r)| r.assigns()))?;
                 for (k, (o, r)) in chain.iter().rev().enumerate() {
                     let m2 = self.mark();
                     let y = self.expr(r, None)?;
                     let out = if k + 1 == chain.len() { d } else { t };
-                    self.emit(bin_op(*o), &[out as i64, t as i64, y as i64]);
+                    self.emit(bin_op(*o), &[out as i64, acc as i64, y as i64]);
+                    acc = t;
                     self.release(m2);
                 }
                 self.release(m);

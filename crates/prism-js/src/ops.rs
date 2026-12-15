@@ -82,30 +82,49 @@ mod kinds {
 /// code, so the window read needs no bounds check.
 pub const WINDOW: usize = 12;
 
+/// The bytes of one instruction, read straight from the code (copying
+/// them out first made the CPU wait on its own store).
+#[derive(Clone, Copy)]
+struct Window(*const u8);
+
+impl Window {
+    /// Byte `i` of the instruction, for `i < WINDOW`.
+    #[inline(always)]
+    fn byte(self, i: usize) -> u8 {
+        debug_assert!(i < WINDOW);
+        // SAFETY: a `Window` is only made in `glow`, at an instruction
+        // start that `check` proved is at least WINDOW bytes before the
+        // end of the code, and `i < WINDOW`. The code is kept alive by
+        // the frame's `Rc<Func>` while the instruction runs.
+        unsafe { *self.0.add(i) }
+    }
+}
+
 /// Operand readers, one per operand kind. `p` is a position in the window.
 mod decode {
-    type W = [u8; super::WINDOW];
+    use super::Window;
     #[inline(always)]
-    pub fn reg(c: &W, p: &mut usize) -> usize {
+    pub fn reg(c: Window, p: &mut usize) -> usize {
         *p += 1;
-        c[*p - 1] as usize
+        c.byte(*p - 1) as usize
     }
     pub use reg as count;
     #[inline(always)]
-    pub fn small(c: &W, p: &mut usize) -> i8 {
+    pub fn small(c: Window, p: &mut usize) -> i8 {
         *p += 1;
-        c[*p - 1] as i8
+        c.byte(*p - 1) as i8
     }
     #[inline(always)]
-    pub fn idx(c: &W, p: &mut usize) -> usize {
+    pub fn idx(c: Window, p: &mut usize) -> usize {
         *p += 2;
-        u16::from_le_bytes([c[*p - 2], c[*p - 1]]) as usize
+        u16::from_le_bytes([c.byte(*p - 2), c.byte(*p - 1)]) as usize
     }
     pub use idx as fb;
     #[inline(always)]
-    pub fn jmp(c: &W, p: &mut usize) -> isize {
+    pub fn jmp(c: Window, p: &mut usize) -> isize {
         *p += 4;
-        i32::from_le_bytes([c[*p - 4], c[*p - 3], c[*p - 2], c[*p - 1]]) as isize
+        i32::from_le_bytes([c.byte(*p - 4), c.byte(*p - 3), c.byte(*p - 2), c.byte(*p - 1)])
+            as isize
     }
 }
 
@@ -272,15 +291,16 @@ macro_rules! instructions {
                     }
                     let $start = $st.pc;
                     $vm.cur_pc = $start;
-                    // SAFETY: `check` proved that every instruction starts at
-                    // least WINDOW bytes before the end of the code, and `pc`
-                    // only ever holds instruction starts: the next instruction,
-                    // a checked jump or `catch` target, or a saved return point.
-                    let w: [u8; WINDOW] = unsafe { $st.func.code.as_ptr().add($start).cast::<[u8; WINDOW]>().read() };
+                    // `pc` only ever holds instruction starts: the next
+                    // instruction, a checked jump or `catch` target, or a saved
+                    // return point. `check` proved each is at least WINDOW
+                    // bytes before the end of the code, which `Window` needs.
+                    // `wrapping_add` keeps making the pointer itself safe.
+                    let w = Window($st.func.code.as_ptr().wrapping_add($start));
                     let mut p = 1;
-                    match w[0] {
+                    match w.byte(0) {
                         $(byte::$name => {
-                            $(let $arg = decode::$kind(&w, &mut p);)*
+                            $(let $arg = decode::$kind(w, &mut p);)*
                             $st.pc = $start + p;
                             $body
                         })*
@@ -454,6 +474,9 @@ instructions! { vm, st, start;
         let o = reg!(vm, st, obj);
         reg!(vm, st, dst) = match vm.prop_site(&st.func, f, o) {
             Some((i, off)) => vm.heap.obj(i).slots[off],
+            None if st.func.atoms[name] == crate::heap::A_LENGTH && vm.array_length(o).is_some() => {
+                vm.array_length(o).expect("an array")
+            }
             None => {
                 let v = t!(vm, st, vm.get_named(o, st.func.atoms[name]));
                 vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
@@ -481,7 +504,10 @@ instructions! { vm, st, start;
     GetElem(dst: reg, obj: reg, key: reg, f: fb) Two {
         let (o, k) = (reg!(vm, st, obj), reg!(vm, st, key));
         if vm.feedback_on { vm.note2(&st.func, f, o, k); }
-        reg!(vm, st, dst) = t!(vm, st, vm.get_elem(o, k));
+        reg!(vm, st, dst) = match vm.array_get(o, k) {
+            Some(x) => x,
+            None => t!(vm, st, vm.get_elem(o, k)),
+        };
     }
     /// `obj[key] = v`.
     SetElem(obj: reg, key: reg, v: reg, f: fb) Two {
@@ -494,7 +520,7 @@ instructions! { vm, st, start;
         let callee = reg!(vm, st, func);
         vm.note1(&st.func, f, callee);
         if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, false)) {
-            st = St { func, pc: 0, base, stop: st.stop };
+            st.enter(func, base);
         }
     }
     /// `dst = this_.f(args...)`: a call with a `this` value.
@@ -502,7 +528,7 @@ instructions! { vm, st, start;
         let (callee, this) = (reg!(vm, st, func), reg!(vm, st, this));
         vm.note1(&st.func, f, callee);
         if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, this, argc, args, false)) {
-            st = St { func, pc: 0, base, stop: st.stop };
+            st.enter(func, base);
         }
     }
     /// `dst = new f(args...)`.
@@ -510,15 +536,14 @@ instructions! { vm, st, start;
         let callee = reg!(vm, st, func);
         vm.note1(&st.func, f, callee);
         if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, true)) {
-            st = St { func, pc: 0, base, stop: st.stop };
+            st.enter(func, base);
         }
     }
     /// Return `v` from the current function.
     Ret(v: reg) Zero {
         let v = reg!(vm, st, v);
-        match vm.ret_op(st.stop, v) {
-            std::ops::ControlFlow::Break(done) => return Ok(done),
-            std::ops::ControlFlow::Continue(caller) => st = caller,
+        if let Some(done) = vm.ret_op(&mut st, v) {
+            return Ok(done);
         }
     }
     /// Make a closure from inner function `k`, closing over the current scope.

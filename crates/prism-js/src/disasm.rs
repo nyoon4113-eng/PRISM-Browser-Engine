@@ -29,6 +29,22 @@ impl Engine {
             "function {name} (id {}, line {}): {} params, {} registers",
             f.id, f.line, f.params, f.regs
         );
+        // Number constants sit in registers right after the parameters.
+        if !f.consts.is_empty() {
+            let list: Vec<_> = f
+                .consts
+                .iter()
+                .enumerate()
+                .map(|(k, c)| {
+                    format!(
+                        "r{} = {}",
+                        f.params as usize + k,
+                        crate::convert::num_to_string(c.as_num())
+                    )
+                })
+                .collect();
+            let _ = writeln!(out, "  constants: {}", list.join(", "));
+        }
         let mut pc = 0;
         while pc + WINDOW < f.code.len() {
             let start = pc;

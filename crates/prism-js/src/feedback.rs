@@ -85,7 +85,7 @@ impl Engine {
 
     /// Records the color of a one-value instruction. The common case,
     /// nothing new, is one load and one compare.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn note1(&mut self, f: &Func, slot: usize, v: Value) {
         if self.feedback_on {
             let c = self.color(v);
@@ -97,7 +97,7 @@ impl Engine {
     }
 
     /// Records the colors of a two-value instruction.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn note2(&mut self, f: &Func, slot: usize, a: Value, b: Value) {
         if self.feedback_on {
             let (ca, cb) = (self.color(a), self.color(b));
@@ -142,7 +142,7 @@ impl Engine {
     /// objects its shape, then checks the inline cache: on a hit, returns
     /// the object and where it keeps the property. The usual case reads
     /// the object once.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn prop_site(&mut self, f: &Func, slot: usize, o: Value) -> Option<(u32, usize)> {
         let Some(i) = o.as_obj() else {
             self.note1(f, slot, o);
