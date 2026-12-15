@@ -71,6 +71,11 @@ pub struct Options {
     pub fuel: u64,
     /// Deepest allowed call stack.
     pub max_depth: usize,
+    /// Calls and loop turns before a function's colors settle and Ray
+    /// blocks may compile it (see `compiler::WARM_UP`).
+    pub warm_up: u32,
+    /// Let Ray blocks run hot loops as machine code.
+    pub ray: bool,
 }
 
 impl Default for Options {
@@ -82,6 +87,8 @@ impl Default for Options {
             memory_limit: 1 << 30,
             fuel: u64::MAX,
             max_depth: 2000,
+            warm_up: crate::compiler::WARM_UP,
+            ray: true,
         }
     }
 }
@@ -230,6 +237,11 @@ pub struct Engine {
     pub(crate) feedback_on: bool,
     /// Whether Rainbow typing is on at all.
     pub(crate) feedback_wanted: bool,
+    /// Ray blocks may run (off with a full Light Trail, which records
+    /// every instruction Glow runs).
+    pub(crate) ray_on: bool,
+    /// How many times Glow has entered Ray code.
+    pub(crate) ray_runs: u64,
     pub(crate) trail: Trail,
     /// Layout answers to give back while replaying a Light Trail.
     pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
@@ -297,6 +309,8 @@ impl Engine {
             shapes: FxMap::default(),
             feedback_on: opts.feedback,
             feedback_wanted: opts.feedback,
+            ray_on: opts.ray && opts.trail != TrailLevel::Full,
+            ray_runs: 0,
             trail: Trail::new(opts.trail),
             replaying: None,
             trail_full: opts.trail == TrailLevel::Full,
@@ -325,6 +339,7 @@ impl Engine {
     pub(crate) fn register(&mut self, f: &Rc<Func>) {
         debug_assert_eq!(f.id as usize, self.funcs.len());
         self.funcs.push(f.clone());
+        f.warm.set(self.opts.warm_up);
         for inner in &f.funcs {
             self.register(inner);
         }
@@ -362,6 +377,26 @@ impl Engine {
         let r = self.glow(stop);
         self.nested -= 1;
         r
+    }
+
+    /// At the top of a loop: runs Ray code from here when the function has
+    /// settled and Ray knows this whole loop. Returns where Glow goes on.
+    #[inline(never)]
+    pub(crate) fn ray(&mut self, st: &St) -> Option<usize> {
+        if st.func.warm.get() != 0 || self.heap.bytes >= self.heap.next_gc {
+            return None;
+        }
+        let code = st.func.ray.get_or_init(|| crate::ray::compile(&st.func)).as_ref()?;
+        if !code.enters_at(st.pc) {
+            return None;
+        }
+        self.ray_runs += 1;
+        let frame = &mut self.regs[st.base..st.base + st.func.regs as usize];
+        // SAFETY: `frame` is this function's own registers, exactly
+        // `func.regs` long, and nothing else touches them while Ray runs.
+        // Ray code does not allocate, so the collector cannot run either
+        // (and it was checked above that none is due).
+        Some(unsafe { code.run(frame.as_mut_ptr(), &mut self.fuel, st.pc) })
     }
 
     /// Rainbow typing records colors only while the running function is

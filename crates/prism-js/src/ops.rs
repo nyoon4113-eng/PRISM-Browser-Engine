@@ -262,6 +262,15 @@ macro_rules! jump {
         if $off < 0 {
             t!($vm, $st, $vm.safepoint($st.at().top));
             $vm.warm_tick(&$st.func);
+            // Hot code may continue as Ray machine code. Once Ray has
+            // said no for a function, this is one quick check.
+            if $vm.ray_on
+                && $st.func.warm.get() == 0
+                && !matches!($st.func.ray.get(), Some(None))
+                && let Some(pc) = $vm.ray(&$st)
+            {
+                $st.pc = pc;
+            }
         }
     }};
 }

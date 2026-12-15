@@ -1,0 +1,116 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Ray blocks: machine code for hot loops must give exactly Glow's
+//! results, output, fuel use and Light Trail.
+
+mod common;
+
+use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, record, replay};
+
+/// Runs `src` and returns what it printed (and how it ended) and how many
+/// times Ray ran. `warm_up: 0` lets Ray compile every loop at once.
+fn run(src: &str, ray: bool, fuel: u64) -> (String, u64) {
+    let opts = Options { ray, warm_up: 0, fuel, ..Options::default() };
+    let (mut vm, host) = common::engine(opts);
+    let end = match vm.run(src) {
+        Ok(_) => String::new(),
+        Err(e) => format!("{e}\n"),
+    };
+    let out = host.out.borrow().clone() + &end;
+    (out, vm.ray_runs())
+}
+
+/// Ray on and off print the same; returns the output.
+fn same(src: &str) -> String {
+    let (glow, _) = run(src, false, u64::MAX);
+    let (ray, _) = run(src, true, u64::MAX);
+    assert_eq!(ray, glow, "Ray changed the result of:\n{src}");
+    ray
+}
+
+#[test]
+fn every_corpus_script_gives_the_same_output_with_ray() {
+    for (name, source, expected) in common::corpus() {
+        let (ray, _) = run(&source, true, u64::MAX);
+        assert_eq!(ray, expected, "{name}");
+    }
+}
+
+#[test]
+fn number_loops_run_as_machine_code() {
+    let src = "let t = 0; for (let i = 0; i < 1000; i++) { t = t + i * 2 - 1; } console.log(t)";
+    let (out, runs) = run(src, true, u64::MAX);
+    assert_eq!(out, "998000\n");
+    assert!(runs > 0, "Ray never ran");
+}
+
+#[test]
+fn edge_numbers_match_node() {
+    // Printed by Node 22.
+    let cases = [
+        ("let x = 0; for (let i = 0; i < 5; i++) x = x / 0 - x; console.log(x)", "NaN\n"),
+        ("let x = 1; for (let i = 0; i < 2000; i++) x = x * 1.5; console.log(x)", "Infinity\n"),
+        ("let x = -0; for (let i = 0; i < 3; i++) x = x * 1; console.log(1 / x)", "-Infinity\n"),
+        ("let n = 0; for (let i = 0; i < NaN; i++) n++; console.log(n)", "0\n"),
+        (
+            "let n = 0; let a = NaN; for (let i = 0; i < 10; i++) if (a < i) n++; console.log(n)",
+            "0\n",
+        ),
+        (
+            "let n = 0; let a = NaN; for (let i = 0; i < 10; i++) if (!(a >= i)) n++; console.log(n)",
+            "10\n",
+        ),
+        ("let s = 0; for (let i = 0.5; i < 4; i++) s += i; console.log(s)", "8\n"),
+        ("let s = 0; for (let i = 10; i > 0; i--) s = s + i; console.log(s)", "55\n"),
+        ("let n = 0; for (let i = 0; i <= 10; i += 2) n = n + 1; console.log(n)", "6\n"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(same(src), want, "{src}");
+    }
+}
+
+#[test]
+fn a_value_that_is_not_a_number_hands_back_to_glow() {
+    // Halfway through, `x` becomes a string; Ray must leave before the
+    // `+` and let Glow join strings from there.
+    let src = "let x = 0; for (let i = 0; i < 6; i++) { if (i === 3) x = 'a'; x = x + 1; } console.log(x)";
+    assert_eq!(same(src), "a111\n");
+    // The loop counter itself stops being a number.
+    let src = "let n = 0; for (var i = 0; i < 5; i++) { n = n + 1; if (i === 2) i = '3'; } console.log(n, i)";
+    assert_eq!(same(src), "4 5\n");
+}
+
+#[test]
+fn ray_spends_fuel_exactly_like_glow() {
+    let src = "let t = 0; for (let i = 0; i < 1000000; i++) t = t + 1; console.log(t)";
+    for fuel in [0, 1, 2, 3, 500, 999, 1000] {
+        let (glow, _) = run(src, false, fuel);
+        let (ray, _) = run(src, true, fuel);
+        assert_eq!(ray, glow, "fuel {fuel}");
+    }
+}
+
+#[test]
+fn trails_replay_the_same_with_ray() {
+    let src = "function f(n) { let t = 0; for (let i = 0; i < n; i++) t = t + i; return t }
+               for (let k = 0; k < 30; k++) console.log(f(k * 50))";
+    for warm_up in [0, 3, 10_000] {
+        let opts = Options { trail: TrailLevel::Summary, warm_up, ..Options::default() };
+        let (_, with_ray) = record(src, Box::new(BufferHost::default()), opts.clone());
+        let off = Options { ray: false, ..opts };
+        let (_, without) = record(src, Box::new(BufferHost::default()), off);
+        assert_eq!(with_ray, without, "warm_up {warm_up}");
+        let saved = TrailFile::from_bytes(&with_ray.to_bytes()).expect("reads back");
+        replay(src, &saved).expect("replays");
+    }
+}
+
+#[test]
+fn ray_is_off_with_a_full_trail() {
+    let opts = Options { trail: TrailLevel::Full, warm_up: 0, ..Options::default() };
+    let mut vm = Engine::new(Box::new(BufferHost::default()), opts);
+    vm.run("for (let i = 0; i < 100; i++);").expect("runs");
+    assert_eq!(vm.ray_runs(), 0);
+}

@@ -72,6 +72,9 @@ pub struct Func {
     /// Calls and loop turns left before this function's colors settle and
     /// Glow stops recording them (see [`WARM_UP`]).
     pub warm: Cell<u32>,
+    /// Ray blocks machine code, built once the colors have settled
+    /// (`None` inside when Ray has nothing to offer for this function).
+    pub ray: std::cell::OnceCell<Option<crate::ray::Ray>>,
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,

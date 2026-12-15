@@ -40,6 +40,7 @@ pub mod host;
 pub mod lexer;
 pub mod ops;
 pub mod parser;
+mod ray;
 pub mod trail;
 pub mod value;
 
@@ -173,6 +174,11 @@ impl Engine {
         Ok(())
     }
 
+    /// How many times Glow has handed a loop to Ray code.
+    pub fn ray_runs(&self) -> u64 {
+        self.ray_runs
+    }
+
     /// The Light Trail recorded so far, ready to save.
     pub fn trail_file(&self, source: &str) -> TrailFile {
         TrailFile {
@@ -183,6 +189,7 @@ impl Engine {
             fuel: self.opts.fuel,
             memory_limit: self.opts.memory_limit as u64,
             max_depth: self.opts.max_depth as u64,
+            warm_up: self.opts.warm_up as u64,
             output: self.trail.output.clone(),
             ending: String::new(),
             events: self.trail.bytes.clone(),
@@ -222,6 +229,8 @@ pub fn replay(source: &str, saved: &TrailFile) -> Result<(), String> {
         fuel: saved.fuel,
         memory_limit: saved.memory_limit as usize,
         max_depth: saved.max_depth as usize,
+        warm_up: saved.warm_up as u32,
+        ray: true,
     };
     let events = trail::decode(&saved.events)?;
     let mut vm = Engine::new(Box::new(BufferHost::default()), opts);

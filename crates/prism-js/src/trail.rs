@@ -47,7 +47,7 @@ pub enum Event {
 }
 
 const MAGIC: &[u8; 8] = b"PRISMTRL";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 /// The recorder.
 pub(crate) struct Trail {
@@ -185,6 +185,8 @@ pub struct TrailFile {
     pub fuel: u64,
     pub memory_limit: u64,
     pub max_depth: u64,
+    /// How long functions record colors (decides which colors a run saw).
+    pub warm_up: u64,
     pub output: String,
     /// How the run ended: empty if it finished, else the error it printed.
     pub ending: String,
@@ -202,7 +204,7 @@ impl TrailFile {
         b.extend([VERSION, self.level as u8, self.feedback as u8]);
         b.extend(self.seed.to_le_bytes());
         b.extend(self.source_hash.to_le_bytes());
-        for n in [self.fuel, self.memory_limit, self.max_depth] {
+        for n in [self.fuel, self.memory_limit, self.max_depth, self.warm_up] {
             put(&mut b, n);
         }
         for text in [&self.output, &self.ending] {
@@ -232,6 +234,7 @@ impl TrailFile {
         let mut pos = 27;
         let (fuel, memory_limit, max_depth) =
             (get(b, &mut pos)?, get(b, &mut pos)?, get(b, &mut pos)?);
+        let warm_up = get(b, &mut pos)?;
         let chunk = |pos: &mut usize| -> Result<Vec<u8>, String> {
             let len = get(b, pos)? as usize;
             let part = b.get(*pos..*pos + len).ok_or("the trail ends too early")?.to_vec();
@@ -252,6 +255,7 @@ impl TrailFile {
             fuel,
             memory_limit,
             max_depth,
+            warm_up,
             output,
             ending,
             events,
@@ -313,6 +317,7 @@ mod tests {
             fuel: 100,
             memory_limit: 1 << 20,
             max_depth: 50,
+            warm_up: 10,
             output: "hi\n".into(),
             ending: String::new(),
             events: t.bytes,

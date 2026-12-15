@@ -13,7 +13,8 @@ const USAGE: &str = "usage: prism-js [options] file.js
   --trail-full     record every instruction in the trail too
   --replay FILE    replay a trail and check that it matches
   --seed N         seed for Math.random
-  --no-feedback    turn Rainbow typing off";
+  --no-feedback    turn Rainbow typing off
+  --no-ray         run everything in Glow (no Ray blocks machine code)";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -41,6 +42,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             "--replay" => replay = Some(value()?),
             "--seed" => opts.seed = value()?.parse().map_err(|_| "--seed needs a number")?,
             "--no-feedback" => opts.feedback = false,
+            "--no-ray" => opts.ray = false,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);

@@ -224,7 +224,15 @@ fn program(n: u64) -> String {
 }
 
 fn limits(trail: TrailLevel, feedback: bool) -> Options {
-    Options { seed: 42, feedback, trail, memory_limit: 16 << 20, fuel: 100_000, max_depth: 200 }
+    Options {
+        seed: 42,
+        feedback,
+        trail,
+        memory_limit: 16 << 20,
+        fuel: 100_000,
+        max_depth: 200,
+        ..Options::default()
+    }
 }
 
 /// Runs a program and returns everything it did: output, then result.
@@ -244,6 +252,11 @@ fn check(n: u64) -> Result<(), String> {
     let (plain, _) = outcome(&src, limits(TrailLevel::Summary, false));
     if plain != first {
         return Err(format!("Rainbow typing changed the result:\n{first}\n{plain}"));
+    }
+    // Ray compiling every loop at once must not change anything either.
+    let (rayed, _) = outcome(&src, Options { warm_up: 0, ..limits(TrailLevel::Summary, true) });
+    if rayed != first {
+        return Err(format!("Ray changed the result:\n{first}\n{rayed}"));
     }
     let saved = TrailFile::from_bytes(&file.to_bytes())?;
     if saved != file {
