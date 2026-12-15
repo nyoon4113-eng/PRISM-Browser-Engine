@@ -205,7 +205,9 @@ impl FontDb {
         self.face(key).is_some_and(|f| f.covers(ch))
     }
 
-    /// The faces `font` asks for that exist, in order.
+    /// The faces `font` asks for that exist, in order. A family that is
+    /// not here may be stood in for by a twin with the same letter widths
+    /// (Liberation Sans for Arial), as browsers on Linux do.
     pub(crate) fn faces_for(&self, font: &Font) -> Arc<[u32]> {
         let key: Key = (font.families.clone(), font.weight as u16, font.italic);
         if let Some(found) = self
@@ -223,7 +225,13 @@ impl FontDb {
                     .get(usize::from(*g))
                     .map_or(&[][..], |n| *n)
                     .to_vec(),
-                Family::Named(name) => vec![&**name],
+                Family::Named(name) => {
+                    let lower = name.to_lowercase();
+                    let twins = TWINS.iter().find(|t| t.0 == lower).map_or(&[][..], |t| t.1);
+                    std::iter::once(&**name)
+                        .chain(twins.iter().copied())
+                        .collect()
+                }
             };
             let face = names
                 .iter()
@@ -355,3 +363,14 @@ mod tests {
         assert_eq!(db.best("b", 400, false), None);
     }
 }
+
+/// Families with free twins drawn to the same widths, so text set in
+/// them breaks lines at the same places.
+const TWINS: [(&str, &[&str]); 6] = [
+    ("arial", &["liberation sans", "arimo"]),
+    ("helvetica", &["liberation sans", "arimo"]),
+    ("times new roman", &["liberation serif", "tinos"]),
+    ("times", &["liberation serif", "tinos"]),
+    ("courier new", &["liberation mono", "cousine"]),
+    ("courier", &["liberation mono", "cousine"]),
+];
