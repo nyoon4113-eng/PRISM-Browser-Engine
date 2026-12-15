@@ -102,7 +102,7 @@ jobs:
           RUSTFLAGS: -C force-frame-pointers=yes
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=-1
-          bin=$(cargo bench -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
+          bin=$(cargo bench --color never -p prism-css --bench style --no-run 2>&1 | sed -nE 's/.*Executable .*\((.*)\).*/\1/p' | tail -1)
           echo "bench binary: $bin"
           timeout 300 env PRISM_PAGE=bench/pages/github.html $bin || echo "bench stopped: $?"
           PRISM_PAGE=bench/pages/github.html timeout 300 perf record -F 999 -o perf.data $bin > /dev/null || true
