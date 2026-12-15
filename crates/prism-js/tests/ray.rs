@@ -102,6 +102,11 @@ fn ray_spends_fuel_exactly_like_glow() {
         let (ray, _) = run(src, true, fuel);
         assert_eq!(ray, glow, "fuel {fuel}");
     }
+    // Running out on every possible turn of a short loop, the last included.
+    let short = "let t = 0; for (let i = 0; i < 12; i++) t = t + i; console.log(t)";
+    for fuel in 0..30 {
+        assert_eq!(run(short, true, fuel).0, run(short, false, fuel).0, "fuel {fuel}");
+    }
 }
 
 #[test]
@@ -146,6 +151,12 @@ fn property_loops_match_glow() {
         // `length` on things that are not arrays.
         "const o = { length: 3 }; let n = 0; for (let i = 0; i < o.length; i++) n++; console.log(n)",
         "const s = 'abcd'; let n = 0; for (let i = 0; i < s.length; i++) n++; console.log(n)",
+        // Indexes that are not whole numbers, or not always.
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0.5; i < a.length; i++) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = -2; i < a.length; i++) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0; i < a.length; i += 1.5) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0; i < a.length; i++) { s = s + a[i]; if (s > 5) i = i - 0.5 } console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = -0; i < a.length; i++) s = s + a[i]; console.log(s)",
     ];
     for src in cases {
         let (glow, _) = run(src, false, u64::MAX);
@@ -156,6 +167,32 @@ fn property_loops_match_glow() {
         if let Ok(out) = expected {
             assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
         }
+    }
+}
+
+#[test]
+fn whole_number_indexes_stay_exact() {
+    // Rounds of whole indexes first, then the same loops get a fractional,
+    // negative or -0 start, a step that is not 1, or a change halfway.
+    let src = "const a = [1, 2, 3, 4, 5]; let out = '';
+               const starts = [0, 0, 0, 0, 0, 0, 0, 0, 0.5, -2, -0, 2, 0, 1.5];
+               for (let r = 0; r < starts.length; r++) {
+                 const st = starts[r], step = r < 12 ? 1 : 1.5, n = r === 13 ? 5 : 100;
+                 let s = 0; for (let i = st; i < a.length; i++) s = s + a[i];
+                 let s2 = 0; for (let i = 0; i < a.length; i = i + step) s2 = s2 + a[i];
+                 let s3 = 0; for (let i = 0; i < a.length; i++) { s3 = s3 + a[i]; if (s3 > n) i = i - 0.5 }
+                 out = out + s + ',' + s2 + ',' + s3 + ' ';
+               }
+               console.log(out)";
+    let (glow, _) = run(src, false, u64::MAX);
+    assert!(
+        glow.contains(" NaN,15,15 NaN,15,15 15,15,15 12,15,15 15,NaN,15 NaN,NaN,NaN"),
+        "{glow}"
+    );
+    for warm in [0, 5, 20] {
+        let (ray, runs) = run_warm(src, true, u64::MAX, warm);
+        assert_eq!(ray, glow, "warm_up {warm}");
+        assert!(ran(runs));
     }
 }
 

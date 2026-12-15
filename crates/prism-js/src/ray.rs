@@ -431,6 +431,10 @@ struct Region {
     /// elements (r12) and length (r13, and as a number in xmm `3 +
     /// regs.len()`) are loaded once on the way in.
     array: Option<i64>,
+    /// Registers that only ever hold whole numbers (checked on the way
+    /// in, and written in the loop only by LoadInt or by adding or taking
+    /// away 1), so reading an element with one needs no fraction check.
+    whole: Vec<i64>,
     /// For each place a jump can land: the xmm registers read there
     /// before they are written (only those must hold numbers on the way in).
     live: Vec<(usize, Vec<i64>)>,
@@ -536,8 +540,18 @@ fn regions(func: &Func, insts: &[Inst], consts: &[(i64, u64)], landings: &[usize
         if !counted || regs.len() + array.is_some() as usize > REGION_REGS {
             continue;
         }
+        let whole = (regs.iter().filter(|x| x.1.is_none()).map(|x| x.0))
+            .filter(|&r| {
+                body.iter().zip(&all).all(|(i, u)| {
+                    u.val_out != Some(r)
+                        && (u.num_out != Some(r)
+                            || matches!(i.op, Op::LoadInt | Op::IncJmpLt)
+                            || matches!(i.op, Op::Inc | Op::Dec) && i.args[1] == r)
+                })
+            })
+            .collect();
         let live = live_in(&body, &all, &regs, landings);
-        out.push(Region { start, end, regs, array, live, stubs: Vec::new() });
+        out.push(Region { start, end, regs, array, whole, live, stubs: Vec::new() });
     }
     out
 }
@@ -787,17 +801,14 @@ impl Asm {
             IncJmpLt => {
                 let va = self.xmm(a[0]).expect("a number register");
                 let vb = self.num_in(a[1], 1, pc);
-                // The new a goes to xmm0 first: running out of fuel leaves
-                // to Glow with a unchanged, and Glow redoes the instruction.
+                // The old a stays in xmm0: running out of fuel puts it back
+                // and leaves to Glow, which redoes the whole instruction.
                 self.movapd(0, va);
-                self.sse(0x58, 0, 2);
-                self.ucomisd(vb, 0);
+                self.sse(0x58, va, 2);
+                self.ucomisd(vb, va);
                 let done = self.forward(Some(0x86)); // jbe: done
-                self.fuel(pc);
-                self.movapd(va, 0);
-                self.jmp(Target::Pc(i.target.expect("target")));
+                self.region_turn(pc, i.target.expect("target"), Some(va));
                 self.here(done);
-                self.movapd(va, 0);
             }
             GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
                 let len = 3 + self.region.as_ref().map_or(0, |g| g.regs.len() as u8);
@@ -813,10 +824,12 @@ impl Asm {
             GetElem => {
                 let k = self.num_in(a[2], 0, pc);
                 self.bytes(&[0xF2, 0x48 | (k >> 3), 0x0F, 0x2C, 0xC0 | (k & 7)]); // cvttsd2si rax, xmmk
-                self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
-                self.ucomisd(1, k); // a whole number?
-                self.jcc(0x85, Target::Exit(pc));
-                self.jcc(0x8A, Target::Exit(pc)); // jp: NaN
+                if !self.region.as_ref().is_some_and(|g| g.whole.contains(&a[2])) {
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
+                    self.ucomisd(1, k); // a whole number?
+                    self.jcc(0x85, Target::Exit(pc));
+                    self.jcc(0x8A, Target::Exit(pc)); // jp: NaN
+                }
                 self.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13: below the length (and not negative)?
                 self.jcc(0x83, Target::Exit(pc));
                 self.bytes(&[0x49, 0x8B, 0x04, 0xC4]); // mov rax, [r12 + rax*8]
@@ -956,6 +969,14 @@ impl Asm {
                 if bits.is_none() && live.contains(&r) {
                     self.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
                     self.jcc(0x83, Target::Exit(*pc)); // jae: not a number
+                }
+                if live.contains(&r) && g.whole.contains(&r) {
+                    self.rax_to_xmm(1);
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC9]); // cvttsd2si rcx, xmm1
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC1]); // cvtsi2sd xmm0, rcx
+                    self.ucomisd(0, 1);
+                    self.jcc(0x85, Target::Exit(*pc)); // jne: not whole
+                    self.jcc(0x8A, Target::Exit(*pc)); // jp: NaN
                 }
                 self.rax_to_xmm(3 + k as u8);
             }
@@ -1102,23 +1123,34 @@ impl Asm {
     /// A loop turn: spends one unit of fuel the way Glow's safepoint does,
     /// or leaves to Glow at `pc` when none is left (Glow then stops).
     fn fuel(&mut self, pc: usize) {
-        if self.region.is_some() {
-            // In a register loop the fuel is in r9 (written back on the way out).
-            self.bytes(&[0x4D, 0x85, 0xC9]); // test r9, r9
-            self.jcc(0x84, Target::Exit(pc)); // je
-            self.bytes(&[0x49, 0xFF, 0xC9]); // dec r9
-            return;
-        }
         self.bytes(&[0x48, 0x83, 0x3E, 0x00]); // cmp qword [rsi], 0
         self.jcc(0x84, Target::Exit(pc)); // je
         self.bytes(&[0x48, 0xFF, 0x0E]); // dec qword [rsi]
     }
     /// A jump to `t`; a backward one is a loop turn and spends fuel.
     fn jump_from(&mut self, pc: usize, t: usize) {
+        if t < pc && self.region.is_some() {
+            return self.region_turn(pc, t, None);
+        }
         if t < pc {
             self.fuel(pc);
         }
         self.jmp(Target::Pc(t));
+    }
+    /// A loop turn in a register loop, where the fuel is in r9 (written
+    /// back on the way out): spends one unit and jumps back to `t`. With
+    /// none left it puts xmm register `undo` back from xmm0 and leaves to
+    /// Glow at `pc`, which then stops.
+    fn region_turn(&mut self, pc: usize, t: usize, undo: Option<u8>) {
+        self.bytes(&[0x49, 0x83, 0xE9, 0x01]); // sub r9, 1
+        let none = self.forward(Some(0x82)); // jb: there was none
+        self.jmp(Target::Pc(t));
+        self.here(none);
+        self.bytes(&[0x49, 0xFF, 0xC1]); // inc r9: back to 0
+        if let Some(v) = undo {
+            self.movapd(v, 0);
+        }
+        self.jmp(Target::Exit(pc));
     }
 
     /// Machine code for one instruction.
