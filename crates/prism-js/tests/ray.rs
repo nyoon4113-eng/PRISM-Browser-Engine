@@ -259,3 +259,35 @@ fn inline_caches_in_machine_code_stay_exact() {
         }
     }
 }
+
+#[test]
+fn array_reads_in_machine_code_match() {
+    let cases = [
+        // Holes, and keys that are not whole numbers inside the array.
+        "const a = [1, 2, , 4]; const ks = [0, 1, 2, 3, 4, -1, 1.5, NaN, -0];
+         let s = 0; let n = 0; for (let i = 0; i < ks.length; i++) { const v = a[ks[i]]; if (v > 0) s = s * 10 + v; else n = n + 1 } console.log(s, n)",
+        // The array shrinks and grows between Ray loops.
+        "const a = [10, 20, 30, 40, 50]; let s = 0;
+         for (let r = 0; r < 60; r++) { for (let i = 0; i < a.length; i++) s = s + a[i];
+           if (r < 30) { a.pop() ; a.push(r) } else { a.push(r); a.length = 5 } }
+         console.log(s, a.length, a[4])",
+        // Only pops: the loop must stop at the new end.
+        "const a = [1, 2, 3, 4, 5, 6]; let s = 0;
+         for (let r = 0; r < 6; r++) { for (let i = 0; i < a.length; i++) s = s * 2 + a[i]; a.pop() }
+         console.log(s, a.length)",
+        // An array written far past its end, then read.
+        "const a = []; a[7] = 1; let n = 0; for (let i = 0; i < a.length; i++) { const v = a[i]; if (v < 2) n = n + 1 } console.log(n, a.length)",
+        // `length` and indexes on objects that are not arrays.
+        "const o = { length: 2, 0: 'a', 1: 'b' }; let s = ''; for (let i = 0; i < o.length; i++) s = s + o[i]; console.log(s)",
+    ];
+    for src in cases {
+        let (glow, _) = run(src, false, u64::MAX);
+        let (ray, runs) = run(src, true, u64::MAX);
+        assert_eq!(ray, glow, "{src}");
+        assert!(runs > 0, "{src}");
+        let node = std::process::Command::new("node").arg("-e").arg(src).output();
+        if let Ok(out) = node {
+            assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
+        }
+    }
+}

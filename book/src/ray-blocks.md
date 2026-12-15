@@ -24,6 +24,10 @@ writes the value directly: about a dozen CPU instructions. If the shape
 is different, a small Rust helper tries the full cache, and if that
 misses too, Glow does the whole lookup and fills the cache.
 
+The same table also gives every array's elements and length, so
+`arr[i]` and `arr.length` are read by Ray code directly, and globals a
+function has already found are read straight from the global object.
+
 ## Calls
 
 A function Ray knows completely (with no `try`) can also start in Ray.
@@ -67,6 +71,6 @@ not know.
 On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
-1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 48 ms.
+1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 36 ms.
 On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
-38 ms, because Ray makes the calls itself.
+29 ms, because Ray makes the calls itself.

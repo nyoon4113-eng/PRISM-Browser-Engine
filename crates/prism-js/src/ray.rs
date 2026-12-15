@@ -146,7 +146,7 @@ impl Ray {
 /// completely (then entering Ray would only cost time) or the system is
 /// not supported. With `direct`, Ray code makes calls to Ray functions
 /// itself (off while a Light Trail records calls).
-pub fn compile(func: &Func, direct: bool) -> Option<Ray> {
+pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return None;
     }
@@ -172,7 +172,7 @@ pub fn compile(func: &Func, direct: bool) -> Option<Ray> {
     let sites: Box<[CallSite]> = (0..if direct { calls } else { 0 })
         .map(|_| CallSite { callee: Cell::new(EMPTY), ..CallSite::default() })
         .collect();
-    let mut a = Asm { direct, sites: sites.as_ptr(), ..Asm::default() };
+    let mut a = Asm { direct, global, sites: sites.as_ptr(), ..Asm::default() };
     // rbx keeps the engine for property access; it is saved here and put
     // back at every exit.
     a.bytes(&[0x53, 0x48, 0x89, 0xCB]); // push rbx; mov rbx, rcx
@@ -293,6 +293,8 @@ struct Asm {
     out: Vec<u8>,
     /// Make calls to Ray functions directly, through `sites`.
     direct: bool,
+    /// The global object's index in the heap.
+    global: u32,
     sites: *const CallSite,
     calls: usize,
     /// Machine code offset of each bytecode instruction.
@@ -455,12 +457,12 @@ impl Asm {
             }
             // Property access goes through the inline caches, in Rust.
             GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
-                self.helper(get_length as *const () as u64, func, [a[0], a[1], 0], pc)
+                self.length(func, a[0], a[1], pc)
             }
             GetProp => self.prop(func, a[1], a[3], Some(a[0]), None, pc),
             SetProp => self.prop(func, a[0], a[3], None, Some(a[2]), pc),
-            GetElem => self.helper(get_elem as *const () as u64, func, [a[0], a[1], a[2]], pc),
-            GetGlobal => self.helper(get_global as *const () as u64, func, [a[0], a[1], 0], pc),
+            GetElem => self.elem(func, a[0], a[1], a[2], pc),
+            GetGlobal => self.global(func, a[0], a[1], pc),
             // dst, callee | argc << 8, args | pc << 8
             Call => {
                 let k = self.calls;
@@ -681,6 +683,92 @@ impl Asm {
         self.here(end2);
     }
 
+    /// rcx = the fast table entry of the object in register `r`, or a jump
+    /// to the misses in `miss` when it holds no object.
+    fn fast_entry(&mut self, r: i64, miss: &mut Vec<usize>) {
+        self.load(0, 7, 8 * r); // rax = the value
+        self.bytes(&[0x48, 0x89, 0xC1, 0x48, 0xC1, 0xE9, 0x30]); // rcx = its tag
+        self.bytes(&[0x81, 0xF9]);
+        self.u32((Value::obj(0).0 >> 48) as u32); // cmp ecx, the object tag
+        miss.push(self.forward(Some(0x85)));
+        self.bytes(&[0x89, 0xC1, 0x48, 0xC1, 0xE1]); // ecx = its index; rcx <<= log2(FAST_SIZE)
+        self.bytes(&[L::FAST_SIZE.trailing_zeros() as u8]);
+        self.rex(true, 1, 3);
+        self.bytes(&[0x03]);
+        self.mem(1, 3, L::FAST_PTR as i64); // rcx = its fast entry
+    }
+
+    /// `dst = arr[key]` for an array and a whole number below its length,
+    /// read by Ray code itself; anything else goes to the helper.
+    fn elem(&mut self, func: &Func, dst: i64, arr: i64, key: i64, pc: usize) {
+        let mut miss = Vec::new();
+        self.fast_entry(arr, &mut miss);
+        self.load(2, 7, 8 * key); // rdx = the key
+        self.bytes(&[0x4C, 0x39, 0xC2]); // cmp rdx, r8: a number?
+        miss.push(self.forward(Some(0x83)));
+        self.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC2]); // movq xmm0, rdx
+        self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+        self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
+        self.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1: a whole number?
+        miss.push(self.forward(Some(0x85)));
+        miss.push(self.forward(Some(0x8A))); // jp: NaN
+        self.load32(2, 1, L::FAST_LEN as i64);
+        self.bytes(&[0x48, 0x39, 0xD0]); // cmp rax, rdx: below the length (and not negative)?
+        miss.push(self.forward(Some(0x83)));
+        self.load(1, 1, L::FAST_ELEMS as i64);
+        self.bytes(&[0x48, 0x8B, 0x04, 0xC1]); // mov rax, [rcx + rax*8]
+        self.imm64(2, Value::HOLE.0);
+        self.bytes(&[0x48, 0x39, 0xD0]); // cmp rax, rdx: a hole reads the prototype
+        miss.push(self.forward(Some(0x84)));
+        self.store(7, 8 * dst, 0);
+        let done = self.forward(None);
+        for m in miss {
+            self.here(m);
+        }
+        self.helper(get_elem as *const () as u64, func, [dst, arr, key], pc);
+        self.here(done);
+    }
+
+    /// `dst = arr.length` for a real array, read by Ray code itself.
+    fn length(&mut self, func: &Func, dst: i64, arr: i64, pc: usize) {
+        let mut miss = Vec::new();
+        self.fast_entry(arr, &mut miss);
+        self.load(2, 1, L::FAST_ELEMS as i64);
+        self.bytes(&[0x48, 0x85, 0xD2]); // test rdx, rdx: not an array
+        miss.push(self.forward(Some(0x84)));
+        self.load32(0, 1, L::FAST_LEN as i64);
+        self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+        self.bytes(&[0xF2, 0x0F, 0x11]);
+        self.slot(0, dst); // movsd [rdi + 8dst], xmm0
+        let done = self.forward(None);
+        for m in miss {
+            self.here(m);
+        }
+        self.helper(get_length as *const () as u64, func, [dst, arr, 0], pc);
+        self.here(done);
+    }
+
+    /// `dst = name`, a global whose place the function has already found:
+    /// read from the global object's values by Ray code itself.
+    fn global(&mut self, func: &Func, dst: i64, name: i64, pc: usize) {
+        let cached = func.globals[name as usize].as_ptr() as u64;
+        self.imm64(11, cached);
+        self.bytes(&[0x41, 0x8B, 0x03]); // mov eax, [r11]: where the global is
+        self.bytes(&[0x83, 0xF8, 0xFF]); // cmp eax, -1: not found yet
+        let miss = self.forward(Some(0x84));
+        self.imm64(1, self.global as u64 * L::FAST_SIZE as u64);
+        self.rex(true, 1, 3);
+        self.bytes(&[0x03]);
+        self.mem(1, 3, L::FAST_PTR as i64); // rcx = the global object's fast entry
+        self.load(1, 1, L::FAST_SLOTS as i64);
+        self.bytes(&[0x48, 0x8B, 0x04, 0xC1]); // mov rax, [rcx + rax*8]
+        self.store(7, 8 * dst, 0);
+        let done = self.forward(None);
+        self.here(miss);
+        self.helper(get_global as *const () as u64, func, [dst, name, 0], pc);
+        self.here(done);
+    }
+
     /// `dst = obj.name` (`get`) or `obj.name = v` (`set`) with the inline
     /// cache checked by Ray code itself, through the heap's fast table:
     /// an object, the cached shape, then one load or store. On a miss the
@@ -696,16 +784,7 @@ impl Asm {
     ) {
         let ic = func.slots[slot as usize].ic.as_ptr() as u64;
         let mut miss = Vec::new();
-        self.load(0, 7, 8 * obj); // rax = the object
-        self.bytes(&[0x48, 0x89, 0xC1, 0x48, 0xC1, 0xE9, 0x30]); // rcx = its tag
-        self.bytes(&[0x81, 0xF9]);
-        self.u32((Value::obj(0).0 >> 48) as u32); // cmp ecx, the object tag
-        miss.push(self.forward(Some(0x85)));
-        self.bytes(&[0x89, 0xC1, 0x48, 0xC1, 0xE1]); // ecx = its index; rcx <<= log2(FAST_SIZE)
-        self.bytes(&[L::FAST_SIZE.trailing_zeros() as u8]);
-        self.rex(true, 1, 3);
-        self.bytes(&[0x03]);
-        self.mem(1, 3, L::FAST_PTR as i64); // rcx = its fast entry
+        self.fast_entry(obj, &mut miss);
         self.imm64(11, ic); // r11 = the inline cache
         self.load32(0, 1, L::FAST_SHAPE as i64);
         self.rex(false, 0, 11);

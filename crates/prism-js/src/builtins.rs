@@ -173,12 +173,16 @@ natives! {
         vm.heap.bytes += a.len() * 8;
         let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind else { unreachable!() };
         e.extend_from_slice(a);
-        Ok(Value::num(e.len() as f64))
+        let n = e.len();
+        vm.heap.sync(i);
+        Ok(Value::num(n as f64))
     };
     ArrayProto "pop" 0 |vm, this, _| {
         let i = this_array(vm, this)?;
         let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind else { unreachable!() };
-        Ok(e.pop().filter(|&v| v != Value::HOLE).unwrap_or(Value::UNDEFINED))
+        let v = e.pop().filter(|&v| v != Value::HOLE).unwrap_or(Value::UNDEFINED);
+        vm.heap.sync(i);
+        Ok(v)
     };
     ArrayProto "indexOf" 1 |vm, this, a| {
         let Some(i) = real_array(vm, this) else {

@@ -136,6 +136,8 @@ pub(crate) mod layout {
     pub const FAST_SIZE: usize = size_of::<crate::heap::Fast>();
     pub const FAST_SHAPE: usize = std::mem::offset_of!(crate::heap::Fast, shape);
     pub const FAST_SLOTS: usize = std::mem::offset_of!(crate::heap::Fast, slots);
+    pub const FAST_LEN: usize = std::mem::offset_of!(crate::heap::Fast, len);
+    pub const FAST_ELEMS: usize = std::mem::offset_of!(crate::heap::Fast, elems);
     pub const IC_SHAPE: usize = std::mem::offset_of!((u32, u32), 0);
     pub const IC_OFF: usize = std::mem::offset_of!((u32, u32), 1);
     pub const FRAME_SIZE: usize = size_of::<Frame>();
@@ -505,7 +507,11 @@ impl Engine {
             return None;
         }
         let direct = !self.trail.on();
-        let code = st.func.ray.get_or_init(|| crate::ray::compile(&st.func, direct)).as_ref()?;
+        let code = st
+            .func
+            .ray
+            .get_or_init(|| crate::ray::compile(&st.func, direct, self.global_index()))
+            .as_ref()?;
         if !code.enters_at(st.pc) {
             return None;
         }
@@ -524,6 +530,11 @@ impl Engine {
             crate::ray::RET => RayExit::Return(self.ray_value),
             pc => RayExit::At(pc),
         })
+    }
+
+    /// Where the global object is in the heap (it is never freed).
+    pub(crate) fn global_index(&self) -> u32 {
+        self.global.as_obj().expect("global")
     }
 
     /// Rainbow typing records colors only while the running function is
@@ -702,7 +713,10 @@ impl Engine {
             return 1;
         }
         let direct = !self.trail.on();
-        let Some(code) = func.ray.get_or_init(|| crate::ray::compile(&func, direct)).as_ref()
+        let Some(code) = func
+            .ray
+            .get_or_init(|| crate::ray::compile(&func, direct, self.global_index()))
+            .as_ref()
         else {
             return 1;
         };
@@ -1070,9 +1084,11 @@ impl Engine {
 
     pub(crate) fn literal_push(&mut self, arr: Value, v: Value) {
         self.heap.bytes += 8;
-        if let Kind::Array(e) = &mut self.heap.obj_mut(arr.as_obj().expect("array")).kind {
+        let i = arr.as_obj().expect("array");
+        if let Kind::Array(e) = &mut self.heap.obj_mut(i).kind {
             e.push(v);
         }
+        self.heap.sync(i);
     }
 
     /// Makes a string value from Rust text.
@@ -1217,6 +1233,7 @@ impl Engine {
         if let Kind::Array(e) = &mut self.heap.obj_mut(i).kind {
             e.resize(n as usize, Value::HOLE);
         }
+        self.heap.sync(i);
         self.heap.bytes += n as usize * 8;
         Ok(())
     }
@@ -1322,6 +1339,7 @@ impl Engine {
                             e.resize(n, Value::HOLE);
                             e.push(val);
                             self.heap.bytes += grow;
+                            self.heap.sync(i);
                             return Ok(());
                         }
                     }

@@ -123,17 +123,25 @@ pub(crate) const DICT_SHAPE: u32 = u32::MAX;
 /// After this many properties an object becomes a dictionary.
 const MAX_SHAPE_KEYS: usize = 64;
 
-/// Each object's shape and where its property values are, in a fixed
-/// layout that Ray code reads to check an inline cache by itself (V8 keeps
-/// the same two facts at fixed offsets in every object). Kept exact by
-/// the only four places that change them: `alloc`, `add_prop`,
-/// `make_dict` and the collector.
-#[repr(C)]
+/// Each object's shape and where its property values are (and, for an
+/// array, where its elements are and how many), in a fixed layout that
+/// Ray code reads to check an inline cache or read an element by itself
+/// (V8 keeps the same facts at fixed offsets in every object). Kept exact
+/// by `sync`, which every change to them calls: `alloc`, `add_prop`,
+/// `make_dict`, the collector and the array methods.
+#[repr(C, align(32))]
 #[derive(Clone, Copy)]
 pub(crate) struct Fast {
     pub shape: u32,
+    /// For an array: how many elements.
+    pub len: u32,
     pub slots: *const Value,
+    /// For an array: its elements; null for anything else.
+    pub elems: *const Value,
 }
+
+const FREED: Fast =
+    Fast { shape: DICT_SHAPE, len: 0, slots: std::ptr::null(), elems: std::ptr::null() };
 
 /// The heap.
 pub(crate) struct Heap {
@@ -281,12 +289,19 @@ impl Heap {
         Value::obj(i)
     }
 
-    /// Updates object `i`'s entry in the fast table.
+    /// Updates object `i`'s entry in the fast table. Call it after any
+    /// change to the object's shape, property values or array elements.
     #[inline]
-    fn sync(&mut self, i: u32) {
+    pub fn sync(&mut self, i: u32) {
         let f = match &self.objs[i as usize] {
-            Some(o) => Fast { shape: o.shape, slots: o.slots.as_ptr() },
-            None => Fast { shape: DICT_SHAPE, slots: std::ptr::null() },
+            Some(o) => {
+                let (elems, len) = match &o.kind {
+                    Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
+                    _ => (std::ptr::null(), 0),
+                };
+                Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems }
+            }
+            None => FREED,
         };
         match self.fast.get_mut(i as usize) {
             Some(slot) => *slot = f,
@@ -426,7 +441,7 @@ impl Heap {
                 Some(_) => {
                     *slot = None;
                     self.free_objs.push(i as u32);
-                    self.fast[i] = Fast { shape: DICT_SHAPE, slots: std::ptr::null() };
+                    self.fast[i] = FREED;
                     freed.0 += 1;
                 }
                 None => {}
