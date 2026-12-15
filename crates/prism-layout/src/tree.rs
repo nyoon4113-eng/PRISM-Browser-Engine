@@ -380,7 +380,7 @@ impl Builder<'_> {
             let flags = &mut self.boxes.list[b as usize].flags;
             if name == "input" && is_check(dom, node) {
                 *flags |= CHECK;
-            } else if matches!(name, "input" | "select" | "button") {
+            } else if matches!(name, "input" | "select") {
                 *flags |= FIELD;
             }
             self.flag_out_of_flow(b);
@@ -727,7 +727,7 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
         ],
         // Other fields: 21px tall is Chrome's, a 15px line of its 13.33px
         // field font with 1px padding and a 2px border above and below.
-        "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
+        "input" | "select" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
             } else {

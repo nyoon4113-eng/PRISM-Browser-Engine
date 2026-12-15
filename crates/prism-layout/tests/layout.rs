@@ -950,6 +950,16 @@ fn check_boxes_and_radio_buttons_are_small_squares() {
 }
 
 #[test]
+fn buttons_lay_out_their_own_content() {
+    // A 13.333px line inside 1px padding and a 2px border, as wide as
+    // its words plus 6px padding and the border on each side.
+    let (dom, page) = lay_out(&format!("{BASE}<button>xx</button>"), false);
+    let [_, _, w, h] = rect(&dom, &page, "button");
+    assert!((h - (13.333 + 6.0)).abs() < 0.01, "{h}");
+    assert!((w - (2.0 * 13.333 + 16.0)).abs() < 0.01, "{w}");
+}
+
+#[test]
 fn odd_leading_goes_below_the_letters() {
     // 10px letters reach 8px above the baseline and 2px below; the one
     // spare pixel of an 11px line goes below, so the baseline is 8px down.
@@ -968,7 +978,7 @@ fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
     // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
     // A field's baseline is its text's, 6px above its bottom.
     let (dom, page) = lay_out(
-        &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><button></button></div>"),
+        &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><input></div>"),
         false,
     );
     assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
