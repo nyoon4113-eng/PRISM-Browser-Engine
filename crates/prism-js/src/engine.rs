@@ -318,9 +318,13 @@ impl Engine {
                 if self.nested >= MAX_NESTED {
                     return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
                 }
+                // A native called from inside a constructor is not itself
+                // being constructed.
+                let outer = std::mem::take(&mut self.constructing);
                 self.nested += 1;
                 let r = native(self, this, args);
                 self.nested -= 1;
+                self.constructing = outer;
                 r
             }
             _ => Err(self.not_a_function(f)),
@@ -406,7 +410,11 @@ impl Engine {
                 buf.clear();
                 buf.extend_from_slice(&self.regs[st.base + args..st.base + args + argc]);
                 self.constructing = construct;
+                // `this` lives only here while the native runs, and the native
+                // can call back into JavaScript and collect, so keep it rooted.
+                self.temp.push(this);
                 let r = (n.f)(self, this, &buf);
+                self.temp.pop();
                 self.constructing = false;
                 self.arg_buf = buf;
                 let r = r?;
@@ -487,7 +495,8 @@ impl Engine {
     /// the global object and the built-ins are roots.
     pub(crate) fn collect_garbage(&mut self, top: usize) -> (usize, usize) {
         let i = &self.intr;
-        let fixed = [self.global, i.object, i.function, i.array, i.string, i.node];
+        let fixed =
+            [self.global, i.object, i.function, i.array, i.string, i.number, i.boolean, i.node];
         let roots = self.regs[..top.min(self.regs.len())]
             .iter()
             .copied()

@@ -136,3 +136,44 @@ fn deep_recursion_throws_a_range_error() {
         "RangeError Maximum call stack size exceeded\n"
     );
 }
+
+/// Runs `source` and returns what it printed. Each script below collects
+/// garbage at a moment that used to free a live object.
+fn printed(source: &str) -> String {
+    let (mut vm, host) = common::engine(Options::default());
+    vm.run(source).expect("runs");
+    host.out.borrow().clone()
+}
+
+#[test]
+fn number_and_boolean_prototypes_survive_when_their_globals_are_replaced() {
+    let out = printed(
+        "Number = 0; Boolean = 0;
+         for (var j = 0; j < 300000; j++) { var o = { y: j }; }
+         console.log((5).toString(), true.toString());",
+    );
+    assert_eq!(out, "5 true\n");
+}
+
+#[test]
+fn a_new_object_survives_a_collection_inside_its_native_constructor() {
+    let out = printed(
+        "var o = { toString: function () {
+             for (var i = 0; i < 300000; i++) { var q = { z: i }; }
+             return 'x';
+         } };
+         var s = new String(o);
+         console.log(typeof s, s.valueOf());",
+    );
+    assert_eq!(out, "object x\n");
+}
+
+#[test]
+fn a_native_called_inside_a_constructor_is_not_constructing() {
+    let out = printed(
+        "var o = { toString: String };
+         var e = new Error(o);
+         console.log('[' + e.message + ']', Object.prototype.toString.call(o));",
+    );
+    assert_eq!(out, "[] [object Object]\n");
+}
