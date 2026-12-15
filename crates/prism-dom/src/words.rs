@@ -79,6 +79,7 @@ impl Words {
         (self.get(atom) == word).then_some(atom)
     }
 
+    #[inline]
     pub fn get(&self, atom: Atom) -> &str {
         let (start, len) = self.spans[atom.0 as usize];
         &self.buf[start as usize..(start + len) as usize]
