@@ -2606,6 +2606,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-html5lib"
+version = "0.0.1"
+dependencies = [
+ "prism-dom",
+]
+
+[[package]]
 name = "prism-layout"
 version = "0.0.1"
 dependencies = [
@@ -2625,6 +2632,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-ratchet"
+version = "0.0.1"
+
+[[package]]
 name = "prism-text"
 version = "0.0.1"
 dependencies = [
@@ -2638,6 +2649,17 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
+]
+
+[[package]]
+name = "prism-tier1"
+version = "0.0.1"
+dependencies = [
+ "prism-css",
+ "prism-dom",
+ "prism-layout",
+ "prism-paint",
+ "prism-text",
 ]
 
 [[package]]
