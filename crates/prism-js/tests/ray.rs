@@ -7,7 +7,7 @@
 
 mod common;
 
-use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, record, replay};
+use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, Value, record, replay};
 
 /// Runs `src` and returns what it printed (and how it ended) and how many
 /// times Ray ran. `warm_up: 0` lets Ray compile every loop at once.
@@ -360,5 +360,101 @@ fn register_loops_keep_fuel_and_numbers_exact() {
             assert_eq!(ray, run(&src, false, fuel).0, "fuel {fuel}: {src}");
             assert!(fuel < 3000 || runs > 0, "Ray never ran: {src}");
         }
+    }
+}
+
+#[test]
+fn register_loops_over_properties_stay_exact() {
+    // After a warm-up, loops that read and write object fields and array
+    // elements keep their numbers in CPU registers too. Each case breaks
+    // one thing the machine code relies on partway through, at many fuel
+    // limits, and must still match Glow (and Node) exactly.
+    let make = "const ps = []; const a = []; for (let i = 0; i < 300; i++) { ps.push({ x: i, y: 2 * i, hits: 0 }); a.push(i * 3) }";
+    let cases = [
+        // The benchmark's shape: one shape, a field written every turn.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) {
+           const p = ps[i]; p.hits += 1; s += p.x + p.y - p.hits + r - r } console.log(s, ps[9].hits)",
+        // A different shape late in the array.
+        "ps[250] = { y: 1, x: 2, hits: 3 };
+         let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits += 1; s += p.x } console.log(s, ps[250].hits)",
+        // A field that stops holding a number, then a number element.
+        "let s = 0; let t = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = 'q'; if (r == 36) ps[9] = 5;
+           for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x; t = t + 1 } } console.log(s, t)",
+        // NaN, -0 and huge numbers written into fields from registers.
+        "let z = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits = (i - i) / z; p.y = (0 - 1) * z * i; p.x = p.x * 1e300 }
+         const k = {}; k[ps[3].hits] = 1; console.log(ps[3].hits, ps[3].hits !== ps[3].hits, k.NaN, 1 / ps[3].y, ps[3].x)",
+        // Two registers holding the same object.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; const q = ps[i]; p.hits = p.hits + 1; s = s + q.hits } console.log(s)",
+        // An index that is not a whole number, and one past the end.
+        "let s = 0; let n = 0; for (let r = 0; r < 40; r++) { const step = r == 33 ? 0.5 : 1;
+           for (let i = 0; i < a.length; i = i + step) { s = s + a[i]; n = n + 1 } } console.log(s, n)",
+        // ... and a hole.
+        "let s = 0; for (let r = 0; r < 40; r++) { if (r == 35) a[a.length + 1] = 7; const end = r == 37 ? a.length : a.length - 1;
+           for (let i = 0; i <= end; i++) s = s + a[i] } console.log(s)",
+        // A read past the end after a pop (the old value is still in memory).
+        "let s = 0; for (let r = 0; r < 40; r++) { if (r == 35) a.pop(); const n = a.length + 1; let t = 0;
+           for (let i = 0; i < n; i++) t = t + a[i]; if (t > 0) s = s + 1 } console.log(s)",
+        // A hole read into a register that is not a number.
+        "const q = [ps[0], ps[1], ps[2], ps[3]]; q.pop(); q.pop(); q[3] = ps[3]; q.pop(); let last = 0; let n = 0;
+         for (let r = 0; r < 40; r++) for (let i = 0; i < q.length; i++) { last = q[i]; n = n + 1 } console.log(n, last === undefined, typeof last)",
+        // A field read only on one side of a branch, then one read after it.
+        "let s = 0; let t = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; if (i < 150) t = t + p.x; s = s + p.y } console.log(s, t)",
+        // One register holding two objects in turn.
+        "let s = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { let p = ps[i]; s = s + p.x; p = ps[299 - i]; s = s + p.x * 3 } console.log(s)",
+        // The array swapped for an object that is not an array.
+        "let s = 0; let b = a; for (let r = 0; r < 40; r++) { if (r == 30) b = { length: 2 };
+           for (let i = 0; i < b.length; i++) s = s + b[i] } console.log(s)",
+        "let n = 0; let b = a; for (let r = 0; r < 40; r++) { if (r == 30) b = { length: 5 }; for (let i = 0; i < b.length; i++) n = n + 1 } console.log(n)",
+        // Leaving in the middle with break, and the array swapped between rounds.
+        "let s = 0; let b = ps; for (let r = 0; r < 40; r++) { if (r == 20) { b = []; for (let i = 5; i < 200; i++) b.push(ps[i]) }
+           for (let i = 0; i < b.length; i++) { const p = b[i]; if (p.x > 290) if (r > 30) break; s = s + p.x - p.hits } } console.log(s)",
+    ];
+    // Ray compiles the script after this many loop turns: after the 300
+    // pushes, once the loops below have filled their inline caches.
+    const WARM: u32 = 400;
+    let tail = " let n = 0; while (true) { n = n + 1; console.log(n) }";
+    for case in cases {
+        let src = format!("{make}\n{case}");
+        let (glow, _) = run(&src, false, u64::MAX);
+        let (ray, runs) = run_warm(&src, true, u64::MAX, WARM);
+        assert_eq!(ray, glow, "{src}");
+        assert!(runs > 0, "Ray never ran: {src}");
+        if let Ok(out) = std::process::Command::new("node").arg("-e").arg(&src).output() {
+            assert_eq!(ray, String::from_utf8_lossy(&out.stdout), "Node disagrees on:\n{src}");
+        }
+        // Every way out puts the fuel and the registers back exactly.
+        let src = src + tail;
+        for fuel in [3_000, 9_001, 20_000, 77_777, 150_000] {
+            let (ray, _) = run_warm(&src, true, fuel, WARM);
+            assert_eq!(ray, run_warm(&src, false, fuel, WARM).0, "fuel {fuel}: {src}");
+        }
+    }
+}
+
+#[test]
+fn trails_replay_property_loops_with_ray() {
+    let src = "const ps = []; for (let i = 0; i < 200; i++) ps.push({ x: i, hits: 0 });
+               let s = 0; for (let r = 0; r < 30; r++) { for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits += 1; s += p.x } console.log(s) }";
+    let opts = Options { trail: TrailLevel::Summary, warm_up: 300, ..Options::default() };
+    let (_, with_ray) = record(src, Box::new(BufferHost::default()), opts.clone());
+    let (_, without) = record(src, Box::new(BufferHost::default()), Options { ray: false, ..opts });
+    assert_eq!(with_ray, without);
+    let saved = TrailFile::from_bytes(&with_ray.to_bytes()).expect("reads back");
+    replay(src, &saved).expect("replays");
+}
+
+#[test]
+fn register_loops_store_one_nan() {
+    // 0 / 0 in a CPU register is the processor's NaN. Stored into a field
+    // or left in a variable it must become `Value::num`'s one NaN, as Glow
+    // would store it (scripts cannot tell, but the engine relies on it).
+    let src = "const ps = []; for (let i = 0; i < 300; i++) ps.push({ v: 0 }); let z = 0; let w = 1;
+               for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; w = (i - i) / z; p.v = w }";
+    for end in ["ps[7].v", "w"] {
+        let opts = Options { warm_up: 400, ..Options::default() };
+        let (mut vm, _) = common::engine(opts);
+        let v = vm.run(&format!("{src}; {end}")).expect("runs");
+        assert_eq!(v, Value::num(f64::NAN), "{end}");
+        assert!(vm.ray_runs() > 0);
     }
 }
