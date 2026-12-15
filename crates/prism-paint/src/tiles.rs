@@ -376,6 +376,19 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
     let h = mix_f32s(group, &item.rect);
     match &item.kind {
         ItemKind::Fill(c) => mix(h, u64::from(u32::from_ne_bytes(*c))),
+        ItemKind::Rounded {
+            fill,
+            radii,
+            border,
+            border_color,
+        } => {
+            let h = mix_f32s(h, radii);
+            let h = mix(h, u64::from(u32::from_ne_bytes(*fill)));
+            mix(
+                mix_f32s(h, &[*border]),
+                u64::from(u32::from_ne_bytes(*border_color)),
+            )
+        }
         ItemKind::Border {
             widths,
             colors,

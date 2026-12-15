@@ -17,8 +17,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css --all-targets -- -D warnings
-      - run: cargo test -p prism-css
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu --all-targets -- -D warnings
+      - run: cargo test -p prism-css -p prism-paint
 
   render:
     needs: css

@@ -12,7 +12,7 @@ use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, Stroke};
+use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, RoundedRect, Shape, Stroke};
 use vello::peniko::{Blob, Color, Fill, Font, Mix};
 
 /// Draws display list items into vello scenes. It keeps every font it has
@@ -72,6 +72,12 @@ impl Painter {
                     colors,
                     styles,
                 } => border(scene, to, rect, widths, colors, styles),
+                ItemKind::Rounded {
+                    fill,
+                    radii,
+                    border,
+                    border_color,
+                } => rounded(scene, to, rect, *fill, radii, *border, *border_color),
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -213,6 +219,33 @@ const BANDS: [(u8, Bands); 6] = [
 
 /// Draws a border inside `rect`. Each side is the trapezoid between the
 /// outer and inner edges, so the corners meet on the diagonal.
+/// A rounded rectangle, filled, with its border drawn as the ring between
+/// its edge and the same shape `border` pixels further in.
+fn rounded(
+    scene: &mut Scene,
+    to: Affine,
+    rect: Rect,
+    fill: Rgba,
+    radii: &[f32; 4],
+    border: f32,
+    border_color: Rgba,
+) {
+    let [a, b, c, d] = radii.map(f64::from);
+    let outer = RoundedRect::new(rect.x0, rect.y0, rect.x1, rect.y1, (a, b, c, d));
+    if fill[3] > 0 {
+        scene.fill(Fill::NonZero, to, color(fill), None, &outer);
+    }
+    let w = f64::from(border);
+    if w > 0.0 && border_color[3] > 0 {
+        let inside = rect.inset(-w);
+        let less = |r: f64| (r - w).max(0.0);
+        let inner = RoundedRect::from_rect(inside, (less(a), less(b), less(c), less(d)));
+        let mut ring = outer.to_path(0.1);
+        ring.extend(inner.path_elements(0.1));
+        scene.fill(Fill::EvenOdd, to, color(border_color), None, &ring);
+    }
+}
+
 fn border(
     scene: &mut Scene,
     to: Affine,

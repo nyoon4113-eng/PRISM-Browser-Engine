@@ -76,6 +76,10 @@ border-bottom-color | no  | currentcolor | color
 border-left-color   | no  | currentcolor | color
 box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
+border-top-left-radius     | no | 0 | length min0 percent
+border-top-right-radius    | no | 0 | length min0 percent
+border-bottom-right-radius | no | 0 | length min0 percent
+border-bottom-left-radius  | no | 0 | length min0 percent
 font-family         | yes | serif        | font-family
 font-weight         | yes | normal       | font-weight
 font-style          | yes | normal       | font-style
@@ -162,6 +166,7 @@ border-left         | shorthand | side   | border-left-width border-left-style b
 border              | shorthand | border | border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color
 overflow            | shorthand | pair   | overflow-x overflow-y
 inset               | shorthand | box4   | top right bottom left
+border-radius       | shorthand | box4   | border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius
 margin-inline       | shorthand | pair   | margin-left margin-right
 margin-block        | shorthand | pair   | margin-top margin-bottom
 padding-inline      | shorthand | pair   | padding-left padding-right

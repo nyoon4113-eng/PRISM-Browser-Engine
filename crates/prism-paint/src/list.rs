@@ -81,6 +81,16 @@ pub enum ItemKind {
         colors: [Rgba; 4],
         styles: [u8; 4],
     },
+    /// A rectangle with rounded corners (`border-radius`): the radii of
+    /// the top-left, top-right, bottom-right and bottom-left corners. It
+    /// is filled with `fill`, and a border `border` pixels wide in
+    /// `border_color` runs around the inside of its edge.
+    Rounded {
+        fill: Rgba,
+        radii: [f32; 4],
+        border: f32,
+        border_color: Rgba,
+    },
     /// Glyphs of one font: the shaper's key for the font, its size in
     /// pixels, and a range of [`DisplayList::glyphs`].
     Glyphs {
@@ -494,17 +504,45 @@ impl Builder<'_> {
         }
         let o = &self.page.out[b as usize];
         let rect = [o.page[0], o.page[1], o.w, o.h];
+        let radii = radii(&d.style.css, o.w, o.h);
+        let round = radii.iter().any(|&r| r > 0.0);
         if b != self.canvas_from {
             let color = background(self.page, b);
             if color[3] > 0 {
-                out.push(Item {
-                    rect,
-                    group,
-                    kind: ItemKind::Fill(color),
-                });
+                let kind = match round {
+                    true => ItemKind::Rounded {
+                        fill: color,
+                        radii,
+                        border: 0.0,
+                        border_color: [0; 4],
+                    },
+                    false => ItemKind::Fill(color),
+                };
+                out.push(Item { rect, group, kind });
             }
         }
+        let start = out.len();
         self.border(b, rect, o.border, group, out);
+        // A rounded box's border follows its corners when it is the same
+        // solid line all round; other borders keep square corners for now.
+        if let Some(item) = out.get_mut(start)
+            && round
+            && let ItemKind::Border {
+                widths,
+                colors,
+                styles,
+            } = item.kind
+            && widths.iter().all(|&w| w == widths[0])
+            && colors.iter().all(|&c| c == colors[0])
+            && styles.iter().all(|&s| s == kw::border_top_style::SOLID)
+        {
+            item.kind = ItemKind::Rounded {
+                fill: [0; 4],
+                radii,
+                border: widths[0],
+                border_color: colors[0],
+            };
+        }
     }
 
     fn border(&self, b: u32, rect: [f32; 4], widths: [f32; 4], group: u32, out: &mut Vec<Item>) {
@@ -707,6 +745,34 @@ struct Text {
 
 fn background(page: &Page, b: u32) -> Rgba {
     rgba(page.boxes.get(b).style.css.background_color())
+}
+
+/// The radii of a box's corners in pixels, shrunk together when
+/// neighbouring corners would overlap, as CSS says.
+fn radii(css: &prism_css::ComputedStyle, w: f32, h: f32) -> [f32; 4] {
+    let r = [
+        css.border_top_left_radius(),
+        css.border_top_right_radius(),
+        css.border_bottom_right_radius(),
+        css.border_bottom_left_radius(),
+    ]
+    .map(|v| match v {
+        Value::Px(px) => *px,
+        Value::Percent(p) => p / 100.0 * w.min(h),
+        Value::PxPercent(px, p) => px + p / 100.0 * w.min(h),
+        _ => 0.0,
+    });
+    let fit = [
+        w / (r[0] + r[1]),
+        h / (r[1] + r[2]),
+        w / (r[2] + r[3]),
+        h / (r[3] + r[0]),
+    ];
+    let f = fit
+        .into_iter()
+        .filter(|f| f.is_finite())
+        .fold(1.0, f32::min);
+    r.map(|x| x * f)
 }
 
 fn visible(css: &prism_css::ComputedStyle) -> bool {

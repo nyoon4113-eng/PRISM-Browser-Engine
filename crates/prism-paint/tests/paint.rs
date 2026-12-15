@@ -434,3 +434,32 @@ fn transform_lists_of_other_kinds_mix_as_matrices() {
     );
     assert!(near(m.at(0.999_99).1, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]));
 }
+
+#[test]
+fn rounded_boxes_keep_their_corners() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='width:40px;height:20px;background:red;border:2px solid blue;
+         border-radius:30px'></div>
+         <div style='width:40px;height:20px;background:red;border-radius:10% 0'></div>"
+    ));
+    let rounded: Vec<([f32; 4], Rgba, f32)> = p
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match i.kind {
+            ItemKind::Rounded {
+                fill,
+                radii,
+                border,
+                ..
+            } => Some((radii, fill, border)),
+            _ => None,
+        })
+        .collect();
+    // 30px corners on a 44 by 24 box shrink to fit: 44 / 60 of 30 is 22,
+    // and 24 / 60 of 30 is 12, the smaller.
+    assert_eq!(rounded[0], ([12.0; 4], [255, 0, 0, 255], 0.0));
+    assert_eq!(rounded[1], ([12.0; 4], [0; 4], 2.0));
+    // 10% of the shorter side, 20px, on the top-left and bottom-right.
+    assert_eq!(rounded[2], ([2.0, 0.0, 2.0, 0.0], [255, 0, 0, 255], 0.0));
+}
