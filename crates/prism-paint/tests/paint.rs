@@ -482,10 +482,11 @@ fn shadows_go_under_and_gradients_over_the_background() {
         .position(|k| matches!(k, ItemKind::Gradient { .. }))
         .expect("a gradient");
     assert!(shadow < fill && fill < gradient);
-    // The red shadow is listed first, so it is drawn on top: last. The
-    // blue one is moved by 2, 3 and grown by its 1px spread, and its item
-    // takes in the blur.
-    let item = &p.list.items[shadow];
+    // The blue shadow is written first, so it is drawn on top: after the
+    // red one. It is moved by 2, 3 and grown by its 1px spread, and its
+    // item takes in the blur.
+    assert!(matches!(kinds[shadow], ItemKind::Shadow { color: RED, .. }));
+    let item = &p.list.items[shadow + 1];
     let ItemKind::Shadow { shape, color, .. } = item.kind else {
         unreachable!()
     };
