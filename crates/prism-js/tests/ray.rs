@@ -10,7 +10,7 @@ mod common;
 use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, Value, record, replay};
 
 /// Runs `src` and returns what it printed (and how it ended) and how many
-/// times Ray ran. `warm_up: 0` lets Ray compile every loop at once.
+/// times machine code ran (Ray blocks and Focus calls). `warm_up: 0` lets Ray compile every loop at once.
 fn run(src: &str, ray: bool, fuel: u64) -> (String, u64) {
     run_warm(src, ray, fuel, 0)
 }
@@ -25,7 +25,7 @@ fn run_warm(src: &str, ray: bool, fuel: u64, warm_up: u32) -> (String, u64) {
         Err(e) => format!("{e}\n"),
     };
     let out = host.out.borrow().clone() + &end;
-    (out, vm.ray_runs())
+    (out, vm.ray_runs() + vm.focus_runs())
 }
 
 /// Did Ray run? Ray makes machine code only on x86-64 Linux; elsewhere
@@ -162,7 +162,8 @@ fn property_loops_match_glow() {
 #[test]
 fn calls_from_ray_match_glow() {
     let cases = [
-        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(20))",
+        // Focus code takes plain fib; reading `k.v` keeps this one in Ray.
+        "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(20))",
         // A callee that leaves Ray halfway (a string appears).
         "function f(n, s) { return n < 3 ? n + s : f(n - 1, s) + 1 } console.log(f(8, 'x'))",
         // A throw deep inside Ray calls, caught by Glow code outside.
@@ -190,7 +191,7 @@ fn calls_from_ray_match_glow() {
 
 #[test]
 fn calls_spend_fuel_and_trail_like_glow() {
-    let src = "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(15))";
+    let src = "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(15))";
     for fuel in [0, 1, 5, 100, 999, 1500] {
         let (glow, _) = run(src, false, fuel);
         let (ray, _) = run(src, true, fuel);
@@ -316,7 +317,7 @@ fn ray_after_a_warm_up_matches_glow() {
         "const ps = []; for (let i = 0; i < 300; i++) ps.push(i < 150 ? { a: i } : { b: 1, a: i });
          function work(ps) { let s = 0; for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.a; p.a = p.a + 1 } return s }
          let t = 0; for (let r = 0; r < 10; r++) t = t + work(ps); console.log(t, ps[3].a, ps[200].a)",
-        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(18))",
+        "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(18))",
         "var g = 3; function h(n) { return n < 1 ? g : h(n - 1) + g } let s = 0;
          for (let i = 0; i < 400; i++) { if (i > 200) g = 5; s = s + h(3) } console.log(s)",
     ];

@@ -327,15 +327,15 @@ fn rereads(insts: &[Inst], landings: &[usize]) -> Vec<usize> {
 }
 
 /// One decoded instruction.
-struct Inst {
-    pc: usize,
-    op: Op,
+pub(crate) struct Inst {
+    pub pc: usize,
+    pub op: Op,
     /// Operands, in table order, with jumps already turned into targets.
-    args: Vec<i64>,
-    target: Option<usize>,
+    pub args: Vec<i64>,
+    pub target: Option<usize>,
 }
 
-fn decode(func: &Func) -> Vec<Inst> {
+pub(crate) fn decode(func: &Func) -> Vec<Inst> {
     let end = func.code.len() - WINDOW;
     let mut out = Vec::new();
     let mut pc = 0;
@@ -1863,7 +1863,7 @@ extern "C" fn get_length(
 
 /// Memory that can hold and run machine code.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-mod exec {
+pub(crate) mod exec {
     unsafe extern "C" {
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
         fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
@@ -1917,7 +1917,7 @@ mod exec {
 
 /// Other systems: no Ray code yet, so Glow runs everything.
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-mod exec {
+pub(crate) mod exec {
     pub struct Code;
 
     impl Code {

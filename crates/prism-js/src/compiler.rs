@@ -80,6 +80,9 @@ pub struct Func {
     /// Ray blocks machine code, built once the colors have settled
     /// (`None` inside when Ray has nothing to offer for this function).
     pub ray: std::cell::OnceCell<Option<crate::ray::Ray>>,
+    /// Focus machine code, built the first time a settled call asks for it
+    /// (`None` inside when this is not a Focus function).
+    pub focus: std::cell::OnceCell<Option<crate::focus::Focus>>,
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,

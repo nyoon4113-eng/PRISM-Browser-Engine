@@ -35,6 +35,7 @@ mod convert;
 mod disasm;
 mod engine;
 pub mod feedback;
+mod focus;
 mod heap;
 pub mod host;
 pub mod lexer;
@@ -176,6 +177,11 @@ impl Engine {
     /// How many times Glow has handed a loop to Ray code.
     pub fn ray_runs(&self) -> u64 {
         self.ray_runs
+    }
+
+    /// How many calls ran as Focus code (number-only functions).
+    pub fn focus_runs(&self) -> u64 {
+        self.focus_runs
     }
 
     /// The Light Trail recorded so far, ready to save.

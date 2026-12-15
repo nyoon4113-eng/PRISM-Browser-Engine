@@ -342,6 +342,8 @@ pub struct Engine {
     pub(crate) ray_on: bool,
     /// How many times Glow has entered Ray code.
     pub(crate) ray_runs: u64,
+    /// How many calls ran as Focus code.
+    pub(crate) focus_runs: u64,
     /// A throw on its way out of Ray code, and where Glow continues.
     pub(crate) ray_error: Option<Throw>,
     pub(crate) ray_pc: usize,
@@ -421,6 +423,7 @@ impl Engine {
             feedback_wanted: opts.feedback,
             ray_on: opts.ray && opts.trail != TrailLevel::Full,
             ray_runs: 0,
+            focus_runs: 0,
             ray_error: None,
             ray_pc: 0,
             ray_value: Value::UNDEFINED,
@@ -838,6 +841,13 @@ impl Engine {
                     return Err(
                         self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
                     );
+                }
+                // A number-only function runs as Focus code when it can.
+                if !construct
+                    && let Some(v) = crate::focus::call(self, &func, st.base + args, argc, st.top)
+                {
+                    self.regs[st.base + dst] = v;
+                    return Ok(None);
                 }
                 self.call_checks(st.top)?;
                 let this = if func.arrow {
