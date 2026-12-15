@@ -36,6 +36,7 @@ mod content;
 mod decor;
 mod grid;
 mod hints;
+mod layers;
 mod props;
 mod selector;
 mod shadow;

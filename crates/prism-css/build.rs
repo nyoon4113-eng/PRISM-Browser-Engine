@@ -101,7 +101,7 @@ fn main() {
             "side" | "flex" => 3,
             "border" => 12,
             "font" => 5,
-            "background" => 2,
+            "background" => words.len().clamp(4, 5),
             "animation" => 8,
             "area" => 4,
             "template" => 3,
@@ -239,6 +239,9 @@ fn value_type(words: &[&str]) -> String {
             quoted(rest).replace('+', " ")
         ),
         "integer" => format!("Type::Integer(&[{}])", quoted(&plain)),
+        "position" => format!("Type::Position {{ three: {} }}", switch("three")),
+        "bg-size" => "Type::BgSize".into(),
+        "repeat" => "Type::Repeat".into(),
         "number" => format!(
             "Type::Number {{ min0: {}, percent: {}, up_to_1: {} }}",
             switch("min0"),
