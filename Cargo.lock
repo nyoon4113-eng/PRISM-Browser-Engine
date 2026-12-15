@@ -2592,6 +2592,18 @@ name = "prism-dom"
 version = "0.0.1"
 
 [[package]]
+name = "prism-engine"
+version = "0.0.1"
+dependencies = [
+ "prism-css",
+ "prism-dom",
+ "prism-js",
+ "prism-layout",
+ "prism-paint",
+ "prism-text",
+]
+
+[[package]]
 name = "prism-gpu"
 version = "0.0.1"
 dependencies = [
@@ -2648,11 +2660,8 @@ dependencies = [
 name = "prism-viewer"
 version = "0.0.1"
 dependencies = [
- "prism-css",
- "prism-dom",
+ "prism-engine",
  "prism-gpu",
- "prism-layout",
- "prism-paint",
  "prism-text",
  "winit",
 ]
