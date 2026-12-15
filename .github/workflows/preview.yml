@@ -17,8 +17,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu -p prism-layout -p prism-dom --all-targets -- -D warnings
-      - run: cargo test -p prism-css -p prism-paint -p prism-layout -p prism-dom
+      - run: cargo clippy -p prism-css -p prism-paint -p prism-gpu -p prism-layout -p prism-dom -p prism-text --all-targets -- -D warnings
+      - run: cargo test -p prism-css -p prism-paint -p prism-layout -p prism-dom -p prism-text
 
   render:
     needs: css
@@ -36,6 +36,10 @@ jobs:
         with:
           node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - name: Which fonts the system picks (for comparing with Chrome)
+        run: |
+          for f in sans-serif serif monospace Arial Helvetica Verdana "Times New Roman" system-ui; do echo "$f -> $(fc-match "$f")"; done
+          fc-list : family | grep -ci liberation || true
       - run: cargo build --release -p prism-viewer
       - name: Render benchmark
         run: node bench/render/bench.mjs --print-pictures --runs 5

@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Fonts on Linux and other Unix systems, for building and testing PRISM
-//! there. The fallback lists name the Noto and DejaVu families most
-//! distributions ship.
+//! there. The fallback lists name the Liberation, Noto and DejaVu
+//! families most distributions ship. Chrome on Linux sets `sans-serif` in
+//! Arial and `serif` in Times New Roman, which Linux draws with their
+//! Liberation twins, so those come first.
 
 use std::path::PathBuf;
 
@@ -25,14 +27,14 @@ pub(crate) fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-const SANS: &[&str] = &["noto sans", "dejavu sans", "liberation sans"];
+const SANS: &[&str] = &["liberation sans", "arimo", "noto sans", "dejavu sans"];
 
 /// The families to try for each generic family, in the order of
 /// `prism_css::GENERIC_FAMILIES`.
 pub(crate) const GENERIC: [&[&str]; 7] = [
-    &["noto serif", "dejavu serif", "liberation serif"],
+    &["liberation serif", "tinos", "noto serif", "dejavu serif"],
     SANS,
-    &["noto sans mono", "dejavu sans mono", "liberation mono"],
+    &["dejavu sans mono", "liberation mono", "noto sans mono"],
     SANS,
     SANS,
     SANS,
