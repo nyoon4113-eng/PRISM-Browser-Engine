@@ -29,3 +29,4 @@ console.log(joined, true + "", null + "", undefined + "!");
 let w = "", w2 = "y";
 for (let i = 0; i < 24; i++) { w = w + "x"; w2 = w2 + "y"; }
 console.log((w + -1.7976931348623157e308).length, (-0.0000012345678901234567 + w).length, (w + w).length, (w2 + 1).length, (w + "z" + w2).length);
+const u = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxabxxxxxxxxxxxxxaabxxxxxxxabc"; console.log(u.indexOf("ab"), u.indexOf("ab", 41), u.indexOf("ab", 43), u.indexOf("aab"), u.indexOf("abc"), u.indexOf("bc"), u.indexOf("xa"), u.indexOf("xab", 50), u.indexOf("abcd"), u.indexOf("c"), u.indexOf("xxxxxxxxxxxxxa"), u.indexOf("cx"), u.indexOf("bc", 66), u.indexOf("bc", 67));

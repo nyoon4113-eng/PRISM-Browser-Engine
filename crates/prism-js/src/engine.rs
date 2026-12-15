@@ -1610,11 +1610,15 @@ impl Engine {
 
     #[inline(never)]
     pub(crate) fn add_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        let pa = self.to_primitive(a, false)?;
-        self.temp.push(pa);
-        let pb = self.to_primitive(b, false);
-        self.temp.pop();
-        let pb = pb?;
+        let (pa, pb) = if a.is_obj() || b.is_obj() {
+            let pa = self.to_primitive(a, false)?;
+            self.temp.push(pa);
+            let pb = self.to_primitive(b, false);
+            self.temp.pop();
+            (pa, pb?)
+        } else {
+            (a, b)
+        };
         if pa.is_str() || pb.is_str() {
             if let Some(v) = self.short_concat(pa, pb) {
                 return Ok(v);
