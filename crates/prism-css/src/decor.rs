@@ -221,10 +221,8 @@ fn gradient(input: &mut Input, kind: usize, repeating: bool) -> Option<Gradient>
             Some(_) => return None,
         }
     }
-    // A hint needs a color on each side.
-    if stops.last()?.color.is_none() {
-        return None;
-    }
+    // A hint needs a color on each side, so the last stop has a color.
+    stops.last()?.color?;
     Some(Gradient {
         shape,
         repeating,
