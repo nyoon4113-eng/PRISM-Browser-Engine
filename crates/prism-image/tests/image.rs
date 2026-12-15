@@ -81,8 +81,9 @@ fn the_pages_own_pictures_decode() {
         "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAGUlEQVQI12M4Kyb2/6yY2H8GBgYGJgYkAABURgPz6Ks7wQAAAABJRU5ErkJggg==",
     );
     let p = decode(&github).unwrap();
-    assert_eq!(&p.pixels[..8], &[205, 22, 22, 255, 205, 22, 22, 255]);
-    assert_eq!(p.pixels[8..].iter().map(|&b| u32::from(b)).sum::<u32>(), 0);
+    // Two red dots then a gap, on both rows.
+    let row = [205, 22, 22, 255, 205, 22, 22, 255, 0, 0, 0, 0];
+    assert_eq!(p.pixels, [row, row].concat());
     // python.org's clear 1 by 1 GIF.
     let gif = base64("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
     assert_eq!(decode(&gif).unwrap().pixels, vec![0, 0, 0, 0]);
@@ -93,7 +94,7 @@ fn every_kind_of_png_and_gif_decodes_as_pil_does() {
     for (name, file, pixels) in fixtures::SMALL {
         let p = decode(&base64(file)).unwrap_or_else(|| panic!("{name} did not decode"));
         assert_eq!((p.width, p.height), (7, 5), "{name}");
-        assert_eq!(p.pixels, hex(pixels), "{name}");
+        assert_eq!(p.pixels, clear_to_zero(hex(pixels)), "{name}");
     }
     for (name, file, len, hash) in fixtures::BIG {
         let p = decode(&base64(file)).unwrap_or_else(|| panic!("{name} did not decode"));
@@ -161,4 +162,16 @@ fn a_huge_picture_is_refused_before_its_memory_is_taken() {
     let bomb =
         hex("78daedc13101000000c2a0f54f6d0d0fa00000000000000000000000000000000000000078304e200001");
     assert_eq!(inflate::zlib(&bomb, 1000), None);
+}
+
+/// Pixels with every fully see-through one written as 0, 0, 0, 0. PIL
+/// keeps a GIF's see-through palette color; PRISM leaves those pixels
+/// empty, since nothing of their color shows.
+fn clear_to_zero(mut pixels: Vec<u8>) -> Vec<u8> {
+    for px in pixels.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            px.fill(0);
+        }
+    }
+    pixels
 }

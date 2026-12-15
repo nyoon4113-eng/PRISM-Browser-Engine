@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 pollster = "0.4"
 prism-css = { path = "../prism-css" }
+prism-image = { path = "../prism-image" }
 prism-paint = { path = "../prism-paint" }
 prism-text = { path = "../prism-text" }
 vello = "0.5"

@@ -248,7 +248,7 @@ impl Walk<'_> {
 
 /// An attribute, by its SVG name or the lowercase one HTML parsers may
 /// have given it.
-fn attr<'a>(dom: &'a Dom, node: NodeId, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(dom: &'a Dom, node: NodeId, name: &str) -> Option<&'a str> {
     dom.attr(node, name)
         .or_else(|| dom.attr(node, &name.to_ascii_lowercase()))
 }
@@ -266,7 +266,7 @@ fn prop(dom: &Dom, node: NodeId, name: &str) -> Option<String> {
 }
 
 /// The numbers in a list like `0 0 24 24` or `10,20`.
-fn numbers(text: &str) -> Vec<f32> {
+pub(crate) fn numbers(text: &str) -> Vec<f32> {
     let mut out = Vec::new();
     let mut r = Reader::new(text);
     while let Some(n) = r.number() {

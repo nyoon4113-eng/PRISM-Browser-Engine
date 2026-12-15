@@ -572,3 +572,101 @@ fn svg_shapes_are_scaled_from_the_view_box_onto_the_page() {
     };
     assert!((end[0] - 20.0).abs() < 1e-3 && (end[1] - 10.0).abs() < 1e-3);
 }
+
+/// A 2 by 2 PNG: red, blue, then green and a see-through white.
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAE0lEQVR4nGP4z8AAQmDqPxAwAABIyQj4l018qgAAAABJRU5ErkJggg==";
+
+/// The decoded pictures in the list: each one's place, repeat and the
+/// rectangle it is drawn in.
+fn pictures(p: &Painted) -> Vec<([f32; 4], [bool; 2], [f32; 4], u64)> {
+    p.list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Picture {
+                place, repeat, key, ..
+            } => Some((*place, *repeat, i.rect, *key)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pictures_are_sized_placed_and_repeated_in_the_padding_box() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>div{{width:100px;height:50px}}\
+         #a{{background:url({PNG}) right 4px center/16px no-repeat}}\
+         #b{{border:5px solid;background:url({PNG}) 0 100% repeat-x}}</style>\
+         <div id=a></div><div id=b></div>"
+    ));
+    let found = pictures(&p);
+    assert_eq!(found.len(), 2, "{found:?}");
+    // 16 pixels square, 4 from the right edge and centered down.
+    let place = [100.0 - 4.0 - 16.0, 17.0, 16.0, 16.0];
+    assert_eq!(found[0].0, place);
+    assert_eq!(found[0].1, [false, false]);
+    assert_eq!(
+        found[0].2, place,
+        "a picture that does not repeat is drawn once"
+    );
+    // At its own size, at the bottom of the padding box (inside the
+    // border), repeated across the whole border box.
+    assert_eq!(found[1].0, [5.0, 50.0 + 5.0 + 48.0, 2.0, 2.0]);
+    assert_eq!(found[1].1, [true, false]);
+    assert_eq!(found[1].2, [0.0, 50.0 + 5.0 + 48.0, 110.0, 2.0]);
+    // The same picture keeps its name from one paint to the next, so its
+    // tiles are not drawn again.
+    assert_eq!(found[0].3, found[1].3);
+    assert_eq!(
+        pictures(&Painted::new(&format!(
+            "{BASE}<div style='height:9px;background:url({PNG})'></div>"
+        )))[0]
+            .3,
+        found[0].3
+    );
+}
+
+#[test]
+fn a_masked_icon_is_drawn_in_its_background_color() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>i{{display:block;width:20px;height:20px;background:#ff0000;\
+         mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' \
+         viewBox='0 0 10 10'%3E%3Cpath d='M0 0H10V10z' fill='%23123456'/%3E%3C/svg%3E\") \
+         0 0/contain no-repeat}}</style><i></i>"
+    ));
+    assert!(p.fills(RED).is_empty(), "no square of the background");
+    let s = shapes(&p);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].color, RED, "drawn in the background color");
+    use prism_paint::Seg;
+    assert_eq!(
+        s[0].segs[..3],
+        [
+            Seg::Move([0.0, 0.0]),
+            Seg::Line([20.0, 0.0]),
+            Seg::Line([20.0, 20.0])
+        ]
+    );
+}
+
+#[test]
+fn a_raster_mask_is_tinted_with_the_background_color() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='width:4px;height:4px;background-color:#0000ff;\
+         -webkit-mask:url({PNG}) 50%/100% no-repeat'></div>"
+    ));
+    let found: Vec<_> = p
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Picture { picture, place, .. } => Some((picture.pixels.clone(), *place)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, [0.0, 0.0, 4.0, 4.0]);
+    // Blue wherever the mask is opaque; see-through where it is not.
+    assert_eq!(found[0].0[..4], [0, 0, 255, 255]);
+    assert_eq!(found[0].0[12..], [0, 0, 255, 0]);
+}
