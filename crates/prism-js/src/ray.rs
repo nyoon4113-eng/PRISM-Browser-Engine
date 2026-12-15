@@ -206,12 +206,24 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
     a.reuse = reused_objects(func, &insts, &landings);
     let mut regions = regions(func, &insts, &a.consts, &landings);
     regions.reverse();
+    // Where only forward jumps land (not a loop top or an entry), the
+    // registers known to hold numbers are those every way in knew.
+    let mut known: Vec<(usize, Vec<i64>)> = Vec::new();
+    let back: Vec<usize> = insts.iter().filter_map(|i| i.target.filter(|&t| t <= i.pc)).collect();
+    let mut falls = false;
     for i in &insts {
         if let Some(region) = regions.pop_if(|r| r.start == i.pc) {
             a.enter_region(region);
         }
         if landings.contains(&i.pc) {
-            a.nums.clear();
+            let forward = !back.contains(&i.pc) && !entries.contains(&(i.pc as u32));
+            match known.iter().find(|k| k.0 == i.pc) {
+                Some((_, nums)) if forward && a.region.is_none() => {
+                    let before = if falls { std::mem::take(&mut a.nums) } else { nums.clone() };
+                    a.nums = nums.iter().copied().filter(|r| before.contains(r)).collect();
+                }
+                _ => a.nums.clear(),
+            }
             a.shapes.clear();
             a.slots = None;
         }
@@ -225,6 +237,14 @@ pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
             a.leave_region();
         }
         a.written(i);
+        if let Some(t) = i.target.filter(|&t| t > i.pc) {
+            let nums = if a.region.is_some() { Vec::new() } else { a.nums.clone() };
+            match known.iter_mut().find(|k| k.0 == t) {
+                Some(k) => k.1.retain(|r| nums.contains(r)),
+                None => known.push((t, nums)),
+            }
+        }
+        falls = !matches!(i.op, Op::Jmp | Op::Ret);
         if a.rejoined || i.op == Op::Call {
             a.shapes.clear();
             a.rejoined = false;
@@ -1095,10 +1115,11 @@ impl Asm {
                 self.calls += 1;
                 self.call(func, a, pc, k);
             }
-            // Return: the value goes to `Engine::ray_value`.
+            // Return: the value goes to `Engine::ray_value`, and stays in
+            // rcx for a caller in Ray code.
             Ret => {
-                self.load(0, 7, 8 * a[0]); // mov rax, [rdi + 8v]
-                self.store(3, L::RAY_VALUE as i64, 0); // mov [rbx + RAY_VALUE], rax
+                self.load(1, 7, 8 * a[0]); // mov rcx, [rdi + 8v]
+                self.store(3, L::RAY_VALUE as i64, 1); // mov [rbx + RAY_VALUE], rcx
                 self.bytes(&[0x5B, 0xB8]); // pop rbx; mov eax, RET
                 self.u32(RET as u32);
                 self.bytes(&[0xC3]); // ret
@@ -1207,21 +1228,22 @@ impl Asm {
         self.imm64(10, site); // r10 = the call site
         self.cmp_mem(0, 10, field(std::mem::offset_of!(CallSite, callee)));
         slow.push(self.forward(Some(0x85))); // jne: another function
-        self.bytes(&[0x48, 0x83, 0x3E, 0x00]); // cmp qword [rsi], 0: no fuel
-        slow.push(self.forward(Some(0x84)));
+        // Spend the call's fuel now; the misses below give it back.
+        let mut refund = Vec::new();
+        self.bytes(&[0x48, 0x83, 0x2E, 0x01]); // sub qword [rsi], 1
+        refund.push(self.forward(Some(0x82))); // jb: there was none
         self.load(0, 3, L::HEAP_BYTES as i64); // the collector is due
         self.cmp_mem(0, 3, L::NEXT_GC as i64);
-        slow.push(self.forward(Some(0x83)));
+        refund.push(self.forward(Some(0x83)));
         self.load(11, 3, L::FRAMES_LEN as i64); // too deep
         self.cmp_mem(11, 3, L::MAX_DEPTH as i64);
-        slow.push(self.forward(Some(0x83)));
+        refund.push(self.forward(Some(0x83)));
         self.lea(2, 7, 8 * func.regs as i64); // rdx = the new registers
         self.load32(0, 10, field(std::mem::offset_of!(CallSite, regs)));
         self.bytes(&[0x48, 0x8D, 0x04, 0xC2]); // lea rax, [rdx + rax*8]
         self.cmp_mem(0, 3, L::REGS_END as i64); // no room for them
-        slow.push(self.forward(Some(0x87)));
-        // The call happens: spend fuel, save the caller's place, push the frame.
-        self.bytes(&[0x48, 0xFF, 0x0E]); // dec qword [rsi]
+        refund.push(self.forward(Some(0x87)));
+        // The call happens: save the caller's place, push the frame.
         self.bytes(&[0x49, 0x69, 0xCB]); // imul rcx, r11, FRAME_SIZE
         self.u32(L::FRAME_SIZE as u32);
         self.rex(true, 1, 3);
@@ -1262,8 +1284,7 @@ impl Asm {
         self.bytes(&[0x3D]);
         self.u32(RET as u32); // cmp eax, RET
         let other = self.forward(Some(0x85));
-        self.load(0, 3, L::RAY_VALUE as i64);
-        self.store(7, 8 * dst, 0);
+        self.store(7, 8 * dst, 1); // the value, in rcx
         self.bump(3, L::FRAMES_LEN as i64, -1);
         let end = self.forward(None);
         // The callee stopped early or threw: `after_call` finishes the call.
@@ -1284,6 +1305,10 @@ impl Asm {
         self.jmp(Target::Exit(THROW));
         self.here(ok);
         let end2 = self.forward(None);
+        for s in refund {
+            self.here(s);
+        }
+        self.bytes(&[0x48, 0x83, 0x06, 0x01]); // add qword [rsi], 1
         for s in slow {
             self.here(s);
         }

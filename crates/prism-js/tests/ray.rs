@@ -340,6 +340,12 @@ fn known_numbers_start_over_where_jumps_land() {
         "let s = 0; for (let i = 0; i < 3000; i++) { let v = true; if (i % 3 > 0) v = i * 2; s = s - v; s = s + v + v } console.log(s)",
         "const o = { a: true }; let s = 0; for (let i = 0; i < 3000; i++) { let v = i - 1; s = s + v; v = o.a; s = s + v; v = i * 2; s = s - v; v = null; s = s + v } console.log(s)",
         "function f(n) { let v = n + 0; if (n > 5) { v = undefined } return v * 2 } let s = 0; for (let i = 0; i < 50; i++) s = s + f(i % 9); console.log(s)",
+        // Where only forward jumps land, Ray keeps what every way in knew:
+        // here the jump knows v is a number, the path falling in does not.
+        "function f(n) { let v = n + 0; if (n > 5) { v = null } return v * 2 } let s = 0; for (let i = 0; i < 50; i++) s = s + f(i % 9); console.log(s)",
+        // A loop top is reached from below too, where v is null.
+        "function g(n) { let v = 1; let s = 0; for (let i = 0; i < n; i++) { s = s + v; v = null } return s } console.log(g(5), g(1))",
+        "function h(n) { let v = 1; let s = 0; if (n > 100) { v = 2 } do { s = s + v; v = null; n = n - 1 } while (n > 0); return s } console.log(h(5), h(1))",
     ];
     for src in cases {
         same(src);
