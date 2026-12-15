@@ -168,7 +168,7 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
     .unwrap_or(content);
     let max = resolve(max_size).unwrap_or(f32::INFINITY);
     let min = match min_size {
-        Size::Auto if s.clips => 0.0,
+        Size::Auto if s.scrolls[column as usize] => 0.0,
         Size::Auto => {
             let auto = specified.map_or(content_min, |w| w.min(content_min));
             auto.min(max)

@@ -7,24 +7,24 @@ score chrome.pages.match 7
 score css.wpt.pass 2955
 score layout.CSS2/normal-flow.pass 14
 score layout.css-align.pass 91
-score layout.css-flexbox.pass 1433
-score layout.css-grid.pass 1894
+score layout.css-flexbox.pass 1435
+score layout.css-grid.pass 1914
 score layout.css-position.pass 44
 score layout.css-sizing.pass 831
 # table-minmax.html has a <table> inside <xmp>, which the old HTML reader
 # counted as a passing test and the spec reads as text, as Chrome does
 # (16 tables, not 17), so css-tables lost one test there.
 score layout.css-tables.pass 307
-score layout.wpt.pass 4614
+score layout.wpt.pass 4636
 score html5lib.pass 1967
 score htmlcheck.agree 19992
 # Random pages laid out by PRISM and by Chrome (bench/layout-check).
-score layoutcheck.agree 7916
-score layoutcheck.block.agree 1651
-score layoutcheck.flex.agree 1540
-score layoutcheck.grid.agree 1472
-score layoutcheck.table.agree 1684
-score layoutcheck.position.agree 1569
+score layoutcheck.agree 7964
+score layoutcheck.block.agree 1662
+score layoutcheck.flex.agree 1543
+score layoutcheck.grid.agree 1496
+score layoutcheck.table.agree 1685
+score layoutcheck.position.agree 1578
 
 # CPU instructions per stage (callgrind). At most 3% more.
 speed instr.html 30133248

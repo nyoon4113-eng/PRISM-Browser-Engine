@@ -643,8 +643,80 @@ fn line_at(at: &[[f32; 2]], l: Option<i32>, end: bool, padding: f32, size: f32) 
 struct Ask {
     at: u32,
     span: u32,
+    /// The item's minimum contribution, for tracks with an `auto` minimum.
+    least: f32,
+    /// Its min-content and max-content contributions.
     min: f32,
     max: f32,
+}
+
+/// What each item asks of the columns it spans. `base` is the width
+/// percentages are of (NaN if not known).
+fn col_asks(cx: &Cx, v: &View, areas: &[Area], defs: &[Def], gap: f32, base: f32) -> Vec<Ask> {
+    areas
+        .iter()
+        .map(|a| {
+            let min = contribution(cx, v, a.item, false);
+            Ask {
+                at: a.col,
+                span: a.cols,
+                least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
+                min,
+                max: contribution(cx, v, a.item, true),
+            }
+        })
+        .collect()
+}
+
+/// What the tracks `at..at + span` allow an item's automatic minimum: the
+/// most the area can be when every track has a fixed most (`Some`), no
+/// limit (`None`), or nothing (`Some(NEG_INFINITY)`) when the item spans
+/// a flexible track and others (CSS Grid 6.6).
+fn room_of(defs: &[Def], at: u32, span: u32, gap: f32, base: f32) -> Option<f32> {
+    let spanned = &defs[at as usize..(at + span) as usize];
+    if span > 1 && spanned.iter().any(|d| matches!(d.max, Br::Fr(_))) {
+        return Some(f32::NEG_INFINITY);
+    }
+    spanned
+        .iter()
+        .try_fold(gap * (span - 1) as f32, |sum, d| match d.max {
+            Br::Fixed(lp) if !(lp.has_pct() && base.is_nan()) => Some(sum + lp.of(base)),
+            _ => None,
+        })
+}
+
+/// An item's minimum contribution along `axis` (0 across, 1 down; CSS
+/// Grid 6.6 and 11.5): its margin box at its `min-width` (or
+/// `min-height`). An `auto` minimum is its content size, held to the
+/// `room` its area allows; it is 0 for a box that scrolls along the
+/// axis. An item with a fixed or content size gives its usual
+/// contribution, `min`.
+fn least(cx: &Cx, item: u32, axis: usize, min: f32, room: Option<f32>) -> f32 {
+    let s = cx.style(item);
+    let (size, min_size) = match axis {
+        0 => (s.width, s.min_width),
+        _ => (s.height, s.min_height),
+    };
+    // Only a size that is `auto` or depends on the area works this way.
+    if !matches!(size, Size::Auto | Size::Stretch) && !matches!(size, Size::Lp(lp) if lp.has_pct())
+    {
+        return min;
+    }
+    let [a, b] = if axis == 0 { [1, 3] } else { [0, 2] };
+    let fixed = |lp: Option<Lp>| lp.map_or(0.0, |l| l.px);
+    let bp = s.padding[a].px + s.padding[b].px + s.border[a] + s.border[b];
+    let outside = bp + fixed(s.margin[a]) + fixed(s.margin[b]);
+    // A percentage is of the area, which is not known yet, so counts as 0.
+    let content = match min_size {
+        Size::Lp(lp) => match s.border_box {
+            true => lp.px - bp,
+            false => lp.px,
+        },
+        Size::Auto if s.scrolls[axis] => 0.0,
+        Size::Auto => room.map_or(min, |r| min.min(r)) - outside,
+        _ => return min,
+    };
+    content.max(0.0) + outside
 }
 
 /// The kind of room the tracks are sized in.
@@ -703,15 +775,19 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
         // The minimums.
         let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_min(i)).collect();
         let have: f32 = span.clone().map(|i| base[i]).sum::<f32>() + gaps;
-        if !targets.is_empty() && min_ask > have {
-            let wants: Vec<f32> = targets
-                .iter()
-                .map(|&i| match defs[i].min {
-                    Br::MaxContent => a.max,
-                    _ => min_ask,
-                })
-                .collect();
-            let extra = wants.iter().cloned().fold(0.0, f32::max) - have;
+        let want = targets
+            .iter()
+            .map(|&i| match (defs[i].min, room) {
+                (Br::MaxContent, _) => a.max,
+                (Br::Auto, Room::Definite(_)) => a.least,
+                // Under a content constraint, the item's content size held
+                // to a fixed most, but never below its minimum contribution.
+                (Br::Auto, _) if a.span == 1 => min_ask.min(limit[i]).max(a.least),
+                _ => min_ask,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        if want > have {
+            let extra = want - have;
             // Up to each track's growth limit so far first (one no item has
             // sized yet has none), then past it, equally.
             let cap = |i: usize| match grown[i] > f32::NEG_INFINITY {
@@ -777,10 +853,10 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
         if flex.is_empty() {
             continue;
         }
-        let ask = if room == Room::MaxContent {
-            a.max
-        } else {
-            a.min
+        let ask = match room {
+            Room::MaxContent => a.max,
+            Room::MinContent => a.min,
+            Room::Definite(_) => a.least,
         };
         let have: f32 = span.map(|i| base[i]).sum::<f32>() + gap * (a.span - 1) as f32;
         if ask > have {
@@ -986,16 +1062,8 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let s = cx.style(b);
     let (areas, _, cols, _) = place(cx, b, f32::NAN, f32::NAN);
-    let asks: Vec<Ask> = areas
-        .iter()
-        .map(|a| Ask {
-            at: a.col,
-            span: a.cols,
-            min: contribution(cx, v, a.item, false),
-            max: contribution(cx, v, a.item, true),
-        })
-        .collect();
     let g = gap(s.column_gap, f32::NAN);
+    let asks = col_asks(cx, v, &areas, &cols, g, f32::NAN);
     let gaps = g * cols.iter().filter(|d| !d.gone).count().saturating_sub(1) as f32;
     let min: f32 = size_tracks(&cols, &asks, Room::MinContent, g, false)
         .iter()
@@ -1025,15 +1093,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let (areas, row_defs, col_defs, abs_lines) = place(cx, b, cbw, cbh);
 
     let g = gap(s.column_gap, cbw);
-    let asks: Vec<Ask> = areas
-        .iter()
-        .map(|a| Ask {
-            at: a.col,
-            span: a.cols,
-            min: contribution(cx, v, a.item, false),
-            max: contribution(cx, v, a.item, true),
-        })
-        .collect();
+    let asks = col_asks(cx, v, &areas, &col_defs, g, cbw);
     let sizes = size_tracks(
         &col_defs,
         &asks,
@@ -1112,9 +1172,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         .zip(&shim)
         .map(|(a, shim)| {
             let h = v.get(a.item).outer_h() + shim;
+            let room = room_of(&d.row_defs, a.row, a.rows, g, cbh);
             Ask {
                 at: a.row,
                 span: a.rows,
+                least: least(cx, a.item, 1, h, room),
                 min: h,
                 max: h,
             }

@@ -684,3 +684,27 @@ fn auto_margins_beside_a_float_use_the_room_the_float_leaves() {
     let x = |id: &str| rect(&dom, &page, id)[0];
     assert_eq!([x("#a"), x("#b"), x("#c")], [20.0, 35.0, 5.0]);
 }
+
+#[test]
+fn grid_items_shrink_to_their_minimum_contribution() {
+    // A track whose least size is `auto` takes the item's minimum
+    // contribution: its content size held to what a fixed track allows,
+    // `min-width` when set, or 0 for a box that scrolls along that axis.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;width:300px;font-size:20px}}\
+             span{{display:inline-block;width:100px;height:30px}}</style>\
+             <div class=g style='grid-template-columns:minmax(auto,40px)'>\
+             <div id=a><span></span></div></div>\
+             <div class=g style='grid-template-columns:repeat(2,minmax(auto,0px))'>\
+             <div id=b style='min-width:10px'><span></span></div>\
+             <div id=c style='overflow-x:hidden'><span></span></div></div>\
+             <div class=g style='grid-template-rows:minmax(auto,10px)' id=d>\
+             <div><span></span></div></div>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    assert_eq!([w("#a"), w("#b"), w("#c")], [40.0, 10.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
+}

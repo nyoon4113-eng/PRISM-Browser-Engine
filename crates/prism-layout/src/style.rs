@@ -370,6 +370,9 @@ pub struct BoxStyle {
     pub border_box: bool,
     /// `overflow` is not `visible` (on either axis).
     pub clips: bool,
+    /// The box scrolls (`overflow` is `hidden`, `scroll` or `auto`) along
+    /// x and along y; `clip` cuts off the content without scrolling.
+    pub scrolls: [bool; 2],
     pub font: Font,
     pub line_height: LineHeight,
     pub text_align: u8,
@@ -587,6 +590,16 @@ impl BoxStyle {
             border_box: kw(c.box_sizing()) == kw::box_sizing::BORDER_BOX,
             clips: kw(c.overflow_x()) != kw::overflow_x::VISIBLE
                 || kw(c.overflow_y()) != kw::overflow_y::VISIBLE,
+            scrolls: [
+                !matches!(
+                    kw(c.overflow_x()),
+                    kw::overflow_x::VISIBLE | kw::overflow_x::CLIP
+                ),
+                !matches!(
+                    kw(c.overflow_y()),
+                    kw::overflow_y::VISIBLE | kw::overflow_y::CLIP
+                ),
+            ],
             font: Font {
                 families,
                 size: size_px,
@@ -690,6 +703,7 @@ impl BoxStyle {
             inset: [None; 4],
             border_box: false,
             clips: false,
+            scrolls: [false; 2],
             font: parent.font.clone(),
             vertical_align: VAlign::Baseline,
             flex_direction: 0,
