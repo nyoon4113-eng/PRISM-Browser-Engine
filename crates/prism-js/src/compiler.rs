@@ -27,6 +27,11 @@ use std::rc::Rc;
 /// result, so this only changes what is recorded, not what a script does.
 pub const WARM_UP: u32 = 10_000;
 
+/// How often (in calls and loop turns) a warming function checks whether
+/// every one of its feedback slots has seen a value, and settles early if
+/// so (see `Engine::warm_tick`).
+pub const SETTLE_STEP: u32 = 1_000;
+
 /// Most number literals one function keeps in registers (see `Func::consts`).
 const MAX_CONSTS: usize = 16;
 
@@ -85,6 +90,11 @@ impl Func {
     pub fn line_at(&self, pc: usize) -> u32 {
         let i = self.lines.partition_point(|&(at, _)| at as usize <= pc);
         if i == 0 { self.line } else { self.lines[i - 1].1 }
+    }
+    /// Has every feedback slot seen a value (has all the code run)?
+    #[cold]
+    pub(crate) fn slots_seen(&self) -> bool {
+        self.slots.iter().all(|s| s.colors.get()[0] != 0)
     }
 }
 

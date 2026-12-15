@@ -544,10 +544,16 @@ impl Engine {
         self.feedback_on = self.feedback_wanted && f.warm.get() > 0;
     }
 
-    /// One more call or loop turn of `f`: counts down its warm-up.
+    /// One more call or loop turn of `f`: counts down its warm-up. Every
+    /// [`SETTLE_STEP`](crate::compiler::SETTLE_STEP) turns, a function
+    /// whose every feedback slot has seen a value settles at once: all its
+    /// code has run, so waiting longer would only keep it in Glow.
     #[inline(always)]
     pub(crate) fn warm_tick(&mut self, f: &Func) {
-        let w = f.warm.get();
+        let mut w = f.warm.get();
+        if w > 1 && (w - 1).is_multiple_of(crate::compiler::SETTLE_STEP) && f.slots_seen() {
+            w = 1;
+        }
         if w > 0 {
             f.warm.set(w - 1);
         }

@@ -7,7 +7,10 @@ for hot loops by turning their bytecode into real x86-64 machine code.
 ## When Ray starts
 
 Every function first runs in Glow while Rainbow typing watches it. After
-10,000 calls and loop turns its colors have settled. The next time Glow
+10,000 calls and loop turns its colors have settled. A function settles
+sooner, after any multiple of 1,000, once every instruction in it that
+records colors has run at least once: everything it does has been seen,
+so waiting longer would only keep it in the slower Glow. The next time Glow
 reaches the top of a loop in that function, it builds Ray code for the
 whole function, once.
 
