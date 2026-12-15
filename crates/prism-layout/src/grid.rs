@@ -711,9 +711,16 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                     _ => min_ask,
                 })
                 .collect();
-            let extra = (wants.iter().cloned().fold(0.0, f32::max) - have) / targets.len() as f32;
+            let extra = wants.iter().cloned().fold(0.0, f32::max) - have;
+            // Up to each track's growth limit so far first (one no item has
+            // sized yet has none), then past it, equally.
+            let cap = |i: usize| match grown[i] > f32::NEG_INFINITY {
+                true => grown[i],
+                false => limit[i],
+            };
+            let rest = grow_to_caps(&mut base, &targets, extra, cap);
             for &i in &targets {
-                base[i] += extra.max(0.0);
+                base[i] += rest / targets.len() as f32;
             }
         }
         // The maximums.
@@ -932,6 +939,27 @@ fn stretches(a: Align) -> bool {
 /// for one with an `aspect-ratio`, which keeps its own proportions.
 fn fills(cx: &Cx, item: u32, a: Align) -> bool {
     a == Align::Stretch || (a == Align::Normal && crate::layout::box_ratio(cx, item).is_none())
+}
+
+/// Shares `extra` equally among `tracks`, none past its `cap`, and
+/// returns what is left once every one is at its cap.
+fn grow_to_caps(base: &mut [f32], tracks: &[usize], extra: f32, cap: impl Fn(usize) -> f32) -> f32 {
+    let mut left = extra.max(0.0);
+    let mut open: Vec<usize> = tracks
+        .iter()
+        .copied()
+        .filter(|&i| cap(i) > base[i])
+        .collect();
+    while left > 0.001 && !open.is_empty() {
+        let share = left / open.len() as f32;
+        open.retain(|&i| {
+            let add = share.min(cap(i) - base[i]);
+            base[i] += add;
+            left -= add;
+            cap(i) > base[i] + 0.001
+        });
+    }
+    left
 }
 
 /// The width or height an area spans.

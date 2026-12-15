@@ -456,3 +456,18 @@ fn a_wide_table_widens_an_empty_auto_column_before_a_fixed_one() {
     assert_eq!(rect(&dom, &page, "#a")[2], 234.0);
     assert_eq!(rect(&dom, &page, "#b")[2], 82.0);
 }
+
+#[test]
+fn a_spanning_item_grows_rows_up_to_their_limits_first() {
+    // Chrome: the empty first row is already as tall as its item wants
+    // (0px), so the second row takes all 17px the spanning item needs.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;grid-template-columns:12px 113px;gap:12px'>\
+             <div style='height:29px;grid-row:1 / 3'></div><div id=a></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#g")[3], 29.0);
+    assert_eq!(rect(&dom, &page, "#a")[3], 0.0);
+}
