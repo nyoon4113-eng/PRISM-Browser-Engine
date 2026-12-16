@@ -41,6 +41,18 @@ jobs:
             done
           done
 
+  gpucheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers imagemagick
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test -p prism-gpu -p prism-css -p prism-layout -p prism-paint
+
   profile:
     runs-on: ubuntu-latest
     steps:
