@@ -22,7 +22,7 @@
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
 use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE};
-use crate::{block, flex, grid, inline, table};
+use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
 use std::sync::Arc;
 
@@ -320,6 +320,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Flex => flex::intrinsic(cx, v, b),
         Kind::Grid => grid::intrinsic(cx, v, b),
         Kind::Table => table::intrinsic(cx, v, b),
+        Kind::Ortho => vertical::intrinsic(cx, v, b),
         Kind::Replaced => {
             // Its own width limits apply later, to its contribution.
             let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, fixed_parent_height(cx, b))[0];
@@ -347,6 +348,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         Kind::Flex => flex::size_children(cx, v, b),
         Kind::Grid => grid::size_children(cx, v, b),
         Kind::Table => table::size_children(cx, v, b),
+        Kind::Ortho => vertical::size_children(cx, v, b),
         Kind::Block | Kind::Cell | Kind::Caption if d.has(IFC) => inline::size_children(cx, v, b),
         Kind::Block | Kind::Cell | Kind::Caption => block::size_children(cx, v, b),
         _ => {}
@@ -360,6 +362,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         Kind::Flex => flex::finish(cx, v, b),
         Kind::Grid => grid::finish(cx, v, b),
         Kind::Table => table::finish(cx, v, b),
+        Kind::Ortho => vertical::finish(cx, v, b),
         Kind::Replaced => {
             let out = v.get(b);
             let size = replaced_size(cx, b, out.content_w(), f32::NAN, out.avail_h);

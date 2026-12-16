@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 prism-css = { path = "../prism-css" }
 prism-dom = { path = "../prism-dom" }
+prism-engine = { path = "../prism-engine" }
 prism-gpu = { path = "../prism-gpu" }
 prism-layout = { path = "../prism-layout" }
 prism-paint = { path = "../prism-paint" }

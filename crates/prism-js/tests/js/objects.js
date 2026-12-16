@@ -1,0 +1,18 @@
+const o = { a: 1, "b c": 2, 3: "three", ["comp" + "uted"]: 4, nested: { x: [1, 2] } };
+console.log(o.a, o["b c"], o[3], o.computed, o.nested.x[1], o.missing);
+o.a = 10; o.newProp = "n"; o["dyn" + 1] = true; console.log(o.a, o.newProp, o.dyn1, o.nested);
+const a = [1, 2, 3]; a[5] = 6; console.log(a, a.length, a[4]);
+a.length; a.push(7, 8); console.log(a.length, a.pop(), a.indexOf(3), a.indexOf(99));
+const e = []; e.x = 1; console.log(e, e.length);
+const s1 = { x: 1, y: 2 }, s2 = { x: 3, y: 4 }; console.log(s1.x + s2.y);
+const big = {}; for (let i = 0; i < 40; i++) big["k" + i] = i; console.log(big.k0, big.k39, big.k40);
+const arr2 = []; for (let i = 0; i < 100; i++) arr2.push(i * i); console.log(arr2[99], arr2.length);
+console.log([1, [2, 3]].toString(), String([1, 2]), [].join("-"), [1, null, undefined, 2].join("-"));
+console.log({}.toString(), Object.prototype.toString.call([]), Object.prototype.toString.call(null));
+console.log(o.hasOwnProperty("a"), o.hasOwnProperty("toString"), "toString" in o);
+const proto = { greet() { return "hi " + this.name; } }; function Person(n) { this.name = n; } Person.prototype = proto;
+console.log(new Person("ann").greet());
+const self = {}; self.me = self; console.log(self.me === self, self.me.me.me === self);
+console.log([1, 2, 3].length, "abc".length, [,].length);
+const k = "key"; const ok = {}; ok[k] = 1; ok[1.5] = 2; ok[true] = 3; ok[null] = 4; console.log(ok);
+const neg = []; neg[-1] = "m"; console.log(neg.length, neg[-1]);

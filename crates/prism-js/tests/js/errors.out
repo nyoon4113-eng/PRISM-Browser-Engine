@@ -1,0 +1,30 @@
+boom Error true Error: boom
+ReferenceError undefinedThing is not defined
+TypeError Cannot read properties of null (reading 'prop')
+TypeError
+TypeError 1 is not a function
+TypeError Assignment to constant variable.
+ReferenceError
+caught 42
+object 7
+finally runs
+cleanup
+try
+g finally
+catch 1
+body 0
+fin 0
+fin 1
+fin 2
+done
+2
+inner finally
+TypeError: inner
+RangeError true
+SyntaxError true
+ReferenceError true
+TypeError true
+ string
+3
+ab
+Error: x true call

@@ -1,0 +1,11 @@
+[package]
+name = "prism-js"
+description = "PRISM JS: the Glow interpreter, with Rainbow typing and Light Trail."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bench]]
+name = "glow"
+harness = false

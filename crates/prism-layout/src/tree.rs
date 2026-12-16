@@ -37,6 +37,10 @@ pub enum Kind {
     Replaced,
     /// A list item's bullet or number, outside its text.
     Marker,
+    /// The outer box of an element with vertical writing inside horizontal
+    /// text; its only child holds the content, turned (see
+    /// [`crate::vertical`]).
+    Ortho,
 }
 
 // Box flags.
@@ -117,6 +121,8 @@ pub struct Boxes {
     /// The `<col>` and `<colgroup>` widths of tables, in order: they make
     /// no boxes, but tables size their columns by them.
     pub columns: Vec<ColumnAt>,
+    /// Whether the page has vertical writing: some [`Kind::Ortho`] box.
+    pub vertical: bool,
 }
 
 /// One table column (or several, with `span`) that a `<col>` or
@@ -199,6 +205,8 @@ impl Boxes {
                 ..Boxes::default()
             },
             styles: Vec::new(),
+            frame: 0,
+            turned: Vec::new(),
         };
         let icb = b.add(
             Kind::Block,
@@ -269,6 +277,11 @@ struct Builder<'a> {
     boxes: Boxes,
     /// Box styles by style record, so elements with the same style share.
     styles: Vec<Option<Arc<BoxStyle>>>,
+    /// The writing mode of the part being built: 0 for horizontal, else
+    /// that of the vertical element it is inside.
+    frame: u8,
+    /// Turned box styles for inside vertical elements, by style record.
+    turned: Vec<Option<Arc<BoxStyle>>>,
 }
 
 impl Builder<'_> {
@@ -322,7 +335,17 @@ impl Builder<'_> {
         }
         let s = self.styles[i]
             .get_or_insert_with(|| Arc::new(BoxStyle::new(self.styler.record(number))));
-        Some(s.clone())
+        if self.frame == 0 {
+            return Some(s.clone());
+        }
+        // Inside vertical writing, styles are turned a quarter turn.
+        let s = s.clone();
+        if i >= self.turned.len() {
+            self.turned.resize(i + 1, None);
+        }
+        let frame = self.frame;
+        let t = self.turned[i].get_or_insert_with(|| Arc::new(crate::vertical::turned(&s, frame)));
+        Some(t.clone())
     }
 
     fn text(&mut self, text: &str) -> Range<u32> {
@@ -424,6 +447,10 @@ impl Builder<'_> {
         }
         let kind = kind_of(style.display);
         let list_item = style.list_item;
+        if style.vertical != 0 && self.frame == 0 && kind != Kind::Inline {
+            self.vertical(node, kind, style, parent);
+            return;
+        }
         let b = self.add(kind, Some(node), style, parent);
         if kind == Kind::Cell {
             let span = |attr: &str, max: u16| {
@@ -555,6 +582,31 @@ impl Builder<'_> {
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
     }
 
+    /// Makes the two boxes of `node`, with vertical writing inside
+    /// horizontal text: an outer one with `style` and an inner one of
+    /// `kind`, with the turned style, that holds what is inside.
+    fn vertical(&mut self, node: NodeId, kind: Kind, style: Arc<BoxStyle>, parent: u32) {
+        self.boxes.vertical = true;
+        let inner_style = Arc::new(crate::vertical::inner(&style));
+        let list_item = style.list_item;
+        let outer = self.add(Kind::Ortho, Some(node), style, parent);
+        self.flag_out_of_flow(outer);
+        let b = self.add(kind, Some(node), inner_style, outer);
+        self.boxes.list[b as usize].flags |= BFC;
+        self.frame = self.boxes.list[outer as usize].style.vertical;
+        if list_item {
+            self.marker(b, node);
+        }
+        for child in self.dom.children(node) {
+            self.node(child, b);
+        }
+        self.fix(b);
+        self.frame = 0;
+        let end = self.boxes.list.len() as u32;
+        self.boxes.ends[b as usize] = end;
+        self.boxes.ends[outer as usize] = end;
+    }
+
     /// Records the columns that `<col>` or `<colgroup>` `node` describes
     /// for `table`: a group with columns inside records those instead.
     fn column(&mut self, node: NodeId, style: &BoxStyle, table: u32) {
@@ -603,7 +655,7 @@ impl Builder<'_> {
             || data.parent == 0
             || matches!(
                 data.kind,
-                Kind::Flex | Kind::Grid | Kind::Table | Kind::Cell | Kind::Caption
+                Kind::Flex | Kind::Grid | Kind::Table | Kind::Cell | Kind::Caption | Kind::Ortho
             )
             || matches!(parent_kind, Kind::Flex | Kind::Grid)
             || (data.kind == Kind::Block && s.align_content != Align::Normal)

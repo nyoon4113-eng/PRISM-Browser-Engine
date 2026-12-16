@@ -1,0 +1,8 @@
+1 1.5 -0 31 1000 0.5 5 1e+21 1e-7 123456789012 NaN Infinity -Infinity
+a	b q"q AB 10  
+true false null undefined object undefined number string boolean object object function function
+plain a1bcd 31,2 multi
+line ${not}
+0.30000000000000004 33.333333333333336 9007199254740992 9007199254740992 -1e-7 Infinity -Infinity NaN 5e-324 1.7976931348623157e+308
+[ NaN, -0, 0, 's', null, undefined, true ] { n: -0, u: undefined, s: 'q' }
+[ [ 1, [ 2, [Array] ] ] ] { a: { b: { c: [Object] } } } [] {} [ undefined, null ]

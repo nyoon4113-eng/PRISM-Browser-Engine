@@ -1,0 +1,27 @@
+[package]
+name = "prism-engine"
+description = "PRISM's engine: the hub that connects the stages, and where a script engine, a text shaper and a renderer plug in."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["js"]
+# Runs pages' scripts with PRISM JS. Without it, any engine that
+# implements `Script` plugs in the same way.
+js = ["dep:prism-js"]
+
+[dependencies]
+prism-css = { path = "../prism-css" }
+prism-dom = { path = "../prism-dom" }
+prism-js = { path = "../prism-js", optional = true }
+prism-layout = { path = "../prism-layout" }
+prism-paint = { path = "../prism-paint" }
+
+[dev-dependencies]
+prism-text = { path = "../prism-text" }
+
+[[bench]]
+name = "frame"
+harness = false
