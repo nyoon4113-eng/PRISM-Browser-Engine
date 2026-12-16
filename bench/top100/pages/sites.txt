@@ -1,0 +1,234 @@
+# Saved 2026-12-16 from the Tranco list, gzipped.
+1 google.com saved as 001-google.com.html.gz (128 KB)
+2 cloudflare.com saved as 002-cloudflare.com.html.gz (1967 KB)
+3 ezviz7.com passed over: fetch failed
+4 amazonaws.com saved as 004-amazonaws.com.html.gz (4184 KB)
+5 facebook.com passed over: https://www.facebook.com/: HTTP 400
+6 fbcdn.net passed over: https://www.fbcdn.net/: HTTP 400
+7 googleapis.com passed over: https://www.googleapis.com/: HTTP 404
+8 gstatic.com passed over: https://www.gstatic.com/: HTTP 404
+9 youtube.com saved as 009-youtube.com.html.gz (3229 KB)
+10 microsoft.com saved as 010-microsoft.com.html.gz (798 KB)
+11 apple.com saved as 011-apple.com.html.gz (858 KB)
+12 hicloudcam.com saved as 012-hicloudcam.com.html.gz (294 KB)
+13 akamai.net passed over: fetch failed
+14 instagram.com passed over: shows almost nothing without scripts
+15 akamaiedge.net passed over: fetch failed
+16 centinel-analytica.com saved as 016-centinel-analytica.com.html.gz (252 KB)
+17 linkedin.com passed over: shows almost nothing without scripts
+18 azure.com saved as 018-azure.com.html.gz (2057 KB)
+19 twitter.com saved as 019-twitter.com.html.gz (478 KB)
+20 gwfb.net passed over: fetch failed
+21 appsflyersdk.com passed over: https://www.appsflyersdk.com/: HTTP 403
+22 akadns.net passed over: fetch failed
+23 googletagmanager.com passed over: https://www.googletagmanager.com/: HTTP 404
+24 googlevideo.com passed over: https://www.googlevideo.com/: HTTP 404
+25 mail.ru passed over: shows almost nothing without scripts
+26 triplinkintl.com saved as 026-triplinkintl.com.html.gz (263 KB)
+27 cloudfront.net passed over: fetch failed
+28 amazon.com saved as 028-amazon.com.html.gz (1369 KB)
+29 domaincontrol.com passed over: fetch failed
+30 github.com saved as 030-github.com.html.gz (5433 KB)
+31 aaplimg.com passed over: fetch failed
+32 sharepoint.com saved as 032-sharepoint.com.html.gz (2080 KB)
+33 office.com saved as 033-office.com.html.gz (1016 KB)
+34 dzen.ru passed over: shows almost nothing without scripts
+35 trafficmanager.net passed over: fetch failed
+36 wikipedia.org saved as 036-wikipedia.org.html.gz (115 KB)
+37 gtld-servers.net passed over: fetch failed
+38 cloud.microsoft saved as 038-cloud.microsoft.html.gz (1016 KB)
+39 live.com passed over: shows almost nothing without scripts
+40 netflix.com saved as 040-netflix.com.html.gz (382 KB)
+41 h264.io passed over: fetch failed
+42 fastly.net saved as 042-fastly.net.html.gz (327 KB)
+43 apple-dns.net passed over: fetch failed
+44 office.net passed over: fetch failed
+45 whatsapp.net passed over: fetch failed
+46 pv-cdn.net passed over: fetch failed
+47 x.com saved as 047-x.com.html.gz (478 KB)
+48 bing.com saved as 048-bing.com.html.gz (100 KB)
+49 youtu.be saved as 049-youtu.be.html.gz (3231 KB)
+50 doubleclick.net saved as 050-doubleclick.net.html.gz (178 KB)
+51 windows.net passed over: fetch failed
+52 googleusercontent.com passed over: https://www.googleusercontent.com/: HTTP 404
+53 googlesyndication.com saved as 053-googlesyndication.com.html.gz (127 KB)
+54 pinterest.com passed over: shows almost nothing without scripts
+55 cloudflare.net passed over: https://www.cloudflare.net/: HTTP 403
+56 goo.gl passed over: https://www.goo.gl/: HTTP 404
+57 wa.me passed over: fetch failed
+58 zoom.us saved as 058-zoom.us.html.gz (1390 KB)
+59 whatsapp.com passed over: https://www.whatsapp.com/: HTTP 400
+60 icloud.com passed over: shows almost nothing without scripts
+61 tiktok.com passed over: shows almost nothing without scripts
+62 wordpress.org saved as 062-wordpress.org.html.gz (538 KB)
+63 adobe.com passed over: https://www.adobe.com/: HTTP 403
+64 myfritz.net passed over: shows almost nothing without scripts
+65 gvt1.com passed over: fetch failed
+66 googledomains.com passed over: shows almost nothing without scripts
+67 gandi.net saved as 067-gandi.net.html.gz (308 KB)
+68 yahoo.com saved as 068-yahoo.com.html.gz (757 KB)
+69 lsrelayaccess.com passed over: fetch failed
+70 dotaplabs.net passed over: fetch failed
+71 windowsupdate.com passed over: fetch failed
+72 a2z.com passed over: fetch failed
+73 microsoftonline.com passed over: fetch failed
+74 tiktokcdn.com passed over: fetch failed
+75 edgekey.net passed over: fetch failed
+76 skype.com saved as 076-skype.com.html.gz (58 KB)
+77 spotify.com passed over: shows almost nothing without scripts
+78 opera.com saved as 078-opera.com.html.gz (554 KB)
+79 amazonvideo.com saved as 079-amazonvideo.com.html.gz (1403 KB)
+80 digicert.com saved as 080-digicert.com.html.gz (147 KB)
+81 b-cdn.net saved as 081-b-cdn.net.html.gz (561 KB)
+82 roblox.com passed over: shows almost nothing without scripts
+83 aws.dev passed over: fetch failed
+84 vimeo.com saved as 084-vimeo.com.html.gz (919 KB)
+85 supertms.com passed over: fetch failed
+86 astrumu.io passed over: fetch failed
+87 virginm.net passed over: fetch failed
+88 baidu.com saved as 088-baidu.com.html.gz (638 KB)
+89 cdninstagram.com passed over: fetch failed
+90 qq.com saved as 090-qq.com.html.gz (608 KB)
+91 tiktokv.com passed over: shows almost nothing without scripts
+92 ntp.org saved as 092-ntp.org.html.gz (104 KB)
+93 cdn77.org passed over: fetch failed
+94 epicgames.com passed over: https://www.epicgames.com/: HTTP 403
+95 3gppnetwork.org passed over: fetch failed
+96 nginx.org saved as 096-nginx.org.html.gz (15 KB)
+97 mozilla.org saved as 097-mozilla.org.html.gz (284 KB)
+98 f5.com saved as 098-f5.com.html.gz (436 KB)
+99 blogspot.com saved as 099-blogspot.com.html.gz (249 KB)
+100 t.me saved as 100-t.me.html.gz (215 KB)
+101 intuit.com saved as 101-intuit.com.html.gz (3559 KB)
+102 edgesuite.net passed over: fetch failed
+103 nginx.com saved as 103-nginx.com.html.gz (374 KB)
+104 wordpress.com saved as 104-wordpress.com.html.gz (1110 KB)
+105 yandex.ru passed over: shows almost nothing without scripts
+106 workers.dev saved as 106-workers.dev.html.gz (1426 KB)
+107 chatgpt.com passed over: shows almost nothing without scripts
+108 europa.eu saved as 108-europa.eu.html.gz (911 KB)
+109 sentry.io saved as 109-sentry.io.html.gz (1405 KB)
+110 2mdn.net passed over: fetch failed
+111 msn.com passed over: shows almost nothing without scripts
+112 ui.com saved as 112-ui.com.html.gz (449 KB)
+113 azurefd.net passed over: https://www.azurefd.net/: HTTP 404
+114 root-servers.net passed over: fetch failed
+115 reddit.com passed over: https://www.reddit.com/: HTTP 403
+116 bit.ly saved as 116-bit.ly.html.gz (984 KB)
+117 aliyuncs.com passed over: fetch failed
+118 gvt2.com passed over: fetch failed
+119 amazon.dev passed over: fetch failed
+120 spo-msedge.net passed over: fetch failed
+121 webex.com passed over: https://www.webex.com/: HTTP 403
+122 fastly-edge.com passed over: fetch failed
+123 openai.com saved as 123-openai.com.html.gz (1678 KB)
+124 samsung.com saved as 124-samsung.com.html.gz (372 KB)
+125 t-online.de saved as 125-t-online.de.html.gz (1240 KB)
+126 akam.net passed over: fetch failed
+127 yandex.net saved as 127-yandex.net.html.gz (230 KB)
+128 github.io saved as 128-github.io.html.gz (26 KB)
+129 nih.gov passed over: https://www.nih.gov/: HTTP 403
+130 android.com saved as 130-android.com.html.gz (1620 KB)
+131 dropbox.com saved as 131-dropbox.com.html.gz (1432 KB)
+132 adobe.io saved as 132-adobe.io.html.gz (411 KB)
+133 nflxso.net passed over: fetch failed
+134 lencr.org saved as 134-lencr.org.html.gz (191 KB)
+135 duckdns.org saved as 135-duckdns.org.html.gz (47 KB)
+136 mybluehost.me passed over: fetch failed
+137 registrar-servers.com passed over: shows almost nothing without scripts
+138 tbcache.com passed over: fetch failed
+139 apache.org saved as 139-apache.org.html.gz (197 KB)
+140 ytimg.com passed over: fetch failed
+141 archive.ph passed over: shows almost nothing without scripts
+142 outlook.com passed over: shows almost nothing without scripts
+143 tm-azurefd.net passed over: fetch failed
+144 shopify.com saved as 144-shopify.com.html.gz (629 KB)
+145 cloudflare-dns.com saved as 145-cloudflare-dns.com.html.gz (292 KB)
+146 office365.com saved as 146-office365.com.html.gz (2085 KB)
+147 dns-parking.com passed over: fetch failed
+148 archive.org passed over: shows almost nothing without scripts
+149 static.microsoft passed over: fetch failed
+150 windows.com saved as 150-windows.com.html.gz (1151 KB)
+151 nic.ru passed over: shows almost nothing without scripts
+152 akamaized.net passed over: fetch failed
+153 azurewebsites.net passed over: fetch failed
+154 trbcdn.net passed over: fetch failed
+155 archive.is passed over: shows almost nothing without scripts
+156 forms.gle passed over: fetch failed
+157 cnn.com saved as 157-cnn.com.html.gz (4569 KB)
+158 manulife-sinochem.com saved as 158-manulife-sinochem.com.html.gz (304 KB)
+159 okcdn.ru passed over: fetch failed
+160 tumblr.com saved as 160-tumblr.com.html.gz (745 KB)
+161 jomodns.com passed over: fetch failed
+162 crashlytics.com saved as 162-crashlytics.com.html.gz (1868 KB)
+163 nytimes.com passed over: https://www.nytimes.com/: HTTP 403
+164 vk.com passed over: shows almost nothing without scripts
+165 ubuntu.com saved as 165-ubuntu.com.html.gz (1440 KB)
+166 telegram.org saved as 166-telegram.org.html.gz (215 KB)
+167 forter.com saved as 167-forter.com.html.gz (415 KB)
+168 creativecommons.org saved as 168-creativecommons.org.html.gz (219 KB)
+169 skyhigh.cloud passed over: https://www.skyhigh.cloud/: HTTP 403
+170 meraki.com passed over: https://www.meraki.com/: HTTP 403
+171 discord.gg saved as 171-discord.gg.html.gz (3478 KB)
+172 pushy.io saved as 172-pushy.io.html.gz (332 KB)
+173 ipify.org saved as 173-ipify.org.html.gz (164 KB)
+174 telekom.net saved as 174-telekom.net.html.gz (648 KB)
+175 hcaptcha.com saved as 175-hcaptcha.com.html.gz (880 KB)
+176 gravatar.com saved as 176-gravatar.com.html.gz (284 KB)
+177 w3.org passed over: https://www.w3.org/: HTTP 403
+178 paypal.com passed over: https://www.paypal.com/: HTTP 403
+179 pages.dev saved as 179-pages.dev.html.gz (1274 KB)
+180 amazon-adsystem.com passed over: fetch failed
+181 snapchat.com saved as 181-snapchat.com.html.gz (270 KB)
+182 samsungcloud.com passed over: shows almost nothing without scripts
+183 reg.ru passed over: shows almost nothing without scripts
+184 discord.com saved as 184-discord.com.html.gz (3478 KB)
+185 firefox-portal-detection.com passed over: fetch failed
+186 flickr.com saved as 186-flickr.com.html.gz (348 KB)
+187 doi.org saved as 187-doi.org.html.gz (275 KB)
+188 netcraze.io passed over: shows almost nothing without scripts
+189 pki.goog saved as 189-pki.goog.html.gz (488 KB)
+190 mts.ru saved as 190-mts.ru.html.gz (916 KB)
+191 quickconnect.to passed over: shows almost nothing without scripts
+192 macromedia.com passed over: https://www.macromedia.com/: HTTP 403
+193 example.com passed over: shows almost nothing without scripts
+194 dnsowl.com passed over: fetch failed
+195 youtube-nocookie.com passed over: https://www.youtube-nocookie.com/: HTTP 404
+196 ksyuncdn.com passed over: fetch failed
+197 ax-msedge.net passed over: fetch failed
+198 playstation.net passed over: fetch failed
+199 nflximg.com passed over: fetch failed
+200 theguardian.com saved as 200-theguardian.com.html.gz (1301 KB)
+201 google-analytics.com saved as 201-google-analytics.com.html.gz (172 KB)
+202 omtrdc.net passed over: fetch failed
+203 soundcloud.com passed over: shows almost nothing without scripts
+204 awswaf.com passed over: fetch failed
+205 spov-msedge.net passed over: fetch failed
+206 ebay.com passed over: https://www.ebay.com/: HTTP 403
+207 wikimedia.org saved as 207-wikimedia.org.html.gz (47 KB)
+208 app-measurement.com passed over: fetch failed
+209 kaspersky.com saved as 209-kaspersky.com.html.gz (683 KB)
+210 medium.com passed over: https://www.medium.com/: HTTP 403
+211 unity3d.com saved as 211-unity3d.com.html.gz (643 KB)
+212 msedge.net passed over: fetch failed
+213 scorecardresearch.com saved as 213-scorecardresearch.com.html.gz (55 KB)
+214 app-analytics-services.com passed over: fetch failed
+215 ttdns2.com passed over: fetch failed
+216 roku.com saved as 216-roku.com.html.gz (263 KB)
+217 vk.ru passed over: shows almost nothing without scripts
+218 publicnode.com saved as 218-publicnode.com.html.gz (340 KB)
+219 azureedge.net passed over: https://www.azureedge.net/: HTTP 404
+220 bbc.com saved as 220-bbc.com.html.gz (492 KB)
+221 googletagservices.com passed over: https://www.googletagservices.com/: HTTP 404
+222 iiko.it passed over: fetch failed
+223 sciencedirect.com passed over: https://www.sciencedirect.com/: HTTP 403
+224 godaddy.com passed over: https://www.godaddy.com/: HTTP 403
+225 crcdn.pro passed over: fetch failed
+226 nist.gov saved as 226-nist.gov.html.gz (778 KB)
+227 oracle.com passed over: https://www.oracle.com/: HTTP 403
+228 comcast.net passed over: https://www.comcast.net/: HTTP 403
+229 weather.com saved as 229-weather.com.html.gz (460 KB)
+230 forbes.com passed over: https://www.forbes.com/: HTTP 403
+231 stripe.com saved as 231-stripe.com.html.gz (999 KB)
+232 mit.edu saved as 232-mit.edu.html.gz (570 KB)
+233 criteo.com saved as 233-criteo.com.html.gz (1376 KB)
