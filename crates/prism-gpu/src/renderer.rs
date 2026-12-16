@@ -489,12 +489,28 @@ impl Renderer {
 /// cover at `scroll` and `time`, `s` pixels to a CSS pixel: x, y, width
 /// and height in whole pixels, one more all round for the soft edges
 /// shapes are drawn with. None if none of them shows.
-fn lifted_area(list: &DisplayList, scroll: f32, time: f32, s: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+fn lifted_area(
+    list: &DisplayList,
+    scroll: f32,
+    time: f32,
+    s: f32,
+    size: [u32; 2],
+) -> Option<[u32; 4]> {
     // Left, top, right and bottom edges, in CSS pixels.
-    let mut edges = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    let mut edges = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
     for &i in &list.lifted {
         if let Some([x, y, w, h]) = list.on_screen(&list.items[i as usize], scroll, time) {
-            edges = [edges[0].min(x), edges[1].min(y), edges[2].max(x + w), edges[3].max(y + h)];
+            edges = [
+                edges[0].min(x),
+                edges[1].min(y),
+                edges[2].max(x + w),
+                edges[3].max(y + h),
+            ];
         }
     }
     let [l, t, r, b] = edges.map(|v| v * s);
