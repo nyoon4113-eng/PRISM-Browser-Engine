@@ -503,13 +503,7 @@ fn content_width(
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
         Size::Stretch if !cbw.is_nan() => Some((cbw - margin[1] - margin[3] - bp).max(0.0)),
-        Size::Auto => box_ratio(cx, b).and_then(|(r, [ox, oy])| {
-            // An `aspect-ratio` carries a set height over.
-            let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
-            let h = s.height.definite(cbh)?;
-            let h = if s.border_box { h - bpy } else { h };
-            Some(((h + oy) * r - ox).max(0.0))
-        }),
+        Size::Auto => ratio_width(cx, b, cbh),
         _ => None,
     };
     let w = match width {
@@ -647,6 +641,21 @@ fn fixed_parent_height(cx: &Cx, b: u32) -> f32 {
         }
         _ => f32::NAN,
     }
+}
+
+/// The content width that `aspect-ratio` gives a box that is not
+/// replaced, from its set height, when its width is `auto`. `cbh` is the
+/// containing block's height, for a percentage height (NaN if unknown).
+fn ratio_width(cx: &Cx, b: u32, cbh: f32) -> Option<f32> {
+    let s = cx.style(b);
+    if !matches!(s.width, Size::Auto) {
+        return None;
+    }
+    let (r, [ox, oy]) = box_ratio(cx, b)?;
+    let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+    let h = s.height.definite(cbh)?;
+    let h = if s.border_box { h - bpy } else { h };
+    Some(((h + oy) * r - ox).max(0.0))
 }
 
 /// The `aspect-ratio` of a box that is not replaced, and what to add to
@@ -788,8 +797,14 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
         }
         Size::MinContent => out.min,
         Size::MaxContent => out.max,
-        _ if max => out.max,
-        _ => out.min,
+        // A box with a height and an `aspect-ratio`, like an empty icon,
+        // is as wide as the ratio makes it, and at least as wide as the
+        // narrowest its content goes.
+        _ => match ratio_width(cx, b, f32::NAN) {
+            Some(w) => w.max(out.min),
+            None if max => out.max,
+            None => out.min,
+        },
     };
     let content = match s.max_width {
         Size::Lp(lp) if !lp.has_pct() => content.min(if s.border_box { lp.px - bp } else { lp.px }),
