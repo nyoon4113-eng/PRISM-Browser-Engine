@@ -20,7 +20,7 @@ jobs:
       - run: cargo build --release -p prism-viewer
       - name: Build the base
         run: |
-          git worktree add /tmp/base ${BASE:-2d40f8c}
+          git worktree add /tmp/base ${BASE:-16e8761}
           cd /tmp/base && cargo build --release -p prism-viewer
       - name: Stage times, base then new, three sizes
         run: |
