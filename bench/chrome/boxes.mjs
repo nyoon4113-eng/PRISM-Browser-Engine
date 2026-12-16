@@ -36,15 +36,20 @@ try {
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
     page.on('request', (r) => (r.url().startsWith('file:') ? r.continue() : r.abort()));
-    await page.goto(pathToFileURL(resolve(folder, file)).href, { waitUntil: 'load', timeout: 60_000 });
-    const boxes = await page.evaluate(() =>
-      [...document.querySelectorAll('*')]
-        .map((e) => {
-          const r = e.getBoundingClientRect();
-          return `${e.localName} ${Math.round(r.top + scrollY)} ${Math.round(r.height)}`;
-        })
-        .join('\n'),
-    );
+    let boxes = '';
+    try {
+      await page.goto(pathToFileURL(resolve(folder, file)).href, { waitUntil: 'load', timeout: 60_000 });
+      boxes = await page.evaluate(() =>
+        [...document.querySelectorAll('*')]
+          .map((e) => {
+            const r = e.getBoundingClientRect();
+            return `${e.localName} ${Math.round(r.top + scrollY)} ${Math.round(r.height)}`;
+          })
+          .join('\n'),
+      );
+    } catch (e) {
+      console.error(`${file}: ${e.message}`);
+    }
     writeFileSync(join(folder, file.replace(/\.html$/, '.chrome.txt')), boxes + '\n');
     await page.close();
   }

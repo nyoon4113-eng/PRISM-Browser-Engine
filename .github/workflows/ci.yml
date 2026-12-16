@@ -158,6 +158,18 @@ jobs:
           target/release/prism-layout-check compare cases.txt chrome-rects.txt
           echo "Chrome's boxes, gzipped and in base64, to compare against away from CI:"
           gzip -9c chrome-rects.txt | base64 -w0; echo
+      - name: Lay out the top 100 sites' saved home pages with PRISM and Chrome and compare
+        run: |
+          node --test bench/top100/compare.test.mjs
+          mkdir -p top100
+          for f in bench/top100/pages/*.html.gz; do
+            name=$(basename "$f" .html.gz)
+            gunzip -c "$f" > "top100/$name.html"
+            target/release/prism-tier1 "top100/$name.html" --boxes "top100/$name.prism.txt" \
+              || { echo "PRISM could not lay out $name"; : > "top100/$name.prism.txt"; }
+          done
+          (cd bench/chrome && node boxes.mjs ../../top100)
+          node bench/top100/compare.mjs top100
       - name: Style 10,000 random pages with PRISM and Chrome and compare
         run: |
           target/release/prism-css-check cases css-cases.txt
