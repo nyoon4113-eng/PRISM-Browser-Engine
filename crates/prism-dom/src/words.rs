@@ -16,6 +16,14 @@ const SHARE_MAX: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Atom(u32);
 
+impl Atom {
+    /// The atom's number: atoms are numbered from 0 in the order their
+    /// words were first stored.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+}
+
 /// One buffer holding every string of a page.
 #[derive(Debug, Default)]
 pub struct Words {
@@ -71,6 +79,7 @@ impl Words {
         (self.get(atom) == word).then_some(atom)
     }
 
+    #[inline]
     pub fn get(&self, atom: Atom) -> &str {
         let (start, len) = self.spans[atom.0 as usize];
         &self.buf[start as usize..(start + len) as usize]
