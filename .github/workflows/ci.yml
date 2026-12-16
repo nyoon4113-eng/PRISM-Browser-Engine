@@ -222,6 +222,18 @@ jobs:
         env:
           PRISM_PAGE: ${{ github.workspace }}/page.html
 
+  turbo-meter:
+    # Times PRISM tech's turbo packs against the code each one replaces,
+    # on the saved pages, and writes the table to the job summary. Linux
+    # only: it is a measurement, not a gate.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Time the HTML pack against html5ever
+        working-directory: bench/turbo-meter
+        run: cargo run --release -- ../pages 15
+
   exe:
     runs-on: windows-latest
     steps:
