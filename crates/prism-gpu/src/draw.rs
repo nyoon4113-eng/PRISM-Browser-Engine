@@ -7,7 +7,9 @@
 //! groups.
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{Blend, BlendKind, DisplayList, Group, ItemKind, Outline, Rgba, Seg};
+use prism_paint::{
+    Blend, BlendKind, DisplayList, Group, ItemKind, Outline, PlacedGlyph, Rgba, Seg,
+};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +41,8 @@ pub struct Place {
     pub scroll: f32,
     /// Seconds into the page's animations.
     pub time: f32,
+    /// The pixels being drawn. Text far outside them is left out.
+    pub area: Rect,
 }
 
 impl Painter {
@@ -139,6 +143,15 @@ impl Painter {
                         continue;
                     };
                     let placed = &list.glyphs[glyphs.start as usize..glyphs.end as usize];
+                    // Only the glyphs within two letters of the area: vello
+                    // makes room for every glyph it is given, and one long
+                    // line, such as a wide <pre>, can need more than a GPU
+                    // allows.
+                    let reach = f64::from(*size) * to.determinant().abs().sqrt() * 2.0;
+                    let near = place.area.inflate(reach, reach);
+                    let near = |g: &&PlacedGlyph| {
+                        near.contains(to * Point::new(f64::from(g.x), f64::from(g.y)))
+                    };
                     scene
                         .draw_glyphs(font)
                         .font_size(*size)
@@ -146,7 +159,7 @@ impl Painter {
                         .brush(color(*c))
                         .draw(
                             Fill::NonZero,
-                            placed.iter().map(|g| vello::Glyph {
+                            placed.iter().filter(near).map(|g| vello::Glyph {
                                 id: g.id,
                                 x: g.x,
                                 y: g.y,

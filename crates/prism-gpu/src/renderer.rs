@@ -319,6 +319,7 @@ impl Renderer {
                     to,
                     scroll: 0.0,
                     time: 0.0,
+                    area: clip,
                 };
                 self.painter.draw(
                     &mut self.scene,
@@ -398,6 +399,7 @@ impl Renderer {
             to: Affine::scale(f64::from(self.atlas.tile as f32 / TILE)),
             scroll,
             time,
+            area: Rect::new(0.0, 0.0, f64::from(self.size[0]), f64::from(self.size[1])),
         };
         let items = self.list.lifted.iter().copied();
         self.painter.draw(&mut self.scene, &self.list, items, place);

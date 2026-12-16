@@ -684,3 +684,23 @@ fn a_raster_mask_is_tinted_with_the_background_color() {
     assert_eq!(found[0].0[..4], [0, 0, 255, 255]);
     assert_eq!(found[0].0[12..], [0, 0, 255, 0]);
 }
+
+#[test]
+fn boxes_of_absurd_sizes_keep_a_bounded_page_of_tiles() {
+    let pages = [
+        "<style>*{position:absolute;transform:scale(1e30) rotate(1e9deg)}</style><p>a<p>b",
+        "<style>*{width:1e38px;height:-1e38px;margin:1e30px}</style><p>a<p>b",
+        "<style>*{font-size:1e20px;letter-spacing:-1e20px;word-spacing:1e30px}</style><p>a b",
+        "<style>*{display:table-cell;border:1e30px solid red}</style><p>a<p>b",
+        "<style>*{box-shadow:0 0 1e30px 1e30px red;filter:blur(1e30px)}</style><p>a",
+    ];
+    for html in pages {
+        let p = Painted::new(html);
+        for beams in [false, true] {
+            let mut tiles = Tiles::new(beams);
+            tiles.update(&p.list);
+            assert!((1..=1 << 16).contains(&tiles.len()), "{html}");
+            tiles.to_paint([0.0, 0.0, f32::MAX, f32::MAX]);
+        }
+    }
+}
