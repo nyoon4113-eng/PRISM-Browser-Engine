@@ -155,7 +155,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
     for c in kids {
-        let fit = if cx.has(c, FLOAT) || cx.kind(c) == Kind::Table {
+        // Vertical text is as wide as its lines stack (CSS Writing Modes 7.3).
+        let fit = if cx.has(c, FLOAT) || matches!(cx.kind(c), Kind::Table | Kind::Ortho) {
             Fit::Shrink(cbw)
         } else {
             Fit::Fill

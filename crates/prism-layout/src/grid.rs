@@ -845,12 +845,23 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
         let targets: Vec<usize> = span.clone().filter(|&i| intrinsic_min(i)).collect();
         let want = targets
             .iter()
-            .map(|&i| match (defs[i].min, room) {
-                (Br::Auto, Room::Definite(_)) => a.least,
-                // Under a content constraint, the item's content size held
-                // to a fixed most, but never below its minimum contribution.
-                (Br::Auto, _) if a.span == 1 => min_ask.min(limit[i]).max(a.least),
-                _ => min_ask,
+            .map(|&i| {
+                // A percentage of a size that is not known yet acts as
+                // `auto` (CSS Grid 7.2.1).
+                let auto = match defs[i].min {
+                    Br::Auto => true,
+                    Br::Fixed(lp) => fixed(lp).is_none(),
+                    _ => false,
+                };
+                match room {
+                    _ if !auto => min_ask,
+                    Room::Definite(_) => a.least,
+                    // Under a content constraint, the item's content size
+                    // held to a fixed most, but never below its minimum
+                    // contribution.
+                    _ if a.span == 1 => min_ask.min(limit[i]).max(a.least),
+                    _ => min_ask,
+                }
             })
             .fold(f32::NEG_INFINITY, f32::max);
         let most: Vec<usize> = span
@@ -1213,7 +1224,14 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     );
     let used = length(&sizes, &col_defs, g);
     let free = safe(cbw - used, s.unsafe_align & SAFE_JUSTIFY_CONTENT != 0);
-    let col_at = positions(&sizes, &col_defs, g, free, s.justify_content);
+    // Columns run from the inline start, so in right-to-left text `left`
+    // is their end and `right` their start.
+    let justify = match (s.justify_content, s.rtl) {
+        (Align::Left, true) => Align::End,
+        (Align::Right, true) => Align::Start,
+        (a, _) => a,
+    };
+    let col_at = positions(&sizes, &col_defs, g, free, justify);
     for a in &areas {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);
