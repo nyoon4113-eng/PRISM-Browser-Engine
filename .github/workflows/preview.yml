@@ -16,31 +16,33 @@ jobs:
           cargo fetch -q
           D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.5.0)
           echo "D=$D" >> $GITHUB_ENV
-          grep -n "pub fn " $D/src/render.rs | head -60
+          grep -n -A12 "pub struct RenderSettings" $D/src/*.rs | head -20
+          grep -rn "pub struct Resources" -A3 $D/src | head
+          grep -n "pub use\|^pub mod" $D/src/lib.rs | head -30
       - name: Time a tall CPU raster
         run: |
           cd /tmp/x
           cat > src/main.rs <<'RS'
-          use vello_cpu::{RenderContext, Pixmap, kurbo::{Rect, RoundedRect, Affine, Shape}, peniko::Color};
+          use vello_cpu::{RenderContext, RenderSettings, Pixmap, Resources, kurbo::{Rect, RoundedRect, Shape}, peniko::Color};
           fn main() {
               let (w, h) = (1280u16, 6000u16);
-              for round in 0..3 {
-                  let t = std::time::Instant::now();
-                  let mut ctx = RenderContext::new(w, h);
-                  for i in 0..4000u32 {
-                      let x = (i % 20) as f64 * 64.0; let y = (i / 20) as f64 * 30.0;
-                      ctx.set_paint(Color::from_rgba8((i*7) as u8, (i*13) as u8, 200, 255));
-                      ctx.fill_path(&RoundedRect::from_rect(Rect::new(x, y, x+60.0, y+26.0), 6.0).to_path(0.1));
+              for threads in [0u16, 4] {
+                  for round in 0..3 {
+                      let t = std::time::Instant::now();
+                      let mut ctx = RenderContext::new_with(w, h, RenderSettings { num_threads: threads, ..Default::default() });
+                      for i in 0..4000u32 {
+                          let x = (i % 20) as f64 * 64.0; let y = (i / 20) as f64 * 30.0;
+                          ctx.set_paint(Color::from_rgba8((i*7) as u8, (i*13) as u8, 200, 255));
+                          ctx.fill_path(&RoundedRect::from_rect(Rect::new(x, y, x+60.0, y+26.0), 6.0).to_path(0.1));
+                      }
+                      let mut pix = Pixmap::new(w, h);
+                      let mut res = Resources::new();
+                      ctx.flush();
+                      ctx.render(&mut pix, &mut res);
+                      println!("threads {threads} round {round}: {:.1} ms", t.elapsed().as_secs_f64()*1e3);
                   }
-                  let mut pix = Pixmap::new(w, h);
-                  ctx.flush();
-                  ctx.render_to_pixmap(&mut pix);
-                  println!("round {round}: {:.1} ms", t.elapsed().as_secs_f64()*1e3);
               }
-              let _ = Affine::IDENTITY;
           }
           RS
-          M=$(grep -ho "pub fn render_to_[a-z_]*" $D/src/render.rs | head -1 | sed 's/pub fn //'); echo "using $M"
-          sed -i "s/render_to_pixmap/$M/" src/main.rs
           cargo run -q --release || echo "API differs; see docs"
           nproc
