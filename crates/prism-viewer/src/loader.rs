@@ -74,7 +74,9 @@ struct Page {
 }
 
 fn run(rx: Receiver<Job>, to: Sender<Msg>, mut viewport: [f32; 2]) {
-    let mut layout = Layout::new(false);
+    // Styling and layout run as beams across the cores, as the tiles
+    // already do: big pages style and lay out sooner, small ones the same.
+    let mut layout = Layout::new(true);
     layout.set_shaper(Arc::new(TextShaper::default()));
     let mut page: Option<Page> = None;
     while let Ok(job) = rx.recv() {
@@ -99,7 +101,7 @@ fn run(rx: Receiver<Job>, to: Sender<Msg>, mut viewport: [f32; 2]) {
             };
             page = Some(Page {
                 dom: Dom::from_html(&html),
-                styler: Styler::new(false),
+                styler: Styler::new(true),
             });
         }
         let Some(Page { dom, styler }) = &mut page else {
