@@ -4,7 +4,7 @@
 
 # Correctness: tests passed. Must not drop.
 score chrome.pages.match 7
-score css.wpt.pass 3258
+score css.wpt.pass 3503
 score layout.CSS2/normal-flow.pass 14
 score layout.css-align.pass 91
 score layout.css-flexbox.pass 1438
@@ -41,16 +41,16 @@ speed instr.html 30133248
 # page match Chrome (12619 px tall against Chrome's 12644, was 15058), and
 # drawing and keeping those extra boxes costs this much more work and
 # memory (the memory lines below too).
-speed instr.style 33402597
-speed instr.layout 60346970
-speed instr.text 124729280
-speed instr.list 10655648
+speed instr.style 34320521
+speed instr.layout 62275796
+speed instr.text 126716184
+speed instr.list 10051054
 speed instr.tiles 4022453
 
 # Bytes each stage keeps. At most 5% more.
 memory mem.html 909603
-memory mem.style 1700016
-memory mem.text 7635412
+memory mem.style 1794989
+memory mem.text 7916116
 memory mem.list 1331400
 
 # Shown, never checked: totals, timings, page heights.
