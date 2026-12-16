@@ -936,8 +936,10 @@ impl Cx<'_> {
     }
 
     /// A length or `calc()` in pixels. Percentages count only in font sizes.
+    /// Kept within [`MOST_PX`] either way, as browsers keep lengths, and
+    /// a length that is not a number counts as zero.
     pub(crate) fn px(&self, value: &Value, for_font: bool) -> f32 {
-        match value {
+        let px = match value {
             Value::Length(n, unit) => n * self.unit_px(*unit, for_font),
             Value::Calc(sum) => (0..NUMBER)
                 .filter(|&u| sum.used & 1 << u != 0)
@@ -946,6 +948,10 @@ impl Cx<'_> {
             Value::Px(n) => *n,
             Value::Math(m) => m.px(self, for_font),
             _ => 0.0,
+        };
+        match px.is_nan() {
+            true => 0.0,
+            false => px.clamp(-MOST_PX, MOST_PX),
         }
     }
 
@@ -958,6 +964,11 @@ impl Cx<'_> {
         self.px(&pct, false) + sum.amounts[0] * whole / 100.0
     }
 }
+
+/// The longest length, in pixels, either way: what Chrome's layout can
+/// hold. Past it, a box 1e30 pixels wide would make drawing it take
+/// forever, with nothing more to see.
+pub(crate) const MOST_PX: f32 = 33_554_428.0;
 
 /// Rounds a border width the way browsers do: down to whole pixels, but
 /// never below one pixel unless it is zero.
