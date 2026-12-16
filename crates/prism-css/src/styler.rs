@@ -126,9 +126,10 @@ struct State {
     sheets: u64,
     /// Author sheets already read, by a hash of their text and the window
     /// width, so the next page of a site with the same CSS skips reading
-    /// it. Each keeps its text, to check that a hit is real.
-    parsed: Map<u64, (Box<str>, Sheet)>,
-    /// The bytes of text in `parsed`.
+    /// it. Each keeps a second hash and the length of its text, to check
+    /// that a hit is real without keeping a copy of the text.
+    parsed: Map<u64, ((u64, usize), Sheet)>,
+    /// The bytes of sheet text read into `parsed`.
     parsed_bytes: usize,
 }
 
@@ -698,8 +699,9 @@ impl State {
         let mut sheets = Vec::with_capacity(texts.len());
         for text in texts {
             let key = hash_of(&(text, width.to_bits()));
+            let check = (check_hash(text), text.len());
             if let Some((kept, sheet)) = self.parsed.get(&key)
-                && **kept == **text
+                && *kept == check
             {
                 sheets.push(sheet.clone());
                 continue;
@@ -711,8 +713,7 @@ impl State {
             }
             if text.len() <= SHEET_CACHE_BYTES {
                 self.parsed_bytes += text.len();
-                self.parsed
-                    .insert(key, (text.as_str().into(), sheet.clone()));
+                self.parsed.insert(key, (check, sheet.clone()));
             }
             sheets.push(sheet);
         }
@@ -961,6 +962,15 @@ fn subtree_sizes(dom: &Dom) -> Vec<u32> {
         }
     }
     sizes
+}
+
+/// A second hash of a sheet's text, made another way than [`hash_of`], so
+/// that a kept sheet is known to be for the same text without keeping a
+/// copy of the text.
+fn check_hash(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
