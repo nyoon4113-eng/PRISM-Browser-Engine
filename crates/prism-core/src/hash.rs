@@ -27,11 +27,10 @@ impl Hasher for Fx {
     fn write(&mut self, bytes: &[u8]) {
         // Whole words go straight in; only the short tail is copied into a
         // zeroed word, which gives the same hash as copying every chunk.
-        let mut words = bytes.chunks_exact(8);
-        for chunk in &mut words {
-            self.add(u64::from_le_bytes(chunk.try_into().expect("eight bytes")));
+        let (words, tail) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.add(u64::from_le_bytes(word));
         }
-        let tail = words.remainder();
         if !tail.is_empty() {
             let mut word = [0; 8];
             word[..tail.len()].copy_from_slice(tail);

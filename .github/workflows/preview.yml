@@ -15,6 +15,10 @@ env:
 jobs:
   bench:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [desktop, beams, phone, tall]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,9 +35,18 @@ jobs:
           git worktree add /tmp/base ${BASE:-origin/render-speed}
           cd /tmp/base && git checkout origin/render-bench -- bench crates/prism-viewer
           cargo build --release -p prism-viewer
-      - name: A/B against Chrome at 1280x800, base then new, twice
+      - name: Set the mode
         run: |
-          for i in 1 2; do
+          case ${{ matrix.mode }} in
+            beams) sed -i "s/'--runs', \`\${RUNS}\`\]/'--runs', \`\${RUNS}\`, '--beams']/" bench/render/bench.mjs ;;
+            phone) sed -i "s/^const W = 1280;/const W = 390;/; s/^const H = 800;/const H = 844;/" bench/render/bench.mjs ;;
+            tall) sed -i "s/^const W = 1280;/const W = 1280;/; s/^const H = 800;/const H = 6000;/" bench/render/bench.mjs ;;
+          esac
+          grep -nE "^const [WH] =|'--runs'" bench/render/bench.mjs
+      - name: A/B against Chrome, base then new
+        run: |
+          n=2; [ ${{ matrix.mode }} = tall ] && n=1
+          for i in $(seq $n); do
             for side in base new; do
               v=target/release/prism-viewer; [ $side = base ] && v=/tmp/base/target/release/prism-viewer
               echo "=== $side run $i"
