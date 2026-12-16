@@ -11,7 +11,7 @@ permissions:
 env:
   BRING: |
     git checkout origin/render-bench -- bench crates/prism-viewer
-    git diff origin/main origin/render-bench -- crates/prism-layout | git apply
+    git diff $(git merge-base origin/main origin/render-bench) origin/render-bench -- crates/prism-layout | git apply
 
 jobs:
   profile:
