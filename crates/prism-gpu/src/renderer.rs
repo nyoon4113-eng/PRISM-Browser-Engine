@@ -6,12 +6,13 @@
 
 use crate::atlas::{Atlas, LAYER};
 use crate::compose::{Compose, Layer, Quad};
+use crate::cpu::{Job, Lane};
 use crate::draw::{Painter, Place};
 use crate::gpu::{Error, Gpu};
 use crate::platform;
 use prism_paint::{DisplayList, TILE, Tiles};
 use prism_text::FontDb;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Color, Mix};
@@ -21,6 +22,12 @@ use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 /// Rows of tiles above and below the screen drawn ahead of time, in frames
 /// that had nothing else to draw.
 const AHEAD: f32 = 1.0;
+
+/// How long a tile took to draw on this computer, in seconds, on the
+/// graphics card and on the processor: measured once each, the first
+/// times tiles are drawn, then used to choose. This is Calibrate's way:
+/// time both, keep the faster.
+static LANES: Mutex<[Option<f64>; 2]> = Mutex::new([None, None]);
 
 /// What a frame took.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -35,6 +42,9 @@ pub struct Drawn {
 
 pub struct Renderer {
     painter: Painter,
+    /// Draws tiles on the processor's cores; made the first time it is
+    /// chosen.
+    lane: Option<Lane>,
     vello: vello::Renderer,
     scene: Scene,
     /// Where tiles are drawn before they are copied into the atlas.
@@ -109,6 +119,7 @@ impl Renderer {
         let (tile, slots) = atlas_for(size, scale);
         let mut renderer = Renderer {
             painter: Painter::new(fonts),
+            lane: None,
             vello,
             scene: Scene::new(),
             scratch_view: scratch.create_view(&Default::default()),
@@ -155,6 +166,7 @@ impl Renderer {
         let (tile, slots) = atlas_for(size, scale);
         if tile != self.atlas.tile || slots > self.atlas.slots() {
             self.atlas = Atlas::new(&gpu.device, tile, slots);
+            self.lane = None;
             self.tiles = Tiles::new(true);
             self.tiles.update(&self.list);
         }
@@ -303,7 +315,6 @@ impl Renderer {
     /// as not painted, so the next frame draws it whole. That frame's cut
     /// tiles are all it has to draw, and alone they are drawn whole.
     fn draw_tiles(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
-        let tile = self.atlas.tile;
         // A tile with nothing in it is only the page's background, which
         // the compositor clears the screen to: it needs no drawing and no
         // slot. Its old pixels, if it had any, must no longer show.
@@ -312,25 +323,120 @@ impl Renderer {
         for t in blank {
             self.atlas.release(t);
         }
+        if tiles.is_empty() {
+            return;
+        }
+        let on_cpu = on_cpu(gpu);
+        let start = Instant::now();
+        match on_cpu {
+            true => self.draw_on_cpu(gpu, &tiles, bottom),
+            false => self.draw_on_gpu(gpu, &tiles, bottom),
+        }
+        // Each lane is timed once, on a frame with enough tiles to tell.
+        let mut lanes = LANES.lock().unwrap_or_else(|e| e.into_inner());
+        let lane = &mut lanes[usize::from(on_cpu)];
+        if lane.is_none() && tiles.len() >= 4 && gpu.is_software() {
+            gpu.wait();
+            *lane = Some(start.elapsed().as_secs_f64() / tiles.len() as f64);
+        }
+    }
+
+    /// Draws tiles on the processor's cores, one tile to a core at a time,
+    /// and copies their pixels into their atlas slots. Tiles the screen's
+    /// edge cuts are drawn only down to it, as on the graphics card.
+    fn draw_on_cpu(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
+        let tile = self.atlas.tile;
+        let s = f64::from(self.scale());
+        let (whole, cut) = self.split(tiles, bottom);
+        let todo: Vec<(u32, u32)> = whole
+            .iter()
+            .map(|&t| (t, tile))
+            .chain(cut.iter().copied())
+            .collect();
+        let lane = self
+            .lane
+            .get_or_insert_with(|| Lane::new(&self.painter, tile));
+        let jobs: Vec<Job> = todo
+            .iter()
+            .map(|&(t, rows)| {
+                let [x, y, ..] = self.tiles.rect(t).map(f64::from);
+                let place = Place {
+                    to: Affine::scale(s) * Affine::translate((-x, -y)),
+                    scroll: 0.0,
+                    time: 0.0,
+                    area: Rect::new(0.0, 0.0, f64::from(tile), f64::from(rows)),
+                };
+                Job {
+                    items: self.tiles.items(t),
+                    place,
+                    rows: rows as u16,
+                }
+            })
+            .collect();
+        let [r, g, b, a] = self.list.background;
+        let drawn = lane.draw(&self.list, &jobs, Color::from_rgba8(r, g, b, a));
+        drop(jobs);
+        for (&(t, rows), pixels) in todo.iter().zip(drawn) {
+            let (slot, old) = self.atlas.place(t, self.frame);
+            if let Some(old) = old {
+                self.tiles.forget(old);
+            }
+            let [x, y, z] = self.atlas.origin(slot);
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * tile),
+                    rows_per_image: Some(rows),
+                },
+                wgpu::Extent3d {
+                    width: tile,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        for (t, _) in cut {
+            self.tiles.forget(t);
+        }
+    }
+
+    /// Splits `tiles` into those drawn whole and those the screen's
+    /// `bottom` edge cuts, with how many of their rows show; see
+    /// [`Renderer::draw_tiles`]. When every tile is cut, all are whole.
+    fn split(&self, tiles: &[u32], bottom: Option<f32>) -> (Vec<u32>, Vec<(u32, u32)>) {
+        let tile = self.atlas.tile;
         let s = self.scale();
-        // How many rows of each tile show above the bottom edge.
         let rows_shown = |t: u32| match bottom {
             Some(b) => ((b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32).min(tile),
             None => tile,
         };
-        let (mut whole, mut cut, mut shown) = (Vec::new(), Vec::new(), 0);
-        for t in tiles {
+        let (mut whole, mut cut) = (Vec::new(), Vec::new());
+        for &t in tiles {
             match rows_shown(t) {
                 rows if rows == tile => whole.push(t),
-                rows => {
-                    cut.push(t);
-                    shown = shown.max(rows);
-                }
+                rows => cut.push((t, rows)),
             }
         }
         if whole.is_empty() {
-            whole = std::mem::take(&mut cut);
+            return (cut.into_iter().map(|c| c.0).collect(), Vec::new());
         }
+        (whole, cut)
+    }
+
+    /// Draws tiles with vello on the graphics card; see
+    /// [`Renderer::draw_tiles`].
+    fn draw_on_gpu(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
+        let tile = self.atlas.tile;
+        let (whole, cut) = self.split(tiles, bottom);
+        let shown = cut.iter().map(|c| c.1).max().unwrap_or(tile);
+        let cut: Vec<u32> = cut.into_iter().map(|c| c.0).collect();
         let most = LAYER / tile;
         for batch in whole.chunks((most * most) as usize) {
             // Vello draws every pixel of the area it is given, so the
@@ -521,6 +627,26 @@ fn lifted_area(
     let y1 = (b.ceil() + 1.0).clamp(0.0, screen[1]);
     // Not a number anywhere gives an empty area.
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0].map(|v| v as u32))
+}
+
+/// Whether tiles are drawn on the processor rather than the graphics
+/// card. Only a software graphics card, itself running on the processor,
+/// can lose to it; there each lane is tried once and the faster kept.
+/// `PRISM_LANE=cpu` or `PRISM_LANE=gpu` picks one.
+fn on_cpu(gpu: &Gpu) -> bool {
+    match std::env::var("PRISM_LANE").as_deref() {
+        Ok("cpu") => return true,
+        Ok("gpu") => return false,
+        _ => {}
+    }
+    if !gpu.is_software() {
+        return false;
+    }
+    match *LANES.lock().unwrap_or_else(|e| e.into_inner()) {
+        [_, None] => true,
+        [None, _] => false,
+        [Some(card), Some(cores)] => cores < card,
+    }
 }
 
 /// How many of `n` tiles to put in each row of the scratch texture, which
