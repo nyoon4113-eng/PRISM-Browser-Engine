@@ -143,7 +143,7 @@ impl Ray {
 /// not supported. With `direct`, Ray code makes calls to Ray functions
 /// itself (off while a Light Trail records calls).
 pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
-    if !cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows))) {
+    if !cfg!(all(feature = "jit", target_arch = "x86_64", any(target_os = "linux", windows))) {
         return None;
     }
     let insts = decode(func);
