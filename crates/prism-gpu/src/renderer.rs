@@ -39,6 +39,7 @@ pub struct Drawn {
 }
 
 pub struct Renderer {
+    pre: Instant,
     painter: Painter,
     vello: vello::Renderer,
     /// More software GPUs that draw a big frame's tiles with this one.
@@ -111,6 +112,7 @@ impl Renderer {
         let size = size.map(|n| n.max(1));
         let (tile, slots) = atlas_for(size, scale);
         let mut renderer = Renderer {
+            pre: Instant::now(),
             helpers: Helpers::start(helper::how_many(gpu), &fonts),
             painter: Painter::new(fonts),
             vello,
@@ -136,7 +138,9 @@ impl Renderer {
     /// are drawn again. Its animations run from when the first list was
     /// shown.
     pub fn show(&mut self, list: Arc<DisplayList>) {
-        self.tiles.update(&list);
+        let t = Instant::now();
+        let n = self.tiles.update(&list);
+        if std::env::var("PRISM_TRACE").is_ok() { eprintln!("TRACE show {:.1} ms changed {} items {}", t.elapsed().as_secs_f64()*1e3, n, list.items.len()); }
         self.lifted_scroll = list
             .lifted
             .iter()
@@ -222,6 +226,7 @@ impl Renderer {
     /// [`Renderer::draw`], with the animations `time` seconds in. Once
     /// they are all over, the page settles back into the tiles.
     pub fn draw_at(&mut self, gpu: &Gpu, target: &TextureView, scroll: f32, time: f32) -> Drawn {
+        self.pre = Instant::now();
         let moving = self.list.running(time);
         if !moving && self.list.groups.iter().any(|g| g.motion.is_some()) {
             self.show(Arc::new(self.list.settled(time)));
@@ -256,6 +261,7 @@ impl Renderer {
         // While tiles come into view, the screen's bottom edge is where
         // drawing them can stop; tiles drawn ahead are drawn whole.
         let bottom = ahead.is_empty().then_some(offset + self.size[1] as f32);
+        if std::env::var("PRISM_TRACE").is_ok() { eprintln!("TRACE pre {:.1}", self.pre.elapsed().as_secs_f64()*1e3); }
         let t0 = Instant::now();
         self.draw_tiles(gpu, &drawing, bottom);
         gpu.wait();
