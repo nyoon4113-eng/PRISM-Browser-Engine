@@ -6,8 +6,10 @@
 //! to draw it (CSS 2.1 appendix E).
 
 use crate::color::{Rgba, rgba};
+use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
-use prism_css::{Value, kw};
+use crate::pictures::{Area, Pictures};
+use prism_css::{Image, Value, kw};
 use prism_dom::Dom;
 use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
 use std::cmp::Ordering;
@@ -81,6 +83,43 @@ pub enum ItemKind {
         colors: [Rgba; 4],
         styles: [u8; 4],
     },
+    /// A rectangle with rounded corners (`border-radius`): the radii of
+    /// the top-left, top-right, bottom-right and bottom-left corners. It
+    /// is filled with `fill`, and a border `border` pixels wide in
+    /// `border_color` runs around the inside of its edge.
+    Rounded {
+        fill: Rgba,
+        radii: [f32; 4],
+        border: f32,
+        border_color: Rgba,
+    },
+    /// A shadow under a box (`box-shadow`): the rounded rectangle `shape`
+    /// in `color`, blurred by `blur` pixels. The item's rectangle takes in
+    /// the blur. Nothing is drawn inside `hole`, the box's own border box
+    /// with corners `hole_radii`: an outer shadow only shows outside it.
+    Shadow {
+        color: Rgba,
+        shape: [f32; 4],
+        radii: [f32; 4],
+        blur: f32,
+        hole: [f32; 4],
+        hole_radii: [f32; 4],
+    },
+    /// A gradient filling the rectangle, with rounded corners.
+    Gradient { blend: Arc<Blend>, radii: [f32; 4] },
+    /// A shape from an `<svg>` picture, filled or stroked.
+    Shape(Arc<crate::svg::Outline>),
+    /// A decoded picture (a PNG or GIF from `url(...)`): its first copy
+    /// fills `place` (x, y, width, height), and copies repeat from it
+    /// across and down where `repeat` says, inside the item's rectangle.
+    /// `key` names the picture and stays the same each time the page is
+    /// painted, so the GPU stage can keep it uploaded.
+    Picture {
+        picture: Arc<prism_image::Picture>,
+        key: u64,
+        place: [f32; 4],
+        repeat: [bool; 2],
+    },
     /// Glyphs of one font: the shaper's key for the font, its size in
     /// pixels, and a range of [`DisplayList::glyphs`].
     Glyphs {
@@ -104,6 +143,7 @@ impl DisplayList {
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
         let mut b = Builder {
             page,
+            dom,
             list: DisplayList {
                 size: page.viewport,
                 background: [255; 4],
@@ -111,6 +151,7 @@ impl DisplayList {
                 ..DisplayList::default()
             },
             canvas_from: NONE,
+            pictures: Pictures::default(),
         };
         if page.boxes.is_empty() {
             return b.list;
@@ -285,10 +326,12 @@ enum Role {
 
 struct Builder<'a> {
     page: &'a Page,
+    dom: &'a Dom,
     list: DisplayList,
     /// The box whose background became the canvas's, so it is not painted
     /// again.
     canvas_from: u32,
+    pictures: Pictures,
 }
 
 impl Builder<'_> {
@@ -494,17 +537,125 @@ impl Builder<'_> {
         }
         let o = &self.page.out[b as usize];
         let rect = [o.page[0], o.page[1], o.w, o.h];
+        let radii = radii(&d.style.css, o.w, o.h);
+        let round = radii.iter().any(|&r| r > 0.0);
+        for (covers, kind) in decor::shadows(&d.style.css, rect, radii) {
+            out.push(Item {
+                rect: covers,
+                group,
+                kind,
+            });
+        }
         if b != self.canvas_from {
             let color = background(self.page, b);
             if color[3] > 0 {
-                out.push(Item {
-                    rect,
-                    group,
-                    kind: ItemKind::Fill(color),
-                });
+                let kind = match round {
+                    true => ItemKind::Rounded {
+                        fill: color,
+                        radii,
+                        border: 0.0,
+                        border_color: [0; 4],
+                    },
+                    false => ItemKind::Fill(color),
+                };
+                out.push(Item { rect, group, kind });
+            }
+            self.layers(b, rect, radii, group, out);
+        }
+        let start = out.len();
+        self.border(b, rect, o.border, group, out);
+        self.picture(b, rect, group, out);
+        // A rounded box's border follows its corners when it is the same
+        // solid line all round; other borders keep square corners for now.
+        if let Some(item) = out.get_mut(start)
+            && round
+            && let ItemKind::Border {
+                widths,
+                colors,
+                styles,
+            } = item.kind
+            && widths.iter().all(|&w| w == widths[0])
+            && colors.iter().all(|&c| c == colors[0])
+            && styles.iter().all(|&s| s == kw::border_top_style::SOLID)
+        {
+            item.kind = ItemKind::Rounded {
+                fill: [0; 4],
+                radii,
+                border: widths[0],
+                border_color: colors[0],
+            };
+        }
+    }
+
+    /// The `background-image` layers of a box, bottom one first, or the
+    /// `mask-image` layers its background color shows through.
+    fn layers(&mut self, b: u32, rect: [f32; 4], radii: [f32; 4], group: u32, out: &mut Vec<Item>) {
+        let page = self.page;
+        let css = &page.boxes.get(b).style.css;
+        let e = page.out[b as usize].border;
+        let padding = [
+            rect[0] + e[3],
+            rect[1] + e[0],
+            rect[2] - e[1] - e[3],
+            rect[3] - e[0] - e[2],
+        ];
+        let mut area = Area {
+            origin: padding,
+            clip: rect,
+            group,
+        };
+        let (list, tint) = match masked(css) {
+            false => (css.background_image(), None),
+            true => {
+                let color = rgba(css.background_color());
+                area.origin = rect;
+                (css.mask_image(), Some(color).filter(|c| c[3] > 0))
+            }
+        };
+        let Value::List(list) = list else { return };
+        if masked(css) && tint.is_none() {
+            return;
+        }
+        // The first layer is drawn on top, so it comes last.
+        for (i, v) in list.iter().enumerate().rev() {
+            let Value::Image(image) = v else { continue };
+            match &**image {
+                Image::Gradient(g) if tint.is_none() => {
+                    if let Some(kind) = decor::gradient(g, rect, radii) {
+                        out.push(Item { rect, group, kind });
+                    }
+                }
+                Image::Url(url) => self.pictures.layer(url, css, i, tint, &area, out),
+                Image::Gradient(_) => {}
             }
         }
-        self.border(b, rect, o.border, group, out);
+    }
+
+    /// The shapes of an `<svg>` box, inside its padding and border.
+    fn picture(&self, b: u32, rect: [f32; 4], group: u32, out: &mut Vec<Item>) {
+        let d = self.page.boxes.get(b);
+        let Some(node) = d.node.filter(|_| d.kind == Kind::Replaced) else {
+            return;
+        };
+        if !self.dom.name(node).eq_ignore_ascii_case("svg") {
+            return;
+        }
+        let o = &self.page.out[b as usize];
+        let [p, e] = [o.padding, o.border];
+        let content = [
+            rect[0] + p[3] + e[3],
+            rect[1] + p[0] + e[0],
+            rect[2] - p[1] - p[3] - e[1] - e[3],
+            rect[3] - p[0] - p[2] - e[0] - e[2],
+        ];
+        let css = &d.style.css;
+        for outline in crate::svg::outlines(self.dom, node, content, css.color(), css.fill()) {
+            out.push(Item {
+                rect,
+                group,
+                kind: ItemKind::Shape(Arc::new(outline)),
+            });
+        }
     }
 
     fn border(&self, b: u32, rect: [f32; 4], widths: [f32; 4], group: u32, out: &mut Vec<Item>) {
@@ -706,7 +857,47 @@ struct Text {
 }
 
 fn background(page: &Page, b: u32) -> Rgba {
-    rgba(page.boxes.get(b).style.css.background_color())
+    let css = &page.boxes.get(b).style.css;
+    match masked(css) {
+        true => [0; 4],
+        false => rgba(css.background_color()),
+    }
+}
+
+/// Whether the box shows only through a `mask-image`, like the icons many
+/// sites draw as a colored square cut to an SVG's shape. Its background
+/// color is drawn as the mask's pictures, in `pictures`; a plain square
+/// of color is further from the page than nothing.
+fn masked(css: &prism_css::ComputedStyle) -> bool {
+    matches!(css.mask_image(), Value::List(l) if l.iter().any(|v| matches!(v, Value::Image(_))))
+}
+
+/// The radii of a box's corners in pixels, shrunk together when
+/// neighbouring corners would overlap, as CSS says.
+fn radii(css: &prism_css::ComputedStyle, w: f32, h: f32) -> [f32; 4] {
+    let r = [
+        css.border_top_left_radius(),
+        css.border_top_right_radius(),
+        css.border_bottom_right_radius(),
+        css.border_bottom_left_radius(),
+    ]
+    .map(|v| match v {
+        Value::Px(px) => *px,
+        Value::Percent(p) => p / 100.0 * w.min(h),
+        Value::PxPercent(px, p) => px + p / 100.0 * w.min(h),
+        _ => 0.0,
+    });
+    let fit = [
+        w / (r[0] + r[1]),
+        h / (r[1] + r[2]),
+        w / (r[2] + r[3]),
+        h / (r[3] + r[0]),
+    ];
+    let f = fit
+        .into_iter()
+        .filter(|f| f.is_finite())
+        .fold(1.0, f32::min);
+    r.map(|x| x * f)
 }
 
 fn visible(css: &prism_css::ComputedStyle) -> bool {

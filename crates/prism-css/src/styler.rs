@@ -22,9 +22,9 @@
 
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
-use crate::hints;
 use crate::props::Prop;
-use crate::sheet::{Decl, Declarations, Sheet};
+use crate::shadow::{self, Tree};
+use crate::sheet::{Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
 use prism_core::{
     Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
@@ -80,8 +80,6 @@ struct Shared {
 struct State {
     /// The page, moved in for the length of a pass.
     dom: Dom,
-    /// The page's atoms for presentational hints, found anew each pass.
-    hint_atoms: hints::Atoms,
     cascade: Cascade,
     /// The user-agent sheet, read once for the viewport width it was read
     /// at, since it never changes.
@@ -150,12 +148,11 @@ thread_local! {
 static PASSES: AtomicU64 = AtomicU64::new(1);
 
 struct Cached {
-    /// The parent style, matched rules, `style=""` text and hints, to
-    /// check that a hit is real.
+    /// The parent style, matched rules and `style=""` text, to check that
+    /// a hit is real.
     parent: Arc<ComputedStyle>,
     matched: Vec<u32>,
     inline: Box<str>,
-    hints: Box<str>,
     style: Arc<ComputedStyle>,
     hash: u64,
 }
@@ -207,7 +204,6 @@ impl Styler {
         let shared = Arc::new(Shared {
             state: RwLock::new(State {
                 dom: Dom::new(),
-                hint_atoms: hints::Atoms::default(),
                 cascade: Cascade::default(),
                 ua: None,
                 env,
@@ -257,8 +253,17 @@ impl Styler {
     /// Reads the page's `<style>` elements and styles every element.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let width = self.read().env.viewport.0;
+        let shadows = shadow::flatten(dom);
         let texts = sheet_texts(dom, width);
-        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let tree = |scope: &Option<Box<str>>| match scope {
+            Some(id) => Tree::Shadow((**id).into()),
+            None if shadows => Tree::Outer,
+            None => Tree::Document,
+        };
+        let sheets = texts
+            .iter()
+            .map(|(t, scope)| Sheet::parse_in(t, width, tree(scope)))
+            .collect();
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -347,7 +352,7 @@ impl Styler {
                 let parent_stale = dom.parent(n).is_some_and(|p| dom.dirty(p) & STYLE != 0);
                 let moved = dom.style(n).is_none() || parent_stale;
                 seeds.push((n, moved));
-                // A table's `cellpadding` and `border` are hints for its cells.
+                // A table's `cellspacing` and `border` are hints for its cells.
                 if dom.name(n) == "table" {
                     let cells = dom
                         .descendants(n)
@@ -379,6 +384,33 @@ impl Styler {
     /// The style record with this number, as stored in the style column.
     pub fn record(&self, number: u32) -> Arc<ComputedStyle> {
         self.read().records[number as usize].0.clone()
+    }
+
+    /// The style and text of element `el`'s `::before` (with
+    /// [`BEFORE`](crate::BEFORE)) or `::after` box, if it has one: some rule
+    /// styles it, and its `content` is not `normal` or `none`. Worked out
+    /// when asked, since few elements have them; `el` must be styled.
+    pub fn pseudo(&self, dom: &Dom, el: NodeId, which: u8) -> Option<(Arc<ComputedStyle>, String)> {
+        let st = self.read();
+        if !st.cascade.styles_pseudo(which) {
+            return None;
+        }
+        let ancestors = st.filters.get(dom.parent(el)?.index())?;
+        let matched = st
+            .cascade
+            .matched_for(which, el, dom, ancestors, &mut Vec::new());
+        if matched.is_empty() {
+            return None;
+        }
+        let declared = st.cascade.values(&matched, &[], &[]);
+        let custom = st.cascade.vars(&matched, &[]);
+        let own = &st.records[dom.style(el)? as usize].0;
+        let style = ComputedStyle::compute(&declared, &custom, own, false, &st.env);
+        let crate::Value::List(_) = style.content() else {
+            return None;
+        };
+        let text = crate::content::text(style.content(), dom, el);
+        Some((Arc::new(style), text))
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
@@ -414,7 +446,6 @@ impl Styler {
             let mut st = self.write();
             st.pass = PASSES.fetch_add(1, Ordering::Relaxed);
             std::mem::swap(&mut st.dom, dom);
-            st.hint_atoms = hints::Atoms::new(&st.dom);
         }
         // Subtrees to style whole, once all the levels above them are done.
         let mut subtrees = Vec::new();
@@ -564,24 +595,24 @@ impl Worker {
     ) {
         let filter = filter_of(ancestors, el, &st.dom);
         let outer = st.cascade.outer_names(el, &st.dom);
-        let share = |c: &&Candidate| st.can_share(c, el, ancestors);
-        let (style, hash, shared) = match self.recent.iter().find(share) {
-            Some(c) => (c.style.clone(), c.hash, true),
-            None => {
-                let (style, hash) =
-                    st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
-                if self.recent.len() == SHARE_CANDIDATES {
-                    self.recent.remove(0);
+        let (style, hash, shared) =
+            match self.recent.iter().find(|c| st.can_share(c, el, ancestors)) {
+                Some(c) => (c.style.clone(), c.hash, true),
+                None => {
+                    let (style, hash) =
+                        st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                    if self.recent.len() == SHARE_CANDIDATES {
+                        self.recent.remove(0);
+                    }
+                    self.recent.push(Candidate {
+                        node: el,
+                        style: style.clone(),
+                        hash,
+                        tested: self.tested.clone(),
+                    });
+                    (style, hash, false)
                 }
-                self.recent.push(Candidate {
-                    node: el,
-                    style: style.clone(),
-                    hash,
-                    tested: self.tested.clone(),
-                });
-                (style, hash, false)
-            }
-        };
+            };
         self.out.push(Styled {
             node: el,
             style,
@@ -625,15 +656,15 @@ impl State {
     /// Style sharing: `el` can take a recent element's style if both have
     /// the same parent and tag, and the same values for every attribute a
     /// rule could test (`id`, `class`, `style` and those named in
-    /// attribute selectors). Then every rule matches both the same way,
-    /// except rules that look at siblings or children, so those few are
-    /// tried again on `el`.
+    /// attribute selectors) or a presentational hint reads (`align`).
+    /// Then every rule matches both the same way, except rules that look
+    /// at siblings or children, so those few are tried again on `el`.
     fn can_share(&self, c: &Candidate, el: NodeId, ancestors: &Bloom) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let tested = |n: NodeId| {
             dom.attrs(n)
-                .filter(|(name, _)| self.cascade.tests_attr(name))
+                .filter(|(name, _)| self.cascade.tests_attr(name) || crate::hints::reads(name))
         };
         dom.parent(c.node) == Some(parent)
             && dom.name(c.node) == dom.name(el)
@@ -658,16 +689,17 @@ impl State {
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
         let matched = self.cascade.matched(el, dom, ancestors, tested);
-        let hints = hints::of(dom, el, &self.hint_atoms);
-        let hint_decls = match hints.as_str() {
-            "" => Declarations(Vec::new()),
-            text => Declarations::parse(text),
+        let hint_text = crate::hints::hints(dom, el, dom.quirks());
+        let hints = match hint_text.as_str() {
+            "" => Vec::new(),
+            text => Declarations::parse(text).0,
         };
-        let compute = |matched: &[u32], inline: &[Decl]| {
-            let (declared, customs) = self.cascade.values(matched, &hint_decls.0, inline);
+        let compute = |matched: &[u32], inline: &Declarations| {
+            let declared = self.cascade.values(matched, &hints, &inline.0);
+            let custom = self.cascade.vars(matched, &inline.1);
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
-                &customs,
+                &custom,
                 parent_style,
                 root,
                 &self.env,
@@ -678,25 +710,31 @@ impl State {
         // The cache does not tell the root from other elements, and there
         // is only one root anyway.
         if root {
-            let inline = dom.attr(el, "style").map(Declarations::parse);
-            return compute(&matched, inline.as_ref().map_or(&[], |d| &d.0));
+            let inline = Declarations::parse(dom.attr(el, "style").unwrap_or(""));
+            return compute(&matched, &inline);
         }
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
-        let text = dom.attr(el, "style").unwrap_or("");
-        let key = hash_of(&(parent_hash, &matched, text, &hints));
+        let style_text = dom.attr(el, "style").unwrap_or("");
+        // Hints are part of the key too, after a character no CSS holds.
+        let both;
+        let text = match hint_text.as_str() {
+            "" => style_text,
+            hint => {
+                both = format!("{style_text}\u{0}{hint}");
+                &both
+            }
+        };
+        let key = hash_of(&(parent_hash, &matched, text));
         let hit = |c: &&Cached| {
-            equal(&c.parent, parent_style)
-                && c.matched == matched
-                && *c.inline == *text
-                && *c.hints == *hints
+            equal(&c.parent, parent_style) && c.matched == matched && *c.inline == *text
         };
         if let Some(c) = cache.hits.get(&key).filter(hit) {
             return (c.style.clone(), c.hash);
         }
-        let (mut style, hash) = match text {
-            "" => compute(&matched, &[]),
-            _ => compute(&matched, &Declarations::parse(text).0),
+        let (mut style, hash) = match style_text {
+            "" => compute(&matched, &Declarations(Vec::new(), Vec::new())),
+            _ => compute(&matched, &Declarations::parse(style_text)),
         };
         match cache.styles.get(&hash) {
             Some(same) if **same == *style => style = same.clone(),
@@ -708,7 +746,6 @@ impl State {
             parent: parent_style.clone(),
             matched,
             inline: text.into(),
-            hints: hints.as_str().into(),
             style: style.clone(),
             hash,
         });
@@ -858,9 +895,10 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         .filter(move |&c| dom.kind(c) == NodeKind::Element)
 }
 
-/// The text of the page's `<style>` sheets, in page order. Sheets for
+/// The text of the page's `<style>` sheets, in page order, each with the
+/// number of the shadow tree it is in, if any. Sheets for
 /// other media (like `media="print"`) and of other types are left out.
-fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
+fn sheet_texts(dom: &Dom, width: f32) -> Vec<(String, Option<Box<str>>)> {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
         .filter(|&n| {
@@ -871,6 +909,9 @@ fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
             dom.attr(n, "media")
                 .is_none_or(|m| crate::sheet::media_holds(m, width))
         })
-        .map(|n| dom.children(n).map(|c| dom.name(c)).collect())
+        .map(|n| {
+            let text = dom.children(n).map(|c| dom.name(c)).collect();
+            (text, dom.attr(n, shadow::SCOPE).map(Into::into))
+        })
         .collect()
 }

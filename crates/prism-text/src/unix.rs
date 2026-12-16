@@ -28,14 +28,14 @@ pub(crate) fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-const SANS: &[&str] = &["liberation sans", "noto sans", "dejavu sans"];
+const SANS: &[&str] = &["liberation sans", "arimo", "noto sans", "dejavu sans"];
 
 /// The families to try for each generic family, in the order of
 /// `prism_css::GENERIC_FAMILIES`.
 pub(crate) const GENERIC: [&[&str]; 7] = [
-    &["liberation serif", "noto serif", "dejavu serif"],
+    &["liberation serif", "tinos", "noto serif", "dejavu serif"],
     SANS,
-    &["noto sans mono", "dejavu sans mono", "liberation mono"],
+    &["dejavu sans mono", "liberation mono", "noto sans mono"],
     SANS,
     SANS,
     SANS,

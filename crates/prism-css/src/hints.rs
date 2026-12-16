@@ -2,266 +2,335 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Presentational hints: old HTML attributes that set style, like
-//! `<table cellspacing="0">` or `<td width="50" nowrap>`.
+//! Presentational hints: old HTML attributes that style their element,
+//! like `<td bgcolor="#f60">`, `<table width="85%">` and `<font
+//! color=red>`.
 //!
-//! The HTML standard (section 15, "Rendering") turns each of these into a
-//! CSS declaration. They count as author declarations that come before
-//! every author rule, so any rule in a style sheet still wins over them,
-//! while they win over PRISM's own built-in sheet.
+//! Each hint becomes a CSS declaration. They beat the user-agent sheet
+//! and lose to every rule of the page, as if they came first among the
+//! page's own rules with no specificity at all.
 //!
-//! [`of`] writes an element's hints as CSS text, which the styler reads
-//! like a `style=""` attribute. Most elements have none, and then the text
-//! stays empty and nothing is allocated.
+//! Attribute text is never pasted into CSS as it is: each value is read
+//! as a color, a length or a word first, so `bgcolor="red; color: blue"`
+//! is not two declarations.
 
-use prism_dom::{Atom, Dom, NodeId};
+use prism_dom::{Dom, NodeId};
 use std::fmt::Write;
 
-/// The kinds of element that take hints.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Table,
-    Cell,
-    Row,
-    Group,
-    Col,
-    Body,
-    Font,
-    Block,
-}
-
-/// The tags that take hints, and their kinds.
-const TAGS: [(&str, Kind); 19] = [
-    ("table", Kind::Table),
-    ("td", Kind::Cell),
-    ("th", Kind::Cell),
-    ("tr", Kind::Row),
-    ("tbody", Kind::Group),
-    ("thead", Kind::Group),
-    ("tfoot", Kind::Group),
-    ("col", Kind::Col),
-    ("colgroup", Kind::Col),
-    ("body", Kind::Body),
-    ("font", Kind::Font),
-    ("div", Kind::Block),
-    ("p", Kind::Block),
-    ("h1", Kind::Block),
-    ("h2", Kind::Block),
-    ("h3", Kind::Block),
-    ("h4", Kind::Block),
-    ("h5", Kind::Block),
-    ("h6", Kind::Block),
-];
-
-/// The attributes that can give hints. The cascade counts them among the
-/// attributes rules test, so style sharing compares them too.
-pub const NAMES: [&str; 12] = [
-    "width",
-    "height",
-    "cellspacing",
-    "cellpadding",
-    "border",
-    "bgcolor",
+/// The attributes hints read on the element itself. Two elements that
+/// differ in one of them can differ in style, so they cannot share one.
+const READ: [&str; 14] = [
     "align",
-    "valign",
-    "nowrap",
-    "text",
+    "bgcolor",
+    "border",
+    "cellspacing",
     "color",
     "face",
+    "height",
+    "hspace",
+    "nowrap",
+    "size",
+    "text",
+    "valign",
+    "vspace",
+    "width",
 ];
 
-/// The tags and attribute names above as the page's atoms, looked up once
-/// per styling pass, so checking an element compares numbers, not text.
-/// A name the page never uses has no atom, and no element can have it.
-/// One bit per atom number modulo 64 turns down most atoms at once.
-#[derive(Default)]
-pub struct Atoms {
-    tags: Vec<(Atom, Kind)>,
-    tag_bits: u64,
-    names: Vec<Atom>,
-    name_bits: u64,
+/// Whether hints read attribute `name`.
+pub(crate) fn reads(name: &str) -> bool {
+    READ.contains(&name)
 }
 
-impl Atoms {
-    pub fn new(dom: &Dom) -> Atoms {
-        let words = dom.words();
-        let tags: Vec<(Atom, Kind)> = TAGS
-            .iter()
-            .filter_map(|&(t, k)| Some((words.find(t)?, k)))
-            .collect();
-        let names: Vec<Atom> = NAMES.iter().filter_map(|n| words.find(n)).collect();
-        Atoms {
-            tag_bits: tags.iter().fold(0, |b, t| b | bit(t.0)),
-            tags,
-            name_bits: names.iter().fold(0, |b, &n| b | bit(n)),
-            names,
-        }
-    }
-}
-
-/// An atom's bit in the filters of [`Atoms`].
-fn bit(atom: Atom) -> u64 {
-    1 << (atom.number() % 64)
-}
-
-/// The hints of element `el`, as CSS declarations.
-pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
+/// The CSS text of `el`'s presentational hints, empty if it has none.
+/// `quirks` says the page has no `<!DOCTYPE>`.
+pub(crate) fn hints(dom: &Dom, el: NodeId, quirks: bool) -> String {
     let mut out = String::new();
-    let tag = dom.name_atom(el);
-    if atoms.tag_bits & bit(tag) == 0 {
-        return out;
-    }
-    let Some(&(_, kind)) = atoms.tags.iter().find(|t| t.0 == tag) else {
-        return out;
-    };
-    let words = dom.words();
-    // Only attributes that can give hints, as text.
-    let attrs = |n: NodeId| {
-        dom.attr_atoms(n)
-            .iter()
-            .filter(|a| atoms.name_bits & bit(a.0) != 0 && atoms.names.contains(&a.0))
-            .map(|&(name, value)| (words.get(name), words.get(value)))
-    };
-    if kind == Kind::Cell
-        && let Some(table) = table_of(dom, el)
-    {
-        for (name, value) in attrs(table) {
-            match name {
-                "cellpadding" => {
-                    if let Some(px) = integer(value) {
-                        let _ = write!(out, "padding:{px}px;");
-                    }
-                }
-                "border" if integer(value) != Some(0) => {
-                    out.push_str("border-width:1px;border-style:inset;");
+    let attr = |name: &str| dom.attr(el, name);
+    match dom.name(el) {
+        "body" => {
+            put(
+                &mut out,
+                "background-color",
+                attr("bgcolor").and_then(color),
+            );
+            put(&mut out, "color", attr("text").and_then(color));
+        }
+        "table" => {
+            put(
+                &mut out,
+                "background-color",
+                attr("bgcolor").and_then(color),
+            );
+            put(&mut out, "width", attr("width").and_then(length));
+            put(&mut out, "height", attr("height").and_then(length));
+            put(
+                &mut out,
+                "border-spacing",
+                attr("cellspacing")
+                    .and_then(pixels)
+                    .map(|n| format!("{n}px")),
+            );
+            if let Some(n) = attr("border").map(|b| pixels(b).unwrap_or(1)) {
+                put(
+                    &mut out,
+                    "border",
+                    (n > 0).then(|| format!("{n}px outset grey")),
+                );
+            }
+            match attr("align").map(str::to_ascii_lowercase).as_deref() {
+                Some("left") => put(&mut out, "float", Some("left".into())),
+                Some("right") => put(&mut out, "float", Some("right".into())),
+                Some("center") => {
+                    put(&mut out, "margin-left", Some("auto".into()));
+                    put(&mut out, "margin-right", Some("auto".into()));
                 }
                 _ => {}
             }
-        }
-    }
-    let row = matches!(kind, Kind::Cell | Kind::Row | Kind::Group);
-    for (name, value) in attrs(el) {
-        match (kind, name) {
-            (Kind::Table | Kind::Cell, "width") => dimension(&mut out, name, value, false),
-            (Kind::Table | Kind::Row, "height") => dimension(&mut out, name, value, true),
-            (Kind::Cell, "height") => dimension(&mut out, name, value, false),
-            (Kind::Col, "width") => dimension(&mut out, name, value, true),
-            (Kind::Table, "cellspacing") => dimension(&mut out, "border-spacing", value, true),
-            (Kind::Table, "border") => {
-                let px = integer(value).unwrap_or(1);
-                let _ = write!(out, "border-width:{px}px;border-style:outset;");
-            }
-            (Kind::Table, "align") => {
-                let v = value.trim();
-                if v.eq_ignore_ascii_case("center") {
-                    out.push_str("margin-left:auto;margin-right:auto;");
-                } else if v.eq_ignore_ascii_case("left") {
-                    out.push_str("float:left;");
-                } else if v.eq_ignore_ascii_case("right") {
-                    out.push_str("float:right;");
-                }
-            }
-            (Kind::Cell, "nowrap") => out.push_str("white-space:nowrap;"),
-            (_, "align") if row || kind == Kind::Block => {
-                keyword(
-                    &mut out,
-                    "text-align",
-                    value,
-                    &["left", "right", "center", "justify"],
+            if quirks {
+                // Old pages expect tables not to take these from around them.
+                out.push_str(
+                    "font-size:medium;font-weight:normal;font-style:normal;\
+                     line-height:normal;white-space:normal;text-align:start;",
                 );
             }
-            (_, "valign") if row => {
-                let ks = ["top", "middle", "bottom", "baseline"];
-                keyword(&mut out, "vertical-align", value, &ks);
-            }
-            (Kind::Table | Kind::Body, "bgcolor") => color(&mut out, "background-color", value),
-            (_, "bgcolor") if row => color(&mut out, "background-color", value),
-            (Kind::Body, "text") | (Kind::Font, "color") => color(&mut out, "color", value),
-            (Kind::Font, "face") if safe(value) => {
-                let _ = write!(out, "font-family:{value};");
-            }
-            _ => {}
         }
+        "tr" | "thead" | "tbody" | "tfoot" => {
+            put(
+                &mut out,
+                "background-color",
+                attr("bgcolor").and_then(color),
+            );
+            put(&mut out, "text-align", attr("align").and_then(align));
+            put(&mut out, "vertical-align", attr("valign").and_then(valign));
+            put(&mut out, "height", attr("height").and_then(length));
+        }
+        "td" | "th" => {
+            put(
+                &mut out,
+                "background-color",
+                attr("bgcolor").and_then(color),
+            );
+            put(&mut out, "width", attr("width").and_then(length));
+            put(&mut out, "height", attr("height").and_then(length));
+            put(&mut out, "text-align", attr("align").and_then(align));
+            put(&mut out, "vertical-align", attr("valign").and_then(valign));
+            if attr("nowrap").is_some() {
+                put(&mut out, "white-space", Some("nowrap".into()));
+            }
+            if let Some(table) = table_of(dom, el) {
+                let padding = dom.attr(table, "cellpadding").and_then(pixels);
+                put(&mut out, "padding", padding.map(|n| format!("{n}px")));
+                let border = dom.attr(table, "border").map(|b| pixels(b).unwrap_or(1));
+                if border.is_some_and(|n| n > 0) {
+                    put(&mut out, "border", Some("1px inset grey".into()));
+                }
+            }
+        }
+        "col" | "colgroup" => put(&mut out, "width", attr("width").and_then(length)),
+        // An <svg>'s width and height are CSS lengths, in any unit.
+        "svg" => {
+            put(&mut out, "width", attr("width").and_then(unit_length));
+            put(&mut out, "height", attr("height").and_then(unit_length));
+        }
+        // Not <canvas>: its width and height size its drawing surface,
+        // which gives it a natural size and ratio instead.
+        "img" | "iframe" | "video" | "embed" | "object" => {
+            put(&mut out, "width", attr("width").and_then(length));
+            put(&mut out, "height", attr("height").and_then(length));
+            if dom.name(el) == "img" {
+                match attr("align").map(str::to_ascii_lowercase).as_deref() {
+                    Some("left") => put(&mut out, "float", Some("left".into())),
+                    Some("right") => put(&mut out, "float", Some("right".into())),
+                    Some(word) => put(&mut out, "vertical-align", valign(word)),
+                    None => {}
+                }
+                let px = |n: u32| format!("{n}px");
+                put(
+                    &mut out,
+                    "border-width",
+                    attr("border").and_then(pixels).map(px),
+                );
+                let side = |v: u32| format!("{v}px");
+                put(
+                    &mut out,
+                    "margin-left",
+                    attr("hspace").and_then(pixels).map(side),
+                );
+                put(
+                    &mut out,
+                    "margin-right",
+                    attr("hspace").and_then(pixels).map(side),
+                );
+                put(
+                    &mut out,
+                    "margin-top",
+                    attr("vspace").and_then(pixels).map(side),
+                );
+                put(
+                    &mut out,
+                    "margin-bottom",
+                    attr("vspace").and_then(pixels).map(side),
+                );
+            }
+        }
+        "hr" => put(&mut out, "width", attr("width").and_then(length)),
+        "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption" | "legend" => {
+            put(&mut out, "text-align", attr("align").and_then(align));
+        }
+        "font" => {
+            put(&mut out, "color", attr("color").and_then(color));
+            put(&mut out, "font-family", attr("face").and_then(face));
+            put(&mut out, "font-size", attr("size").and_then(font_size));
+        }
+        _ => {}
     }
     out
 }
 
-/// A keyword attribute: writes `prop:keyword;` when the value is one of
-/// `keywords`, in any case.
-fn keyword(out: &mut String, prop: &str, value: &str, keywords: &[&str]) {
-    let v = value.trim();
-    if let Some(k) = keywords.iter().find(|k| v.eq_ignore_ascii_case(k)) {
-        let _ = write!(out, "{prop}:{k};");
+fn put(out: &mut String, prop: &str, value: Option<String>) {
+    if let Some(v) = value {
+        let _ = write!(out, "{prop}:{v};");
     }
 }
 
-/// The table a cell belongs to: the nearest `table` above it, as long as
-/// no other cell comes first (a cell inside a cell belongs to the inner
-/// table only).
+/// The table a cell belongs to: up through its row and row group.
 fn table_of(dom: &Dom, cell: NodeId) -> Option<NodeId> {
-    let mut at = dom.parent(cell)?;
-    loop {
-        match dom.name(at) {
-            "table" => return Some(at),
-            "tr" | "tbody" | "thead" | "tfoot" => at = dom.parent(at)?,
+    let mut at = cell;
+    for _ in 0..3 {
+        at = dom.parent(at)?;
+        if dom.name(at) == "table" {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// A color attribute: a name, or hex digits with or without `#`.
+fn color(v: &str) -> Option<String> {
+    let v = v.trim();
+    let bare = v.strip_prefix('#').unwrap_or(v);
+    if bare.is_empty() || !bare.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let hex = bare.chars().all(|c| c.is_ascii_hexdigit());
+    Some(match (hex, bare.len()) {
+        (true, 3 | 6) => format!("#{bare}"),
+        _ if v.starts_with('#') => return None,
+        _ => bare.to_owned(),
+    })
+}
+
+/// A width or height: a number of pixels, or a percentage.
+fn length(v: &str) -> Option<String> {
+    let v = v.trim();
+    let digits = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let n: f32 = v[..digits].parse().ok()?;
+    let unit = if v[digits..].starts_with('%') {
+        "%"
+    } else {
+        "px"
+    };
+    Some(format!("{n}{unit}"))
+}
+
+/// A length with its own unit, like `3em` or `24`, for `<svg>`.
+fn unit_length(v: &str) -> Option<String> {
+    let v = v.trim();
+    let digits = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let n: f32 = v[..digits].parse().ok()?;
+    let unit = v[digits..].trim().to_ascii_lowercase();
+    const UNITS: [&str; 12] = [
+        "", "px", "%", "em", "rem", "ex", "pt", "pc", "cm", "mm", "in", "vw",
+    ];
+    UNITS
+        .contains(&unit.as_str())
+        .then(|| format!("{n}{}", if unit.is_empty() { "px" } else { &unit }))
+}
+
+/// A whole number of pixels, like `cellpadding="4"`.
+fn pixels(v: &str) -> Option<u32> {
+    let v = v.trim();
+    let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    v[..digits].parse().ok()
+}
+
+fn align(v: &str) -> Option<String> {
+    let word = v.trim().to_ascii_lowercase();
+    ["left", "right", "center", "justify"]
+        .contains(&word.as_str())
+        .then_some(word)
+}
+
+fn valign(v: &str) -> Option<String> {
+    let word = v.trim().to_ascii_lowercase();
+    Some(
+        match word.as_str() {
+            "top" | "texttop" => "top",
+            "middle" | "center" | "absmiddle" => "middle",
+            "bottom" | "absbottom" => "bottom",
+            "baseline" => "baseline",
             _ => return None,
         }
-    }
+        .into(),
+    )
 }
 
-/// HTML's "rules for parsing non-negative integers": spaces, an optional
-/// `+`, then digits. Anything after the digits is ignored.
-fn integer(text: &str) -> Option<u32> {
-    let t = text.trim_start();
-    let t = t.strip_prefix('+').unwrap_or(t);
-    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    t[..digits].parse().ok()
+const GENERIC: [&str; 6] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+];
+
+/// `<font face="Verdana, Arial">`: names in quotes, between commas.
+fn face(v: &str) -> Option<String> {
+    let names: Vec<String> = v
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .filter(|n| {
+            n.chars()
+                .all(|c| c.is_alphanumeric() || c == ' ' || c == '-')
+        })
+        .map(
+            |n| match GENERIC.contains(&n.to_ascii_lowercase().as_str()) {
+                true => n.to_ascii_lowercase(),
+                false => format!("\"{n}\""),
+            },
+        )
+        .collect();
+    (!names.is_empty()).then(|| names.join(","))
 }
 
-/// HTML's "rules for parsing dimension values": a number of pixels, or a
-/// percentage when a `%` follows. Writes `prop:value;` when it parses,
-/// and when it is zero only if `zero` allows it.
-fn dimension(out: &mut String, prop: &str, value: &str, zero: bool) {
-    let t = value.trim_start();
-    let t = t.strip_prefix('+').unwrap_or(t);
-    let whole = t.bytes().take_while(u8::is_ascii_digit).count();
-    if whole == 0 {
-        return;
-    }
-    let mut end = whole;
-    if t[end..].starts_with('.') {
-        let frac = t[end + 1..].bytes().take_while(u8::is_ascii_digit).count();
-        if frac > 0 {
-            end += 1 + frac;
-        }
-    }
-    let Ok(n) = t[..end].parse::<f32>() else {
-        return;
+/// `<font size>`: 1 to 7, or a step up or down from 3.
+fn font_size(v: &str) -> Option<String> {
+    let v = v.trim();
+    let (sign, rest) = match v.as_bytes().first()? {
+        b'+' => (1, &v[1..]),
+        b'-' => (-1, &v[1..]),
+        _ => (0, v),
     };
-    if n == 0.0 && !zero {
-        return;
-    }
-    let unit = if t[end..].starts_with('%') { "%" } else { "px" };
-    let _ = write!(out, "{prop}:{n}{unit};");
-}
-
-/// A color attribute. Old pages often leave the `#` off hex colors, so
-/// three or six hex digits get one.
-fn color(out: &mut String, prop: &str, value: &str) {
-    let v = value.trim();
-    if v.is_empty() || !safe(v) {
-        return;
-    }
-    let bare_hex = matches!(v.len(), 3 | 6) && v.bytes().all(|b| b.is_ascii_hexdigit());
-    let hash = if bare_hex { "#" } else { "" };
-    let _ = write!(out, "{prop}:{hash}{v};");
-}
-
-/// Whether an attribute's text can go into a declaration as it is: it
-/// must not end the declaration or open a block, so one attribute can
-/// only ever set its own property.
-fn safe(text: &str) -> bool {
-    !text.contains([';', '{', '}', '\\', '!'])
+    let n = pixels(rest)? as i32;
+    let size = match sign {
+        0 => n,
+        s => 3 + s * n,
+    };
+    const WORDS: [&str; 7] = [
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+    ];
+    Some(WORDS[size.clamp(1, 7) as usize - 1].to_owned())
 }
 
 #[cfg(test)]
@@ -269,22 +338,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_follow_the_html_rules() {
-        assert_eq!(integer(" +12px"), Some(12));
-        assert_eq!(integer("x"), None);
-        let mut out = String::new();
-        dimension(&mut out, "width", "50.5%", false);
-        dimension(&mut out, "height", "0", false);
-        dimension(&mut out, "height", "20abc", true);
-        assert_eq!(out, "width:50.5%;height:20px;");
-    }
-
-    #[test]
-    fn colors_get_their_hash_and_cannot_break_out() {
-        let mut out = String::new();
-        color(&mut out, "color", "ff0000");
-        color(&mut out, "color", "red;width:9px");
-        color(&mut out, "color", "navy");
-        assert_eq!(out, "color:#ff0000;color:navy;");
+    fn values_are_read_not_pasted() {
+        assert_eq!(color("#ff6600").as_deref(), Some("#ff6600"));
+        assert_eq!(color("f60").as_deref(), Some("#f60"));
+        assert_eq!(color("red").as_deref(), Some("red"));
+        assert_eq!(color("red; color: blue"), None);
+        assert_eq!(length("85%").as_deref(), Some("85%"));
+        assert_eq!(length("18").as_deref(), Some("18px"));
+        assert_eq!(length("wide"), None);
+        assert_eq!(font_size("+2").as_deref(), Some("x-large"));
+        assert_eq!(font_size("9").as_deref(), Some("xxx-large"));
+        assert_eq!(
+            face("Verdana, sans-serif").as_deref(),
+            Some("\"Verdana\",sans-serif")
+        );
     }
 }

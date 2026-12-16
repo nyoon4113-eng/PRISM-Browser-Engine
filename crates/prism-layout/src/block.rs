@@ -162,6 +162,22 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             Fit::Fill
         };
         set_width(cx, v, c, cbw, cbh, fit);
+        if fit != Fit::Fill && !cx.has(c, FLOAT) && !cbw.is_nan() {
+            // A table in the flow shrinks to fit, but still takes the
+            // room left over in its auto margins (`margin: 0 auto`).
+            let s = cx.style(c);
+            let o = v.set(c);
+            let rest = (cbw - o.w - o.margin[1] - o.margin[3]).max(0.0);
+            match (s.margin[3].is_none(), s.margin[1].is_none()) {
+                (true, true) => {
+                    o.margin[3] = rest / 2.0;
+                    o.margin[1] = rest - rest / 2.0;
+                }
+                (true, false) => o.margin[3] += rest,
+                (false, true) => o.margin[1] += rest,
+                (false, false) => {}
+            }
+        }
     }
 }
 

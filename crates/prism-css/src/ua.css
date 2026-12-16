@@ -10,12 +10,39 @@ dl, dt, menu, ol, ul, fieldset, details, summary, optgroup, frameset, frame {
 }
 
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param,
-rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
+noscript, rp, script, style, template, title, [hidden]:not([hidden=until-found i]) {
   display: none;
 }
 input[type=hidden i] { display: none !important; }
 
 li { display: list-item; }
+
+slot { display: contents; }
+
+/* A <button> is a small inline box around its own content, drawn the
+   way Chrome draws one when the page does not style it. The standard
+   asks for a 2px outset border and 1px 6px padding; Chrome paints that
+   as a thin grey line, so PRISM uses a thin line and a little more
+   padding, which keeps the same size. */
+button {
+  display: inline-block;
+  box-sizing: border-box;
+  padding: 2px 7px;
+  border: 1px solid #767676;
+  border-radius: 2px;
+  background-color: #efefef;
+  color: black;
+  font-family: sans-serif;
+  font-size: 13.333px;
+  text-align: center;
+  text-indent: 0;
+  letter-spacing: normal;
+}
+
+/* A closed <details> shows only its summary, which wears a triangle. */
+summary { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details:not([open]) > :not(summary:first-of-type) { display: none; }
 table {
   display: table;
   box-sizing: border-box;
@@ -62,6 +89,12 @@ pre, listing, xmp, plaintext { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 center { text-align: center; }
+/* Old pages center a table by putting it in <center> or an align=center
+   box: browsers center the boxes inside, not only the text. */
+center > table, div[align=center] > table, td[align=center] > table {
+  margin-left: auto;
+  margin-right: auto;
+}
 nobr { white-space: nowrap; }
 a:link { color: #0000ee; }
 a:link, a:visited, u, ins { text-decoration: underline; }

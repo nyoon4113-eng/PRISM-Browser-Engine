@@ -119,6 +119,9 @@ pub struct Dom {
     dirty: Vec<u8>,
     /// Nodes with their own change flags, in the order they first changed.
     changed: Vec<NodeId>,
+    /// The page had no `<!DOCTYPE>`, so it is drawn the old way (quirks
+    /// mode).
+    quirks: bool,
     /// Rare things, in side tables sorted by node so a lookup is a binary
     /// search, and pages without them pay nothing: SVG and MathML
     /// elements, each `<template>`'s contents, and the doctype's public
@@ -152,6 +155,7 @@ impl Dom {
             style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
+            quirks: false,
             foreign: Vec::new(),
             templates: Vec::new(),
             doctype_ids: Vec::new(),
@@ -184,6 +188,16 @@ impl Dom {
     }
 
     // Reading.
+
+    /// Whether the page had no `<!DOCTYPE>` and is drawn the old way
+    /// (quirks mode).
+    pub fn quirks(&self) -> bool {
+        self.quirks
+    }
+
+    pub fn set_quirks(&mut self, quirks: bool) {
+        self.quirks = quirks;
+    }
 
     /// Every node ever made, including removed ones.
     pub fn node_count(&self) -> usize {

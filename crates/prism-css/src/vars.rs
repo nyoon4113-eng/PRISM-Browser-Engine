@@ -4,268 +4,389 @@
 
 //! Custom properties (`--name: value`) and `var()`.
 //!
-//! A custom property holds any tokens and is inherited. A value with
-//! `var(--name, fallback)` in it can't be read until the element's custom
-//! properties are known, so it is kept as tokens ([`Pending`]) and read
-//! when the style is computed. If it still doesn't read then, the
-//! property acts as if it said `unset`, as CSS asks.
+//! A custom property holds any tokens at all and is inherited, like
+//! `color`. A declaration that uses `var()` cannot be read when the sheet
+//! is read, because the value depends on the element: it is kept as
+//! tokens ([`Pending`]) and read when the element's style is computed,
+//! after the `var()`s are swapped for their values. If that fails, the
+//! property acts as if it were `unset`, as CSS says.
 
-use crate::props::{Prop, Shorthand};
-use crate::shorthand;
+use crate::props::Shorthand;
 use crate::tokens::Tok;
-use crate::values::{Input, Value, block_len};
+use prism_core::{Fx, Map};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// How deep `var()`s may lead to other `var()`s; deeper is a loop.
-const DEEPEST: u8 = 32;
+/// A custom property's value: its tokens, shared rather than copied.
+type Toks = Arc<[Tok]>;
+/// Custom properties by name.
+type Table = Map<Arc<str>, Toks>;
+/// Looks up a custom property by name, at a given depth of `var()`s.
+type Lookup<'a> = dyn Fn(&str, usize) -> Option<Toks> + 'a;
 
-/// A value with `var()` in it, as tokens. A shorthand's longhands each
-/// keep the shorthand's tokens and which longhand they are.
+/// How deep `var()`s may nest inside each other's values. Deeper (or a
+/// loop, like `--a: var(--b); --b: var(--a)`) makes the value invalid.
+const MAX_DEPTH: usize = 32;
+
+/// A custom property declaration, like `--gap: 4px`.
+#[derive(Debug, Clone)]
+pub(crate) struct Var {
+    pub name: Arc<str>,
+    pub toks: Arc<[Tok]>,
+    pub important: bool,
+}
+
+/// A declaration that uses `var()`, kept until an element's custom
+/// properties are known. For a shorthand, each longhand gets one, with
+/// its place among the shorthand's longhands.
 pub struct Pending {
     pub(crate) toks: Arc<[Tok]>,
     pub(crate) short: Option<(&'static Shorthand, u8)>,
-}
-
-impl PartialEq for Pending {
-    fn eq(&self, other: &Self) -> bool {
-        let same_short = match (self.short, other.short) {
-            (Some((a, i)), Some((b, j))) => std::ptr::eq(a, b) && i == j,
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        same_short && self.toks == other.toks
-    }
+    pub(crate) text: Box<str>,
 }
 
 impl std::fmt::Debug for Pending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pending({:?})", self.toks)
+        write!(f, "Pending({:?})", self.text)
     }
 }
 
-/// One `--name: value` declaration.
-#[derive(Debug, PartialEq)]
-pub struct Custom {
-    pub(crate) name: Box<str>,
-    pub(crate) toks: Arc<[Tok]>,
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.short.map(|s| s.1) == other.short.map(|s| s.1)
+    }
 }
 
-/// An element's custom properties, sorted by name, with every `var()`
-/// in them already replaced. Names are shared, so a child that adds one
-/// property copies its parent's list without copying every name.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Customs(Vec<(Arc<str>, Arc<[Tok]>)>);
+impl Hash for Pending {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.text.hash(h);
+    }
+}
+
+/// An element's custom properties, with their `var()`s already swapped
+/// out. Shared with the parent until the element sets one of its own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Vars(pub Option<Arc<Shared>>);
+
+/// An element's own custom properties on top of its parent's, and a
+/// fingerprint of them all: the sum of one hash per property. Pages like
+/// GitHub's set thousands at the root, so a child keeps only what it
+/// changes (`None` for one it unsets) and points up to its parent's,
+/// instead of copying them all, and two lists are first told apart by
+/// their fingerprints. A child's fingerprint is its parent's with the
+/// changed properties taken out and put back in.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    own: Map<Arc<str>, Option<Toks>>,
+    up: Option<Arc<Shared>>,
+    print: u64,
+    /// How many lists, this one included, a look-up may walk through.
+    depth: u8,
+}
+
+/// Past this many levels, a new list folds the small ones above it into
+/// one, so a look-up never walks far.
+const MAX_LEVELS: u8 = 24;
+
+/// A list with more properties than this (like a page's `:root`) is
+/// never folded into another: it stays shared by everything below it.
+const BIG: usize = 64;
+
+impl Shared {
+    fn get(&self, name: &str) -> Option<&Toks> {
+        let mut at = self;
+        loop {
+            if let Some(found) = at.own.get(name) {
+                return found.as_ref();
+            }
+            at = at.up.as_deref()?;
+        }
+    }
+
+    /// Every property, flattened into one table.
+    fn flat(&self) -> Table {
+        let mut out = self.up.as_ref().map(|u| u.flat()).unwrap_or_default();
+        for (name, toks) in &self.own {
+            match toks {
+                Some(t) => out.insert(name.clone(), t.clone()),
+                None => out.remove(name),
+            };
+        }
+        out
+    }
+
+    /// Whether both were built the same way from equal parts: a quick
+    /// check that is enough, but not needed, for equal lists.
+    fn built_alike(&self, other: &Shared) -> bool {
+        std::ptr::eq(self, other)
+            || (self.print == other.print
+                && self.own == other.own
+                && match (&self.up, &other.up) {
+                    (Some(a), Some(b)) => a.built_alike(b),
+                    (a, b) => a.is_none() && b.is_none(),
+                })
+    }
+
+    /// A new level `own` on top of `up`. When the chain gets long, the
+    /// small levels above the nearest big one are folded into `own`.
+    fn on_top(own: Map<Arc<str>, Option<Toks>>, up: &Arc<Shared>, print: u64) -> Shared {
+        if up.depth < MAX_LEVELS {
+            return Shared {
+                own,
+                up: Some(up.clone()),
+                print,
+                depth: up.depth + 1,
+            };
+        }
+        let mut small = Vec::new();
+        let mut base = up;
+        while base.own.len() <= BIG {
+            small.push(base);
+            match &base.up {
+                Some(next) => base = next,
+                None => break,
+            }
+        }
+        let mut merged: Map<Arc<str>, Option<Toks>> = Map::default();
+        let base = if base.own.len() <= BIG && base.up.is_none() {
+            None
+        } else {
+            Some(base.clone())
+        };
+        for level in small.iter().rev() {
+            merged.extend(level.own.iter().map(|(n, t)| (n.clone(), t.clone())));
+        }
+        merged.extend(own);
+        let depth = base.as_ref().map_or(1, |b| b.depth + 1);
+        Shared {
+            own: merged,
+            up: base,
+            print,
+            depth,
+        }
+    }
+}
+
+impl PartialEq for Vars {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.print == b.print && (a.built_alike(b) || a.flat() == b.flat()),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
 
 // Tokens never hold NaN (the tokenizer reads only finite numbers).
-impl Eq for Customs {}
+impl Eq for Vars {}
 
-impl Customs {
-    fn get(&self, name: &str) -> Option<&Arc<[Tok]>> {
-        let at = self.0.binary_search_by(|(n, _)| (**n).cmp(name)).ok()?;
-        Some(&self.0[at].1)
+impl Vars {
+    pub fn get(&self, name: &str) -> Option<&Arc<[Tok]>> {
+        self.0.as_ref()?.get(name)
     }
 
-    fn set(&mut self, name: &str, toks: Option<Arc<[Tok]>>) {
-        match (self.0.binary_search_by(|(n, _)| (**n).cmp(name)), toks) {
-            (Ok(at), Some(t)) => self.0[at].1 = t,
-            (Ok(at), None) => drop(self.0.remove(at)),
-            (Err(at), Some(t)) => self.0.insert(at, (name.into(), t)),
-            (Err(_), None) => {}
-        }
+    /// The fingerprint of the list (0 for none), which equal lists share.
+    pub fn print(&self) -> u64 {
+        self.0.as_ref().map_or(0, |s| s.print)
     }
 
-    /// An element's custom properties: its parent's, then the ones the
-    /// cascade gave it, weakest first. Shares the parent's when it
-    /// declares none.
-    pub(crate) fn compute(
-        parent: Option<&Arc<Customs>>,
-        declared: &[&Custom],
-    ) -> Option<Arc<Customs>> {
+    /// The element's custom properties: the parent's, with `declared`
+    /// (in cascade order, later ones win) on top.
+    pub fn with(parent: &Vars, declared: &[&Var]) -> Vars {
         if declared.is_empty() {
-            return parent.cloned();
+            return parent.clone();
         }
-        let mut raw = parent.map(|p| (**p).clone()).unwrap_or_default();
-        for c in declared {
-            let toks = match wide_word(&c.toks) {
-                Some("inherit" | "unset") => parent.and_then(|p| p.get(&c.name)).cloned(),
-                Some(_) => None,
-                None => Some(c.toks.clone()),
-            };
-            raw.set(&c.name, toks);
+        // Raw values first, so a declaration can use another one set on
+        // the same element, whatever their order.
+        let mut raw: Table = Map::default();
+        for v in declared {
+            raw.insert(v.name.clone(), v.toks.clone());
         }
-        // Replace the `var()`s in what was declared. A name that leads
-        // back to itself, or to a missing name with no fallback, drops out.
-        let fixed: Vec<_> = declared
-            .iter()
-            .map(|c| {
-                let toks = raw.get(&c.name);
-                toks.and_then(|t| substitute(t, &raw, 0).map(Arc::from))
-            })
-            .collect();
-        let mut done = raw;
-        for (c, toks) in declared.iter().zip(fixed) {
-            done.set(&c.name, toks);
+        let mut own: Map<Arc<str>, Option<Toks>> = Map::default();
+        let mut print = parent.print();
+        for name in raw.keys() {
+            // Invalid at computed-value time: the property is unset,
+            // which for a custom property means it is not there.
+            let new = resolve(name, &raw, parent, 0);
+            if let Some(old) = parent.get(name) {
+                print = print.wrapping_sub(entry_print(name, old));
+            }
+            if let Some(t) = &new {
+                print = print.wrapping_add(entry_print(name, t));
+            }
+            own.insert(name.clone(), new);
         }
-        (!done.0.is_empty()).then(|| Arc::new(done))
+        let shared = match &parent.0 {
+            Some(up) => Shared::on_top(own, up, print),
+            None => Shared {
+                own,
+                up: None,
+                print,
+                depth: 1,
+            },
+        };
+        Vars(Some(Arc::new(shared)))
     }
 }
 
-/// `inherit`, `initial` or `unset`, if the tokens are just that word.
-fn wide_word(toks: &[Tok]) -> Option<&'static str> {
-    let mut words = toks.iter().filter(|t| !matches!(t, Tok::Space));
-    let (Some(Tok::Ident(w)), None) = (words.next(), words.next()) else {
-        return None;
-    };
-    ["inherit", "initial", "unset"]
-        .into_iter()
-        .find(|k| w.eq_ignore_ascii_case(k))
+/// One entry's share of a table's fingerprint. Equal tokens give equal
+/// hashes (both zeros count as one).
+fn entry_print(name: &str, toks: &[Tok]) -> u64 {
+    let mut h = Fx::default();
+    name.hash(&mut h);
+    let num = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
+    for t in toks {
+        std::mem::discriminant(t).hash(&mut h);
+        match t {
+            Tok::Ident(s) | Tok::Function(s) | Tok::AtKeyword(s) | Tok::Str(s) | Tok::Url(s) => {
+                s.hash(&mut h)
+            }
+            Tok::Hash { name, id } => (&**name, id).hash(&mut h),
+            Tok::Number { value, int } => (num(*value), int).hash(&mut h),
+            Tok::Percent(v) => num(*v).hash(&mut h),
+            Tok::Dimension { value, unit } => (num(*value), &**unit).hash(&mut h),
+            Tok::Delim(c) | Tok::Match(c) | Tok::Open(c) => c.hash(&mut h),
+            _ => {}
+        }
+    }
+    h.finish()
 }
 
-/// Whether the tokens use `var()`.
+/// The value of custom property `name` on an element whose own raw
+/// declarations are `raw` and whose parent's resolved ones are `parent`.
+fn resolve(name: &str, raw: &Table, parent: &Vars, depth: usize) -> Option<Arc<[Tok]>> {
+    match raw.get(name) {
+        // The keywords every property takes. `initial` leaves a custom
+        // property with no value, so `var()`s of it take their fallback:
+        // pages (MDN's among them) switch light and dark colors with it.
+        Some(toks) if keyword(toks, "initial") => None,
+        Some(toks)
+            if ["inherit", "unset", "revert", "revert-layer"]
+                .iter()
+                .any(|k| keyword(toks, k)) =>
+        {
+            parent.get(name).cloned()
+        }
+        Some(toks) if has_var(toks) => {
+            let look = |n: &str, d: usize| resolve(n, raw, parent, d);
+            substitute_with(toks, &look, depth + 1).map(Into::into)
+        }
+        Some(toks) => Some(toks.clone()),
+        None => parent.get(name).cloned(),
+    }
+}
+
+/// Whether `toks` are just the keyword `word`.
+fn keyword(toks: &[Tok], word: &str) -> bool {
+    matches!(toks, [Tok::Ident(k)] if k.eq_ignore_ascii_case(word))
+}
+
+/// Whether `toks` use `var()` anywhere.
 pub(crate) fn has_var(toks: &[Tok]) -> bool {
     toks.iter()
         .any(|t| matches!(t, Tok::Function(f) if f.eq_ignore_ascii_case("var")))
 }
 
-/// The tokens with every `var()` replaced, or `None` if one names a
-/// missing property and has no fallback, or the names loop.
-fn substitute(toks: &[Tok], customs: &Customs, depth: u8) -> Option<Vec<Tok>> {
-    if depth > DEEPEST {
+/// `toks` with every `var()` swapped for its value in `vars`, or for its
+/// fallback. `None` if one has neither.
+pub(crate) fn substitute(toks: &[Tok], vars: &Vars) -> Option<Vec<Tok>> {
+    substitute_with(toks, &|n: &str, _| vars.get(n).cloned(), 0)
+}
+
+fn substitute_with(toks: &[Tok], look: &Lookup, depth: usize) -> Option<Vec<Tok>> {
+    if depth > MAX_DEPTH {
         return None;
     }
     let mut out = Vec::with_capacity(toks.len());
     let mut i = 0;
-    while let Some(tok) = toks.get(i) {
-        let Tok::Function(f) = tok else {
-            out.push(tok.clone());
-            i += 1;
-            continue;
-        };
-        let len = block_len(&toks[i + 1..]);
-        let inner = &toks[i + 1..i + 1 + len];
-        if f.eq_ignore_ascii_case("var") {
-            let mut parts = inner.splitn(2, |t| matches!(t, Tok::Comma));
-            let mut head = parts.next()?.iter().filter(|t| !matches!(t, Tok::Space));
-            let (Some(Tok::Ident(name)), None) = (head.next(), head.next()) else {
-                return None;
-            };
-            if !name.starts_with("--") {
-                return None;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::Function(f) if f.eq_ignore_ascii_case("var") => {
+                let len = inside_len(&toks[i + 1..]);
+                let args = &toks[i + 1..i + 1 + len];
+                out.extend(one_var(args, look, depth)?);
+                i += len + 2;
             }
-            let found = match (customs.get(name), parts.next()) {
-                (Some(value), _) => substitute(value, customs, depth + 1)?,
-                (None, Some(fallback)) => substitute(fallback, customs, depth + 1)?,
-                (None, None) => return None,
-            };
-            out.extend(found);
-        } else {
-            // A var() can sit inside another function, like calc().
-            out.push(tok.clone());
-            out.extend(substitute(inner, customs, depth)?);
-            out.push(Tok::Close);
+            t => {
+                out.push(t.clone());
+                i += 1;
+            }
         }
-        i += len + 2;
     }
     Some(out)
 }
 
-/// The tokens written back as CSS text.
-pub(crate) fn to_text(toks: &[Tok]) -> String {
-    let (mut out, mut closers) = (String::new(), Vec::new());
-    for tok in toks {
-        match tok {
-            Tok::Ident(s) => out += s,
-            Tok::Function(f) => {
-                out += &format!("{f}(");
-                closers.push(')');
-            }
-            Tok::AtKeyword(s) => out += &format!("@{s}"),
-            Tok::Hash { name, .. } => out += &format!("#{name}"),
-            Tok::Str(s) => out += &format!("{s:?}"),
-            Tok::Url(u) => out += &format!("url({u})"),
-            Tok::Number { value, .. } => out += &crate::values::num(*value),
-            Tok::Percent(n) => out += &format!("{}%", crate::values::num(*n)),
-            Tok::Dimension { value, unit } => {
-                out += &format!("{}{unit}", crate::values::num(*value))
-            }
-            Tok::Delim(c) => out.push(*c),
-            Tok::Colon => out.push(':'),
-            Tok::Semicolon => out.push(';'),
-            Tok::Comma => out.push(','),
-            Tok::Match(c) => out += &format!("{c}="),
-            Tok::Space => out.push(' '),
-            Tok::Open(c) => {
-                out.push(*c);
-                closers.push(match c {
-                    '[' => ']',
-                    '{' => '}',
-                    _ => ')',
-                });
-            }
-            Tok::Close => out.push(closers.pop().unwrap_or(')')),
-            Tok::Bad => {}
-        }
+/// The value of one `var(--name[, fallback])`, given what is between its
+/// brackets.
+fn one_var(args: &[Tok], look: &Lookup, depth: usize) -> Option<Vec<Tok>> {
+    let mut rest = args.iter().skip_while(|t| **t == Tok::Space);
+    let Some(Tok::Ident(name)) = rest.next() else {
+        return None;
+    };
+    if !name.starts_with("--") {
+        return None;
     }
-    out
+    // A custom property's own `var()`s were swapped out when it was
+    // worked out; only a fallback may still hold some.
+    if let Some(value) = look(name, depth) {
+        return Some(value.to_vec());
+    }
+    let at = args.iter().position(|t| *t == Tok::Comma)?;
+    substitute_with(&args[at + 1..], look, depth + 1)
 }
 
-/// Reads a pending value for `prop` now that the element's custom
-/// properties are known: `None` if it doesn't read, which acts as
-/// `unset`.
-pub(crate) fn resolve(p: &Pending, prop: Prop, customs: Option<&Customs>) -> Option<Value> {
-    let empty = Customs::default();
-    let toks = substitute(&p.toks, customs.unwrap_or(&empty), 0)?;
-    if let Some(word) = wide_word(&toks) {
-        let at = ["inherit", "initial", "unset"]
-            .iter()
-            .position(|w| *w == word)?;
-        return Some(Value::Wide(crate::values::Wide::ALL[at]));
+/// How many tokens are inside a block that has just opened, up to (not
+/// counting) its [`Tok::Close`].
+fn inside_len(toks: &[Tok]) -> usize {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Function(_) | Tok::Open(_) => depth += 1,
+            Tok::Close if depth == 0 => return i,
+            Tok::Close => depth -= 1,
+            _ => {}
+        }
     }
-    let mut input = Input::new(&toks);
-    match p.short {
-        None => prop.info().ty.parse(&mut input).filter(|_| input.at_end()),
-        Some((sh, i)) => shorthand::expand(sh, &mut input)?
-            .into_iter()
-            .nth(usize::from(i)),
-    }
+    toks.len()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tokens::tokenize;
-
-    fn customs(pairs: &[(&str, &str)]) -> Customs {
-        let mut c = Customs::default();
-        for (n, v) in pairs {
-            c.set(n, Some(tokenize(v).into()));
+/// Tokens written back as CSS text, for reading a declaration back.
+pub(crate) fn to_css(toks: &[Tok]) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let mut closes = Vec::new();
+    for t in toks {
+        match t {
+            Tok::Function(_) | Tok::Open('(') => closes.push(')'),
+            Tok::Open('[') => closes.push(']'),
+            Tok::Open(_) => closes.push('}'),
+            _ => {}
         }
-        c
-    }
-
-    #[test]
-    fn var_takes_the_property_or_the_fallback() {
-        let c = customs(&[("--a", "5px")]);
-        let swap = |text: &str| substitute(&tokenize(text), &c, 0);
-        assert_eq!(swap("var(--a)"), Some(tokenize("5px")));
-        assert_eq!(swap("var(--b, 7px)"), Some(tokenize(" 7px")));
-        assert_eq!(swap("var(--b)"), None);
-        let calc = swap("calc(var(--a) + 1px)").expect("reads");
-        assert_eq!(calc, tokenize("calc(5px + 1px)"));
-    }
-
-    #[test]
-    fn names_that_loop_drop_out() {
-        let decl = |n: &str, v: &str| Custom {
-            name: n.into(),
-            toks: tokenize(v).into(),
+        let _ = match t {
+            Tok::Ident(x) => write!(s, "{x}"),
+            Tok::Function(x) => write!(s, "{x}("),
+            Tok::AtKeyword(x) => write!(s, "@{x}"),
+            Tok::Hash { name, .. } => write!(s, "#{name}"),
+            Tok::Str(x) => write!(s, "{x:?}"),
+            Tok::Url(x) => write!(s, "url({x})"),
+            Tok::Number { value, .. } => write!(s, "{value}"),
+            Tok::Percent(v) => write!(s, "{v}%"),
+            Tok::Dimension { value, unit } => write!(s, "{value}{unit}"),
+            Tok::Delim(c) => write!(s, "{c}"),
+            Tok::Colon => write!(s, ":"),
+            Tok::Semicolon => write!(s, ";"),
+            Tok::Comma => write!(s, ","),
+            Tok::Match(c) => write!(s, "{c}="),
+            Tok::Space => write!(s, " "),
+            Tok::Open(c) => write!(s, "{c}"),
+            Tok::Close => write!(s, "{}", closes.pop().unwrap_or(')')),
+            Tok::Bad => Ok(()),
         };
-        let (a, b, c) = (
-            decl("--a", "var(--b)"),
-            decl("--b", "var(--a)"),
-            decl("--c", "1"),
-        );
-        let out = Customs::compute(None, &[&a, &b, &c]).expect("--c stays");
-        assert!(out.get("--a").is_none() && out.get("--b").is_none());
-        assert!(out.get("--c").is_some());
     }
+    s.trim().to_owned()
+}
+
+/// A custom property's name, if `name` is one (`--` and at least one more
+/// character).
+pub(crate) fn custom_name(name: &str) -> Option<&str> {
+    (name.len() > 2 && name.starts_with("--")).then_some(name)
 }

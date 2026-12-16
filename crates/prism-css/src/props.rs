@@ -41,8 +41,8 @@ pub(crate) enum Split {
     /// `font`: a style and a weight in either order, a size, maybe `/` and
     /// a line height, then the family.
     Font,
-    /// `background`: layers of images, positions and the like, and a
-    /// color in the last layer. Only the color has a longhand so far.
+    /// `background` and `mask`: layers of images, positions, sizes and
+    /// repeats, and for `background` a color in the last layer.
     Background,
     /// `animation`: animations separated by commas, each a name, times,
     /// an easing and keywords in any order.

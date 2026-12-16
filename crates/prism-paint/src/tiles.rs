@@ -16,6 +16,7 @@
 //! into SIMD instructions; that is the job's SIMD form.
 
 use crate::list::{DisplayList, ItemKind};
+use crate::svg::Seg;
 use prism_core::{Beam, Kind, Policy, Priority, Router, Timings, Topology};
 use prism_layout::NONE;
 use std::ops::Range;
@@ -376,6 +377,40 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
     let h = mix_f32s(group, &item.rect);
     match &item.kind {
         ItemKind::Fill(c) => mix(h, u64::from(u32::from_ne_bytes(*c))),
+        ItemKind::Shadow {
+            color,
+            shape,
+            radii,
+            blur,
+            hole,
+            hole_radii,
+        } => {
+            let h = mix_f32s(
+                mix_f32s(mix_f32s(mix_f32s(h, shape), radii), hole),
+                hole_radii,
+            );
+            mix(mix_f32s(h, &[*blur]), u64::from(u32::from_ne_bytes(*color)))
+        }
+        ItemKind::Gradient { blend, radii } => {
+            let h = mix_f32s(mix_f32s(mix_f32s(h, radii), &blend.from), &blend.to);
+            let h = mix(h, blend.kind as u64 | u64::from(blend.repeating) << 2);
+            blend.stops.iter().fold(h, |h, (at, c)| {
+                mix(mix_f32s(h, &[*at]), u64::from(u32::from_ne_bytes(*c)))
+            })
+        }
+        ItemKind::Rounded {
+            fill,
+            radii,
+            border,
+            border_color,
+        } => {
+            let h = mix_f32s(h, radii);
+            let h = mix(h, u64::from(u32::from_ne_bytes(*fill)));
+            mix(
+                mix_f32s(h, &[*border]),
+                u64::from(u32::from_ne_bytes(*border_color)),
+            )
+        }
         ItemKind::Border {
             widths,
             colors,
@@ -385,6 +420,26 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
                 mix(h, u64::from(u32::from_ne_bytes(*c)))
             });
             mix(h, u64::from(u32::from_ne_bytes(*styles)))
+        }
+        ItemKind::Picture {
+            key, place, repeat, ..
+        } => mix(
+            mix_f32s(mix(h, *key), place),
+            u64::from(repeat[0]) | u64::from(repeat[1]) << 1,
+        ),
+        ItemKind::Shape(shape) => {
+            let h = mix(h, u64::from(u32::from_ne_bytes(shape.color)));
+            let h = mix(
+                mix_f32s(h, &[shape.stroke]),
+                u64::from(shape.even_odd) | u64::from(shape.round) << 1,
+            );
+            shape.segs.iter().fold(h, |h, s| match *s {
+                Seg::Move(a) => mix_f32s(mix(h, 1), &a),
+                Seg::Line(a) => mix_f32s(mix(h, 2), &a),
+                Seg::Quad(a, b) => mix_f32s(mix_f32s(mix(h, 3), &a), &b),
+                Seg::Cubic(a, b, c) => mix_f32s(mix_f32s(mix_f32s(mix(h, 4), &a), &b), &c),
+                Seg::Close => mix(h, 5),
+            })
         }
         ItemKind::Glyphs {
             font,

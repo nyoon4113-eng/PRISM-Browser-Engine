@@ -434,3 +434,253 @@ fn transform_lists_of_other_kinds_mix_as_matrices() {
     );
     assert!(near(m.at(0.999_99).1, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]));
 }
+
+#[test]
+fn rounded_boxes_keep_their_corners() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='width:40px;height:20px;background:red;border:2px solid blue;
+         border-radius:30px'></div>
+         <div style='width:40px;height:20px;background:red;border-radius:10% 0'></div>"
+    ));
+    let rounded: Vec<([f32; 4], Rgba, f32)> = p
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match i.kind {
+            ItemKind::Rounded {
+                fill,
+                radii,
+                border,
+                ..
+            } => Some((radii, fill, border)),
+            _ => None,
+        })
+        .collect();
+    // 30px corners on a 44 by 24 box shrink to fit: 44 / 60 of 30 is 22,
+    // and 24 / 60 of 30 is 12, the smaller.
+    assert_eq!(rounded[0], ([12.0; 4], [255, 0, 0, 255], 0.0));
+    assert_eq!(rounded[1], ([12.0; 4], [0; 4], 2.0));
+    // 10% of the shorter side, 20px, on the top-left and bottom-right.
+    assert_eq!(rounded[2], ([2.0, 0.0, 2.0, 0.0], [255, 0, 0, 255], 0.0));
+}
+
+#[test]
+fn shadows_go_under_and_gradients_over_the_background() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='margin:20px;width:40px;height:20px;
+         box-shadow:2px 3px 4px 1px blue, 0 0 red;
+         background:green linear-gradient(to right, red, blue)'></div>"
+    ));
+    let kinds: Vec<&ItemKind> = p.list.items.iter().map(|i| &i.kind).collect();
+    let shadow = kinds
+        .iter()
+        .position(|k| matches!(k, ItemKind::Shadow { .. }))
+        .expect("a shadow");
+    let fill = p.fill(GREEN);
+    let gradient = kinds
+        .iter()
+        .position(|k| matches!(k, ItemKind::Gradient { .. }))
+        .expect("a gradient");
+    assert!(shadow < fill && fill < gradient);
+    // The blue shadow is written first, so it is drawn on top: after the
+    // red one. It is moved by 2, 3 and grown by its 1px spread, and its
+    // item takes in the blur.
+    assert!(matches!(kinds[shadow], ItemKind::Shadow { color: RED, .. }));
+    let item = &p.list.items[shadow + 1];
+    let ItemKind::Shadow {
+        shape, color, hole, ..
+    } = item.kind
+    else {
+        unreachable!()
+    };
+    assert_eq!((shape, color), ([21.0, 22.0, 42.0, 22.0], BLUE));
+    // Nothing of it shows inside the box itself.
+    assert_eq!(hole, [20.0, 20.0, 40.0, 20.0]);
+    assert_eq!(item.rect, [15.0, 16.0, 54.0, 34.0]);
+    let ItemKind::Gradient { blend, .. } = kinds[gradient] else {
+        unreachable!()
+    };
+    // Left to right across the box, red to blue.
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    assert!(near(blend.from, [20.0, 30.0]) && near(blend.to, [60.0, 30.0]));
+    assert_eq!(blend.stops, [(0.0, RED), (1.0, BLUE)]);
+}
+
+#[test]
+fn a_masked_icon_paints_no_square() {
+    let p = Painted::new(
+        "<div style='width:16px;height:16px;background:#ff0000;\
+         -webkit-mask-image:url(icon.svg)'></div>\
+         <div style='width:16px;height:16px;background:#00ff00'></div>",
+    );
+    assert!(p.fills([255, 0, 0, 255]).is_empty());
+    assert_eq!(p.fills([0, 255, 0, 255]).len(), 1);
+}
+
+/// The `<svg>` shapes in the list.
+fn shapes(p: &Painted) -> Vec<prism_paint::Outline> {
+    p.list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Shape(s) => Some((**s).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn svg_percentages_are_of_the_picture() {
+    let p = Painted::new(&format!(
+        "{BASE}<svg width=30 height=10 style='display:block'>\
+         <rect width='100%' height='50%' fill='red'/></svg>"
+    ));
+    let s = shapes(&p);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].segs[2], prism_paint::Seg::Line([30.0, 5.0]));
+}
+
+#[test]
+fn svg_shapes_are_scaled_from_the_view_box_onto_the_page() {
+    use prism_paint::Seg;
+    let p = Painted::new(&format!(
+        "{BASE}<div style='color:blue'><svg viewBox='0 0 10 10' width=20 height=20 \
+         style='display:block'><path d='M0 0H10v10z' fill='red'/>\
+         <g transform='translate(5 0)'><circle cx=0 cy=5 r=4 fill=none \
+         stroke=currentColor stroke-width=1/></g>\
+         <path d='M0 5 A5 5 0 0 1 10 5'/></svg></div>"
+    ));
+    let s = shapes(&p);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert_eq!(s[0].color, RED);
+    assert_eq!(
+        s[0].segs,
+        [
+            Seg::Move([0.0, 0.0]),
+            Seg::Line([20.0, 0.0]),
+            Seg::Line([20.0, 20.0]),
+            Seg::Close
+        ]
+    );
+    // The circle is only stroked, in the text color, twice as wide.
+    assert_eq!((s[1].color, s[1].stroke), (BLUE, 2.0));
+    assert_eq!(s[1].segs[0], Seg::Move([18.0, 10.0]));
+    // A half-circle arc ends where it was told to, black by default.
+    assert_eq!(s[2].color, [0, 0, 0, 255]);
+    let Some(Seg::Cubic(_, _, end)) = s[2].segs.last() else {
+        panic!("no curve: {:?}", s[2].segs)
+    };
+    assert!((end[0] - 20.0).abs() < 1e-3 && (end[1] - 10.0).abs() < 1e-3);
+}
+
+/// A 2 by 2 PNG: red, blue, then green and a see-through white.
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAE0lEQVR4nGP4z8AAQmDqPxAwAABIyQj4l018qgAAAABJRU5ErkJggg==";
+
+/// A decoded picture in the list.
+#[derive(Debug)]
+struct Found {
+    place: [f32; 4],
+    repeat: [bool; 2],
+    /// The rectangle it is drawn in.
+    rect: [f32; 4],
+    key: u64,
+}
+
+fn pictures(p: &Painted) -> Vec<Found> {
+    p.list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Picture {
+                place, repeat, key, ..
+            } => Some(Found {
+                place: *place,
+                repeat: *repeat,
+                rect: i.rect,
+                key: *key,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pictures_are_sized_placed_and_repeated_in_the_padding_box() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>div{{width:100px;height:50px}}\
+         #a{{background:url({PNG}) right 4px center/16px no-repeat}}\
+         #b{{border:5px solid;background:url({PNG}) 0 100% repeat-x}}</style>\
+         <div id=a></div><div id=b></div>"
+    ));
+    let found = pictures(&p);
+    assert_eq!(found.len(), 2, "{found:?}");
+    // 16 pixels square, 4 from the right edge and centered down.
+    let place = [100.0 - 4.0 - 16.0, 17.0, 16.0, 16.0];
+    assert_eq!(found[0].place, place);
+    assert_eq!(found[0].repeat, [false, false]);
+    assert_eq!(
+        found[0].rect, place,
+        "a picture that does not repeat is drawn once"
+    );
+    // At its own size, at the bottom of the padding box (inside the
+    // border), repeated across the whole border box.
+    assert_eq!(found[1].place, [5.0, 50.0 + 5.0 + 48.0, 2.0, 2.0]);
+    assert_eq!(found[1].repeat, [true, false]);
+    assert_eq!(found[1].rect, [0.0, 50.0 + 5.0 + 48.0, 110.0, 2.0]);
+    // The same picture keeps its name from one paint to the next, so its
+    // tiles are not drawn again.
+    assert_eq!(found[0].key, found[1].key);
+    assert_eq!(
+        pictures(&Painted::new(&format!(
+            "{BASE}<div style='height:9px;background:url({PNG})'></div>"
+        )))[0]
+            .key,
+        found[0].key
+    );
+}
+
+#[test]
+fn a_masked_icon_is_drawn_in_its_background_color() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>i{{display:block;width:20px;height:20px;background:#ff0000;\
+         mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' \
+         viewBox='0 0 10 10'%3E%3Cpath d='M0 0H10V10z' fill='%23123456'/%3E%3C/svg%3E\") \
+         0 0/contain no-repeat}}</style><i></i>"
+    ));
+    assert!(p.fills(RED).is_empty(), "no square of the background");
+    let s = shapes(&p);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].color, RED, "drawn in the background color");
+    use prism_paint::Seg;
+    assert_eq!(
+        s[0].segs[..3],
+        [
+            Seg::Move([0.0, 0.0]),
+            Seg::Line([20.0, 0.0]),
+            Seg::Line([20.0, 20.0])
+        ]
+    );
+}
+
+#[test]
+fn a_raster_mask_is_tinted_with_the_background_color() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='width:4px;height:4px;background-color:#0000ff;\
+         border:2px solid transparent;-webkit-mask:url({PNG}) 50%/100% no-repeat'></div>"
+    ));
+    let found: Vec<_> = p
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Picture { picture, place, .. } => Some((picture.pixels.clone(), *place)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1);
+    // A mask is placed in the border box, not the padding box.
+    assert_eq!(found[0].1, [0.0, 0.0, 8.0, 8.0]);
+    // Blue wherever the mask is opaque; see-through where it is not.
+    assert_eq!(found[0].0[..4], [0, 0, 255, 255]);
+    assert_eq!(found[0].0[12..], [0, 0, 255, 0]);
+}

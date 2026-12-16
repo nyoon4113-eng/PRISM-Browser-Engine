@@ -11,6 +11,7 @@
 //! for almost every element, and only then walks up the tree.
 
 use crate::bloom::{self, Bloom};
+use crate::shadow::{HOST, SCOPE, Tree};
 use crate::tokens::Tok;
 use crate::values::block_len;
 use prism_dom::{Dom, NodeId, NodeKind};
@@ -69,8 +70,71 @@ enum Pseudo {
     Link,
     /// `:not(...)`.
     Not(Vec<Selector>),
+    /// `:is(...)` (old names `:matches()` and `:-webkit-any()`), and
+    /// `:where(...)`, which is the same but adds nothing to specificity.
+    Is {
+        list: Vec<Selector>,
+        counts: bool,
+    },
     /// Pseudo-classes for states PRISM does not have yet, like `:hover`.
     Never,
+    /// The state of a form control, read from its attributes.
+    Form(Form),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    /// `:enabled`: a control without `disabled`.
+    Enabled,
+    /// `:disabled`: a control with `disabled`.
+    Disabled,
+    /// `:checked`: a ticked box or radio button, or a chosen `<option>`.
+    Checked,
+    /// `:placeholder-shown`: an empty field showing its `placeholder`.
+    PlaceholderShown,
+}
+
+impl Form {
+    /// The attributes the state depends on.
+    const ATTRS: [&str; 6] = [
+        "disabled",
+        "checked",
+        "selected",
+        "type",
+        "placeholder",
+        "value",
+    ];
+
+    fn matches(self, el: NodeId, dom: &Dom) -> bool {
+        let name = dom.name(el);
+        let control = matches!(
+            name,
+            "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+        );
+        let has = |a: &str| dom.attr(el, a).is_some();
+        match self {
+            Form::Enabled => control && !has("disabled"),
+            Form::Disabled => control && has("disabled"),
+            Form::Checked => match name {
+                "input" => {
+                    let kind = dom.attr(el, "type").unwrap_or("");
+                    has("checked")
+                        && (kind.eq_ignore_ascii_case("checkbox")
+                            || kind.eq_ignore_ascii_case("radio"))
+                }
+                "option" => has("selected"),
+                _ => false,
+            },
+            Form::PlaceholderShown => {
+                let empty = match name {
+                    "input" => dom.attr(el, "value").is_none_or(str::is_empty),
+                    "textarea" => dom.first_child(el).is_none(),
+                    _ => false,
+                };
+                empty && has("placeholder")
+            }
+        }
+    }
 }
 
 /// Plain pseudo-classes, by name.
@@ -85,8 +149,13 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "root" => Pseudo::Root,
         "empty" => Pseudo::Empty,
         "link" | "any-link" => Pseudo::Link,
-        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
-        | "checked" | "disabled" | "enabled" | "placeholder-shown" => Pseudo::Never,
+        "enabled" => Pseudo::Form(Form::Enabled),
+        "disabled" => Pseudo::Form(Form::Disabled),
+        "checked" => Pseudo::Form(Form::Checked),
+        "placeholder-shown" => Pseudo::Form(Form::PlaceholderShown),
+        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target" => {
+            Pseudo::Never
+        }
         _ => return None,
     })
 }
@@ -111,10 +180,43 @@ pub(crate) struct Selector {
     pub specificity: u32,
     /// Hashes of names its ancestors must have, for the Bloom filter.
     pub ancestor_hashes: Vec<u32>,
-    /// Whether it can never match, like `p::before`, because PRISM does not
-    /// make boxes for pseudo-elements yet.
+    /// Whether it can never match, like `p::first-line`, because PRISM
+    /// does not make boxes for that pseudo-element.
     pub never: bool,
+    /// The pseudo-element it styles: [`ELEMENT`] for the element itself,
+    /// [`BEFORE`] or [`AFTER`] for the boxes `content` puts around it.
+    pub pseudo: u8,
 }
+
+impl Selector {
+    /// Keeps the selector inside one tree of the page (see [`Tree`]).
+    /// Each added test counts like a class, the same for every rule of
+    /// the sheet, so their order stays as it was.
+    pub(crate) fn scope(&mut self, tree: &Tree) {
+        let mut add = |c: &mut Compound, test| {
+            c.attrs.push(test);
+            self.specificity += 1 << 10;
+        };
+        match tree {
+            Tree::Document => {}
+            Tree::Outer => add(&mut self.compounds[0], AttrTest::absent(SCOPE)),
+            Tree::Shadow(id) => {
+                for c in &mut self.compounds {
+                    if !c.attrs.iter().any(|a| &*a.name == HOST) {
+                        add(c, AttrTest::equals(SCOPE, id));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The element itself, not a pseudo-element.
+pub const ELEMENT: u8 = 0;
+/// `::before`: a box at the start of the element.
+pub const BEFORE: u8 = 1;
+/// `::after`: a box at the end of the element.
+pub const AFTER: u8 = 2;
 
 /// Reads a comma-separated selector list. One bad selector spoils the
 /// whole list, as CSS says.
@@ -126,6 +228,21 @@ pub(crate) fn parse_list(toks: &[Tok]) -> Option<Vec<Selector>> {
         list.push(parse(&rest[..end])?);
         if end == rest.len() {
             return Some(list);
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
+/// Reads the list inside `:is()` or `:where()`, which forgives: a bad
+/// selector is dropped and the others still count.
+fn parse_forgiving(toks: &[Tok]) -> Vec<Selector> {
+    let mut list = Vec::new();
+    let mut rest = toks;
+    loop {
+        let end = top_level(rest, |t| t == &Tok::Comma);
+        list.extend(parse(&rest[..end]));
+        if end == rest.len() {
+            return list;
         }
         rest = &rest[end + 1..];
     }
@@ -151,8 +268,11 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
     let mut never = false;
+    let mut pseudo = ELEMENT;
     loop {
-        compounds.push(p.compound(&mut never)?);
+        // A pseudo-element must be in the last compound.
+        never |= pseudo != ELEMENT;
+        compounds.push(p.compound(&mut never, &mut pseudo)?);
         let spaced = p.skip_space();
         let combinator = match p.toks.get(p.pos) {
             None => break,
@@ -171,7 +291,9 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     }
     compounds.reverse();
     combinators.reverse();
-    let specificity = compounds.iter().map(Compound::specificity).sum();
+    // A pseudo-element counts like a tag.
+    let specificity =
+        compounds.iter().map(Compound::specificity).sum::<u32>() + u32::from(pseudo != ELEMENT);
     let ancestor_hashes = ancestor_hashes(&compounds, &combinators);
     Some(Selector {
         compounds,
@@ -179,6 +301,7 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
         specificity,
         ancestor_hashes,
         never,
+        pseudo,
     })
 }
 
@@ -229,7 +352,7 @@ impl<'a> Reader<'a> {
         &rest[..len]
     }
 
-    fn compound(&mut self, never: &mut bool) -> Option<Compound> {
+    fn compound(&mut self, never: &mut bool, pseudo: &mut u8) -> Option<Compound> {
         let mut c = Compound::default();
         let start = self.pos;
         match self.peek() {
@@ -250,15 +373,18 @@ impl<'a> Reader<'a> {
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
                 Some(Tok::Colon) => match self.next()? {
                     // `::before` and other pseudo-elements.
-                    Tok::Colon => {
-                        *never = true;
-                        match self.next()? {
-                            Tok::Ident(_) => {}
-                            Tok::Function(_) => _ = self.block(),
-                            _ => return None,
+                    Tok::Colon => match self.next()? {
+                        Tok::Ident(name) => element_pseudo(name, never, pseudo),
+                        Tok::Function(_) => {
+                            *never = true;
+                            _ = self.block();
                         }
+                        _ => return None,
+                    },
+                    Tok::Ident(name) if is_old_pseudo_element(name) => {
+                        element_pseudo(name, never, pseudo);
                     }
-                    Tok::Ident(name) => c.pseudos.push(plain_pseudo(name, never)?),
+                    Tok::Ident(name) => c.pseudos.push(named_pseudo(&name.to_ascii_lowercase())?),
                     Tok::Function(name) => c.pseudos.push(function_pseudo(name, self.block())?),
                     _ => return None,
                 },
@@ -275,21 +401,45 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn plain_pseudo(name: &str, never: &mut bool) -> Option<Pseudo> {
-    let name = name.to_ascii_lowercase();
-    // Old one-colon spellings of pseudo-elements.
-    if ["before", "after", "first-line", "first-letter"].contains(&name.as_str()) {
-        *never = true;
-        return Some(Pseudo::Never);
-    }
-    named_pseudo(&name)
+/// The pseudo-elements CSS 2 wrote with one colon, like `:before`.
+fn is_old_pseudo_element(name: &str) -> bool {
+    ["before", "after", "first-line", "first-letter"]
+        .iter()
+        .any(|p| name.eq_ignore_ascii_case(p))
+}
+
+/// Notes a pseudo-element: `::before` and `::after` are styled; the
+/// others, and a second pseudo-element, never match.
+fn element_pseudo(name: &str, never: &mut bool, pseudo: &mut u8) {
+    let which = match name.to_ascii_lowercase().as_str() {
+        "before" => BEFORE,
+        "after" => AFTER,
+        _ => ELEMENT,
+    };
+    *never |= which == ELEMENT || *pseudo != ELEMENT;
+    *pseudo = which;
 }
 
 fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
-    if name == "not" {
-        let list = parse_list(args)?;
-        return Some(Pseudo::Not(list));
+    match name.as_str() {
+        // Pseudo-elements cannot be inside these.
+        "not" => {
+            let list = parse_list(args)?;
+            return (list.iter().all(|s| s.pseudo == ELEMENT)).then_some(Pseudo::Not(list));
+        }
+        "is" | "matches" | "-webkit-any" | "where" => {
+            let mut list = parse_forgiving(args);
+            list.retain(|s| s.pseudo == ELEMENT);
+            let counts = name != "where";
+            return Some(Pseudo::Is { list, counts });
+        }
+        // States and relations PRISM does not track yet: the selector
+        // stays valid, so the rest of its list still applies.
+        "has" | "lang" | "dir" | "host" | "host-context" | "state" => {
+            return Some(Pseudo::Never);
+        }
+        _ => {}
     }
     let (from_end, of_type) = match name.as_str() {
         "nth-child" => (false, false),
@@ -384,7 +534,7 @@ fn attr_test(toks: &[Tok]) -> Option<AttrTest> {
 impl Compound {
     /// (ids, classes, tags) packed as `ids << 20 | classes << 10 | tags`.
     /// Attributes and pseudo-classes count as classes, and `:not()` counts
-    /// as its most specific argument.
+    /// as its most specific argument, like `:is()`; `:where()` counts nothing.
     fn specificity(&self) -> u32 {
         let ids = u32::from(self.id.is_some());
         let tags = u32::from(self.tag.is_some());
@@ -392,7 +542,10 @@ impl Compound {
         let mut total = (ids << 20) + ((classes as u32) << 10) + tags;
         for pseudo in &self.pseudos {
             total += match pseudo {
-                Pseudo::Not(list) => list.iter().map(|s| s.specificity).max().unwrap_or(0),
+                Pseudo::Not(list) | Pseudo::Is { list, counts: true } => {
+                    list.iter().map(|s| s.specificity).max().unwrap_or(0)
+                }
+                Pseudo::Is { counts: false, .. } => 0,
                 _ => 1 << 10,
             };
         }
@@ -428,7 +581,10 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
-                Pseudo::Not(list) => {
+                Pseudo::Form(_) => Form::ATTRS
+                    .iter()
+                    .for_each(|a| f(bloom::hash(bloom::ATTR, a))),
+                Pseudo::Not(list) | Pseudo::Is { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
                     }
@@ -442,7 +598,7 @@ impl Compound {
     pub fn structural(&self) -> bool {
         self.pseudos.iter().any(|p| match p {
             Pseudo::Nth { .. } | Pseudo::Only { .. } | Pseudo::Empty => true,
-            Pseudo::Not(list) => list.iter().any(Selector::structural),
+            Pseudo::Not(list) | Pseudo::Is { list, .. } => list.iter().any(Selector::structural),
             _ => false,
         })
     }
@@ -477,12 +633,33 @@ impl Compound {
 }
 
 impl AttrTest {
+    /// `[name="value"]`.
+    fn equals(name: &str, value: &str) -> AttrTest {
+        AttrTest {
+            name: name.into(),
+            test: Some(('=', value.into())),
+            ignore_case: false,
+        }
+    }
+
+    /// The element has no attribute `name`, which CSS writes `:not([name])`.
+    fn absent(name: &str) -> AttrTest {
+        AttrTest {
+            name: name.into(),
+            test: Some(('!', "".into())),
+            ignore_case: false,
+        }
+    }
+
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        let Some(value) = dom
+        let found = dom
             .attrs(el)
             .find(|(n, _)| n.eq_ignore_ascii_case(&self.name))
-            .map(|(_, v)| v)
-        else {
+            .map(|(_, v)| v);
+        if matches!(self.test, Some(('!', _))) {
+            return found.is_none();
+        }
+        let Some(value) = found else {
             return false;
         };
         let Some((op, want)) = &self.test else {
@@ -530,7 +707,9 @@ impl Pseudo {
                 .any(|c| matches!(dom.kind(c), NodeKind::Element | NodeKind::Text)),
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
+            Pseudo::Is { ref list, .. } => list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Never => false,
+            Pseudo::Form(state) => state.matches(el, dom),
         }
     }
 }
@@ -576,7 +755,7 @@ impl Selector {
         }
         // `p:not(.a p)` tests ancestors too.
         for pseudo in &self.compounds[0].pseudos {
-            if let Pseudo::Not(list) = pseudo {
+            if let Pseudo::Not(list) | Pseudo::Is { list, .. } = pseudo {
                 list.iter().for_each(|s| s.outer_names(f));
             }
         }

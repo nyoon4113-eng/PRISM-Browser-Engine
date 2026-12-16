@@ -74,6 +74,16 @@ impl Color {
 
     /// The computed color: names become numbers, and `currentcolor`
     /// becomes `current`.
+    /// Reads a color written on its own, like an SVG `fill="#c00"`
+    /// attribute, with `currentcolor` as `current`. `None` if it is not
+    /// a color.
+    pub fn read(text: &str, current: Color) -> Option<Color> {
+        let toks = crate::tokens::tokenize(text.trim());
+        let mut input = Input::new(&toks);
+        let color = Color::parse(&mut input).filter(|_| input.at_end())?;
+        Some(color.resolve(current))
+    }
+
     pub(crate) fn resolve(self, current: Color) -> Color {
         match self {
             Color::Named(i) => {

@@ -407,7 +407,7 @@ pub(crate) fn rule(prelude: &[Tok], body: &[Tok]) -> Option<Rule> {
         // Keyframes don't take custom properties or var() yet.
         let decls: Arc<[Decl]> = declarations(&rest[open + 1..open + 1 + len])
             .into_iter()
-            .filter(|d| !matches!(d.value, Value::Custom(_) | Value::Pending(_)))
+            .filter(|d| !matches!(d.value, Value::Pending(_)))
             .collect();
         if let Some(offsets) = offsets(&rest[..open]) {
             frames.extend(offsets.into_iter().map(|at| (at, decls.clone())));
@@ -458,7 +458,8 @@ impl Frames {
                 let last = |prop: Prop| decls.iter().rev().find(|d| d.prop == prop && !d.important);
                 let value = |prop: Prop| {
                     last(prop)
-                        .filter(|d| !matches!(d.value, Value::Wide(_)))
+                        // `var()` in keyframes is not read yet.
+                        .filter(|d| !matches!(d.value, Value::Wide(_) | Value::Pending(_)))
                         .map(|d| prop.info().ty.compute(&d.value, cx))
                 };
                 Keyframe {
@@ -485,9 +486,13 @@ impl Frames {
     }
 }
 
+// Two styles with the same keyframes worked out the same way animate the
+// same, even when two stylers each read the rule from their own copy of
+// the sheet (one styler always finds the same rule for one name).
 impl PartialEq for Frames {
     fn eq(&self, other: &Frames) -> bool {
-        Arc::ptr_eq(&self.rule, &other.rule) && self.frames == other.frames
+        (Arc::ptr_eq(&self.rule, &other.rule) || self.rule.name == other.rule.name)
+            && self.frames == other.frames
     }
 }
 
