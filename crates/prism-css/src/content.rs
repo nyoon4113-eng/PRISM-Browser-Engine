@@ -18,7 +18,7 @@ pub(crate) fn parse(input: &mut Input) -> Option<Value> {
     let mut parts = Vec::new();
     while let Some(tok) = input.next() {
         match tok {
-            Tok::Str(text) => parts.push(Value::Str(text.clone())),
+            Tok::Str(text) => parts.push(Value::Str(text.boxed())),
             Tok::Ident(word) => match word.to_ascii_lowercase().as_str() {
                 "open-quote" => parts.push(Value::Str("\u{201c}".into())),
                 "close-quote" => parts.push(Value::Str("\u{201d}".into())),

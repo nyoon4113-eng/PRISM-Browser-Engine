@@ -16,6 +16,9 @@ jobs:
         # Linux first, then Windows: both must pass.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # The correctness scores, for the ratchet job below (Linux only).
+      PRISM_SCORES: ${{ matrix.os == 'ubuntu-latest' && format('{0}/scores.txt', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -90,11 +93,7 @@ jobs:
           path: chrome
       - name: Fetch the Web Platform Tests for CSS parsing and layout
         shell: bash
-        run: |
-          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/web-platform-tests/wpt wpt
-          git -C wpt sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*' \
-            'css/CSS2/normal-flow/*' 'css/css-align/*' 'css/css-flexbox/*' 'css/css-grid/*' \
-            'css/css-position/*' 'css/css-sizing/*' 'css/css-tables/*'
+        run: bash .github/fetch-wpt.sh wpt
       - name: Run the parsing tests for every property PRISM supports
         run: cargo bench -p prism-css --bench wpt
         env:
@@ -103,6 +102,85 @@ jobs:
         run: cargo bench -p prism-layout --bench wpt
         env:
           PRISM_WPT: ${{ github.workspace }}/wpt
+      - name: Keep the correctness scores for the ratchet
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: scores
+          path: scores.txt
+
+  ratchet:
+    # Fails if a correctness score drops or a speed or memory number gets
+    # worse than bench/baseline.txt allows. See bench/ratchet.
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      PRISM_SCORES: ${{ github.workspace }}/scores.txt
+      PAGE: bench/tier1/wikipedia-web-browser.html
+    steps:
+      - uses: actions/checkout@v7
+      # A fixed compiler, so instruction counts move only when PRISM does.
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - name: Install callgrind and the fonts the text stage uses
+        run: sudo apt-get update -q && sudo apt-get install -yq valgrind fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+      - name: Get the scores the check job measured
+        uses: actions/download-artifact@v7
+        with:
+          name: scores
+      - name: Fetch the html5lib tree-construction tests
+        run: bash .github/fetch-wpt.sh wpt
+      - run: cargo build --release -p prism-html5lib -p prism-layout-check -p prism-css-check -p prism-tier1 -p prism-ratchet
+      - name: Run the html5lib tree-construction tests
+        run: target/release/prism-html5lib wpt/html/syntax/parsing/resources
+      - name: Read 20,000 random broken pages with PRISM and html5ever and compare
+        working-directory: bench/html-check
+        run: cargo run --release
+      - name: Time each Tier 1 stage and measure its memory
+        run: target/release/prism-tier1 "$PAGE"
+      - name: Count each Tier 1 stage's instructions
+        run: bench/tier1/count.sh target/release/prism-tier1 "$PAGE"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Time Chrome's style and layout of the same page
+        working-directory: bench/chrome
+        run: npm install --no-audit --no-fund && BOXES=../../chrome-boxes.txt node time.mjs "../../$PAGE"
+      - name: List every element's top and height on that page in PRISM and Chrome
+        run: |
+          target/release/prism-tier1 "$PAGE" --boxes prism-boxes.txt
+          for f in prism-boxes.txt chrome-boxes.txt; do
+            echo "$f, gzipped and in base64:"; gzip -9c "$f" | base64 -w0; echo
+          done
+      - name: Lay out 10,000 random pages of boxes with PRISM and Chrome and compare
+        run: |
+          target/release/prism-layout-check cases cases.txt
+          node bench/chrome/layout.mjs cases.txt chrome-rects.txt
+          target/release/prism-layout-check compare cases.txt chrome-rects.txt
+          echo "Chrome's boxes, gzipped and in base64, to compare against away from CI:"
+          gzip -9c chrome-rects.txt | base64 -w0; echo
+      - name: Style 10,000 random pages with PRISM and Chrome and compare
+        run: |
+          target/release/prism-css-check cases css-cases.txt
+          node bench/chrome/style.mjs css-cases.txt chrome-styles.txt
+          target/release/prism-css-check compare css-cases.txt chrome-styles.txt
+          echo "Chrome's styles, gzipped and in base64, to compare against away from CI:"
+          gzip -9c chrome-styles.txt | base64 -w0; echo
+      - name: Keep the smallest pages where PRISM's styles differ from Chrome's
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: css-check-differences
+          path: css-check-differences.txt
+      - name: Keep the smallest pages where PRISM's layout differs from Chrome's
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: layout-check-differences
+          path: layout-check-differences.txt
+      - name: Compare with the baseline
+        run: |
+          cat scores.txt
+          target/release/prism-ratchet bench/baseline.txt scores.txt
 
   stylo:
     # Side by side with Stylo, Firefox's style engine, on the same article.

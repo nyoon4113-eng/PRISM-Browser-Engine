@@ -132,7 +132,9 @@ pub(crate) fn hints(dom: &Dom, el: NodeId, quirks: bool) -> String {
             put(&mut out, "width", attr("width").and_then(unit_length));
             put(&mut out, "height", attr("height").and_then(unit_length));
         }
-        "img" | "iframe" | "video" | "canvas" | "embed" | "object" => {
+        // Not <canvas>: its width and height size its drawing surface,
+        // which gives it a natural size and ratio instead.
+        "img" | "iframe" | "video" | "embed" | "object" => {
             put(&mut out, "width", attr("width").and_then(length));
             put(&mut out, "height", attr("height").and_then(length));
             if dom.name(el) == "img" {
