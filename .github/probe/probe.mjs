@@ -1,0 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--hide-scrollbars', '--force-device-scale-factor=1'] });
+const page = await browser.newPage();
+await page.setViewport({ width: 1280, height: 800 });
+await page.setJavaScriptEnabled(false);
+await page.setRequestInterception(true);
+page.on('request', (r) => (r.url().startsWith('file:') ? r.continue() : r.abort()));
+await page.goto(pathToFileURL(resolve(process.argv[2])).href, { waitUntil: 'load' });
+const out = await page.evaluate(() => [...document.querySelectorAll('*')].map((e) => { const r = e.getBoundingClientRect(); return `${e.localName} ${e.id || '-'} ${r.left} ${r.top + scrollY} ${r.width} ${r.height}`; }).join('\n'));
+console.log('PROBE-START'); console.log(out); console.log('PROBE-END');
+await browser.close();

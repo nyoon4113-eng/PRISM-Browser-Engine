@@ -1,0 +1,17 @@
+name: probe
+on:
+  push:
+    branches: [probe-boxes]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - working-directory: bench/chrome
+        run: npm install --no-audit --no-fund && cp ../../.github/probe/probe.mjs . && node probe.mjs ../../.github/probe/probe.html
