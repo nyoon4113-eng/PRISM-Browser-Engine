@@ -41,16 +41,16 @@ speed instr.html 30133248
 # page match Chrome (12619 px tall against Chrome's 12644, was 15058), and
 # drawing and keeping those extra boxes costs this much more work and
 # memory (the memory lines below too).
-speed instr.style 34334914
-speed instr.layout 62295244
-speed instr.text 126720597
-speed instr.list 10068501
+speed instr.style 34758142
+speed instr.layout 51706971
+speed instr.text 118903840
+speed instr.list 10413484
 speed instr.tiles 4022453
 
 # Bytes each stage keeps. At most 5% more.
 memory mem.html 909603
-memory mem.style 1794989
-memory mem.text 7916116
+memory mem.style 1809439
+memory mem.text 5540186
 memory mem.list 1331400
 
 # Shown, never checked: totals, timings, page heights.
