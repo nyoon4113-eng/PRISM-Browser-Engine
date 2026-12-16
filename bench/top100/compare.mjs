@@ -10,7 +10,9 @@
 // per element, in page order) for every page. An element agrees when its
 // top and its height are each within 2 pixels of Chrome's; elements that
 // neither browser shows (no height in either) are left out. A page
-// matches Chrome when at least 90% of its elements agree.
+// matches Chrome when at least 90% of its elements agree. A page that
+// shows nothing in either browser (its content waits for scripts) counts
+// as not matching, since it tells us nothing.
 //
 // Prints a line per page, worst first, and adds `top100.match` (pages
 // that match) and `top100.pages` to the file PRISM_SCORES names, if set.
@@ -57,7 +59,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     .map((f) => {
       const name = f.replace(/\.chrome\.txt$/, '');
       const [good, all] = agree(read(join(folder, `${name}.prism.txt`)), read(join(folder, f)));
-      return { name, share: all ? good / all : 1, good, all };
+      return { name, share: all ? good / all : 0, good, all };
     })
     .sort((a, b) => a.share - b.share);
   for (const p of pages) {
