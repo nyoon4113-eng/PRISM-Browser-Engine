@@ -28,8 +28,11 @@
 //! parts of the page that changed. See [`Dom::take_changes`].
 
 mod dom;
+mod foreign;
 mod html;
+mod phf;
+mod refs;
 mod words;
 
-pub use dom::{BELOW, Dom, LAYOUT, NodeId, NodeKind, PAINT, STYLE};
+pub use dom::{BELOW, Dom, LAYOUT, Namespace, NodeId, NodeKind, PAINT, STYLE};
 pub use words::{Atom, Words};

@@ -50,6 +50,25 @@ pub enum NodeKind {
     Document,
     Element,
     Text,
+    /// `<!-- like this -->`: kept so scripts and tools see the whole page,
+    /// skipped by style, layout and paint.
+    Comment,
+    /// `<!DOCTYPE html>`, the first child of the document.
+    Doctype,
+    /// A `<template>`'s contents: parsed, but not part of the page.
+    Fragment,
+    /// `<?target data>`: a note for tools, kept like a comment. The name is
+    /// the target; [`Dom::pi_data`] gives the rest.
+    ProcessingInstruction,
+}
+
+/// The family an element's tag belongs to. Almost every element is HTML,
+/// so the others are kept in a short side table instead of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Namespace {
+    Html,
+    Svg,
+    MathMl,
 }
 
 /// One row of the tree column: 20 bytes, all row numbers.
@@ -100,6 +119,13 @@ pub struct Dom {
     dirty: Vec<u8>,
     /// Nodes with their own change flags, in the order they first changed.
     changed: Vec<NodeId>,
+    /// Rare things, in side tables sorted by node so a lookup is a binary
+    /// search, and pages without them pay nothing: SVG and MathML
+    /// elements, each `<template>`'s contents, and the doctype's public
+    /// and system ids (or a processing instruction's data, as the first).
+    foreign: Vec<(NodeId, Namespace)>,
+    templates: Vec<(NodeId, NodeId)>,
+    doctype_ids: Vec<(NodeId, Option<Atom>, Option<Atom>)>,
 }
 
 impl Default for Dom {
@@ -126,6 +152,9 @@ impl Dom {
             style: Vec::new(),
             dirty: Vec::new(),
             changed: Vec::new(),
+            foreign: Vec::new(),
+            templates: Vec::new(),
+            doctype_ids: Vec::new(),
         };
         dom.add(NodeKind::Document, "#document");
         dom
@@ -133,7 +162,25 @@ impl Dom {
 
     /// Reads an HTML page. See the `html` module for what it understands.
     pub fn from_html(html: &str) -> Self {
-        crate::html::load(html)
+        crate::html::load(html, false)
+    }
+
+    /// Reads an HTML page as a browser with scripts on or off would: with
+    /// scripts on, `<noscript>` holds plain text.
+    pub fn from_html_scripting(html: &str, scripting: bool) -> Self {
+        crate::html::load(html, scripting)
+    }
+
+    /// Reads `html` as the contents of a `context` element, the way
+    /// `innerHTML` does: `<td>` text is read as table cell contents, for
+    /// example. Returns the page and the element holding the result.
+    pub fn from_html_fragment(
+        html: &str,
+        context: &str,
+        namespace: Namespace,
+        scripting: bool,
+    ) -> (Self, NodeId) {
+        crate::html::load_fragment(html, context, namespace, scripting)
     }
 
     // Reading.
@@ -151,9 +198,50 @@ impl Dom {
         self.kind[node.index()]
     }
 
-    /// An element's tag name, a text node's text, or `#document`.
+    /// An element's tag name, a text node's or comment's text, a
+    /// doctype's name, `#document` or `#document-fragment`.
+    #[inline]
     pub fn name(&self, node: NodeId) -> &str {
         self.words.get(self.name[node.index()])
+    }
+
+    /// The `<html>` element: the document's first element child.
+    pub fn document_element(&self) -> Option<NodeId> {
+        self.children(Self::ROOT)
+            .find(|&n| self.kind(n) == NodeKind::Element)
+    }
+
+    /// Whether an element is HTML, SVG or MathML.
+    pub fn namespace(&self, node: NodeId) -> Namespace {
+        match self.foreign.binary_search_by_key(&node, |e| e.0) {
+            Ok(i) => self.foreign[i].1,
+            Err(_) => Namespace::Html,
+        }
+    }
+
+    /// A `<template>`'s contents, which are not its children.
+    pub fn template_content(&self, node: NodeId) -> Option<NodeId> {
+        let i = self.templates.binary_search_by_key(&node, |e| e.0).ok()?;
+        Some(self.templates[i].1)
+    }
+
+    /// A processing instruction's data, after its target.
+    pub fn pi_data(&self, node: NodeId) -> &str {
+        self.doctype_ids(node).0.unwrap_or("")
+    }
+
+    /// A doctype's public and system ids, each `None` when not given.
+    pub fn doctype_ids(&self, node: NodeId) -> (Option<&str>, Option<&str>) {
+        match self.doctype_ids.binary_search_by_key(&node, |e| e.0) {
+            Ok(i) => {
+                let (_, public, system) = self.doctype_ids[i];
+                (
+                    public.map(|a| self.words.get(a)),
+                    system.map(|a| self.words.get(a)),
+                )
+            }
+            Err(_) => (None, None),
+        }
     }
 
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
@@ -244,6 +332,17 @@ impl Dom {
         Some(self.words.get(value))
     }
 
+    /// [`Dom::name`] as its atom in [`Dom::words`], which is quicker to
+    /// compare than the text.
+    pub fn name_atom(&self, node: NodeId) -> Atom {
+        self.name[node.index()]
+    }
+
+    /// [`Dom::attrs`] as atoms in [`Dom::words`]: name and value pairs.
+    pub fn attr_atoms(&self, node: NodeId) -> &[(Atom, Atom)] {
+        self.attr_run(node)
+    }
+
     /// The element's `id`, if it has one.
     pub fn id(&self, node: NodeId) -> Option<&str> {
         self.ids[node.index()].map(|a| self.words.get(a))
@@ -283,8 +382,53 @@ impl Dom {
         self.add(NodeKind::Element, tag)
     }
 
+    /// An SVG or MathML element (or an HTML one, same as
+    /// [`Dom::create_element`]).
+    pub fn create_element_ns(&mut self, tag: &str, namespace: Namespace) -> NodeId {
+        let node = self.add(NodeKind::Element, tag);
+        if namespace != Namespace::Html {
+            self.foreign.push((node, namespace));
+        }
+        node
+    }
+
     pub fn create_text(&mut self, text: &str) -> NodeId {
         self.add(NodeKind::Text, text)
+    }
+
+    pub fn create_comment(&mut self, text: &str) -> NodeId {
+        self.add(NodeKind::Comment, text)
+    }
+
+    pub fn create_pi(&mut self, target: &str, data: &str) -> NodeId {
+        let node = self.add(NodeKind::ProcessingInstruction, target);
+        let data = self.words.add(data);
+        self.doctype_ids.push((node, Some(data), None));
+        node
+    }
+
+    pub fn create_doctype(
+        &mut self,
+        name: &str,
+        public: Option<&str>,
+        system: Option<&str>,
+    ) -> NodeId {
+        let node = self.add(NodeKind::Doctype, name);
+        if public.is_some() || system.is_some() {
+            let atom = |w: &mut Words, s: Option<&str>| s.map(|s| w.add(s));
+            let public = atom(&mut self.words, public);
+            let system = atom(&mut self.words, system);
+            self.doctype_ids.push((node, public, system));
+        }
+        node
+    }
+
+    /// A `<template>` element, with an empty fragment for its contents.
+    pub fn create_template(&mut self, namespace: Namespace) -> NodeId {
+        let node = self.create_element_ns("template", namespace);
+        let content = self.add(NodeKind::Fragment, "#document-fragment");
+        self.templates.push((node, content));
+        node
     }
 
     // Editing. Every edit is tracked.
@@ -319,10 +463,9 @@ impl Dom {
     }
 
     pub fn set_text(&mut self, node: NodeId, text: &str) {
-        assert_eq!(
-            self.kind(node),
-            NodeKind::Text,
-            "set_text needs a text node"
+        assert!(
+            matches!(self.kind(node), NodeKind::Text | NodeKind::Comment),
+            "set_text needs a text node or a comment"
         );
         self.name[node.index()] = self.words.add(text);
         self.mark(node, Edit::Text);
@@ -434,8 +577,11 @@ impl Dom {
             self.parent(child).is_none(),
             "the child is still in the page"
         );
+        // Only a node with children can hold `parent`, so a leaf skips the
+        // walk up the tree.
         assert!(
-            std::iter::successors(Some(parent), |&p| self.parent(p)).all(|p| p != child),
+            self.links[child.index()].first == NONE
+                || std::iter::successors(Some(parent), |&p| self.parent(p)).all(|p| p != child),
             "a node cannot go inside itself"
         );
         let next = before.map_or(NONE, |b| b.0);
@@ -459,6 +605,14 @@ impl Dom {
         match some(next) {
             None => self.links[parent.index()].last = child.0,
             Some(n) => self.links[n.index()].prev = child.0,
+        }
+    }
+
+    /// Takes `node` out of its parent, if it has one, untracked, while
+    /// loading.
+    pub(crate) fn detach(&mut self, node: NodeId) {
+        if self.parent(node).is_some() {
+            self.unlink(node);
         }
     }
 
@@ -505,6 +659,9 @@ impl Dom {
         self.class_list.shrink_to_fit();
         self.style.shrink_to_fit();
         self.dirty.shrink_to_fit();
+        self.foreign.shrink_to_fit();
+        self.templates.shrink_to_fit();
+        self.doctype_ids.shrink_to_fit();
     }
 }
 

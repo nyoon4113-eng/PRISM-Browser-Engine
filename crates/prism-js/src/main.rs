@@ -74,5 +74,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         std::fs::write(&path, t.to_bytes()).map_err(|e| format!("cannot write {path}: {e}"))?;
         eprintln!("Light Trail: {} event bytes written to {path}", t.events.len());
     }
+    // The process ends right after this and the system takes back all of
+    // its memory at once, so freeing every string and object one by one
+    // first would only waste time.
+    std::mem::forget(vm);
     Ok(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
