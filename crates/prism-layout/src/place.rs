@@ -48,6 +48,9 @@ pub fn place(cx: &Cx, v: &mut View) {
         let kids: Vec<u32> = cx.boxes.children(b).collect();
         stack.extend(kids.into_iter().rev());
     }
+    if cx.boxes.vertical {
+        crate::vertical::turn_back(cx, v);
+    }
 }
 
 /// The containing block of an absolute box: the padding box of its

@@ -1044,3 +1044,46 @@ fn a_percentage_row_minimum_in_a_grid_of_unknown_height_acts_as_auto() {
     );
     assert_eq!(rect(&dom, &page, "#g")[3], 15.0);
 }
+
+#[test]
+fn a_vertical_grid_puts_columns_down_the_page() {
+    // In vertical-lr, columns run down and rows stack left to right.
+    for beams in [false, true] {
+        let (dom, page) = lay_out(
+            &format!(
+                "{BASE}<div id=g style='display:grid;writing-mode:vertical-lr;width:400px;height:300px;\
+                 grid-template-columns:20px 20px;grid-template-rows:40px;justify-content:space-between'>\
+                 <div id=a></div><div id=b></div></div>"
+            ),
+            beams,
+        );
+        assert_eq!(rect(&dom, &page, "#g"), [0.0, 0.0, 400.0, 300.0]);
+        assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 40.0, 20.0]);
+        assert_eq!(rect(&dom, &page, "#b"), [0.0, 280.0, 40.0, 20.0]);
+        assert!(page.boxes.vertical);
+    }
+}
+
+#[test]
+fn vertical_rl_blocks_stack_from_the_right() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='writing-mode:vertical-rl;width:100px;height:50px;padding-left:5px'>\
+             <div id=a style='width:10px;margin-top:3px;margin-right:4px'></div><div id=b style='width:20px'></div></div>"
+        ),
+        false,
+    );
+    // Blocks fill the height (the line length) and stack right to left,
+    // from the content box's right edge at 105px.
+    assert_eq!(rect(&dom, &page, "#a"), [91.0, 3.0, 10.0, 47.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [71.0, 0.0, 20.0, 50.0]);
+}
+
+#[test]
+fn a_page_without_vertical_text_skips_turning() {
+    let (_, page) = lay_out(
+        &format!("{BASE}<div style='display:grid'><p>text</p></div>"),
+        false,
+    );
+    assert!(!page.boxes.vertical);
+}

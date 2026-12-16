@@ -87,6 +87,7 @@ visibility          | yes | visible      | keywords visible hidden collapse
 overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
 overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
 direction           | yes | ltr          | keywords ltr rtl
+writing-mode        | yes | horizontal-tb | keywords horizontal-tb vertical-rl vertical-lr sideways-rl sideways-lr
 float               | no  | none         | keywords none left right inline-start inline-end
 clear               | no  | none         | keywords none left right both inline-start inline-end
 top                 | no  | auto         | length percent auto
