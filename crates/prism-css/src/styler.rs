@@ -131,6 +131,9 @@ struct State {
     parsed: Map<u64, ((u64, usize), Sheet)>,
     /// The bytes of sheet text read into `parsed`.
     parsed_bytes: usize,
+    /// Whether to keep sheets in `parsed` at all; see
+    /// [`Styler::keep_sheets`].
+    keep_sheets: bool,
 }
 
 /// A recently styled element whose style a look-alike sibling may reuse.
@@ -239,6 +242,7 @@ impl Styler {
                 sheets: 0,
                 parsed: Map::default(),
                 parsed_bytes: 0,
+                keep_sheets: false,
             }),
             out: Mutex::default(),
         });
@@ -271,9 +275,22 @@ impl Styler {
         self.router.as_mut()
     }
 
-    /// Reads the page's `<style>` elements and styles every element. A
-    /// sheet this styler read before, on this page or an earlier one, at
-    /// the same window width, is not read again.
+    /// Keeps the sheets this styler reads, so that a later page with the
+    /// same CSS (the next page of a site) skips reading it. Off at first:
+    /// a styler that styles one page saves nothing by it and would hold
+    /// the sheets for nothing.
+    pub fn keep_sheets(&mut self, on: bool) {
+        let mut st = self.write();
+        st.keep_sheets = on;
+        if !on {
+            st.parsed.clear();
+            st.parsed_bytes = 0;
+        }
+    }
+
+    /// Reads the page's `<style>` elements and styles every element. With
+    /// [`Styler::keep_sheets`] on, a sheet this styler read before, on this
+    /// page or an earlier one, at the same window width, is not read again.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let width = self.read().env.viewport.0;
         let texts = sheet_texts(dom, width);
@@ -707,6 +724,10 @@ impl State {
                 continue;
             }
             let sheet = Sheet::parse(text, width);
+            if !self.keep_sheets {
+                sheets.push(sheet);
+                continue;
+            }
             if self.parsed_bytes + text.len() > SHEET_CACHE_BYTES {
                 self.parsed.clear();
                 self.parsed_bytes = 0;

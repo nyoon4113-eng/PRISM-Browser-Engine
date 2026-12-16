@@ -82,11 +82,11 @@ impl Cascade {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
             }
-            for rule in sheet.rules {
-                for selector in rule.selectors {
+            for rule in sheet.rules.iter() {
+                for selector in &rule.selectors {
                     order += 1;
                     if !selector.never {
-                        c.add(selector, rule.decls.clone(), author, order);
+                        c.add(selector.clone(), rule.decls.clone(), author, order);
                     }
                 }
             }

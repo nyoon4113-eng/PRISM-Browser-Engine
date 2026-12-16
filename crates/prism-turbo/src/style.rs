@@ -28,16 +28,16 @@ impl Style {
     /// whether to spread it over the cores, using the settings and timings
     /// saved for this computer.
     pub fn new() -> Self {
-        Self {
-            styler: Styler::new(true),
-        }
+        let mut styler = Styler::new(true);
+        styler.keep_sheets(true);
+        Self { styler }
     }
 
     /// A styler that does all its work on the calling thread.
     pub fn one_thread() -> Self {
-        Self {
-            styler: Styler::new(false),
-        }
+        let mut styler = Styler::new(false);
+        styler.keep_sheets(true);
+        Self { styler }
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect at
