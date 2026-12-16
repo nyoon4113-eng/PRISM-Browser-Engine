@@ -119,6 +119,14 @@ pub trait Shaper: Send + Sync {
 
     /// The metrics of the first font of `font`'s families that exists.
     fn metrics(&self, font: &Font) -> Metrics;
+
+    /// The metrics of one of the real fonts in [`Shaped::fonts`] at `size`
+    /// pixels. A line whose `line-height` is `normal` grows to fit the
+    /// fonts its letters really use, like a fallback font for Arabic. A
+    /// shaper that keeps no such fonts says `None`.
+    fn face_metrics(&self, _face: u32, _size: f32) -> Option<Metrics> {
+        None
+    }
 }
 
 /// A shaper where every letter is a square `size` wide, with ascent 0.8

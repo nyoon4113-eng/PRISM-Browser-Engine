@@ -80,6 +80,11 @@ pub enum Wide {
     Unset,
 }
 
+impl Wide {
+    /// All three, in the order `inherit`, `initial`, `unset`.
+    pub const ALL: [Wide; 3] = [Wide::Inherit, Wide::Initial, Wide::Unset];
+}
+
 /// A font family: one of the generic ones, or a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Family {
@@ -147,6 +152,13 @@ pub enum Value {
     /// A computed `animation-name` that a `@keyframes` rule has.
     Frames(Frames),
     Wide(Wide),
+    /// A declared value with `var()` in it, read once the element's
+    /// custom properties are known. Never a computed value.
+    #[doc(hidden)]
+    Pending(Arc<crate::vars::Pending>),
+    /// A `--name: value` declaration. Never a computed value.
+    #[doc(hidden)]
+    Custom(Arc<crate::vars::Custom>),
 }
 
 // Values never hold NaN (reading refuses numbers that are not finite), so
@@ -172,6 +184,7 @@ impl Hash for Value {
             Value::Transform(f) => f.hash(h),
             Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
+            Value::Pending(_) | Value::Custom(_) => {}
         }
     }
 }
@@ -223,6 +236,8 @@ pub(crate) enum Type {
     AutoTracks,
     /// `grid-row-start` and friends.
     GridLine,
+    /// `grid-template-areas`.
+    Areas,
     /// Values of the inner type, separated by commas, like the
     /// `animation-*` properties take.
     List(&'static Type),
@@ -295,7 +310,7 @@ impl Type {
             Type::FontWeight => &FONT_WEIGHTS,
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
-            Type::Tracks | Type::Transform | Type::Names => &["none"],
+            Type::Tracks | Type::Areas | Type::Transform | Type::Names => &["none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
@@ -357,10 +372,10 @@ impl Type {
                             .iter()
                             .any(|w| text.eq_ignore_ascii_case(w)) =>
                 {
-                    Some(Value::Str(text.clone()))
+                    Some(Value::Str(text.boxed()))
                 }
-                Tok::Str(text) => Some(Value::Ident(text.clone())),
-                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                Tok::Str(text) => Some(Value::Ident(text.boxed())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.boxed())),
                 _ => None,
             }),
             Type::Count => fraction(input, true, false),
@@ -378,8 +393,8 @@ impl Type {
             Type::Easing => anim::easing(input).map(Value::Easing),
             Type::Transform => anim::transform(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
-                Tok::Str(text) => Some(Value::Str(text.clone())),
-                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                Tok::Str(text) => Some(Value::Str(text.boxed())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.boxed())),
                 _ => None,
             }),
             Type::Integer(_) => integer(input),
@@ -392,6 +407,7 @@ impl Type {
             Type::Tracks => grid::tracks(input, true),
             Type::AutoTracks => grid::tracks(input, false),
             Type::GridLine => grid::line(input),
+            Type::Areas => grid::areas(input),
             Type::Length { min0, percent, .. } => length(input, *min0, *percent),
             Type::LineWidth => length(input, true, false),
             Type::FontSize => length(input, true, true),
@@ -580,6 +596,8 @@ impl Type {
                 .join(", "),
             Value::Ident(name) => name.to_string(),
             Value::Str(text) => format!("{text:?}"),
+            Value::Pending(p) => crate::vars::to_text(&p.toks),
+            Value::Custom(c) => crate::vars::to_text(&c.toks),
             Value::List(list) if list.iter().all(|v| *v == list[0]) => self.to_css(&list[0]),
             Value::List(list) => {
                 let parts: Vec<String> = list.iter().map(|v| self.to_css(v)).collect();
@@ -599,8 +617,12 @@ impl Type {
 /// is another way to write `b`. Gives the place of the word in the list.
 fn phrase(input: &mut Input, words: &[&str]) -> Option<u8> {
     let longest = words.iter().map(|w| w.split(' ').count()).max()?;
+    // A plain word takes the quick path; only an `a=b` alias needs more.
     if longest == 1 {
-        return input.try_keyword(words);
+        let word = input.try_keyword(words);
+        if word.is_some() || !words.iter().any(|w| w.contains('=')) {
+            return word;
+        }
     }
     let parts = |text: &str| {
         let mut parts: Vec<String> = text.split(' ').map(str::to_owned).collect();
@@ -954,9 +976,13 @@ fn oblique(input: &mut Input) -> Option<Value> {
     let Some(Tok::Dimension { value, unit }) = input.peek() else {
         return Some(Value::Keyword(word));
     };
-    let place = ANGLE_UNITS
+    // `oblique 12px` in the `font` shorthand: the size comes next.
+    let Some(place) = ANGLE_UNITS
         .iter()
-        .position(|u| u.0.eq_ignore_ascii_case(unit))?;
+        .position(|u| u.0.eq_ignore_ascii_case(unit))
+    else {
+        return Some(Value::Keyword(word));
+    };
     input.next();
     match value * ANGLE_UNITS[place].1 {
         0.0 => Some(Value::Keyword(0)),
@@ -1100,7 +1126,7 @@ fn families(input: &mut Input) -> Option<Value> {
     let mut list = Vec::new();
     loop {
         let family = match input.next()? {
-            Tok::Str(name) => Family::Named(name.clone()),
+            Tok::Str(name) => Family::Named(name.boxed()),
             Tok::Ident(first) => {
                 let mut words = vec![first.to_string()];
                 while let Some(Tok::Ident(word)) = input.peek() {

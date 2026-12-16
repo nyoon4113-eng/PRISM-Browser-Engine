@@ -10,6 +10,7 @@
 
 use crate::scan::{self, Info};
 use crate::system;
+use prism_core::Map;
 use prism_css::Family;
 use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
@@ -122,7 +123,7 @@ pub struct FontDb {
     faces: Vec<OnceLock<Option<Face>>>,
     /// Font files read so far, by path; faces of one `.ttc` file share it.
     files: Mutex<HashMap<PathBuf, Option<&'static [u8]>>>,
-    picked: RwLock<HashMap<Key, Arc<[u32]>>>,
+    picked: RwLock<Map<Key, Arc<[u32]>>>,
     /// The family each letter no page font had fell back to.
     fallbacks: RwLock<HashMap<char, Option<String>>>,
 }
@@ -189,16 +190,35 @@ impl FontDb {
     pub(crate) fn face(&self, key: u32) -> Option<&Face> {
         let info = self.infos.get(key as usize)?;
         self.faces[key as usize]
-            .get_or_init(|| {
-                let data = *self
-                    .files
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .entry(info.path.clone())
-                    .or_insert_with(|| read(&info.path));
-                Face::new(data?, info.index)
-            })
+            .get_or_init(|| Face::new(self.file(info)?, info.index))
             .as_ref()
+    }
+
+    /// The bytes of `info`'s font file, mapped the first time they are asked for.
+    fn file(&self, info: &Info) -> Option<&'static [u8]> {
+        *self
+            .files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(info.path.clone())
+            .or_insert_with(|| read(&info.path))
+    }
+
+    /// Whether face `key` has `ch`, for a font that is only being tried.
+    /// A face not yet loaded is asked through its character map alone:
+    /// loading it for shaping reads all its substitution and positioning
+    /// tables into memory, hundreds of KB for some scripts, which a font
+    /// that is tried and passed over never needs.
+    fn has(&self, key: u32, ch: char) -> bool {
+        let Some(info) = self.infos.get(key as usize) else {
+            return false;
+        };
+        if let Some(face) = self.faces[key as usize].get() {
+            return face.as_ref().is_some_and(|f| f.covers(ch));
+        }
+        self.file(info).is_some_and(|data| {
+            ttf_parser::Face::parse(data, info.index).is_ok_and(|t| t.glyph_index(ch).is_some())
+        })
     }
 
     pub(crate) fn covers(&self, key: u32, ch: char) -> bool {
@@ -268,7 +288,7 @@ impl FontDb {
     pub(crate) fn emoji(&self, ch: char, font: &Font) -> Option<u32> {
         system::EMOJI.iter().find_map(|name| {
             let face = self.best(name, font.weight as u16, font.italic)?;
-            self.covers(face, ch).then_some(face)
+            self.has(face, ch).then_some(face)
         })
     }
 
@@ -287,12 +307,13 @@ impl FontDb {
                 let covers = |name: &String| {
                     self.families
                         .get(name)
-                        .is_some_and(|faces| self.covers(faces[0], ch))
+                        .is_some_and(|faces| self.has(faces[0], ch))
                 };
                 let family = system::fallback(ch)
                     .into_iter()
                     .chain(system::FALLBACK.iter().map(|&n| n.to_owned()))
-                    .find(covers);
+                    .find(covers)
+                    .or_else(|| script_family(ch).filter(covers));
                 self.fallbacks
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -307,6 +328,42 @@ impl FontDb {
             self.families[&family].first().copied()
         }
     }
+}
+
+/// Unicode blocks of scripts the fallback list leaves out, with the name
+/// Noto gives its font for each, like "bengali" for Noto Sans Bengali.
+const SCRIPTS: &[(u32, u32, &str)] = &[
+    (0x0530, 0x058F, "armenian"),
+    (0x0700, 0x074F, "syriac"),
+    (0x0780, 0x07BF, "thaana"),
+    (0x0980, 0x09FF, "bengali"),
+    (0x0A00, 0x0A7F, "gurmukhi"),
+    (0x0A80, 0x0AFF, "gujarati"),
+    (0x0B00, 0x0B7F, "oriya"),
+    (0x0B80, 0x0BFF, "tamil"),
+    (0x0C00, 0x0C7F, "telugu"),
+    (0x0C80, 0x0CFF, "kannada"),
+    (0x0D00, 0x0D7F, "malayalam"),
+    (0x0D80, 0x0DFF, "sinhala"),
+    (0x0E80, 0x0EFF, "lao"),
+    (0x0F00, 0x0FFF, "tibetan"),
+    (0x1000, 0x109F, "myanmar"),
+    (0x10A0, 0x10FF, "georgian"),
+    (0x1200, 0x139F, "ethiopic"),
+    (0x13A0, 0x13FF, "cherokee"),
+    (0x1780, 0x17FF, "khmer"),
+    (0x1800, 0x18AF, "mongolian"),
+];
+
+/// The one Noto family made for `ch`'s script, if the fallback list leaves
+/// that script out. Looking it up by block means only that one font is
+/// opened, not every font on the system.
+fn script_family(ch: char) -> Option<String> {
+    let c = ch as u32;
+    let &(_, _, name) = SCRIPTS
+        .iter()
+        .find(|&&(lo, hi, _)| (lo..=hi).contains(&c))?;
+    Some(format!("noto sans {name}"))
 }
 
 /// A font file's bytes, kept for as long as PRISM runs. The file is mapped
@@ -328,6 +385,30 @@ fn read(path: &Path) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_the_list_leaves_out_gets_its_own_noto_font() {
+        assert_eq!(
+            script_family('\u{0985}').as_deref(),
+            Some("noto sans bengali")
+        );
+        assert_eq!(
+            script_family('\u{0B95}').as_deref(),
+            Some("noto sans tamil")
+        );
+        assert_eq!(script_family('a'), None);
+    }
+
+    #[test]
+    fn trying_a_font_does_not_load_it_for_shaping() {
+        let db = FontDb::system();
+        let Some(key) = (0..db.len() as u32).find(|&k| db.has(k, 'a')) else {
+            return; // A computer with no fonts has nothing to try.
+        };
+        assert!(db.faces[key as usize].get().is_none());
+        assert!(db.covers(key, 'a'));
+        assert!(db.faces[key as usize].get().is_some());
+    }
 
     fn info(name: &str, weight: u16, italic: bool) -> Info {
         Info {

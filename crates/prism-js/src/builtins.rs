@@ -137,8 +137,26 @@ natives! {
         let find = flat_string(vm, arg(a, 0))?;
         vm.spend(s.len() * find.len().max(1))?;
         let from = integer(vm.to_number(arg(a, 1))?).clamp(0.0, s.len() as f64) as usize;
-        let hit = (from..=s.len().saturating_sub(find.len())).find(|&i| s[i..].starts_with(&find));
-        Ok(Value::num(hit.filter(|&i| i + find.len() <= s.len()).map_or(-1.0, |i| i as f64)))
+        let hit = match *find {
+            [] => Some(from),
+            [c] => (from..s.len()).find(|&i| s[i] == c),
+            [c, d, ..] => {
+                // Test 16 places at a time for the first two units (the
+                // compiler turns this into vector code), and compare the
+                // whole text only inside a block where they match.
+                let (mut i, mut hit) = (from, None);
+                while hit.is_none() && i + 1 < s.len() {
+                    let end = (i + 16).min(s.len() - 1);
+                    let pairs = s[i..end].iter().zip(&s[i + 1..=end]);
+                    if pairs.fold(false, |m, (&x, &y)| m | (x == c) & (y == d)) {
+                        hit = (i..end).find(|&k| s[k..].starts_with(&find));
+                    }
+                    i = end;
+                }
+                hit
+            }
+        };
+        Ok(Value::num(hit.map_or(-1.0, |i| i as f64)))
     };
     StringProto "slice" 2 |vm, this, a| {
         let s = this_string(vm, this)?;

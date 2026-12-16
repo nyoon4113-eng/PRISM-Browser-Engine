@@ -14,7 +14,10 @@ Windows. On other systems Glow runs everything.
 ## When Ray starts
 
 Every function first runs in Glow while Rainbow typing watches it. After
-10,000 calls and loop turns its colors have settled. The next time Glow
+10,000 calls and loop turns its colors have settled. A function settles
+sooner, after any multiple of 1,000, once every instruction in it that
+records colors has run at least once: everything it does has been seen,
+so waiting longer would only keep it in the slower Glow. The next time Glow
 reaches the top of a loop in that function, it builds Ray code for the
 whole function, once.
 
@@ -83,6 +86,25 @@ so Glow always finds memory exactly as it would have left it. The fuel counter
 lives in a register too. This is what V8's optimizing compilers call register
 allocation, kept to the simplest case.
 
+Register loops may also read and write object fields and array elements,
+as long as the inline caches already know where each field lives. A register
+read as an object stays in memory; every other register lives in an xmm
+register. An object's shape is checked once per straight stretch of code,
+and its values pointer then stays in a register, so `p.x + p.y` checks the
+shape once and reads two slots. The array the loop walks is checked once on
+the way in: its elements pointer and length stay in registers, so
+`points.length` costs nothing and `points[i]` is a bounds check and one
+load. Anything unexpected (another shape, a hole, an index that is not a
+whole number, a field that is not a number) leaves to Glow at that
+instruction, after writing every register back.
+
+A few small habits keep the loop short. A value just stored to memory is
+still in a processor register, so the next instruction uses it from there.
+`const p = points[i]` skips its own hole check when `p.x` comes right after:
+a hole is no object, so the shape check catches it and sends Glow back to the
+element read. A field written and then read again in the same stretch
+(`p.hits += 1; ... - p.hits`) is read from a spare register, not memory.
+
 ## How Ray stays exactly right
 
 Ray code works on Glow's own registers. Values are still NaN-boxed, so a
@@ -105,6 +127,7 @@ not know.
 On the `loops` benchmark (10 million turns of `total += i * 10000 + j`),
 Glow takes about 150 ms and Ray about 42 ms. The CPU runs 3.6 times fewer
 instructions. On the `properties` benchmark (reading and writing fields of
-1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 36 ms.
+1,000 objects, 2,000 times), Glow takes about 138 ms and Ray about 10.5 ms
+(about 28 ms before property loops became register loops).
 On `fib(30)` (1.3 million calls), Glow takes about 101 ms and Ray about
 29 ms, because Ray makes the calls itself.

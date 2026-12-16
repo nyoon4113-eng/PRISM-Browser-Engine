@@ -1,0 +1,66 @@
+# The ratchet's baseline: see bench/ratchet for what each kind means.
+# Filled in from CI run 49471139308 (Dec 15, main at 2c5fffb plus the runners).
+# Raise a score line whenever the ratchet says so; never lower one.
+
+# Correctness: tests passed. Must not drop.
+score chrome.pages.match 7
+score css.wpt.pass 2973
+score layout.CSS2/normal-flow.pass 14
+score layout.css-align.pass 91
+score layout.css-flexbox.pass 1437
+score layout.css-grid.pass 2036
+score layout.css-position.pass 44
+score layout.css-sizing.pass 831
+# table-minmax.html has a <table> inside <xmp>, which the old HTML reader
+# counted as a passing test and the spec reads as text, as Chrome does
+# (16 tables, not 17), so css-tables lost one test there.
+score layout.css-tables.pass 307
+score layout.wpt.pass 4760
+score html5lib.pass 1967
+score htmlcheck.agree 19992
+# Random pages laid out by PRISM and by Chrome (bench/layout-check).
+score layoutcheck.agree 8024
+score layoutcheck.block.agree 1676
+score layoutcheck.flex.agree 1560
+score layoutcheck.grid.agree 1508
+score layoutcheck.table.agree 1689
+score layoutcheck.position.agree 1591
+# Random styled pages whose computed styles match Chrome's (bench/css-check).
+score csscheck.agree 9966
+score csscheck.props.agree 3830997
+score csscheck.cascade.agree 1990
+score csscheck.inherit.agree 1987
+score csscheck.values.agree 1994
+score csscheck.selectors.agree 1995
+score csscheck.shorthands.agree 2000
+
+# CPU instructions per stage (callgrind). At most 3% more.
+speed instr.html 30133248
+speed instr.style 30017073
+speed instr.layout 35829383
+speed instr.text 118903840
+speed instr.list 8141774
+speed instr.tiles 4022453
+
+# Bytes each stage keeps. At most 5% more.
+memory mem.html 909603
+memory mem.style 1499741
+memory mem.text 4673328
+memory mem.list 928796
+
+# Shown, never checked: totals, timings, page heights.
+info chrome.pages 7
+info css.wpt.checks 3477
+info layout.wpt.tests 5380
+info html5lib.total 1973
+info htmlcheck.cases 20000
+info layoutcheck.cases 10000
+info time.html_ms 2.548
+info time.style_ms 2.910
+info time.layout_ms 3.613
+info time.text_ms 11.268
+info time.list_ms 0.628
+info time.tiles_ms 0.254
+info page.height 15058
+info chrome.style_layout_ms 14.900
+info chrome.page.height 12644

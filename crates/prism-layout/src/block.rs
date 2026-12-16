@@ -14,9 +14,9 @@
 
 use crate::inline;
 use crate::layout::{
-    Collapse, Cx, Fit, View, contribution, definite_height, relayout, set_width, used_height,
+    Collapse, Cx, Fit, Out, View, contribution, definite_height, relayout, set_width, used_height,
 };
-use crate::style::{LEFT, RIGHT, Size};
+use crate::style::{Align, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
 
 /// The floats of one block formatting context, as margin boxes in the
@@ -167,24 +167,63 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
 /// Step 3: stacks the children and works out the height. The root of a
 /// formatting context with floats lays its flow out again with them.
 pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f32)>) {
-    match floats {
+    let content = match floats {
         Some(fl) => stack(cx, v, b, Some(fl)),
         None if cx.has(b, FLOATS) => {
             let out = v.get(b);
             let (x, y) = (-out.content_x(), -out.content_y());
             let mut fl = Floats::default();
-            stack(cx, v, b, Some((&mut fl, x, y)));
+            stack(cx, v, b, Some((&mut fl, x, y)))
         }
         None => stack(cx, v, b, None),
+    };
+    v.set(b).natural_h = content;
+    let out = v.get(b);
+    let dy = content_shift(cx, b, out.h - out.bp()[1], content);
+    if dy != 0.0 && !cx.has(b, IFC) {
+        shift_kids(cx, v, b, dy);
     }
+}
+
+/// How far `align-content` moves `b`'s content down, when the content box
+/// (`room` high) is taller than what is inside (`content` high).
+/// Content that does not fit stays at the start unless the alignment is
+/// `unsafe`.
+pub(crate) fn content_shift(cx: &Cx, b: u32, room: f32, content: f32) -> f32 {
+    let s = cx.style(b);
+    let free = room - content;
+    let dy = match s.align_content {
+        Align::Center | Align::SpaceAround | Align::SpaceEvenly => free / 2.0,
+        Align::End | Align::FlexEnd | Align::LastBaseline => free,
+        _ => 0.0,
+    };
+    match dy.is_nan() || (dy < 0.0 && s.unsafe_align & crate::style::UNSAFE_CONTENT == 0) {
+        true => 0.0,
+        false => dy,
+    }
+}
+
+/// Moves `b`'s children and baselines down by `dy`.
+pub(crate) fn shift_kids(cx: &Cx, v: &mut View, b: u32, dy: f32) {
+    for c in cx.boxes.children(b) {
+        let o = v.set(c);
+        if cx.has(c, ABS) {
+            o.static_pos[1] += dy;
+        } else {
+            o.y += dy;
+        }
+    }
+    let o = v.set(b);
+    o.baseline += dy;
+    o.last_baseline += dy;
 }
 
 /// Lays out `b`'s children in order and sets its height. With floats,
 /// `bx` and `by` say where `b`'s border box is in the formatting context.
-fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) {
+/// Returns the height of the content.
+fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f32)>) -> f32 {
     if cx.has(b, IFC) {
-        inline::finish(cx, v, b, floats);
-        return;
+        return inline::finish(cx, v, b, floats);
     }
     let s = cx.style(b);
     let out = v.get(b);
@@ -246,8 +285,16 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
         }
         let co = v.get(c).clone();
         if co.through && d.style.clear == 0 {
-            pending = pending.join(co.mt).join(co.mb);
-            let (x, y) = (cx0 + co.margin[3], cy0 + cursor + pending.value());
+            // The empty box sits where its top border would be if it had
+            // a bottom border: below the margins above it and its own top
+            // one. Margins that join the parent's leave it at the top.
+            let off = if first && top_collapses {
+                0.0
+            } else {
+                cursor + pending.join(co.mt).value()
+            };
+            pending = pending.join(co.mb);
+            let (x, y) = (cx0 + co.margin[3], cy0 + off);
             let o = v.set(c);
             o.x = x;
             o.y = y;
@@ -293,8 +340,11 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
                         relayout(cx, v, c, w, v.get(c).fixed_h);
                     }
                     let co = v.get(c);
-                    if co.outer_w() <= room + 0.01 || fl.next_y(top).is_none() {
+                    if needs(cx, co, c) <= room + 0.01 || fl.next_y(top).is_none() {
                         x = bl - bx + co.margin[3];
+                        if bl > l || br < r {
+                            x = beside_floats(cx, v, c, [bl - bx, br - bx], [cx0, cx0 + cw]);
+                        }
                         break;
                     }
                     top = fl.next_y(top).unwrap_or(top);
@@ -328,10 +378,14 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     let empty_box = out.padding[0] + out.padding[2] + out.border[0] + out.border[2] == 0.0;
     let min_zero =
         matches!(s.min_height, Size::Auto) || s.min_height == Size::Lp(crate::style::Lp::ZERO);
-    let mut content = if first && !bfc && empty_box && auto_height && min_zero {
+    // A box with no height and nothing in it lets margins collapse through.
+    let no_height = auto_height || definite_height(cx, v, b) == Some(0.0);
+    let mut content = if first && !bfc && empty_box && no_height && min_zero {
+        // `mt` keeps the margins down to (not past) the box's own bottom
+        // one, which says where its border box sits; `mb` holds them all.
         through = true;
-        mt = mt.join(pending).join(own_mb);
-        mb = mt;
+        mt = mt.join(pending);
+        mb = mt.join(own_mb);
         0.0
     } else if first && top_collapses {
         mt = mt.join(pending);
@@ -358,4 +412,48 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     o.through = through && h == 0.0;
     o.baseline = baseline;
     o.last_baseline = last_baseline;
+    content
+}
+
+/// Places box `c` in the `room` that floats leave it on a line whose
+/// content box spans `line`, returning its x. Auto margins share that room, not the whole line;
+/// an auto margin then reaches to the container's edge, past the float
+/// (as Chrome does; CSS 2 10.3.3 and csswg-drafts issue 9174).
+fn beside_floats(cx: &Cx, v: &mut View, c: u32, room: [f32; 2], line: [f32; 2]) -> f32 {
+    let ([l, r], [cl, cr]) = (room, line);
+    let st = cx.style(c);
+    let (auto_l, auto_r) = (st.margin[3].is_none(), st.margin[1].is_none());
+    let o = v.get(c);
+    let (ml, mr) = (o.margin[3], o.margin[1]);
+    if !auto_l && !auto_r {
+        return l + ml;
+    }
+    let spec = |auto: bool, m: f32| if auto { 0.0 } else { m };
+    let free = (r - l - o.w - spec(auto_l, ml) - spec(auto_r, mr)).max(0.0);
+    let x = match (auto_l, auto_r) {
+        (true, true) => l + free / 2.0,
+        (true, false) => l + free,
+        _ => l + ml,
+    };
+    let o = v.set(c);
+    if auto_l {
+        o.margin[3] = x - cl;
+    }
+    if auto_r {
+        o.margin[1] = cr - x - o.w;
+    }
+    x
+}
+
+/// How wide box `c` needs its line to be: auto margins can shrink to 0.
+fn needs(cx: &Cx, o: &Out, c: u32) -> f32 {
+    let st = cx.style(c);
+    let m = |i: usize| {
+        if st.margin[i].is_none() {
+            0.0
+        } else {
+            o.margin[i]
+        }
+    };
+    o.w + m(1) + m(3)
 }

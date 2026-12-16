@@ -27,6 +27,11 @@ use std::rc::Rc;
 /// result, so this only changes what is recorded, not what a script does.
 pub const WARM_UP: u32 = 10_000;
 
+/// How often (in calls and loop turns) a warming function checks whether
+/// every one of its feedback slots has seen a value, and settles early if
+/// so (see `Engine::warm_tick`).
+pub const SETTLE_STEP: u32 = 1_000;
+
 /// Most number literals one function keeps in registers (see `Func::consts`).
 const MAX_CONSTS: usize = 16;
 
@@ -75,6 +80,9 @@ pub struct Func {
     /// Ray blocks machine code, built once the colors have settled
     /// (`None` inside when Ray has nothing to offer for this function).
     pub ray: std::cell::OnceCell<Option<crate::ray::Ray>>,
+    /// Focus machine code, built the first time a settled call asks for it
+    /// (`None` inside when this is not a Focus function).
+    pub focus: std::cell::OnceCell<Option<crate::focus::Focus>>,
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,
@@ -85,6 +93,11 @@ impl Func {
     pub fn line_at(&self, pc: usize) -> u32 {
         let i = self.lines.partition_point(|&(at, _)| at as usize <= pc);
         if i == 0 { self.line } else { self.lines[i - 1].1 }
+    }
+    /// Has every feedback slot seen a value (has all the code run)?
+    #[cold]
+    pub(crate) fn slots_seen(&self) -> bool {
+        self.slots.iter().all(|s| s.colors.get()[0] != 0)
     }
 }
 
