@@ -72,6 +72,24 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
         run: cargo build --release -p prism-viewer
+      - name: Where the slowest test pages spend their time
+        run: |
+          sudo apt-get install -yq gdb
+          printf '%s' '<style>*{display:table-cell;border:1e30px solid red;border-radius:1e30px}</style><p>a<p>b' > /tmp/t9.html
+          printf '%s' '<style>*{box-shadow:0 0 1e30px 1e30px red;filter:blur(1e30px);opacity:-5}</style><p>a<p>b' > /tmp/t11.html
+          for t in t9 t11; do
+            start=$(date +%s.%N)
+            target/release/prism-viewer --headless /tmp/$t.html /tmp/$t.rgba --runs 1 > /tmp/$t.out 2>&1 &
+            pid=$!
+            for i in $(seq 1 40); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
+            if kill -0 $pid 2>/dev/null; then
+              echo "== $t still running after 20 s"
+              sudo gdb -p $pid -batch -ex "thread apply all bt 25" 2>/dev/null | grep -E "^#|^Thread" | head -120
+              kill -9 $pid
+            else
+              echo "== $t done in $(echo "$(date +%s.%N) - $start" | bc) s: $(cat /tmp/$t.out | tail -1)"
+            fi
+          done
       - name: Crashes, hangs and differences
         run: node .github/probe/hunt.mjs target/release/prism-viewer
 

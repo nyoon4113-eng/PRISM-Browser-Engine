@@ -645,8 +645,15 @@ fn beams_give_the_same_styles_as_one_thread() {
 }
 
 #[test]
+fn lengths_stay_within_what_layout_can_hold() {
+    let (dom, styler) = page("<p id=a style='width:1e38px;margin-top:-1e30px'>a</p>");
+    assert_eq!(get(&dom, &styler, "a", "width"), "33554428px");
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "-33554428px");
+}
+
+#[test]
 fn sheets_read_on_many_threads_keep_their_order() {
-    // Over 64 KB of CSS in twelve sheets, each giving #t its own color:
+    // Over 64 KB of CSS in twelve sheets, each giving #t its own width:
     // the last sheet wins, however the sheets are shared out.
     let filler: String = (0..300)
         .map(|i| format!(".f{i} {{ color: red }}\n"))
