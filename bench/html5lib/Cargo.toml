@@ -1,0 +1,12 @@
+# Runs the html5lib tree-construction tests against PRISM's HTML reader.
+[package]
+name = "prism-html5lib"
+description = "Runs the html5lib tree-construction tests against PRISM's HTML reader."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+prism-dom = { path = "../../crates/prism-dom" }

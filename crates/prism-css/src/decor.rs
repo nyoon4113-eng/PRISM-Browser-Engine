@@ -150,11 +150,11 @@ pub(crate) fn shadow(input: &mut Input) -> Option<Value> {
 /// Reads one image: `url(...)` or a gradient function.
 pub(crate) fn image(input: &mut Input) -> Option<Value> {
     input.attempt(|input| match input.next()? {
-        Tok::Url(url) => Some(Value::Image(Box::new(Image::Url(url.clone())))),
+        Tok::Url(url) => Some(Value::Image(Box::new(Image::Url(url.boxed())))),
         Tok::Function(name) if name.eq_ignore_ascii_case("url") => {
             let mut inner = input.block();
             match (inner.next()?, inner.at_end()) {
-                (Tok::Str(url), true) => Some(Value::Image(Box::new(Image::Url(url.clone())))),
+                (Tok::Str(url), true) => Some(Value::Image(Box::new(Image::Url(url.boxed())))),
                 _ => None,
             }
         }

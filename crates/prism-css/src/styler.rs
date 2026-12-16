@@ -352,6 +352,13 @@ impl Styler {
                 let parent_stale = dom.parent(n).is_some_and(|p| dom.dirty(p) & STYLE != 0);
                 let moved = dom.style(n).is_none() || parent_stale;
                 seeds.push((n, moved));
+                // A table's `cellspacing` and `border` are hints for its cells.
+                if dom.name(n) == "table" {
+                    let cells = dom
+                        .descendants(n)
+                        .filter(|&c| matches!(dom.name(c), "td" | "th"));
+                    seeds.extend(cells.map(|c| (c, false)));
+                }
                 let names = st.cascade.outer_names(n, dom);
                 let reached = st.cascade.reached(n, dom, &st.outer[n.index()], &names);
                 if names != st.outer[n.index()] {

@@ -7,8 +7,6 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-# Splits CSS text into tokens. Everything after that is PRISM's own code.
-cssparser = "0.36"
 prism-core = { path = "../prism-core" }
 prism-dom = { path = "../prism-dom" }
 
