@@ -124,6 +124,13 @@ fn fonts_have_sensible_metrics() {
     assert!(m.ascent > 10.0 && m.ascent < 25.0, "{m:?}");
     assert!(m.descent > 0.0 && m.descent < 10.0, "{m:?}");
     assert!(m.x_height > 5.0 && m.x_height < m.ascent, "{m:?}");
+    // As in Chrome, the parts of a line's height are whole pixels.
+    for size in [13.0, 14.08, 16.0, 19.2] {
+        let m = TextShaper::default().metrics(&font(size));
+        for part in [m.ascent, m.descent, m.line_gap] {
+            assert_eq!(part, part.round(), "{size}px: {m:?}");
+        }
+    }
 }
 
 #[test]

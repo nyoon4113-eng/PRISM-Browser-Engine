@@ -53,6 +53,12 @@ pub const FLOATS: u16 = 16;
 pub const FLOATY: u16 = 32;
 /// A block-level box inside an inline box: it takes a line of its own.
 pub const BLOCK_IN_INLINE: u16 = 64;
+/// A text field, button or list of choices: its baseline is that of the
+/// text inside it, not its bottom edge.
+pub const FIELD: u16 = 128;
+/// A check box or radio button: its baseline is its border's bottom, so
+/// its bottom margin hangs below the line's baseline.
+pub const CHECK: u16 = 256;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -371,6 +377,12 @@ impl Builder<'_> {
         if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             self.boxes.list[b as usize].natural = natural;
+            let flags = &mut self.boxes.list[b as usize].flags;
+            if name == "input" && is_check(dom, node) {
+                *flags |= CHECK;
+            } else if matches!(name, "input" | "select") {
+                *flags |= FIELD;
+            }
             self.flag_out_of_flow(b);
             return;
         }
@@ -708,7 +720,14 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
             if w.is_nan() { 300.0 } else { w },
             if h.is_nan() { 150.0 } else { h },
         ],
-        "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
+        // Check boxes and radio buttons are 13px squares, as in Chrome.
+        "input" if is_check(dom, node) => [
+            if w.is_nan() { 13.0 } else { w },
+            if h.is_nan() { 13.0 } else { h },
+        ],
+        // Other fields: 21px tall is Chrome's, a 15px line of its 13.33px
+        // field font with 1px padding and a 2px border above and below.
+        "input" | "select" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
             } else {
@@ -717,7 +736,7 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
             [
                 w,
                 if h.is_nan() {
-                    if name == "textarea" { 36.0 } else { 20.0 }
+                    if name == "textarea" { 36.0 } else { 21.0 }
                 } else {
                     h
                 },
@@ -726,6 +745,12 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
         "input" => [0.0, 0.0],
         _ => return None,
     })
+}
+
+/// Whether an input is a check box or a radio button.
+fn is_check(dom: &Dom, node: NodeId) -> bool {
+    dom.attr(node, "type")
+        .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
 }
 
 /// A list marker's text, like "• " or "3. ".

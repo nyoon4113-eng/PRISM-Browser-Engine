@@ -10,13 +10,15 @@
 //! CSS asks: a typo spoils only the part it is in.
 
 use crate::anim;
+use crate::lexer::{End, Lexer};
 use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
-use crate::values::{Input, Value, Wide, block_len};
+use crate::values::{Input, Value, Wide};
 use crate::vars;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 /// One declaration, after shorthands are split: a longhand and its value.
 #[derive(Debug, Clone)]
@@ -30,7 +32,26 @@ pub(crate) struct Decl {
 pub(crate) struct Rule {
     /// Shared, so a copy of the sheet costs little.
     pub selectors: Vec<Arc<Selector>>,
-    pub decls: Arc<[Decl]>,
+    pub decls: Arc<Decls>,
+}
+
+/// A rule's declarations, read the first time an element matches the
+/// rule. Most rules a page ships never match anything on it, so, as in
+/// Chrome, their blocks are only passed over until then.
+pub(crate) struct Decls {
+    /// The text of the sheet's style blocks, shared by all its rules.
+    text: Arc<str>,
+    /// Where this rule's block is in `text`.
+    range: Range<usize>,
+    read: OnceLock<Box<[Decl]>>,
+}
+
+impl Decls {
+    /// The declarations, read now if this is the first time.
+    pub(crate) fn get(&self) -> &[Decl] {
+        self.read
+            .get_or_init(|| declarations(&tokenize(&self.text[self.range.clone()])).into())
+    }
 }
 
 /// A style sheet, read and ready to match.
@@ -44,12 +65,29 @@ impl Sheet {
     /// Reads `css`. Rules inside `@media` blocks are kept only if the
     /// media query holds for a window `width` pixels wide.
     pub fn parse(css: &str, width: f32) -> Sheet {
-        let mut sheet = Sheet {
-            rules: Vec::new(),
+        let mut reader = Reader {
+            css,
+            width,
+            text: String::new(),
+            found: Vec::new(),
             keyframes: Vec::new(),
         };
-        read_rules(&tokenize(css), width, &mut sheet);
-        sheet
+        reader.rules(&mut Lexer::new(css), false);
+        // Only the style blocks are kept, not the selectors, comments,
+        // fonts or skipped rules around them.
+        let text: Arc<str> = reader.text.into();
+        let rules = reader.found.into_iter().map(|(selectors, range)| Rule {
+            selectors,
+            decls: Arc::new(Decls {
+                text: text.clone(),
+                range,
+                read: OnceLock::new(),
+            }),
+        });
+        Sheet {
+            rules: rules.collect(),
+            keyframes: reader.keyframes,
+        }
     }
 
     pub fn rule_count(&self) -> usize {
@@ -57,51 +95,66 @@ impl Sheet {
     }
 }
 
-fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet) {
-    let mut rest = toks;
-    while let Some(first) = rest.first() {
-        if matches!(first, Tok::Space | Tok::Bad) {
-            rest = &rest[1..];
-            continue;
+/// What reading a sheet gathers before its rules are made.
+struct Reader<'a> {
+    css: &'a str,
+    width: f32,
+    /// The style blocks' text, one after another.
+    text: String,
+    /// Each style rule's selectors and where its block is in `text`.
+    found: Vec<(Vec<Arc<Selector>>, Range<usize>)>,
+    keyframes: Vec<Arc<anim::Rule>>,
+}
+
+impl Reader<'_> {
+    /// Reads rules until the end of the text, or until the `}` of the
+    /// block they are in when `nested`.
+    fn rules(&mut self, lexer: &mut Lexer, nested: bool) {
+        let mut prelude = Vec::new();
+        loop {
+            prelude.clear();
+            let end = lexer.prelude(&mut prelude, nested);
+            let block = end == End::Block;
+            match prelude.first() {
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("media") => {
+                    if !block {
+                    } else if media_matches(&prelude[1..], self.width) {
+                        self.rules(lexer, true);
+                    } else {
+                        lexer.pass_block();
+                    }
+                }
+                Some(Tok::AtKeyword(name))
+                    if name.eq_ignore_ascii_case("keyframes")
+                        || name.eq_ignore_ascii_case("-webkit-keyframes") =>
+                {
+                    let mut body = Vec::new();
+                    if block {
+                        lexer.block(&mut body);
+                    }
+                    if let Some(rule) = anim::rule(&prelude[1..], &body) {
+                        self.keyframes.push(Arc::new(rule));
+                    }
+                }
+                _ if !block => {} // An at-rule with no block, or a selector with none.
+                Some(Tok::AtKeyword(_)) => {
+                    lexer.pass_block();
+                }
+                _ => {
+                    let start = lexer.at();
+                    let block = &self.css[start..lexer.pass_block()];
+                    if let Some(selectors) = parse_list(&prelude) {
+                        let at = self.text.len();
+                        self.text.push_str(block);
+                        let selectors = selectors.into_iter().map(Arc::new).collect();
+                        self.found.push((selectors, at..self.text.len()));
+                    }
+                }
+            }
+            if matches!(end, End::Close | End::Eof) {
+                return;
+            }
         }
-        // The prelude ends at a block, or at `;` for an at-rule.
-        let at_rule = matches!(first, Tok::AtKeyword(_));
-        let end = top_level(rest, |t| {
-            matches!(t, Tok::Open('{')) || (at_rule && matches!(t, Tok::Semicolon))
-        });
-        let (body, next) = match rest.get(end) {
-            Some(Tok::Open('{')) => {
-                let len = block_len(&rest[end + 1..]);
-                (&rest[end + 1..end + 1 + len], end + len + 2)
-            }
-            _ => (&[][..], end + 1),
-        };
-        match first {
-            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
-                if media_matches(&rest[1..end], width) {
-                    read_rules(body, width, out);
-                }
-            }
-            Tok::AtKeyword(name)
-                if name.eq_ignore_ascii_case("keyframes")
-                    || name.eq_ignore_ascii_case("-webkit-keyframes") =>
-            {
-                if let Some(rule) = anim::rule(&rest[1..end], body) {
-                    out.keyframes.push(Arc::new(rule));
-                }
-            }
-            Tok::AtKeyword(_) => {}
-            _ if end == rest.len() => {} // A selector with no block.
-            _ => {
-                if let Some(selectors) = parse_list(&rest[..end]) {
-                    out.rules.push(Rule {
-                        selectors: selectors.into_iter().map(Arc::new).collect(),
-                        decls: declarations(body).into(),
-                    });
-                }
-            }
-        }
-        rest = &rest[next.min(rest.len())..];
     }
 }
 
@@ -133,7 +186,7 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
     // take aside.
     if name.starts_with("--") {
         let custom = vars::Custom {
-            name: name.clone(),
+            name: name.boxed(),
             toks: trim(toks).into(),
         };
         out.push(decl(Prop::ALL[0], Value::Custom(Arc::new(custom))));
@@ -345,5 +398,22 @@ impl Declarations {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarations_are_read_on_first_use() {
+        let css = "a, b { color: red; margin: 0 } @media (min-width: 9999px) { c { color: blue } }";
+        let sheet = Sheet::parse(css, 800.0);
+        assert_eq!(sheet.rules.len(), 1);
+        let decls = &sheet.rules[0].decls;
+        assert!(decls.read.get().is_none(), "read before any use");
+        assert_eq!(&decls.text[decls.range.clone()], " color: red; margin: 0 ");
+        assert_eq!(decls.get().len(), 5); // margin is four longhands
+        assert!(decls.read.get().is_some());
     }
 }

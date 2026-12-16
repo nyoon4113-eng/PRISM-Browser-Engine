@@ -50,9 +50,10 @@ pub struct Custom {
 }
 
 /// An element's custom properties, sorted by name, with every `var()`
-/// in them already replaced.
+/// in them already replaced. Names are shared, so a child that adds one
+/// property copies its parent's list without copying every name.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Customs(Vec<(Box<str>, Arc<[Tok]>)>);
+pub struct Customs(Vec<(Arc<str>, Arc<[Tok]>)>);
 
 // Tokens never hold NaN (the tokenizer reads only finite numbers).
 impl Eq for Customs {}
@@ -82,11 +83,10 @@ impl Customs {
         if declared.is_empty() {
             return parent.cloned();
         }
-        let inherited = parent.map(|p| (**p).clone()).unwrap_or_default();
-        let mut raw = inherited.clone();
+        let mut raw = parent.map(|p| (**p).clone()).unwrap_or_default();
         for c in declared {
             let toks = match wide_word(&c.toks) {
-                Some("inherit" | "unset") => inherited.get(&c.name).cloned(),
+                Some("inherit" | "unset") => parent.and_then(|p| p.get(&c.name)).cloned(),
                 Some(_) => None,
                 None => Some(c.toks.clone()),
             };
@@ -94,11 +94,16 @@ impl Customs {
         }
         // Replace the `var()`s in what was declared. A name that leads
         // back to itself, or to a missing name with no fallback, drops out.
-        let mut done = raw.clone();
-        for c in declared {
-            let toks = raw.get(&c.name).cloned();
-            let fixed = toks.and_then(|t| substitute(&t, &raw, 0).map(Arc::from));
-            done.set(&c.name, fixed);
+        let fixed: Vec<_> = declared
+            .iter()
+            .map(|c| {
+                let toks = raw.get(&c.name);
+                toks.and_then(|t| substitute(t, &raw, 0).map(Arc::from))
+            })
+            .collect();
+        let mut done = raw;
+        for (c, toks) in declared.iter().zip(fixed) {
+            done.set(&c.name, toks);
         }
         (!done.0.is_empty()).then(|| Arc::new(done))
     }

@@ -393,8 +393,8 @@ pub(crate) struct Rule {
 pub(crate) fn rule(prelude: &[Tok], body: &[Tok]) -> Option<Rule> {
     let mut input = Input::new(prelude);
     let name: Box<str> = match input.next()? {
-        Tok::Ident(n) if !n.eq_ignore_ascii_case("none") => n.clone(),
-        Tok::Str(n) => n.clone(),
+        Tok::Ident(n) if !n.eq_ignore_ascii_case("none") => n.boxed(),
+        Tok::Str(n) => n.boxed(),
         _ => return None,
     };
     if !input.at_end() {
