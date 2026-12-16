@@ -1265,6 +1265,13 @@ impl LineBuilder<'_> {
                         first && !self.text_seen(tb),
                     );
                 }
+                // A line break is as tall as its font, where text would
+                // sit, as browsers report it.
+                Seg::Break(c) => {
+                    let m = metrics_of(cx, cx.style(c));
+                    let y = base_y + find(&shift, parent_of[j]) - m.a;
+                    grow(v, c, self.b, bx + xs[j], y, 0.0, m.a + m.d, true);
+                }
                 Seg::Abs(c) => {
                     let o = v.set(c);
                     o.static_pos = [bx + xs[j], line_y];
