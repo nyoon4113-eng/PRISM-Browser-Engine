@@ -27,7 +27,7 @@
 
 use crate::anim;
 use crate::bloom::{self, Bloom};
-use crate::props::COUNT;
+use crate::props::{COUNT, Prop};
 use crate::selector::{ELEMENT, Key, Selector};
 use crate::shadow::Tree;
 use crate::sheet::{Decl, Decls, Sheet};
@@ -35,7 +35,7 @@ use crate::values::Value;
 use crate::vars::Var;
 use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 struct Entry {
     selector: Arc<Selector>,
@@ -71,6 +71,40 @@ struct Slot {
     structural: bool,
 }
 
+impl Slot {
+    fn of(rule: u32, selector: &Selector) -> Slot {
+        let mut slot = Slot {
+            rule,
+            hashes: [0; 4],
+            len: selector.ancestor_hashes.len() as u8,
+            structural: selector.structural(),
+        };
+        slot.hashes[..usize::from(slot.len)].copy_from_slice(&selector.ancestor_hashes);
+        slot
+    }
+}
+
+/// Files rule `slot` into `b` under each key of `selector`'s last compound.
+fn file(b: &mut Buckets, slot: Slot, selector: &Selector) {
+    let mut keys = Vec::new();
+    if !selector.compounds[0].keys(&mut keys) {
+        b.other.push(slot);
+    }
+    for key in keys {
+        let bucket = match key {
+            Key::Id(name) => b.names[ID].entry(name).or_default(),
+            Key::Class(name) => b.names[CLASS].entry(name).or_default(),
+            Key::Tag(name) => b.names[TAG].entry(name).or_default(),
+            Key::Attr(name) => b.names[ATTR].entry(name).or_default(),
+            Key::Root => &mut b.root,
+        };
+        // `:is(.a x, .b x)` gives the key `x` twice.
+        if bucket.last().is_none_or(|s| s.rule != slot.rule) {
+            bucket.push(slot);
+        }
+    }
+}
+
 const ID: usize = 0;
 const CLASS: usize = 1;
 const TAG: usize = 2;
@@ -82,6 +116,12 @@ pub(crate) struct Cascade {
     entries: Vec<Entry>,
     /// The buckets for elements, for `::before` and for `::after`.
     buckets: [Buckets; 3],
+    /// The `::before` and `::after` rules that set `content`, filed the
+    /// same way. A pseudo-element has a box only if one of these matches,
+    /// so most elements are turned away after looking at a few rules
+    /// (pages often style every `::before`, without content). Filed the
+    /// first time it is needed, as that reads the rules' declarations.
+    content: OnceLock<[Buckets; 2]>,
     /// For each name (id, class, attribute) that some rule tests on an
     /// ancestor, or on an earlier sibling: those rules. Changing such a
     /// name on an element can change the style of elements below it, or
@@ -140,32 +180,13 @@ impl Cascade {
         order: u64,
     ) {
         let n = self.entries.len() as u32;
-        let structural = selector.structural();
-        let mut slot = Slot {
-            rule: n,
-            hashes: [0; 4],
-            len: selector.ancestor_hashes.len() as u8,
-            structural,
-        };
-        slot.hashes[..usize::from(slot.len)].copy_from_slice(&selector.ancestor_hashes);
-        let b = &mut self.buckets[usize::from(selector.pseudo)];
-        let mut keys = Vec::new();
-        if !selector.compounds[0].keys(&mut keys) {
-            b.other.push(slot);
-        }
-        for key in keys {
-            let bucket = match key {
-                Key::Id(name) => b.names[ID].entry(name).or_default(),
-                Key::Class(name) => b.names[CLASS].entry(name).or_default(),
-                Key::Tag(name) => b.names[TAG].entry(name).or_default(),
-                Key::Attr(name) => b.names[ATTR].entry(name).or_default(),
-                Key::Root => &mut b.root,
-            };
-            // `:is(.a x, .b x)` gives the key `x` twice.
-            if bucket.last().is_none_or(|s| s.rule != n) {
-                bucket.push(slot);
-            }
-        }
+        let slot = Slot::of(n, &selector);
+        let structural = slot.structural;
+        file(
+            &mut self.buckets[usize::from(selector.pseudo)],
+            slot,
+            &selector,
+        );
         selector.outer_names(&mut |h, below, after| {
             for (reaches, map) in [
                 (below, &mut self.below_rules),
@@ -217,6 +238,31 @@ impl Cascade {
         !(b.names.iter().all(|m| m.is_empty()) && b.root.is_empty() && b.other.is_empty())
     }
 
+    /// Whether `el`'s pseudo-element `pseudo` (`::before` or `::after`)
+    /// may have a box: some rule for it that sets `content` matches.
+    pub fn may_have_content(&self, pseudo: u8, el: NodeId, dom: &Dom, ancestors: &Bloom) -> bool {
+        let content = self.content.get_or_init(|| {
+            let mut content: [Buckets; 2] = Default::default();
+            for (n, e) in self.entries.iter().enumerate() {
+                let Some(b) = usize::from(e.selector.pseudo).checked_sub(1) else {
+                    continue;
+                };
+                if e.decls.get().iter().any(|d| d.prop == Prop::Content) {
+                    file(
+                        &mut content[b],
+                        Slot::of(n as u32, &e.selector),
+                        &e.selector,
+                    );
+                }
+            }
+            content
+        });
+        let b = &content[usize::from(pseudo) - 1];
+        !self
+            .matched_in(b, el, dom, ancestors, &mut Vec::new())
+            .is_empty()
+    }
+
     /// The rules for `el`'s pseudo-element `pseudo` (or for `el` itself,
     /// with [`ELEMENT`]) that match, in cascade order.
     pub fn matched_for(
@@ -227,7 +273,23 @@ impl Cascade {
         ancestors: &Bloom,
         tested: &mut Vec<(u32, bool)>,
     ) -> Vec<u32> {
-        let b = &self.buckets[usize::from(pseudo)];
+        self.matched_in(
+            &self.buckets[usize::from(pseudo)],
+            el,
+            dom,
+            ancestors,
+            tested,
+        )
+    }
+
+    fn matched_in(
+        &self,
+        b: &Buckets,
+        el: NodeId,
+        dom: &Dom,
+        ancestors: &Bloom,
+        tested: &mut Vec<(u32, bool)>,
+    ) -> Vec<u32> {
         let mut found: Vec<u32> = Vec::new();
         let mut look = |list: Option<&Vec<Slot>>| {
             for slot in list.into_iter().flatten() {

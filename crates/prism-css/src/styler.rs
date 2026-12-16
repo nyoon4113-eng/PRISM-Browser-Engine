@@ -458,6 +458,9 @@ impl Styler {
         which: u8,
     ) -> Option<(Arc<ComputedStyle>, String)> {
         let ancestors = st.filters.get(dom.parent(el)?.index())?;
+        if !st.cascade.may_have_content(which, el, dom, ancestors) {
+            return None;
+        }
         let matched = st
             .cascade
             .matched_for(which, el, dom, ancestors, &mut Vec::new());
