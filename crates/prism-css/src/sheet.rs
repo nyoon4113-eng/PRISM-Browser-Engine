@@ -11,6 +11,7 @@
 //! CSS asks: a typo spoils only the part it is in.
 
 use crate::anim;
+use crate::lexer::{End, Lexer};
 use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
 use crate::shadow::{HOST, Tree};
@@ -18,8 +19,9 @@ use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
 use crate::values::{Input, Value, Wide, block_len};
 use crate::vars::{self, Pending, Var};
-use std::sync::Arc;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 /// One declaration, after shorthands are split: a longhand and its value.
 #[derive(Debug, Clone)]
@@ -33,12 +35,44 @@ pub(crate) struct Decl {
 pub(crate) struct Rule {
     /// Shared, so a copy of the sheet costs little.
     pub selectors: Vec<Arc<Selector>>,
-    pub decls: Arc<[Decl]>,
-    /// The rule's custom properties, like `--gap: 4px`.
-    pub vars: Arc<[Var]>,
+    pub decls: Arc<Decls>,
     /// The cascade layer the rule is in, by its full dotted name, like
     /// `base.reset`; `None` outside every `@layer`.
     pub layer: Option<Arc<str>>,
+}
+
+/// A rule's declarations and custom properties, read the first time an
+/// element matches the rule. Most rules a page ships never match
+/// anything on it, so, as in Chrome, their blocks are only passed over
+/// until then.
+pub(crate) struct Decls {
+    /// The text of the sheet's style blocks, shared by all its rules.
+    text: Arc<str>,
+    /// Where this rule's block is in `text`.
+    range: Range<usize>,
+    read: OnceLock<Read>,
+}
+
+/// A rule's declarations and its custom properties, once read.
+type Read = (Box<[Decl]>, Box<[Var]>);
+
+impl Decls {
+    /// The declarations, read now if this is the first time.
+    pub(crate) fn get(&self) -> &[Decl] {
+        &self.both().0
+    }
+
+    /// The custom properties, like `--gap: 4px`.
+    pub(crate) fn vars(&self) -> &[Var] {
+        &self.both().1
+    }
+
+    fn both(&self) -> &Read {
+        self.read.get_or_init(|| {
+            let (decls, vars) = declarations_and_vars(&tokenize(&self.text[self.range.clone()]));
+            (decls.into(), vars.into())
+        })
+    }
 }
 
 /// A style sheet, read and ready to match.
@@ -68,13 +102,36 @@ impl Sheet {
             Tree::Shadow(id) => Some(format!("\u{1}{id}").into()),
             _ => None,
         };
-        let mut sheet = Sheet {
-            rules: Vec::new(),
-            keyframes: Vec::new(),
-            layers: layer.iter().cloned().collect(),
-            tree,
+        let mut reader = Reader {
+            css,
+            width,
+            text: String::new(),
+            found: Vec::new(),
+            sheet: Sheet {
+                rules: Vec::new(),
+                keyframes: Vec::new(),
+                layers: layer.iter().cloned().collect(),
+                tree,
+            },
         };
-        read_rules(&tokenize(css), width, &mut sheet, layer.as_ref());
+        reader.rules(&mut Lexer::new(css), false, layer.as_ref());
+        // Only the style blocks are kept, not the selectors, comments,
+        // fonts or skipped rules around them.
+        let text: Arc<str> = reader.text.into();
+        let mut sheet = reader.sheet;
+        sheet.rules = reader
+            .found
+            .into_iter()
+            .map(|(selectors, range, layer)| Rule {
+                selectors,
+                decls: Arc::new(Decls {
+                    text: text.clone(),
+                    range,
+                    read: OnceLock::new(),
+                }),
+                layer,
+            })
+            .collect();
         sheet
     }
 
@@ -83,95 +140,134 @@ impl Sheet {
     }
 }
 
-fn read_rules(toks: &[Tok], width: f32, out: &mut Sheet, layer: Option<&Arc<str>>) {
-    let mut rest = toks;
-    while let Some(first) = rest.first() {
-        if matches!(first, Tok::Space | Tok::Bad) {
-            rest = &rest[1..];
-            continue;
-        }
-        // The prelude ends at a block, or at `;` for an at-rule.
-        let at_rule = matches!(first, Tok::AtKeyword(_));
-        let end = top_level(rest, |t| {
-            matches!(t, Tok::Open('{')) || (at_rule && matches!(t, Tok::Semicolon))
-        });
-        let (body, next) = match rest.get(end) {
-            Some(Tok::Open('{')) => {
-                let len = block_len(&rest[end + 1..]);
-                (&rest[end + 1..end + 1 + len], end + len + 2)
-            }
-            _ => (&[][..], end + 1),
-        };
-        match first {
-            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
-                if media_matches(&rest[1..end], width) {
-                    read_rules(body, width, out, layer);
+/// A style rule found while reading: its selectors, where its block is
+/// in the kept text, and its layer.
+type Found = (Vec<Arc<Selector>>, Range<usize>, Option<Arc<str>>);
+
+/// What reading a sheet gathers before its rules are made.
+struct Reader<'a> {
+    css: &'a str,
+    width: f32,
+    /// The style blocks' text, one after another.
+    text: String,
+    /// The style rules found so far.
+    found: Vec<Found>,
+    /// The sheet so far: its keyframes, layer names and tree.
+    sheet: Sheet,
+}
+
+impl Reader<'_> {
+    /// Reads rules until the end of the text, or until the `}` of the
+    /// block they are in when `nested`. They go in `layer`.
+    fn rules(&mut self, lexer: &mut Lexer, nested: bool, layer: Option<&Arc<str>>) {
+        let mut prelude = Vec::new();
+        loop {
+            prelude.clear();
+            let end = lexer.prelude(&mut prelude, nested);
+            let block = end == End::Block;
+            match prelude.first() {
+                _ if !block && !matches!(prelude.first(), Some(Tok::AtKeyword(_))) => {
+                    // A selector with no block.
                 }
-            }
-            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
-                if supports(Input::new(&rest[1..end])) {
-                    read_rules(body, width, out, layer);
-                }
-            }
-            // `@layer a, b;` only names layers, fixing their order;
-            // `@layer a { ... }` (or with no name) holds rules.
-            Tok::AtKeyword(name) if name.eq_ignore_ascii_case("layer") => {
-                let block = matches!(rest.get(end), Some(Tok::Open('{')));
-                let mut names = layer_names(&rest[1..end]);
-                if block && names.is_empty() {
-                    // Each nameless layer is its own, even across sheets.
-                    static NAMELESS: AtomicUsize = AtomicUsize::new(0);
-                    names.push(format!("\0{}", NAMELESS.fetch_add(1, Relaxed)));
-                }
-                for name in names.iter().take(if block { 1 } else { usize::MAX }) {
-                    let full: Arc<str> = match layer {
-                        Some(outer) => format!("{outer}.{name}").into(),
-                        None => name.as_str().into(),
-                    };
-                    if !out.layers.contains(&full) {
-                        out.layers.push(full.clone());
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("media") => {
+                    if !block {
+                    } else if media_matches(&prelude[1..], self.width) {
+                        self.rules(lexer, true, layer);
+                    } else {
+                        lexer.pass_block();
                     }
+                }
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("supports") => {
+                    if !block {
+                    } else if supports(Input::new(&prelude[1..])) {
+                        self.rules(lexer, true, layer);
+                    } else {
+                        lexer.pass_block();
+                    }
+                }
+                // `@layer a, b;` only names layers, fixing their order;
+                // `@layer a { ... }` (or with no name) holds rules.
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("layer") => {
+                    let mut names = layer_names(&prelude[1..]);
+                    if block && names.is_empty() {
+                        // Each nameless layer is its own, even across sheets.
+                        static NAMELESS: AtomicUsize = AtomicUsize::new(0);
+                        names.push(format!("\0{}", NAMELESS.fetch_add(1, Relaxed)));
+                    }
+                    let mut full_names = names.iter().map(|name| -> Arc<str> {
+                        match layer {
+                            Some(outer) => format!("{outer}.{name}").into(),
+                            None => name.as_str().into(),
+                        }
+                    });
                     if block {
-                        read_rules(body, width, out, Some(&full));
+                        let full = full_names.next();
+                        if let Some(full) = &full
+                            && !self.sheet.layers.contains(full)
+                        {
+                            self.sheet.layers.push(full.clone());
+                        }
+                        self.rules(lexer, true, full.as_ref());
+                    } else {
+                        for full in full_names {
+                            if !self.sheet.layers.contains(&full) {
+                                self.sheet.layers.push(full);
+                            }
+                        }
                     }
                 }
-            }
-            Tok::AtKeyword(name)
-                if name.eq_ignore_ascii_case("keyframes")
-                    || name.eq_ignore_ascii_case("-webkit-keyframes") =>
-            {
-                if let Some(rule) = anim::rule(&rest[1..end], body) {
-                    out.keyframes.push(Arc::new(rule));
-                }
-            }
-            Tok::AtKeyword(_) => {}
-            _ if end == rest.len() => {} // A selector with no block.
-            _ => {
-                let host;
-                let prelude = match &out.tree {
-                    Tree::Shadow(id) => {
-                        host = host_to_attr(&rest[..end], id);
-                        &host[..]
+                Some(Tok::AtKeyword(name))
+                    if name.eq_ignore_ascii_case("keyframes")
+                        || name.eq_ignore_ascii_case("-webkit-keyframes") =>
+                {
+                    let mut body = Vec::new();
+                    if block {
+                        lexer.block(&mut body);
                     }
-                    _ => &rest[..end],
-                };
-                if let Some(selectors) = parse_list(prelude) {
-                    let (decls, vars) = declarations_and_vars(body);
-                    let tree = &out.tree;
-                    let scoped = selectors.into_iter().map(|mut s| {
-                        s.scope(tree);
-                        Arc::new(s)
-                    });
-                    out.rules.push(Rule {
-                        selectors: scoped.collect(),
-                        decls: decls.into(),
-                        vars: vars.into(),
-                        layer: layer.cloned(),
-                    });
+                    if let Some(rule) = anim::rule(&prelude[1..], &body) {
+                        self.sheet.keyframes.push(Arc::new(rule));
+                    }
                 }
+                Some(Tok::AtKeyword(_)) => {
+                    if block {
+                        lexer.pass_block();
+                    }
+                }
+                _ => {
+                    let start = lexer.at();
+                    let body = &self.css[start..lexer.pass_block()];
+                    self.style_rule(&prelude, body, layer);
+                }
+            }
+            if matches!(end, End::Close | End::Eof) {
+                return;
             }
         }
-        rest = &rest[next.min(rest.len())..];
+    }
+
+    /// Keeps a style rule whose selectors read, with its block's text
+    /// `body` set aside to read when the rule first matches.
+    fn style_rule(&mut self, prelude: &[Tok], body: &str, layer: Option<&Arc<str>>) {
+        let host;
+        let prelude = match &self.sheet.tree {
+            Tree::Shadow(id) => {
+                host = host_to_attr(prelude, id);
+                &host[..]
+            }
+            _ => prelude,
+        };
+        let Some(selectors) = parse_list(prelude) else {
+            return;
+        };
+        let tree = &self.sheet.tree;
+        let scoped = selectors.into_iter().map(|mut s| {
+            s.scope(tree);
+            Arc::new(s)
+        });
+        let at = self.text.len();
+        self.text.push_str(body);
+        self.found
+            .push((scoped.collect(), at..self.text.len(), layer.cloned()));
     }
 }
 
@@ -646,5 +742,22 @@ impl Declarations {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarations_are_read_on_first_use() {
+        let css = "a, b { color: red; margin: 0 } @media (min-width: 9999px) { c { color: blue } }";
+        let sheet = Sheet::parse(css, 800.0);
+        assert_eq!(sheet.rules.len(), 1);
+        let decls = &sheet.rules[0].decls;
+        assert!(decls.read.get().is_none(), "read before any use");
+        assert_eq!(&decls.text[decls.range.clone()], " color: red; margin: 0 ");
+        assert_eq!(decls.get().len(), 5); // margin is four longhands
+        assert!(decls.read.get().is_some());
     }
 }

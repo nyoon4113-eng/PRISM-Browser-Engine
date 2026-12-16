@@ -11,9 +11,24 @@ permissions:
 env:
   BRING: |
     git checkout origin/render-bench -- bench crates/prism-viewer
-    git diff $(git merge-base origin/main origin/render-bench) origin/render-bench -- crates/prism-layout | git apply
 
 jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: eval "$BRING"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo build --release -p prism-viewer
+      - name: Compare with Chrome at 1280x800
+        run: node bench/render/bench.mjs --print-pictures
+
   profile:
     runs-on: ubuntu-latest
     steps:

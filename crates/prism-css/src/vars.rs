@@ -240,10 +240,10 @@ fn entry_print(name: &str, toks: &[Tok]) -> u64 {
             Tok::Ident(s) | Tok::Function(s) | Tok::AtKeyword(s) | Tok::Str(s) | Tok::Url(s) => {
                 s.hash(&mut h)
             }
-            Tok::Hash { name, id } => (name, id).hash(&mut h),
+            Tok::Hash { name, id } => (&**name, id).hash(&mut h),
             Tok::Number { value, int } => (num(*value), int).hash(&mut h),
             Tok::Percent(v) => num(*v).hash(&mut h),
-            Tok::Dimension { value, unit } => (num(*value), unit).hash(&mut h),
+            Tok::Dimension { value, unit } => (num(*value), &**unit).hash(&mut h),
             Tok::Delim(c) | Tok::Match(c) | Tok::Open(c) => c.hash(&mut h),
             _ => {}
         }
