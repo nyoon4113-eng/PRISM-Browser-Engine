@@ -16,9 +16,15 @@
 //! inside that stage's function (`--toggle-collect=*stage_html*` and so
 //! on). Instruction counts barely move from run to run, unlike times on a
 //! shared machine, so the speed gate uses them.
+//!
+//! `prism-tier1 <page.html> --boxes <file>` lays the page out with real
+//! fonts and writes one line per element, in page order: its tag, top and
+//! height in whole pixels. `bench/chrome/time.mjs` writes the same lines
+//! from Chrome when `BOXES` is set, so the two files show where PRISM's
+//! page first runs taller or shorter than Chrome's.
 
 use prism_css::Styler;
-use prism_dom::Dom;
+use prism_dom::{Dom, NodeKind};
 use prism_layout::{Layout, Page};
 use prism_paint::{DisplayList, Tiles};
 use prism_text::{FontDb, TextShaper};
@@ -100,6 +106,18 @@ fn stage_tiles(list: &Arc<DisplayList>) -> usize {
     Tiles::new(false).update(list)
 }
 
+/// One `tag top height` line per element, in page order; an element
+/// with no box (display: none) gets `tag 0 0`, as in Chrome.
+fn boxes(dom: &Dom, page: &Page) -> String {
+    dom.descendants(Dom::ROOT)
+        .filter(|&n| dom.kind(n) == NodeKind::Element)
+        .map(|n| {
+            let [_, y, _, h] = page.rect(n).unwrap_or_default();
+            format!("{} {:.0} {:.0}\n", dom.name(n), y, h)
+        })
+        .collect()
+}
+
 fn styler() -> Styler {
     let mut styler = Styler::new(false);
     styler.set_viewport(VIEWPORT[0], VIEWPORT[1]);
@@ -133,6 +151,15 @@ fn main() {
     let html = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let fonts = Arc::new(FontDb::system());
 
+    if let Some(i) = args.iter().position(|a| a == "--boxes") {
+        let out = args.get(i + 1).expect("--boxes needs a file");
+        let mut dom = stage_html(&html);
+        let mut styler = styler();
+        stage_style(&mut styler, &mut dom);
+        let page = stage_text(&fonts, &dom, &styler);
+        std::fs::write(out, boxes(&dom, &page)).unwrap_or_else(|e| panic!("{out}: {e}"));
+        return;
+    }
     if args.iter().any(|a| a == "--once") {
         let mut dom = stage_html(&html);
         let mut styler = styler();

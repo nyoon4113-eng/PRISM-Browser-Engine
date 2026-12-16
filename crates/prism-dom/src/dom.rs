@@ -200,6 +200,7 @@ impl Dom {
 
     /// An element's tag name, a text node's or comment's text, a
     /// doctype's name, `#document` or `#document-fragment`.
+    #[inline]
     pub fn name(&self, node: NodeId) -> &str {
         self.words.get(self.name[node.index()])
     }
@@ -297,6 +298,17 @@ impl Dom {
             .find(|a| self.words.get(a.0) == name)?
             .1;
         Some(self.words.get(value))
+    }
+
+    /// [`Dom::name`] as its atom in [`Dom::words`], which is quicker to
+    /// compare than the text.
+    pub fn name_atom(&self, node: NodeId) -> Atom {
+        self.name[node.index()]
+    }
+
+    /// [`Dom::attrs`] as atoms in [`Dom::words`]: name and value pairs.
+    pub fn attr_atoms(&self, node: NodeId) -> &[(Atom, Atom)] {
+        self.attr_run(node)
     }
 
     /// The element's `id`, if it has one.

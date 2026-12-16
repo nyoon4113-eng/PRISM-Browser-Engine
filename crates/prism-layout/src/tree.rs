@@ -8,7 +8,7 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{BoxStyle, Display, Position};
+use crate::style::{Align, BoxStyle, Display, Position};
 use prism_css::{Styler, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
@@ -53,6 +53,12 @@ pub const FLOATS: u16 = 16;
 pub const FLOATY: u16 = 32;
 /// A block-level box inside an inline box: it takes a line of its own.
 pub const BLOCK_IN_INLINE: u16 = 64;
+/// A text field, button or list of choices: its baseline is that of the
+/// text inside it, not its bottom edge.
+pub const FIELD: u16 = 128;
+/// A check box or radio button: its baseline is its border's bottom, so
+/// its bottom margin hangs below the line's baseline.
+pub const CHECK: u16 = 256;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -105,6 +111,18 @@ pub struct Boxes {
     /// subtree was built, so its subtree is the boxes from it up to there.
     /// 0 for anonymous boxes, made after the boxes they wrap.
     ends: Vec<u32>,
+    /// The `<col>` and `<colgroup>` widths of tables, in order: they make
+    /// no boxes, but tables size their columns by them.
+    pub columns: Vec<ColumnAt>,
+}
+
+/// One table column (or several, with `span`) that a `<col>` or
+/// `<colgroup>` describes.
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnAt {
+    pub table: u32,
+    pub span: u16,
+    pub width: crate::style::Size,
 }
 
 impl Boxes {
@@ -164,7 +182,7 @@ impl Boxes {
     }
 
     /// Builds the box tree of a styled page.
-    pub fn build(dom: &Dom, styler: &Styler) -> Boxes {
+    pub fn build(dom: &Dom, styler: &Styler, images: &crate::Images) -> Boxes {
         let initial = styler
             .style_of(dom, Dom::ROOT)
             .expect("style the page before laying it out");
@@ -172,6 +190,7 @@ impl Boxes {
         let mut b = Builder {
             dom,
             styler,
+            images,
             boxes: Boxes {
                 of_node: vec![NONE; dom.node_count()],
                 ..Boxes::default()
@@ -197,8 +216,15 @@ impl Boxes {
         boxes
     }
 
-    /// Sets the float flags, once the tree is built.
+    /// Sets the float flags and collapses table borders, once the tree is
+    /// built.
     fn finish(&mut self) {
+        for t in 0..self.list.len() as u32 {
+            let d = &self.list[t as usize];
+            if d.kind == Kind::Table && d.style.border_collapse {
+                crate::table::collapse_borders(self, t);
+            }
+        }
         // Floats mark every box up to their formatting context's root.
         for i in 0..self.list.len() {
             if !self.list[i].has(FLOAT) {
@@ -221,6 +247,7 @@ impl Boxes {
 struct Builder<'a> {
     dom: &'a Dom,
     styler: &'a Styler,
+    images: &'a crate::Images,
     boxes: Boxes,
     /// Box styles by style record, so elements with the same style share.
     styles: Vec<Option<Arc<BoxStyle>>>,
@@ -309,7 +336,13 @@ impl Builder<'_> {
             return;
         };
         let name = dom.name(node);
-        if matches!(style.display, Display::None | Display::Column)
+        if style.display == Display::Column {
+            if self.boxes.list.get(parent as usize).map(|p| p.kind) == Some(Kind::Table) {
+                self.column(node, &style, parent);
+            }
+            return;
+        }
+        if style.display == Display::None
             || matches!(
                 name,
                 "head" | "script" | "style" | "template" | "title" | "meta" | "link"
@@ -341,9 +374,15 @@ impl Builder<'_> {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
-        if let Some(natural) = replaced(dom, node, name) {
+        if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             self.boxes.list[b as usize].natural = natural;
+            let flags = &mut self.boxes.list[b as usize].flags;
+            if name == "input" && is_check(dom, node) {
+                *flags |= CHECK;
+            } else if matches!(name, "input" | "select") {
+                *flags |= FIELD;
+            }
             self.flag_out_of_flow(b);
             return;
         }
@@ -379,6 +418,33 @@ impl Builder<'_> {
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
     }
 
+    /// Records the columns that `<col>` or `<colgroup>` `node` describes
+    /// for `table`: a group with columns inside records those instead.
+    fn column(&mut self, node: NodeId, style: &BoxStyle, table: u32) {
+        let dom = self.dom;
+        let mut inner = false;
+        for child in dom.children(node) {
+            if dom.kind(child) == NodeKind::Element
+                && let Some(cs) = self.style(child)
+                && cs.display == Display::Column
+            {
+                inner = true;
+                self.column(child, &cs, table);
+            }
+        }
+        if !inner {
+            let span = dom
+                .attr(node, "span")
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .map_or(1, |n| n.clamp(1, 1000));
+            self.boxes.columns.push(ColumnAt {
+                table,
+                span,
+                width: style.width,
+            });
+        }
+    }
+
     fn flag_out_of_flow(&mut self, b: u32) {
         let parent_kind = self.boxes.list[self.boxes.list[b as usize].parent as usize].kind;
         let data = &mut self.boxes.list[b as usize];
@@ -403,6 +469,7 @@ impl Builder<'_> {
                 Kind::Flex | Kind::Grid | Kind::Table | Kind::Cell | Kind::Caption
             )
             || matches!(parent_kind, Kind::Flex | Kind::Grid)
+            || (data.kind == Kind::Block && s.align_content != Align::Normal)
         {
             data.flags |= BFC;
         }
@@ -620,7 +687,9 @@ impl Builder<'_> {
 }
 
 /// The natural size of a replaced element, if `name` is one.
-fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
+/// `width` and `height` attributes win over a known `image` size, and one
+/// of them alone keeps the image's ratio.
+fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Option<[f32; 2]> {
     let size = |attr: &str| {
         dom.attr(node, attr)
             .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
@@ -628,6 +697,15 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
             .unwrap_or(f32::NAN)
     };
     let (w, h) = (size("width"), size("height"));
+    let (w, h) = match image {
+        Some(&[iw, ih]) if iw > 0.0 && ih > 0.0 => match (w.is_nan(), h.is_nan()) {
+            (true, true) => (iw, ih),
+            (false, true) => (w, w * ih / iw),
+            (true, false) => (h * iw / ih, h),
+            (false, false) => (w, h),
+        },
+        _ => (w, h),
+    };
     Some(match name {
         "img" | "video" | "canvas" | "embed" | "object" | "svg" => {
             let default = if name == "img" { 0.0 } else { 150.0 };
@@ -642,7 +720,14 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
             if w.is_nan() { 300.0 } else { w },
             if h.is_nan() { 150.0 } else { h },
         ],
-        "input" | "select" | "button" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
+        // Check boxes and radio buttons are 13px squares, as in Chrome.
+        "input" if is_check(dom, node) => [
+            if w.is_nan() { 13.0 } else { w },
+            if h.is_nan() { 13.0 } else { h },
+        ],
+        // Other fields: 21px tall is Chrome's, a 15px line of its 13.33px
+        // field font with 1px padding and a 2px border above and below.
+        "input" | "select" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
             let w = if w.is_nan() {
                 if name == "textarea" { 180.0 } else { 150.0 }
             } else {
@@ -651,7 +736,7 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
             [
                 w,
                 if h.is_nan() {
-                    if name == "textarea" { 36.0 } else { 20.0 }
+                    if name == "textarea" { 36.0 } else { 21.0 }
                 } else {
                     h
                 },
@@ -660,6 +745,12 @@ fn replaced(dom: &Dom, node: NodeId, name: &str) -> Option<[f32; 2]> {
         "input" => [0.0, 0.0],
         _ => return None,
     })
+}
+
+/// Whether an input is a check box or a radio button.
+fn is_check(dom: &Dom, node: NodeId) -> bool {
+    dom.attr(node, "type")
+        .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
 }
 
 /// A list marker's text, like "• " or "3. ".

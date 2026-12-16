@@ -21,7 +21,7 @@
 
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
-use crate::tree::{ABS, Boxes, FLOAT, IFC, Kind, NONE};
+use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE};
 use crate::{block, flex, grid, inline, table};
 use prism_core::Map;
 use std::sync::Arc;
@@ -79,7 +79,8 @@ pub struct Out {
     pub baseline: f32,
     pub last_baseline: f32,
     /// The top and bottom margins as the parent sees them, after any
-    /// collapsing with children.
+    /// collapsing with children. For a box margins collapse through,
+    /// `mt` stops short of its own bottom margin and `mb` holds them all.
     pub mt: Collapse,
     pub mb: Collapse,
     /// An empty block its own margins collapse through.
@@ -97,6 +98,9 @@ pub struct Out {
     pub static_pos: [f32; 2],
     /// The extra results of some kinds of box.
     pub extra: Option<Arc<Extra>>,
+    /// How tall a block's content is, whatever its `height` says (NaN
+    /// for other boxes): flex columns size items from it.
+    pub natural_h: f32,
 }
 
 impl Default for Out {
@@ -117,6 +121,7 @@ impl Default for Out {
             last_baseline: f32::NAN,
             mt: Collapse::default(),
             mb: Collapse::default(),
+            natural_h: f32::NAN,
             through: false,
             lp: NONE,
             shift: 0.0,
@@ -324,6 +329,12 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Block | Kind::Cell | Kind::Caption => block::intrinsic(cx, v, b),
         _ => return,
     };
+    // With a set height, an `aspect-ratio` gives the content width, though
+    // never narrower than the content (`min-width: auto`).
+    let (min, max) = match ratio_width(cx, v, b, f32::NAN) {
+        Some(w) if d.kind != Kind::Replaced => (min.max(w), min.max(w)),
+        _ => (min, max),
+    };
     let out = v.set(b);
     out.min = min;
     out.max = max.max(min);
@@ -359,8 +370,18 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             };
             let out = v.set(b);
             out.h = h;
-            out.baseline = f32::NAN;
-            out.last_baseline = f32::NAN;
+            // A field's text sits on a baseline 6px above its content's
+            // bottom in Chrome: 3px of the font's descent, then the 1px
+            // padding and 2px border its 21px height includes.
+            // A check box's is its border's bottom.
+            out.baseline = if d.has(FIELD) {
+                h - out.padding[2] - out.border[2] - 6.0
+            } else if d.has(CHECK) {
+                h
+            } else {
+                f32::NAN
+            };
+            out.last_baseline = out.baseline;
             out.mt = Collapse::of(out.margin[0]);
             out.mb = Collapse::of(out.margin[2]);
         }
@@ -435,11 +456,14 @@ pub fn sides(cx: &Cx, b: u32, cbw: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
     let s = cx.style(b);
     let margin = std::array::from_fn(|i| s.margin[i].map_or(0.0, |m| m.of(cbw)));
     let padding = std::array::from_fn(|i| s.padding[i].of(cbw).max(0.0));
-    let mut border = s.border;
-    if cx.kind(b) == Kind::Cell || cx.kind(b) == Kind::Table {
-        table::collapsed_border(cx, b, &mut border);
-    }
-    (margin, padding, border)
+    (margin, padding, s.border)
+}
+
+/// Whether `b`'s parent, which lines up its children by its own text
+/// direction, runs right to left. A flex container moves its items itself.
+fn rtl_flow(cx: &Cx, b: u32) -> bool {
+    let parent = cx.boxes.get(b).parent;
+    b != 0 && cx.style(parent).rtl && cx.kind(parent) != Kind::Flex
 }
 
 /// Sets `b`'s margins, padding, border and width, inside a containing
@@ -452,17 +476,18 @@ pub fn set_width(cx: &Cx, v: &mut View, b: u32, cbw: f32, cbh: f32, fit: Fit) {
     // Auto margins take the room left over in the flow.
     if fit == Fit::Fill && !cbw.is_nan() {
         let rest = cbw - content - bp - margin[1] - margin[3];
-        match (s.margin[3].is_none(), s.margin[1].is_none()) {
+        // With no room left, auto margins are zero (CSS 2 section 10.3.3).
+        let autos = (s.margin[3].is_none(), s.margin[1].is_none());
+        match if rest < 0.0 { (false, false) } else { autos } {
             (true, true) => {
-                let half = if rest > 0.0 { rest / 2.0 } else { 0.0 };
-                margin[3] = half;
-                margin[1] = rest - half;
+                margin[3] = rest / 2.0;
+                margin[1] = rest - rest / 2.0;
             }
             (true, false) => margin[3] += rest,
             (false, true) => margin[1] += rest,
-            (false, false) if s.rtl && cx.kind(cx.boxes.get(b).parent) != Kind::Flex => {
-                margin[3] += rest
-            }
+            // Over-constrained: the end margin gives way, and the end is
+            // the left in a right-to-left containing block.
+            (false, false) if rtl_flow(cx, b) => margin[3] += rest,
             (false, false) => margin[1] += rest,
         }
     }
@@ -499,17 +524,14 @@ fn content_width(
             let w = lp.of(cbw);
             Some(if s.border_box { w - bp } else { w })
         }
+        // A replaced box's content sizes are its size with no width set,
+        // which a set height and its ratio may decide.
+        Size::MinContent | Size::MaxContent | Size::FitContent if replaced => None,
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
         Size::FitContent => Some(shrink(if cbw.is_nan() { f32::INFINITY } else { cbw })),
         Size::Stretch if !cbw.is_nan() => Some((cbw - margin[1] - margin[3] - bp).max(0.0)),
-        Size::Auto => box_ratio(cx, b).and_then(|(r, [ox, oy])| {
-            // An `aspect-ratio` carries a set height over.
-            let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
-            let h = s.height.definite(cbh)?;
-            let h = if s.border_box { h - bpy } else { h };
-            Some(((h + oy) * r - ox).max(0.0))
-        }),
+        Size::Auto => ratio_width(cx, v, b, cbh),
         _ => None,
     };
     let w = match width {
@@ -524,10 +546,28 @@ fn content_width(
     clamp_width(cx, v, b, w, cbw, bp)
 }
 
+/// The content width an `aspect-ratio` carries over from a set height.
+fn ratio_width(cx: &Cx, v: &View, b: u32, cbh: f32) -> Option<f32> {
+    let s = cx.style(b);
+    let (r, [ox, oy]) = box_ratio(cx, b)?;
+    let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+    let h = s.height.definite(cbh)?;
+    let h = if s.border_box { h - bpy } else { h };
+    // The height's own limits come first.
+    let h = clamp_height(cx, v, b, h.max(0.0), f32::NAN);
+    Some(((h + oy) * r - ox).max(0.0))
+}
+
 /// Applies `min-width` and `max-width` to content width `w`.
 pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 {
     let s = cx.style(b);
     let out = v.get(b);
+    // The content width that fills the containing block, less the box's
+    // own margins (which may not be set on it yet).
+    let room = || {
+        let m = sides(cx, b, cbw).0;
+        cbw - m[1] - m[3] - bp
+    };
     let limit = |size: Size| match size {
         Size::Lp(lp) if !lp.has_pct() || !cbw.is_nan() => {
             let x = lp.of(cbw);
@@ -535,8 +575,8 @@ pub fn clamp_width(cx: &Cx, v: &View, b: u32, w: f32, cbw: f32, bp: f32) -> f32 
         }
         Size::MinContent => Some(out.min),
         Size::MaxContent => Some(out.max),
-        Size::FitContent => Some(out.max.min(out.min.max(cbw - bp))),
-        Size::Stretch if !cbw.is_nan() => Some(cbw - out.margin[1] - out.margin[3] - bp),
+        Size::FitContent => Some(out.max.min(out.min.max(room()))),
+        Size::Stretch if !cbw.is_nan() => Some(room()),
         _ => None,
     };
     let mut w = w;
@@ -625,7 +665,7 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
 
 /// The `aspect-ratio` of a box that is not replaced, and what to add to
 /// its content box to get the box the ratio is of.
-fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
+pub fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
     let s = cx.style(b);
     let (r, _) = s.ratio.filter(|_| cx.kind(b) != Kind::Replaced)?;
     let off = if s.border_box {
@@ -663,24 +703,60 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
     };
     let to_h = |w: f32, r: f32| ((w + ox) / r - oy).max(0.0);
     let to_w = |h: f32, r: f32| ((h + oy) * r - ox).max(0.0);
-    let size = |size: Size, base: f32, bp: f32| {
-        size.definite(base)
-            .map(|x| if s.border_box { (x - bp).max(0.0) } else { x })
+    // What `stretch` gives on each axis: the containing block less the
+    // box's margins, borders and padding (none if the block is not sized).
+    let m = sides(cx, b, cbw)
+        .0
+        .map(|x| if x.is_nan() { 0.0 } else { x });
+    let fill =
+        |base: f32, margins: f32, bp: f32| (!base.is_nan()).then(|| (base - margins - bp).max(0.0));
+    let fill_w = fill(cbw, m[1] + m[3], bpx);
+    let fill_h = fill(cbh, m[0] + m[2], bpy);
+    let size = |size: Size, base: f32, bp: f32, fill: Option<f32>| match size {
+        Size::Stretch => fill,
+        size => size
+            .definite(base)
+            .map(|x| if s.border_box { (x - bp).max(0.0) } else { x }),
     };
     let natural_w = width == f32::INFINITY;
-    let width_limit = |limit: Size| size(limit, cbw, bpx).filter(|_| !natural_w);
-    let min_w = width_limit(s.min_width).unwrap_or(0.0);
-    let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
-    let min_h = size(s.min_height, cbh, bpy).unwrap_or(0.0);
-    let max_h = size(s.max_height, cbh, bpy).map_or(f32::INFINITY, |m| m.max(min_h));
-    let width = if width.is_nan() || natural_w {
-        size(s.width, cbw, bpx)
-    } else {
-        Some(width)
+    // Its own min-content and max-content width (asked for with an
+    // infinite `width`) leave out its `width`, which its contribution adds.
+    let width = match (natural_w, width.is_nan()) {
+        (true, _) => None,
+        (false, true) => size(s.width, cbw, bpx, fill_w),
+        (false, false) => Some(width),
     };
-    let height = size(s.height, cbh, bpy);
+    let height = size(s.height, cbh, bpy, fill_h);
     let fallback_w = if nw.is_nan() { 300.0 } else { nw };
     let fallback_h = if nh.is_nan() { 150.0 } else { nh };
+    // A replaced box is as wide at its min-content size as at its
+    // max-content one: the size it would have with no limits, which is
+    // what `min-content`, `max-content` and `fit-content` limits mean.
+    let own_w = match (height, ratio) {
+        (Some(h), Some(r)) => to_w(h, r),
+        _ if nw.is_nan() && !nh.is_nan() => ratio.map_or(fallback_w, |r| to_w(nh, r)),
+        _ => fallback_w,
+    };
+    let own_h = match (width, ratio) {
+        (Some(w), Some(r)) => to_h(w, r),
+        _ if nh.is_nan() && !nw.is_nan() => ratio.map_or(fallback_h, |r| to_h(nw, r)),
+        _ => fallback_h,
+    };
+    let keyword = |l: Size| matches!(l, Size::MinContent | Size::MaxContent | Size::FitContent);
+    let limit = |l: Size, base: f32, bp: f32, own: f32, fill: Option<f32>| match keyword(l) {
+        true => Some(own),
+        false => size(l, base, bp, fill),
+    };
+    let width_limit = |l: Size| limit(l, cbw, bpx, own_w, fill_w).filter(|_| !natural_w);
+    let min_w = width_limit(s.min_width).unwrap_or(0.0);
+    let max_w = width_limit(s.max_width).map_or(f32::INFINITY, |m| m.max(min_w));
+    let min_h = limit(s.min_height, cbh, bpy, own_h, fill_h).unwrap_or(0.0);
+    let max_h =
+        limit(s.max_height, cbh, bpy, own_h, fill_h).map_or(f32::INFINITY, |m| m.max(min_h));
+    // A set size keeps within its own limits before the ratio carries it
+    // to the other axis.
+    let width = width.map(|w| w.clamp(min_w, max_w));
+    let height = height.map(|h| h.clamp(min_h, max_h));
     match (width, height, ratio) {
         (Some(w), Some(h), _) => [w, h],
         (Some(w), None, Some(r)) => [w, to_h(w, r).clamp(min_h, max_h)],
@@ -744,8 +820,12 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
     let fixed = |lp: Option<crate::style::Lp>| lp.map_or(0.0, |l| l.px);
     let bp = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let margins = fixed(s.margin[1]) + fixed(s.margin[3]);
+    // A replaced box, like an image, takes a percentage `width` or
+    // `max-width` as a percentage of zero when asking for its least room,
+    // so `max-width: 100%` lets it shrink (CSS Sizing 3, section 5.2.2).
+    let zero_pct = !max && cx.kind(b) == Kind::Replaced;
     let content = match s.width {
-        Size::Lp(lp) if !lp.has_pct() => {
+        Size::Lp(lp) if !lp.has_pct() || zero_pct => {
             if s.border_box {
                 lp.px - bp
             } else {
@@ -757,13 +837,18 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
         _ if max => out.max,
         _ => out.min,
     };
-    let content = match s.max_width {
-        Size::Lp(lp) if !lp.has_pct() => content.min(if s.border_box { lp.px - bp } else { lp.px }),
-        _ => content,
+    // A limit that is a length or a content keyword; `fit-content` is the
+    // content size being asked for.
+    let limit = |size: Size| match size {
+        Size::Lp(lp) if !lp.has_pct() || zero_pct => {
+            Some(if s.border_box { lp.px - bp } else { lp.px })
+        }
+        Size::MinContent => Some(out.min),
+        Size::MaxContent => Some(out.max),
+        Size::FitContent => Some(if max { out.max } else { out.min }),
+        _ => None,
     };
-    let content = match s.min_width {
-        Size::Lp(lp) if !lp.has_pct() => content.max(if s.border_box { lp.px - bp } else { lp.px }),
-        _ => content,
-    };
+    let content = limit(s.max_width).map_or(content, |m| content.min(m));
+    let content = limit(s.min_width).map_or(content, |m| content.max(m));
     content.max(0.0) + bp + margins
 }

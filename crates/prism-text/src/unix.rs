@@ -4,7 +4,10 @@
 
 //! Fonts on Linux and other Unix systems, for building and testing PRISM
 //! there. The fallback lists name the Noto and DejaVu families most
-//! distributions ship.
+//! distributions ship. Serif and sans-serif text tries Liberation first:
+//! Chrome on Linux draws them in Times New Roman and Arial, which
+//! fontconfig maps to Liberation Serif and Liberation Sans, fonts made to
+//! the same sizes, so lines come out the same height as Chrome's.
 
 use std::path::PathBuf;
 
@@ -25,12 +28,12 @@ pub(crate) fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-const SANS: &[&str] = &["noto sans", "dejavu sans", "liberation sans"];
+const SANS: &[&str] = &["liberation sans", "noto sans", "dejavu sans"];
 
 /// The families to try for each generic family, in the order of
 /// `prism_css::GENERIC_FAMILIES`.
 pub(crate) const GENERIC: [&[&str]; 7] = [
-    &["noto serif", "dejavu serif", "liberation serif"],
+    &["liberation serif", "noto serif", "dejavu serif"],
     SANS,
     &["noto sans mono", "dejavu sans mono", "liberation mono"],
     SANS,
@@ -63,4 +66,17 @@ pub(crate) const FALLBACK: &[&str] = &[
 /// fontconfig, which PRISM does not use, so the lists above decide.
 pub(crate) fn fallback(_ch: char) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GENERIC;
+
+    #[test]
+    fn serif_and_sans_try_the_fonts_chrome_uses_first() {
+        // Chrome draws serif and sans-serif in fonts the size of Times New
+        // Roman and Arial, which on Linux are the Liberation fonts.
+        assert_eq!(GENERIC[0][0], "liberation serif");
+        assert_eq!(GENERIC[1][0], "liberation sans");
+    }
 }

@@ -5,7 +5,7 @@
 //! Shorthands like `margin` and `border`: splitting their values into
 //! longhands, and joining longhand values back into one.
 
-use crate::grid::{Grid, Line};
+use crate::grid::{self, AutoFlow, Grid, Line};
 use crate::props::{Shorthand, Split};
 use crate::tokens::Tok;
 use crate::values::{Input, Unit, Value};
@@ -58,6 +58,32 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             }
             lists.into_iter().map(|l| Value::List(l.into())).collect()
         }
+        Split::Place => {
+            let mut again = input.clone();
+            let first = sh.longhands[0].info().ty.parse(input)?;
+            let second = &sh.longhands[1].info().ty;
+            let second = match input.at_end() {
+                true => second.parse(&mut again)?,
+                false => second.parse(input)?,
+            };
+            vec![first, second]
+        }
+        Split::Area => {
+            let ty = &sh.longhands[0].info().ty;
+            let mut got = vec![ty.parse(input)?];
+            while got.len() < 4 && input.peek() == Some(&Tok::Delim('/')) {
+                input.next();
+                got.push(ty.parse(input)?);
+            }
+            // Longhands: row start, column start, row end, column end. A
+            // missing one copies a lone name from its partner, or is auto.
+            let col_start = got.get(1).cloned().unwrap_or_else(|| end_for(&got[0]));
+            let row_end = got.get(2).cloned().unwrap_or_else(|| end_for(&got[0]));
+            let col_end = got.get(3).cloned().unwrap_or_else(|| end_for(&col_start));
+            vec![got[0].clone(), col_start, row_end, col_end]
+        }
+        Split::Template => grid::template(input)?.into(),
+        Split::Grid => grid_values(sh, input)?,
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -222,6 +248,44 @@ fn font(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     Some(values)
 }
 
+/// The `grid` shorthand's values: template rows, template columns,
+/// areas, auto rows, auto columns and the auto flow.
+fn grid_values(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let initial = |i: usize| sh.longhands[i].initial().clone();
+    if let Some([rows, cols, areas]) = input.attempt(grid::template) {
+        return Some(vec![rows, cols, areas, initial(3), initial(4), initial(5)]);
+    }
+    let flow = |column: bool, dense: bool| {
+        let text = match (column, dense) {
+            (true, true) => "column dense",
+            (true, false) => "column",
+            (false, true) => "dense",
+            (false, false) => "row",
+        };
+        let toks = crate::tokens::tokenize(text);
+        sh.longhands[5].info().ty.parse(&mut Input::new(&toks))
+    };
+    let none = Value::Keyword(0);
+    Some(match grid::auto_flow(input)? {
+        AutoFlow::Columns(rows, cols, dense) => vec![
+            rows,
+            none.clone(),
+            none,
+            initial(3),
+            cols.unwrap_or_else(|| initial(4)),
+            flow(true, dense)?,
+        ],
+        AutoFlow::Rows(rows, cols, dense) => vec![
+            none.clone(),
+            cols,
+            none,
+            rows.unwrap_or_else(|| initial(3)),
+            initial(4),
+            flow(false, dense)?,
+        ],
+    })
+}
+
 /// The end a `grid-row` without a `/` gets: the same name if the start is
 /// only a name, or else `auto`.
 fn end_for(start: &Value) -> Value {
@@ -287,6 +351,16 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         }
         Split::Background => text(0),
         Split::Animation => animation_text(sh, values, computed)?,
+        Split::Place if same_text(sh, values) => text(0),
+        Split::Place => format!("{} {}", text(0), text(1)),
+        Split::Area => (0..4).map(text).collect::<Vec<_>>().join(" / "),
+        Split::Template if values[2] == sh.longhands[2].initial() => {
+            match values[0] == sh.longhands[0].initial() && values[1] == values[0] {
+                true => text(0),
+                false => format!("{} / {}", text(0), text(1)),
+            }
+        }
+        Split::Template | Split::Grid => return None,
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {
@@ -351,4 +425,10 @@ fn side_text(sh: &Shorthand, values: &[&Value], step: usize, computed: bool) -> 
         true => sh.longhands[step].info().ty.to_css(values[step]),
         false => parts.join(" "),
     }
+}
+
+/// Whether the two values of a `place-` shorthand read the same.
+fn same_text(sh: &Shorthand, values: &[&Value]) -> bool {
+    let text = |i: usize| sh.longhands[i].info().ty.to_css(values[i]);
+    text(0) == text(1)
 }
