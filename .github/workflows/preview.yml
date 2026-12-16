@@ -11,14 +11,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: What vello_cpu needs
         run: |
-                    mkdir /tmp/x && cd /tmp/x && cargo init -q --name x
-          cargo add vello_cpu
+          mkdir /tmp/x && cd /tmp/x && cargo init -q --name x
           cargo add vello_cpu --features multithreading
           cargo fetch -q
           D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.5.0)
-          grep -rn "pub fn " $D/src/render.rs | head -60
-          grep -rn "pub fn new\|pub fn new_with" $D/src/render.rs $D/src/lib.rs | head
-          sed -n 1,80p $D/src/lib.rs | grep -v "^//!\s*$" | head -80
+          echo "D=$D" >> $GITHUB_ENV
+          grep -n "pub fn " $D/src/render.rs | head -60
       - name: Time a tall CPU raster
         run: |
           cd /tmp/x
@@ -42,5 +40,7 @@ jobs:
               let _ = Affine::IDENTITY;
           }
           RS
+          M=$(grep -ho "pub fn render_to_[a-z_]*" $D/src/render.rs | head -1 | sed 's/pub fn //'); echo "using $M"
+          sed -i "s/render_to_pixmap/$M/" src/main.rs
           cargo run -q --release || echo "API differs; see docs"
           nproc
