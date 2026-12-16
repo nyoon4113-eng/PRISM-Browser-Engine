@@ -517,6 +517,35 @@ fn trails_replay_property_loops_with_ray() {
 }
 
 #[test]
+fn register_loops_store_one_nan_after_plain_math() {
+    // Adding a finite constant to a number read from memory cannot make a
+    // new NaN, so such a write skips the NaN fix. Each line here makes a
+    // NaN some other way, which must still be stored in the one form.
+    let lines = [
+        "p.v = p.n + 1e309",
+        "p.v = p.big - p.big",
+        "p.v = p.big * p.zero",
+        "w = (i - i) / z; let t = w; p.v = t",
+        "p.u = (i - i) / z; p.v = p.u + 1",
+        "if (i >= 150) w = (i - i) / z; else w = p.n; p.v = w",
+        "p.v = 1e309 - p.big",
+        "w = (i - i) / z; w++; p.v = w",
+    ];
+    for line in lines {
+        let src = format!(
+            "const ps = []; for (let i = 0; i < 300; i++) ps.push({{ v: 0, u: 0, n: -1e309, big: 1e309, zero: 0 }});
+             let z = 0; let w = 1;
+             for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) {{ const p = ps[i]; {line} }}; ps[200].v"
+        );
+        let opts = Options { warm_up: 400, ..Options::default() };
+        let (mut vm, _) = common::engine(opts);
+        let v = vm.run(&src).expect("runs");
+        assert_eq!(v, Value::num(f64::NAN), "{line}");
+        assert!(ran(vm.ray_runs()), "{line}");
+    }
+}
+
+#[test]
 fn register_loops_store_one_nan() {
     // 0 / 0 in a CPU register is the processor's NaN. Stored into a field
     // or left in a variable it must become `Value::num`'s one NaN, as Glow
