@@ -133,7 +133,7 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
     // take aside.
     if name.starts_with("--") {
         let custom = vars::Custom {
-            name: name.clone(),
+            name: name.boxed(),
             toks: trim(toks).into(),
         };
         out.push(decl(Prop::ALL[0], Value::Custom(Arc::new(custom))));

@@ -242,9 +242,9 @@ impl<'a> Reader<'a> {
         }
         loop {
             match self.next() {
-                Some(Tok::Hash { name, id: true }) => c.id = Some(name.clone()),
+                Some(Tok::Hash { name, id: true }) => c.id = Some(name.boxed()),
                 Some(Tok::Delim('.')) => match self.next()? {
-                    Tok::Ident(class) => c.classes.push(class.clone()),
+                    Tok::Ident(class) => c.classes.push(class.boxed()),
                     _ => return None,
                 },
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
@@ -365,7 +365,7 @@ fn attr_test(toks: &[Tok]) -> Option<AttrTest> {
         Some(_) => return None,
     };
     let value = match input.next()? {
-        Tok::Ident(v) | Tok::Str(v) => v.clone(),
+        Tok::Ident(v) | Tok::Str(v) => v.boxed(),
         _ => return None,
     };
     let ignore_case = match input.next() {

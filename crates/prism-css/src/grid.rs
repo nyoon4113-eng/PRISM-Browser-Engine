@@ -142,7 +142,7 @@ fn names(input: &mut Input) -> Option<Vec<Box<str>>> {
         while let Some(tok) = inner.next() {
             match tok {
                 Tok::Ident(name) if !is_wide(name) && !is_grid_word(name) => {
-                    names.push(name.clone())
+                    names.push(name.boxed())
                 }
                 _ => return None,
             }
@@ -242,7 +242,7 @@ pub(crate) fn line(input: &mut Input) -> Option<Value> {
                 Some(Tok::Ident(word))
                     if name.is_none() && !is_wide(word) && !is_grid_word(word) =>
                 {
-                    name = Some(word.clone());
+                    name = Some(word.boxed());
                 }
                 _ => break,
             }
@@ -364,7 +364,7 @@ pub(crate) fn areas(input: &mut Input) -> Option<Value> {
     input.attempt(|input| {
         let mut rows = Vec::new();
         while let Some(Tok::Str(text)) = input.peek() {
-            rows.push(text.clone());
+            rows.push(text.boxed());
             input.next();
         }
         build_areas(&rows).map(|a| Value::Grid(Grid::Areas(a).into()))
@@ -478,7 +478,7 @@ pub(crate) fn template(input: &mut Input) -> Option<[Value; 3]> {
                 }
                 break;
             };
-            strings.push(text.clone());
+            strings.push(text.boxed());
             input.next();
             add_names(&mut list, before);
             list.push(Track::Size(size(input).unwrap_or(Size::One(Breadth::Auto))));

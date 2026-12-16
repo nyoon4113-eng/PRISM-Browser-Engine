@@ -372,10 +372,10 @@ impl Type {
                             .iter()
                             .any(|w| text.eq_ignore_ascii_case(w)) =>
                 {
-                    Some(Value::Str(text.clone()))
+                    Some(Value::Str(text.boxed()))
                 }
-                Tok::Str(text) => Some(Value::Ident(text.clone())),
-                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                Tok::Str(text) => Some(Value::Ident(text.boxed())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.boxed())),
                 _ => None,
             }),
             Type::Count => fraction(input, true, false),
@@ -393,8 +393,8 @@ impl Type {
             Type::Easing => anim::easing(input).map(Value::Easing),
             Type::Transform => anim::transform(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
-                Tok::Str(text) => Some(Value::Str(text.clone())),
-                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.clone())),
+                Tok::Str(text) => Some(Value::Str(text.boxed())),
+                Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.boxed())),
                 _ => None,
             }),
             Type::Integer(_) => integer(input),
@@ -1126,7 +1126,7 @@ fn families(input: &mut Input) -> Option<Value> {
     let mut list = Vec::new();
     loop {
         let family = match input.next()? {
-            Tok::Str(name) => Family::Named(name.clone()),
+            Tok::Str(name) => Family::Named(name.boxed()),
             Tok::Ident(first) => {
                 let mut words = vec![first.to_string()];
                 while let Some(Tok::Ident(word)) = input.peek() {

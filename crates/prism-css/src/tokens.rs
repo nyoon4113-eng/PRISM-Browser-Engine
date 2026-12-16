@@ -10,23 +10,90 @@
 //! the rest of PRISM never has to deal with `cssparser`'s types.
 
 use cssparser::{ParseError, Parser, ParserInput, Token};
+use std::fmt;
+use std::ops::Deref;
+
+/// A token's text. Names in CSS are almost always short, so text of up to
+/// [`SHORT`] bytes is kept inside the token and only longer text goes on
+/// the heap: a page's sheets then need one allocation per long word
+/// instead of one per word, and allocating was a third of reading them.
+#[derive(Clone)]
+pub(crate) enum Text {
+    Short(u8, [u8; SHORT]),
+    Long(Box<str>),
+}
+
+/// The most bytes [`Text`] keeps inline: as many as fit beside its tag and
+/// length in the 24 bytes a `Box<str>` and its tag take anyway.
+const SHORT: usize = 22;
+
+impl Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            // SAFETY: `Short` is only made by `From<&str>` below, from the
+            // whole of a `&str`'s bytes, so its first `n` bytes are valid
+            // UTF-8.
+            Text::Short(n, bytes) => unsafe {
+                std::str::from_utf8_unchecked(&bytes[..*n as usize])
+            },
+            Text::Long(s) => s,
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Text {
+        if s.len() > SHORT {
+            return Text::Long(s.into());
+        }
+        let mut bytes = [0; SHORT];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Text::Short(s.len() as u8, bytes)
+    }
+}
+
+impl Text {
+    /// The text on the heap, for keeping after the tokens are gone.
+    pub(crate) fn boxed(&self) -> Box<str> {
+        Box::from(&**self)
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        **self == **other
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
 
 /// One CSS token.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Tok {
-    Ident(Box<str>),
+    Ident(Text),
     /// A function name, like `rgb` in `rgb(`. Its arguments and a
     /// [`Tok::Close`] follow.
-    Function(Box<str>),
-    AtKeyword(Box<str>),
+    Function(Text),
+    AtKeyword(Text),
     /// `#name`. `id` says whether it could be an id selector.
     Hash {
-        name: Box<str>,
+        name: Text,
         id: bool,
     },
-    Str(Box<str>),
+    Str(Text),
     /// `url(...)` written without quotes.
-    Url(Box<str>),
+    Url(Text),
     Number {
         value: f32,
         int: bool,
@@ -35,7 +102,7 @@ pub(crate) enum Tok {
     Percent(f32),
     Dimension {
         value: f32,
-        unit: Box<str>,
+        unit: Text,
     },
     Delim(char),
     Colon,
@@ -76,7 +143,7 @@ fn read(parser: &mut Parser<'_, '_>, out: &mut Vec<Tok>) {
 }
 
 fn convert(token: &Token<'_>) -> Tok {
-    let text = |s: &str| Box::from(s);
+    let text = |s: &str| Text::from(s);
     match token {
         Token::Ident(s) => Tok::Ident(text(s)),
         Token::Function(s) => Tok::Function(text(s)),
