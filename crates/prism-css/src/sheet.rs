@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Style sheets: rules, declarations, `@media` and `@keyframes`.
+//! Style sheets: rules, declarations, `@media`, `@supports`, `@layer`
+//! and `@keyframes`.
 //!
 //! A sheet is a list of rules like `p.note { color: red }`. Each rule has
 //! selectors (before the `{`) and declarations (inside it). Anything PRISM
@@ -11,6 +12,7 @@
 
 use crate::anim;
 use crate::lexer::{End, Lexer};
+use crate::media::{self, Window};
 use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
@@ -33,7 +35,13 @@ pub(crate) struct Rule {
     /// Shared, so a copy of the sheet costs little.
     pub selectors: Vec<Arc<Selector>>,
     pub decls: Arc<Decls>,
+    /// The `@layer` it is in, as a place in [`Sheet::layers`], or
+    /// [`UNLAYERED`].
+    pub layer: u32,
 }
+
+/// The layer of a rule outside every `@layer` block.
+pub(crate) const UNLAYERED: u32 = u32::MAX;
 
 /// A rule's declarations, read the first time an element matches the
 /// rule. Most rules a page ships never match anything on it, so, as in
@@ -59,34 +67,50 @@ impl Decls {
 pub struct Sheet {
     pub(crate) rules: Vec<Rule>,
     pub(crate) keyframes: Vec<Arc<anim::Rule>>,
+    /// The full names of the sheet's layers (`a.b` for `b` inside `a`),
+    /// each where it is first named, so in the order the cascade ranks
+    /// them by (CSS Cascade 5, section 6.4).
+    pub(crate) layers: Vec<Box<str>>,
 }
 
 impl Sheet {
     /// Reads `css`. Rules inside `@media` blocks are kept only if the
-    /// media query holds for a window `width` pixels wide.
+    /// media query holds for a window `width` pixels wide and 800 tall.
     pub fn parse(css: &str, width: f32) -> Sheet {
+        Sheet::parse_for(css, width, 800.0)
+    }
+
+    /// Reads `css` for a window `width` by `height` pixels.
+    pub fn parse_for(css: &str, width: f32, height: f32) -> Sheet {
         let mut reader = Reader {
             css,
-            width,
+            window: Window { width, height },
             text: String::new(),
             found: Vec::new(),
             keyframes: Vec::new(),
+            layers: Vec::new(),
+            layer: UNLAYERED,
         };
         reader.rules(&mut Lexer::new(css), false);
         // Only the style blocks are kept, not the selectors, comments,
         // fonts or skipped rules around them.
         let text: Arc<str> = reader.text.into();
-        let rules = reader.found.into_iter().map(|(selectors, range)| Rule {
-            selectors,
-            decls: Arc::new(Decls {
-                text: text.clone(),
-                range,
-                read: OnceLock::new(),
-            }),
-        });
+        let rules = reader
+            .found
+            .into_iter()
+            .map(|(selectors, range, layer)| Rule {
+                selectors,
+                decls: Arc::new(Decls {
+                    text: text.clone(),
+                    range,
+                    read: OnceLock::new(),
+                }),
+                layer,
+            });
         Sheet {
             rules: rules.collect(),
             keyframes: reader.keyframes,
+            layers: reader.layers,
         }
     }
 
@@ -98,12 +122,16 @@ impl Sheet {
 /// What reading a sheet gathers before its rules are made.
 struct Reader<'a> {
     css: &'a str,
-    width: f32,
+    window: Window,
     /// The style blocks' text, one after another.
     text: String,
-    /// Each style rule's selectors and where its block is in `text`.
-    found: Vec<(Vec<Arc<Selector>>, Range<usize>)>,
+    /// Each style rule's selectors, where its block is in `text` and its
+    /// layer.
+    found: Vec<(Vec<Arc<Selector>>, Range<usize>, u32)>,
     keyframes: Vec<Arc<anim::Rule>>,
+    layers: Vec<Box<str>>,
+    /// The layer of the block being read.
+    layer: u32,
 }
 
 impl Reader<'_> {
@@ -116,10 +144,40 @@ impl Reader<'_> {
             let end = lexer.prelude(&mut prelude, nested);
             let block = end == End::Block;
             match prelude.first() {
-                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("media") => {
+                Some(Tok::AtKeyword(name))
+                    if name.eq_ignore_ascii_case("media")
+                        || name.eq_ignore_ascii_case("supports") =>
+                {
+                    let holds = match name.eq_ignore_ascii_case("media") {
+                        true => media::media_matches(&prelude[1..], self.window),
+                        false => media::supports(&prelude[1..]),
+                    };
                     if !block {
-                    } else if media_matches(&prelude[1..], self.width) {
+                    } else if holds {
                         self.rules(lexer, true);
+                    } else {
+                        lexer.pass_block();
+                    }
+                }
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("layer") => {
+                    let names = layer_names(&prelude[1..]);
+                    // `@layer x { ... }`, or with no name a layer of its
+                    // own; `@layer a, b;` only names layers, to set their
+                    // order.
+                    let block_name = match names.as_slice() {
+                        [] => Some(format!("\u{0}{}", self.found.len() + self.layers.len())),
+                        [one] => one.clone(),
+                        _ => None,
+                    };
+                    if !block {
+                        for name in names.iter().flatten() {
+                            self.name_layer(name);
+                        }
+                    } else if let Some(name) = block_name {
+                        let outer = self.layer;
+                        self.layer = self.name_layer(&name);
+                        self.rules(lexer, true);
+                        self.layer = outer;
                     } else {
                         lexer.pass_block();
                     }
@@ -147,7 +205,8 @@ impl Reader<'_> {
                         let at = self.text.len();
                         self.text.push_str(block);
                         let selectors = selectors.into_iter().map(Arc::new).collect();
-                        self.found.push((selectors, at..self.text.len()));
+                        self.found
+                            .push((selectors, at..self.text.len(), self.layer));
                     }
                 }
             }
@@ -156,6 +215,50 @@ impl Reader<'_> {
             }
         }
     }
+
+    /// The place of layer `name`, inside the layer being read, adding it
+    /// (and the layers that hold it) if this is its first mention.
+    fn name_layer(&mut self, name: &str) -> u32 {
+        let full = match self.layer {
+            UNLAYERED => name.to_owned(),
+            outer => format!("{}.{name}", self.layers[outer as usize]),
+        };
+        // `a.b` names `a` too, which so comes first.
+        let mut at = UNLAYERED;
+        for i in full.match_indices('.').map(|(i, _)| i).chain([full.len()]) {
+            let part = &full[..i];
+            at = match self.layers.iter().position(|l| **l == *part) {
+                Some(p) => p as u32,
+                None => {
+                    self.layers.push(part.into());
+                    (self.layers.len() - 1) as u32
+                }
+            };
+        }
+        at
+    }
+}
+
+/// The names in a `@layer` prelude, like `a, b.c`: `None` for one that is
+/// not a dotted name.
+fn layer_names(toks: &[Tok]) -> Vec<Option<String>> {
+    let mut names = Vec::new();
+    let mut rest = toks;
+    while rest.iter().any(|t| *t != Tok::Space) {
+        let end = top_level(rest, |t| matches!(t, Tok::Comma));
+        let mut name = String::new();
+        let mut good = true;
+        for t in rest[..end].iter().filter(|t| **t != Tok::Space) {
+            match t {
+                Tok::Ident(part) if name.is_empty() || name.ends_with('.') => name.push_str(part),
+                Tok::Delim('.') if !name.is_empty() && !name.ends_with('.') => name.push('.'),
+                _ => good = false,
+            }
+        }
+        names.push((good && !name.is_empty() && !name.ends_with('.')).then_some(name));
+        rest = rest.get(end + 1..).unwrap_or(&[]);
+    }
+    names
 }
 
 /// Reads declarations like `color: red; margin: 0 !important`.
@@ -277,80 +380,6 @@ fn strip_important(toks: &[Tok]) -> (&[Tok], bool) {
         }
         _ => (toks, false),
     }
-}
-
-/// Whether a media query list like `screen and (min-width: 600px), print`
-/// holds. PRISM is always a screen; widths are compared with the window,
-/// and other features are taken not to hold.
-fn media_matches(toks: &[Tok], width: f32) -> bool {
-    if toks.iter().all(|t| *t == Tok::Space) {
-        return true;
-    }
-    let mut rest = toks;
-    loop {
-        let end = top_level(rest, |t| matches!(t, Tok::Comma));
-        if media_query(&rest[..end], width) {
-            return true;
-        }
-        match rest.get(end + 1..) {
-            Some(more) => rest = more,
-            None => return false,
-        }
-    }
-}
-
-/// Whether a `media=""` attribute's query list holds.
-pub(crate) fn media_holds(text: &str, width: f32) -> bool {
-    media_matches(&tokenize(text), width)
-}
-
-/// One query: `[not | only] type [and (feature)]...`, or features alone.
-fn media_query(toks: &[Tok], width: f32) -> bool {
-    let mut input = Input::new(toks);
-    let not = input.try_keyword(&["not"]).is_some();
-    input.try_keyword(&["only"]);
-    let mut holds = true;
-    let mut need_and = false;
-    if let Some(Tok::Ident(_)) = input.peek() {
-        holds = input.try_keyword(&["screen", "all"]).is_some();
-        if !holds {
-            input.next(); // Another media type, like `print`.
-        }
-        need_and = true;
-    }
-    while !input.at_end() {
-        if need_and && input.try_keyword(&["and"]).is_none() {
-            return false;
-        }
-        need_and = true;
-        let Some(Tok::Open('(')) = input.next() else {
-            return false;
-        };
-        holds &= feature(input.block(), width);
-    }
-    holds != not
-}
-
-/// One `(name: value)` test. Only widths are known.
-fn feature(mut input: Input, width: f32) -> bool {
-    let Some(i) = input.try_keyword(&["min-width", "max-width", "width"]) else {
-        return false;
-    };
-    let px = match (input.next(), input.next()) {
-        (Some(Tok::Colon), Some(Tok::Dimension { value, unit })) => match &**unit {
-            u if u.eq_ignore_ascii_case("px") => *value,
-            u if u.eq_ignore_ascii_case("em") || u.eq_ignore_ascii_case("rem") => value * 16.0,
-            _ => return false,
-        },
-        (Some(Tok::Colon), Some(Tok::Number { value, .. })) if *value == 0.0 => 0.0,
-        _ => return false,
-    };
-    input.at_end()
-        && match i {
-            0 => width >= px,
-            1 => width <= px,
-            _ => width == px,
-        }
 }
 
 /// The declarations of a `style=""` attribute or a CSSOM-like block,

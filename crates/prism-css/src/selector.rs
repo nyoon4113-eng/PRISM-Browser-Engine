@@ -69,6 +69,15 @@ enum Pseudo {
     Link,
     /// `:not(...)`.
     Not(Vec<Selector>),
+    /// `:is(...)` and `:where(...)`: any of the selectors matches.
+    /// `:where()` adds nothing to the specificity (`zero`).
+    Is {
+        list: Vec<Selector>,
+        zero: bool,
+    },
+    /// `:defined`: every element but a custom one like `<my-menu>`, which
+    /// only a script can define.
+    Defined,
     /// Pseudo-classes for states PRISM does not have yet, like `:hover`.
     Never,
 }
@@ -85,6 +94,8 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "root" => Pseudo::Root,
         "empty" => Pseudo::Empty,
         "link" | "any-link" => Pseudo::Link,
+        "defined" => Pseudo::Defined,
+        "scope" => Pseudo::Root,
         "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
         | "checked" | "disabled" | "enabled" | "placeholder-shown" => Pseudo::Never,
         _ => return None,
@@ -291,6 +302,12 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
         let list = parse_list(args)?;
         return Some(Pseudo::Not(list));
     }
+    if matches!(name.as_str(), "is" | "where" | "matches" | "-webkit-any") {
+        return Some(Pseudo::Is {
+            list: forgiving(args),
+            zero: name == "where",
+        });
+    }
     let (from_end, of_type) = match name.as_str() {
         "nth-child" => (false, false),
         "nth-last-child" => (true, false),
@@ -305,6 +322,21 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
         from_end,
         of_type,
     })
+}
+
+/// A selector list in `:is()` or `:where()`, where a bad selector is left
+/// out instead of spoiling the list (Selectors 4, section 4.2).
+fn forgiving(toks: &[Tok]) -> Vec<Selector> {
+    let mut list = Vec::new();
+    let mut rest = toks;
+    loop {
+        let end = top_level(rest, |t| t == &Tok::Comma);
+        list.extend(parse(&rest[..end]).filter(|s| !s.never));
+        match rest.get(end + 1..) {
+            Some(more) => rest = more,
+            None => return list,
+        }
+    }
 }
 
 /// Reads `an+b`: `odd`, `even`, `3`, `2n`, `-n+3`, `2n + 1`...
@@ -392,7 +424,10 @@ impl Compound {
         let mut total = (ids << 20) + ((classes as u32) << 10) + tags;
         for pseudo in &self.pseudos {
             total += match pseudo {
-                Pseudo::Not(list) => list.iter().map(|s| s.specificity).max().unwrap_or(0),
+                Pseudo::Not(list) | Pseudo::Is { list, zero: false } => {
+                    list.iter().map(|s| s.specificity).max().unwrap_or(0)
+                }
+                Pseudo::Is { zero: true, .. } => 0,
                 _ => 1 << 10,
             };
         }
@@ -428,7 +463,7 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
-                Pseudo::Not(list) => {
+                Pseudo::Not(list) | Pseudo::Is { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
                     }
@@ -442,7 +477,7 @@ impl Compound {
     pub fn structural(&self) -> bool {
         self.pseudos.iter().any(|p| match p {
             Pseudo::Nth { .. } | Pseudo::Only { .. } | Pseudo::Empty => true,
-            Pseudo::Not(list) => list.iter().any(Selector::structural),
+            Pseudo::Not(list) | Pseudo::Is { list, .. } => list.iter().any(Selector::structural),
             _ => false,
         })
     }
@@ -530,6 +565,8 @@ impl Pseudo {
                 .any(|c| matches!(dom.kind(c), NodeKind::Element | NodeKind::Text)),
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
+            Pseudo::Is { ref list, .. } => list.iter().any(|s| s.matches(el, dom)),
+            Pseudo::Defined => !dom.name(el).contains('-'),
             Pseudo::Never => false,
         }
     }
@@ -551,6 +588,13 @@ fn place(el: NodeId, dom: &Dom, from_end: bool, of_type: bool) -> i32 {
 }
 
 impl Selector {
+    /// The specificity in 24 bits, 8 for each count (counts past 255 stay
+    /// at 255), for the cascade's sort key.
+    pub fn packed(&self) -> u32 {
+        let part = |shift: u32| (self.specificity >> shift & 0x3ff).min(255);
+        part(20) << 16 | part(10) << 8 | part(0)
+    }
+
     /// Whether the selector looks at more than elements' names,
     /// attributes and ancestors: at siblings (`+`, `~`, `:first-child`
     /// and the like) or at children (`:empty`).
@@ -576,7 +620,7 @@ impl Selector {
         }
         // `p:not(.a p)` tests ancestors too.
         for pseudo in &self.compounds[0].pseudos {
-            if let Pseudo::Not(list) = pseudo {
+            if let Pseudo::Not(list) | Pseudo::Is { list, .. } = pseudo {
                 list.iter().for_each(|s| s.outer_names(f));
             }
         }

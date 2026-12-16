@@ -24,7 +24,7 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::Selector;
-use crate::sheet::{Decl, Decls, Sheet};
+use crate::sheet::{Decl, Decls, Sheet, UNLAYERED};
 use crate::values::Value;
 use crate::vars::Custom;
 use prism_core::{Map, Set};
@@ -37,10 +37,14 @@ struct Entry {
     author: bool,
     /// Whether the selector looks at siblings or children.
     structural: bool,
-    /// Specificity in the high half, rule order in the low half, so one
-    /// number sorts matches into cascade order.
+    /// The rank of its `@layer`, with 255 for rules in no layer, then
+    /// specificity, then rule order, so one number sorts matches into
+    /// cascade order.
     key: u64,
 }
+
+/// The rank of rules outside every layer: above all layers.
+const TOP: u8 = 255;
 
 /// Every rule of every sheet, sorted into buckets.
 #[derive(Default)]
@@ -77,16 +81,24 @@ impl Cascade {
             c.tested_names.insert(bloom::hash(bloom::ATTR, name));
         }
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
+        let sheets: Vec<_> = sheets.collect();
+        let ranks = layer_ranks(sheets.iter().map(|(s, _)| &s.layers[..]));
         let mut order = 0u64;
-        for (sheet, author) in sheets {
+        for ((sheet, author), ranks) in sheets.into_iter().zip(ranks) {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
             }
             for rule in sheet.rules {
+                let rank = match rule.layer {
+                    UNLAYERED => TOP,
+                    l => ranks[l as usize],
+                };
                 for selector in rule.selectors {
                     order += 1;
                     if !selector.never {
-                        c.add(selector, rule.decls.clone(), author, order);
+                        let key =
+                            u64::from(rank) << 56 | u64::from(selector.packed()) << 32 | order;
+                        c.add(selector, rule.decls.clone(), author, key);
                     }
                 }
             }
@@ -94,7 +106,7 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, order: u64) {
+    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, key: u64) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
@@ -123,7 +135,6 @@ impl Cascade {
         }
         let structural = selector.structural();
         self.structural |= structural;
-        let key = u64::from(selector.specificity) << 32 | order;
         self.entries.push(Entry {
             selector,
             decls,
@@ -189,9 +200,9 @@ impl Cascade {
         inline: &'a [Decl],
     ) -> ([Option<&'a Value>; COUNT], Vec<&'a Custom>) {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
-        let mut levels = [0u8; COUNT];
+        let mut levels = [0u16; COUNT];
         let mut customs = Vec::new();
-        let mut put = |decl: &'a Decl, level: u8| {
+        let mut put = |decl: &'a Decl, level: u16| {
             if let Value::Custom(c) = &decl.value {
                 customs.push((level, &**c));
                 return;
@@ -203,16 +214,19 @@ impl Cascade {
             }
         };
         for decl in hints {
-            put(decl, level(true, false, false));
+            put(decl, level(true, false, false, TOP));
         }
         for &n in matched {
             let e = &self.entries[n as usize];
             for decl in e.decls.get() {
-                put(decl, level(e.author, false, decl.important));
+                put(
+                    decl,
+                    level(e.author, false, decl.important, (e.key >> 56) as u8),
+                );
             }
         }
         for decl in inline {
-            put(decl, level(true, true, decl.important));
+            put(decl, level(true, true, decl.important, TOP));
         }
         // Weakest first, in order within a level, so the last one of a
         // name wins.
@@ -314,14 +328,61 @@ impl Cascade {
     }
 }
 
-/// The cascade level of a declaration, from 1 (weakest) to 6.
-fn level(author: bool, inline: bool, important: bool) -> u8 {
-    match (important, author, inline) {
+/// The cascade level of a declaration: 1 (weakest) to 6 in the high
+/// byte, and its layer's rank in the low one. `!important` turns the
+/// layers' order around, so an earlier layer's wins (CSS Cascade 5,
+/// section 6.4.3).
+fn level(author: bool, inline: bool, important: bool, rank: u8) -> u16 {
+    let base: u16 = match (important, author, inline) {
         (false, false, _) => 1,
         (false, true, false) => 2,
         (false, true, true) => 3,
         (true, true, false) => 4,
         (true, true, true) => 5,
         (true, false, _) => 6,
+    };
+    base << 8 | u16::from(if important { TOP - rank } else { rank })
+}
+
+/// Each sheet's layers' ranks, from 0 (weakest). Layers are ranked across
+/// all the sheets by where each is first named, and a layer's own rules
+/// come after those of the layers inside it, so `a.b` ranks below `a`
+/// (CSS Cascade 5, section 6.4.2). Past 254 layers the rest share the top
+/// rank.
+fn layer_ranks<'a>(sheets: impl Iterator<Item = &'a [Box<str>]>) -> Vec<Vec<u8>> {
+    let sheets: Vec<_> = sheets.collect();
+    // Every name once, in order of first mention.
+    let mut names: Vec<&str> = Vec::new();
+    for name in sheets.iter().flat_map(|s| s.iter()) {
+        if !names.contains(&&**name) {
+            names.push(name);
+        }
     }
+    // Inner layers before the layer they are in; otherwise first named
+    // first. A layer's place: its parent's children, in order, then it.
+    fn visit<'n>(parent: Option<&str>, names: &[&'n str], out: &mut Vec<&'n str>) {
+        for &name in names {
+            let own_parent = name.rfind('.').map(|i| &name[..i]);
+            if own_parent == parent {
+                visit(Some(name), names, out);
+                out.push(name);
+            }
+        }
+    }
+    let mut ordered = Vec::new();
+    visit(None, &names, &mut ordered);
+    sheets
+        .iter()
+        .map(|s| {
+            s.iter()
+                .map(|n| {
+                    ordered
+                        .iter()
+                        .position(|o| *o == &**n)
+                        .unwrap_or(0)
+                        .min(254) as u8
+                })
+                .collect()
+        })
+        .collect()
 }
