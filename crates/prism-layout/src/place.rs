@@ -51,17 +51,19 @@ pub fn place(cx: &Cx, v: &mut View) {
 }
 
 /// The containing block of an absolute box: the padding box of its
-/// nearest positioned ancestor, or the window. Gives the box and the
-/// rectangle on the page.
+/// nearest positioned or transformed ancestor, or the window. A fixed box
+/// skips positioned ancestors and stops only at a transformed one. Gives
+/// the box and the rectangle on the page.
 fn containing_block(cx: &Cx, v: &View, b: u32) -> (u32, [f32; 4]) {
     let d = cx.boxes.get(b);
+    let fixed = d.style.position == Position::Fixed;
     let mut up = d.parent;
-    if d.style.position != Position::Fixed {
-        while up != NONE && up != 0 && !positioned(cx.style(up)) {
-            up = cx.boxes.get(up).parent;
+    while up != NONE && up != 0 {
+        let s = cx.style(up);
+        if s.holds_fixed || (!fixed && positioned(s)) {
+            break;
         }
-    } else {
-        up = 0;
+        up = cx.boxes.get(up).parent;
     }
     if up == NONE || up == 0 {
         return (0, [0.0, 0.0, cx.viewport[0], cx.viewport[1]]);
@@ -101,20 +103,43 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     let pr = rel[cx.boxes.get(b).parent as usize];
     let static_x = so.page[0] - sr[0] + pr[0] + o.static_pos[0];
     let static_y = so.page[1] - sr[1] + pr[1] + so.shift + o.static_pos[1];
-    // In a grid area, the static position is the area's corner.
+    // In a grid area, the static position is the area's corner. Held by a
+    // box further out, it is the grid's content corner, as if the box were
+    // the grid's only item.
     let parent = cx.boxes.get(b).parent;
-    let area = cb == parent && cx.kind(parent) == Kind::Grid;
-    let (static_x, static_y) = match area {
-        true => (cbx, cby),
-        false => (static_x, static_y),
+    let grid = cx.kind(parent) == Kind::Grid;
+    let area = cb == parent && grid;
+    let pad = v.get(parent).padding;
+    let (static_x, static_y) = match (area, grid && sref == parent) {
+        (true, _) => (cbx, cby),
+        // Its right edge is the static x in right-to-left text.
+        (false, true) if cx.style(parent).rtl => (static_x - pad[1], static_y + pad[0]),
+        (false, true) => (static_x + pad[3], static_y + pad[0]),
+        (false, false) => (static_x, static_y),
     };
     let area_len = |axis: usize| area.then_some([cbw, cbh][axis]);
-    let [left, right, top, bottom] = [
+    let rtl = cx.style(cb).rtl;
+    let [mut left, mut right, top, mut bottom] = [
         inset(s.inset[3], cbw),
         inset(s.inset[1], cbw),
         inset(s.inset[0], cbh),
         inset(s.inset[2], cbh),
     ];
+    // When the insets cross, the weaker one (at the end side) gives way so
+    // the room between them is zero rather than negative.
+    if let (Some(l), Some(r)) = (left, right)
+        && l + r > cbw
+    {
+        match rtl {
+            true => left = Some(cbw - r),
+            false => right = Some(cbw - l),
+        }
+    }
+    if let (Some(t), Some(bt)) = (top, bottom)
+        && t + bt > cbh
+    {
+        bottom = Some(cbh - t);
+    }
     // Width.
     let room = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0);
     set_width(cx, v, b, cbw, cbh, Fit::Shrink(room));
@@ -126,26 +151,40 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
         if auto_mr { 0.0 } else { o.margin[1] },
     );
     let mut w = o.w;
-    let auto_w = s.width == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    // A table shrinks to fit rather than filling the room.
+    // So does a box whose `aspect-ratio` carries its set height over.
+    let ratio = crate::layout::box_ratio(cx, b).is_some();
+    let auto_w = s.width == Size::Auto
+        && !matches!(cx.kind(b), Kind::Replaced | Kind::Table)
+        && !(ratio && s.height != Size::Auto);
     if auto_w && left.is_some() && right.is_some() {
         let bp = o.bp()[0];
-        let content = cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml - mr - bp;
+        let content = room - ml - mr - bp;
         w = crate::layout::clamp_width(cx, v, b, content, cbw, bp) + bp;
     }
     let x = match (left, right) {
-        (Some(l), Some(r)) => {
-            let free = cbw - l - r - w - ml - mr;
+        (Some(l), Some(_)) => {
+            let free = room - w - ml - mr;
             match (auto_ml, auto_mr) {
-                (true, true) if free >= 0.0 => {
-                    ml = free / 2.0;
-                    mr = free / 2.0;
-                }
+                // Auto margins share the room, but never below zero on the
+                // start side.
+                (true, true) if free >= 0.0 => (ml, mr) = (free / 2.0, free / 2.0),
+                (true, true) if rtl => ml = free,
                 (true, true) => mr = free,
                 (true, false) => ml = free,
                 (false, true) => mr = free,
                 (false, false) => {}
             }
-            l + ml
+            let shift = match auto_ml || auto_mr {
+                true => 0.0,
+                false => {
+                    let a = abs_align(s.justify_self, true, rtl);
+                    let start = if rtl { 1.0 } else { 0.0 };
+                    let unsafe_ = s.unsafe_align & crate::style::UNSAFE_JUSTIFY != 0;
+                    aligned(a, start, free, unsafe_)
+                }
+            };
+            l + ml + shift
         }
         (Some(l), None) => l + ml,
         (None, Some(r)) => cbw - r - mr - w,
@@ -153,7 +192,10 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     };
     // Height, if the insets decide it.
     let mut fixed_h = f32::NAN;
-    let auto_h = s.height == Size::Auto && cx.kind(b) != crate::tree::Kind::Replaced;
+    // A table is as tall as its rows, whatever its insets say.
+    // An `aspect-ratio` gives the height from the width instead.
+    let auto_h =
+        s.height == Size::Auto && !matches!(cx.kind(b), Kind::Replaced | Kind::Table) && !ratio;
     let (mt, mb) = (
         s.margin[0].map_or(0.0, |m| m.of(cbw)),
         s.margin[2].map_or(0.0, |m| m.of(cbw)),
@@ -180,13 +222,26 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     let mut mt = mt;
     let y = match (top, bottom) {
         (Some(t), Some(bt)) => {
+            // Unlike across, auto margins down share the room even when it
+            // is negative.
             let free = cbh - t - bt - h - mt - mb;
-            match (auto_mt, auto_mb) {
-                (true, true) if free >= 0.0 => mt = free / 2.0,
-                (true, false) => mt = free,
-                _ => {}
-            }
-            t + mt
+            let shift = match (auto_mt, auto_mb) {
+                (true, true) => {
+                    mt = free / 2.0;
+                    0.0
+                }
+                (true, false) => {
+                    mt = free;
+                    0.0
+                }
+                (false, true) => 0.0,
+                (false, false) => {
+                    let a = abs_align(s.align_self, false, false);
+                    let unsafe_ = s.unsafe_align & crate::style::UNSAFE_SELF != 0;
+                    aligned(a, 0.0, free, unsafe_)
+                }
+            };
+            t + mt + shift
         }
         (Some(t), None) => t + mt,
         (None, Some(bt)) => cbh - bt - mb - h,
@@ -207,6 +262,22 @@ fn absolute(cx: &Cx, v: &mut View, b: u32, rel: &[[f32; 2]]) {
     out.page = page;
 }
 
+/// Where an absolute box's own `justify-self` or `align-self` puts it
+/// between its insets, from 0 (start) to 1 (end), across when `horizontal`.
+fn abs_align(a: Align, horizontal: bool, rtl: bool) -> f32 {
+    edge(a, horizontal, rtl && horizontal)
+}
+
+/// How far alignment `a` (0 to 1) moves a box with `free` room left over;
+/// a box that does not fit sits at `start` (0 or 1) unless the alignment
+/// is `unsafe`.
+fn aligned(a: f32, start: f32, free: f32, unsafe_: bool) -> f32 {
+    match free < 0.0 && !unsafe_ {
+        true => start * free,
+        false => a * free,
+    }
+}
+
 /// How far an absolute child of a flex or grid container moves from its
 /// static position's corner along `axis`, to sit where the container's
 /// alignment would put it as its only item; `size` is its margin box, and
@@ -223,10 +294,10 @@ fn static_shift(cx: &Cx, v: &View, b: u32, axis: usize, size: f32, area: Option<
             let wrap_reverse = ps.flex_wrap == kw::flex_wrap::WRAP_REVERSE;
             let (main, rev) = (ps.justify_content, ps.main_reverse());
             let factor = match (ps.column(), axis) {
-                (false, 0) => edge(main, true, rev ^ ps.rtl),
-                (false, _) => edge(cross, false, wrap_reverse),
-                (true, 0) => edge(cross, true, wrap_reverse ^ ps.rtl),
-                (true, _) => edge(main, false, rev),
+                (false, 0) => flex_edge(main, true, rev ^ ps.rtl, ps.rtl),
+                (false, _) => flex_edge(cross, false, wrap_reverse, false),
+                (true, 0) => flex_edge(cross, true, wrap_reverse ^ ps.rtl, ps.rtl),
+                (true, _) => flex_edge(main, false, rev, false),
             };
             let room = [po.content_w(), po.content_h()][axis];
             (factor, room)
@@ -259,6 +330,17 @@ fn edge(a: Align, horizontal: bool, flipped: bool) -> f32 {
         _ => 0.0,
     };
     if flipped { 1.0 - end } else { end }
+}
+
+/// Like [`edge`] in a flex container, where the flex values (`flex-start`,
+/// `normal`, ...) follow the flex direction (`flex_flip`) but `start`,
+/// `end` and the baselines only the text direction (`text_flip`).
+fn flex_edge(a: Align, horizontal: bool, flex_flip: bool, text_flip: bool) -> f32 {
+    match a {
+        Align::Start | Align::Baseline | Align::Legacy => edge(Align::Start, horizontal, text_flip),
+        Align::End | Align::LastBaseline => edge(Align::End, horizontal, text_flip),
+        a => edge(a, horizontal, flex_flip),
+    }
 }
 
 /// How far `position: relative` moves a box.
