@@ -168,3 +168,15 @@ fn easing_curves_and_steps() {
     assert_eq!(steps(3, Jump::Both).at(0.0), 0.25);
     assert_eq!(steps(3, Jump::End).at(1.0), 1.0);
 }
+
+#[test]
+fn two_stylers_give_equal_animated_styles() {
+    let html = "<style>@keyframes fade { to { opacity: 0 } } #a { animation: fade 1s }</style>
+                <div id=a></div>";
+    let (dom1, styler1) = styled(html);
+    let (dom2, styler2) = styled(html);
+    assert_eq!(
+        style_of(&dom1, &styler1, "a"),
+        style_of(&dom2, &styler2, "a")
+    );
+}

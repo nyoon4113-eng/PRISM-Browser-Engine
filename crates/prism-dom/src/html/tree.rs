@@ -117,7 +117,8 @@ pub struct Builder<'a> {
     head: Option<NodeId>,
     form: Option<NodeId>,
     frameset_ok: bool,
-    quirks: bool,
+    /// The doctype puts the page in quirks mode.
+    pub quirks: bool,
     /// Insert before the table instead of in it (foster parenting).
     foster: bool,
     /// Text seen in a table, held until it is known whether it is all

@@ -154,13 +154,22 @@ const BACKGROUND_WORDS: [&str; 22] = [
     "text",
 ];
 
-/// Reads `background`. PRISM draws no background images yet, so images,
-/// positions, sizes and the rest are read and dropped, and only the
-/// color, which may only be in the last layer, is kept.
+/// Reads `background`: layers separated by commas, each maybe with an
+/// image (a gradient or `url()`), and a color in the last layer only.
+/// Positions, sizes, repeats and the rest are read and dropped for now.
 fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     let ty = &sh.longhands[0].info().ty;
-    let mut color = None;
+    let none = Value::Keyword(0);
+    let (mut color, mut images) = (None, vec![none.clone()]);
     while !input.at_end() {
+        if let Some(image) = crate::decor::image(input) {
+            let slot = images.last_mut()?;
+            if *slot != none {
+                return None;
+            }
+            *slot = image;
+            continue;
+        }
         if let Some(c) = ty.parse(input) {
             if color.replace(c).is_some() {
                 return None;
@@ -170,14 +179,10 @@ fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         match input.next()? {
             // A color before a comma was not in the last layer.
             Tok::Comma if color.is_some() => return None,
-            Tok::Comma
-            | Tok::Url(_)
-            | Tok::Number { .. }
-            | Tok::Percent(_)
-            | Tok::Dimension { .. }
-            | Tok::Delim('/') => {}
+            Tok::Comma => images.push(none.clone()),
+            Tok::Number { .. } | Tok::Percent(_) | Tok::Dimension { .. } | Tok::Delim('/') => {}
             Tok::Ident(w) if BACKGROUND_WORDS.iter().any(|b| w.eq_ignore_ascii_case(b)) => {}
-            // `url()`, gradients and other images.
+            // Other images, like `image-set()`.
             Tok::Function(_) => {
                 input.block();
             }
@@ -186,6 +191,7 @@ fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     }
     Some(vec![
         color.unwrap_or_else(|| sh.longhands[0].initial().clone()),
+        Value::List(images.into()),
     ])
 }
 

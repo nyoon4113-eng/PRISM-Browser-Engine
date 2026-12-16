@@ -39,7 +39,9 @@ pub(crate) fn load(html: &str, scripting: bool) -> Dom {
     let mut b = Builder::new(&html);
     b.scripting = scripting;
     b.run();
+    let quirks = b.quirks;
     let mut dom = b.dom;
+    dom.set_quirks(quirks);
     dom.shrink();
     dom
 }

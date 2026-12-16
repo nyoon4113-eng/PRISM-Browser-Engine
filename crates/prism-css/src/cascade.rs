@@ -6,14 +6,17 @@
 //!
 //! The order, from weakest to strongest:
 //!
-//! 1. the user-agent sheet (PRISM's built-in defaults),
+//! 1. the user-agent sheet (PRISM's built-in defaults), then the
+//!    element's presentational hints (`<td bgcolor>` and the like),
 //! 2. author sheets (the page's `<style>` elements),
 //! 3. the element's own `style=""` attribute,
 //! 4. author `!important`, 5. `style=""` `!important`,
 //! 6. user-agent `!important`.
 //!
-//! Within one level, the more specific selector wins, and between equal
-//! ones, the rule that comes later.
+//! Within one level, a rule in a later `@layer` wins (rules in no layer
+//! come last), except for `!important`, where earlier layers win. Then
+//! the more specific selector wins, and between equal ones, the rule that
+//! comes later.
 //!
 //! Rules are sorted into buckets by the most telling part of their last
 //! compound: its id, else a class, else its tag. An element only looks at
@@ -23,18 +26,22 @@
 use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
-use crate::selector::Selector;
+use crate::selector::{ELEMENT, Selector};
+use crate::shadow::Tree;
 use crate::sheet::{Decl, Decls, Sheet};
 use crate::values::Value;
-use crate::vars::Custom;
+use crate::vars::Var;
 use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
 
 struct Entry {
     selector: Arc<Selector>,
+    /// Read the first time the rule matches.
     decls: Arc<Decls>,
     author: bool,
+    /// The rank of the rule's layer: later layers rank higher.
+    layer: u16,
     /// Whether the selector looks at siblings or children.
     structural: bool,
     /// Specificity in the high half, rule order in the low half, so one
@@ -42,14 +49,21 @@ struct Entry {
     key: u64,
 }
 
-/// Every rule of every sheet, sorted into buckets.
+/// Rules sorted by the most telling part of their last compound.
 #[derive(Default)]
-pub(crate) struct Cascade {
-    entries: Vec<Entry>,
+struct Buckets {
     by_id: Map<Box<str>, Vec<u32>>,
     by_class: Map<Box<str>, Vec<u32>>,
     by_tag: Map<Box<str>, Vec<u32>>,
     other: Vec<u32>,
+}
+
+/// Every rule of every sheet, sorted into buckets.
+#[derive(Default)]
+pub(crate) struct Cascade {
+    entries: Vec<Entry>,
+    /// The buckets for elements, for `::before` and for `::after`.
+    buckets: [Buckets; 3],
     /// For each name (id, class, attribute) that some rule tests on an
     /// ancestor, or on an earlier sibling: those rules. Changing such a
     /// name on an element can change the style of elements below it, or
@@ -71,11 +85,11 @@ impl Cascade {
     /// Sorts the rules of `ua` (the user-agent sheet) and `author` sheets.
     pub fn new(ua: Sheet, author: Vec<Sheet>) -> Cascade {
         let mut c = Cascade::default();
-        // Attributes that give presentational hints change the style as
-        // much as attributes that rules test.
-        for name in crate::hints::NAMES {
-            c.tested_names.insert(bloom::hash(bloom::ATTR, name));
-        }
+        // Shadow trees' layers first, so they rank below the page's.
+        let shadow = |s: &&Sheet| matches!(s.tree, Tree::Shadow(_));
+        let inner = author.iter().filter(shadow);
+        let outer = author.iter().filter(|s| !shadow(s));
+        let ranks = layer_ranks(inner.chain(outer).flat_map(|s| &s.layers));
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
         let mut order = 0u64;
         for (sheet, author) in sheets {
@@ -86,7 +100,13 @@ impl Cascade {
                 for selector in rule.selectors {
                     order += 1;
                     if !selector.never {
-                        c.add(selector, rule.decls.clone(), author, order);
+                        let layer = rule
+                            .layer
+                            .as_ref()
+                            .and_then(|l| ranks.get(l))
+                            .copied()
+                            .unwrap_or(UNLAYERED);
+                        c.add(selector, rule.decls.clone(), (author, layer), order);
                     }
                 }
             }
@@ -94,14 +114,21 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, order: u64) {
+    fn add(
+        &mut self,
+        selector: Arc<Selector>,
+        decls: Arc<Decls>,
+        (author, layer): (bool, u16),
+        order: u64,
+    ) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
+        let b = &mut self.buckets[usize::from(selector.pseudo)];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
-            (Some(id), ..) => self.by_id.entry(id.clone()).or_default(),
-            (_, Some(class), _) => self.by_class.entry(class.clone()).or_default(),
-            (_, _, Some(tag)) => self.by_tag.entry(tag.clone()).or_default(),
-            _ => &mut self.other,
+            (Some(id), ..) => b.by_id.entry(id.clone()).or_default(),
+            (_, Some(class), _) => b.by_class.entry(class.clone()).or_default(),
+            (_, _, Some(tag)) => b.by_tag.entry(tag.clone()).or_default(),
+            _ => &mut b.other,
         };
         bucket.push(n);
         selector.outer_names(&mut |h, below, after| {
@@ -128,6 +155,7 @@ impl Cascade {
             selector,
             decls,
             author,
+            layer,
             structural,
             key,
         });
@@ -147,6 +175,26 @@ impl Cascade {
         ancestors: &Bloom,
         tested: &mut Vec<(u32, bool)>,
     ) -> Vec<u32> {
+        self.matched_for(ELEMENT, el, dom, ancestors, tested)
+    }
+
+    /// Whether any rule styles pseudo-element `pseudo` (like `::before`).
+    pub fn styles_pseudo(&self, pseudo: u8) -> bool {
+        let b = &self.buckets[usize::from(pseudo)];
+        !(b.by_id.is_empty() && b.by_class.is_empty() && b.by_tag.is_empty() && b.other.is_empty())
+    }
+
+    /// The rules for `el`'s pseudo-element `pseudo` (or for `el` itself,
+    /// with [`ELEMENT`]) that match, in cascade order.
+    pub fn matched_for(
+        &self,
+        pseudo: u8,
+        el: NodeId,
+        dom: &Dom,
+        ancestors: &Bloom,
+        tested: &mut Vec<(u32, bool)>,
+    ) -> Vec<u32> {
+        let b = &self.buckets[usize::from(pseudo)];
         let mut found: Vec<u32> = Vec::new();
         let mut look = |list: Option<&Vec<u32>>| {
             for &n in list.into_iter().flatten() {
@@ -161,25 +209,24 @@ impl Cascade {
             }
         };
         if let Some(id) = dom.id(el) {
-            look(self.by_id.get(id));
+            look(b.by_id.get(id));
         }
         let mut seen: Vec<&str> = Vec::new();
         for class in dom.classes(el) {
             if !seen.contains(&class) {
                 seen.push(class);
-                look(self.by_class.get(class));
+                look(b.by_class.get(class));
             }
         }
-        look(self.by_tag.get(dom.name(el)));
-        look(Some(&self.other));
+        look(b.by_tag.get(dom.name(el)));
+        look(Some(&b.other));
         found.sort_unstable_by_key(|&n| self.entries[n as usize].key);
         found
     }
 
     /// The winning value of every property, or `None` where no rule sets
     /// it, given the rules that match (from [`matched`]), the element's
-    /// presentational hints (which come before every author rule) and its
-    /// `style=""` declarations.
+    /// presentational hints and its `style=""` declarations.
     ///
     /// [`matched`]: Cascade::matched
     pub fn values<'a>(
@@ -187,37 +234,55 @@ impl Cascade {
         matched: &[u32],
         hints: &'a [Decl],
         inline: &'a [Decl],
-    ) -> ([Option<&'a Value>; COUNT], Vec<&'a Custom>) {
+    ) -> [Option<&'a Value>; COUNT] {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
-        let mut levels = [0u8; COUNT];
-        let mut customs = Vec::new();
-        let mut put = |decl: &'a Decl, level: u8| {
-            if let Value::Custom(c) = &decl.value {
-                customs.push((level, &**c));
-                return;
-            }
+        let mut levels = [0u32; COUNT];
+        let mut put = |decl: &'a Decl, level: u32| {
             let p = decl.prop as usize;
             if level >= levels[p] {
                 levels[p] = level;
                 values[p] = Some(&decl.value);
             }
         };
-        for decl in hints {
-            put(decl, level(true, false, false));
-        }
         for &n in matched {
             let e = &self.entries[n as usize];
             for decl in e.decls.get() {
-                put(decl, level(e.author, false, decl.important));
+                put(decl, level(e.author, false, decl.important, e.layer));
             }
         }
-        for decl in inline {
-            put(decl, level(true, true, decl.important));
+        // Hints beat the user-agent sheet, being on its level but later.
+        for decl in hints {
+            put(decl, level(false, false, false, UNLAYERED));
         }
-        // Weakest first, in order within a level, so the last one of a
-        // name wins.
-        customs.sort_by_key(|c| c.0);
-        (values, customs.into_iter().map(|c| c.1).collect())
+        for decl in inline {
+            put(decl, level(true, true, decl.important, UNLAYERED));
+        }
+        values
+    }
+
+    /// The custom properties set on an element, weakest first, so a later
+    /// one of a name wins. Same arguments as [`values`].
+    ///
+    /// [`values`]: Cascade::values
+    pub fn vars<'a>(&'a self, matched: &[u32], inline: &'a [Var]) -> Vec<&'a Var> {
+        let mut found: Vec<(u32, &Var)> = Vec::new();
+        for &n in matched {
+            let e = &self.entries[n as usize];
+            found.extend(
+                e.decls
+                    .vars()
+                    .iter()
+                    .map(|v| (level(e.author, false, v.important, e.layer), v)),
+            );
+        }
+        found.extend(
+            inline
+                .iter()
+                .map(|v| (level(true, true, v.important, UNLAYERED), v)),
+        );
+        // Stable, so rules of one level stay in cascade order.
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
     }
 
     /// Whether the selectors in `tested` give `el` the same results.
@@ -314,14 +379,59 @@ impl Cascade {
     }
 }
 
-/// The cascade level of a declaration, from 1 (weakest) to 6.
-fn level(author: bool, inline: bool, important: bool) -> u8 {
-    match (important, author, inline) {
+/// The rank of rules in no layer: above every layer.
+const UNLAYERED: u16 = u16::MAX;
+
+/// Ranks layers by their full dotted names, in the order they were first
+/// named. A layer's own rules rank above the layers inside it, as if
+/// they were in one more layer named last.
+fn layer_ranks<'a>(names: impl Iterator<Item = &'a Arc<str>>) -> Map<Arc<str>, u16> {
+    // The place of each layer among its siblings, by first mention.
+    let mut place: Map<&str, u16> = Map::default();
+    let mut children: Map<&str, u16> = Map::default();
+    let mut all = Vec::new();
+    for name in names {
+        let ends = name.match_indices('.').map(|(i, _)| i).chain([name.len()]);
+        for end in ends {
+            let (parent, path) = (
+                name[..end].rsplit_once('.').map_or("", |p| p.0),
+                &name[..end],
+            );
+            if !place.contains_key(path) {
+                let n = children.entry(parent).or_default();
+                place.insert(path, *n);
+                *n += 1;
+            }
+        }
+        all.push(name);
+    }
+    let key = |name: &str| {
+        let ends = name.match_indices('.').map(|(i, _)| i).chain([name.len()]);
+        let mut k: Vec<u16> = ends.map(|end| place[&name[..end]]).collect();
+        k.push(u16::MAX);
+        k
+    };
+    all.sort_by_cached_key(|n| key(n));
+    all.dedup();
+    let top = usize::from(UNLAYERED - 1);
+    all.into_iter()
+        .enumerate()
+        .map(|(i, n)| (n.clone(), i.min(top) as u16))
+        .collect()
+}
+
+/// Where a declaration stands in the cascade: its level (see the top of
+/// this file, 1 weakest to 6) in the high bits, its layer's rank in the low ones. For
+/// `!important` the layer order turns around.
+fn level(author: bool, inline: bool, important: bool, layer: u16) -> u32 {
+    let layer = if important { UNLAYERED - layer } else { layer };
+    let level: u32 = match (important, author, inline) {
         (false, false, _) => 1,
         (false, true, false) => 2,
         (false, true, true) => 3,
         (true, true, false) => 4,
         (true, true, true) => 5,
         (true, false, _) => 6,
-    }
+    };
+    level << 16 | u32::from(layer)
 }

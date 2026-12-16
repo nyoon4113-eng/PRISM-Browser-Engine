@@ -12,9 +12,11 @@
 
 use crate::anim::{self, Easing, Frames, Func};
 use crate::color::Color;
+use crate::decor::{self, Image, Shadow};
 use crate::grid::{self, Grid};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
+use crate::vars::Pending;
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -115,6 +117,91 @@ pub struct Sum {
 
 const NUMBER: usize = 16;
 
+/// A `min()`, `max()` or `clamp()` of lengths with no percentages, or a
+/// `calc()` with one inside, worked out to pixels once the element's font
+/// size and the window are known.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Math {
+    Sum(Sum),
+    Min(Vec<Math>),
+    Max(Vec<Math>),
+    /// The parts added up.
+    Add(Vec<Math>),
+    /// A part times a number.
+    Times(Box<Math>, f32),
+}
+
+impl Math {
+    fn px(&self, cx: &Cx, for_font: bool) -> f32 {
+        let all = |list: &[Math]| list.iter().map(|m| m.px(cx, for_font)).collect::<Vec<_>>();
+        match self {
+            Math::Sum(sum) => cx.px(&Value::Calc(Box::new(sum.clone())), for_font),
+            Math::Min(list) => all(list).into_iter().fold(f32::INFINITY, f32::min),
+            Math::Max(list) => all(list).into_iter().fold(f32::NEG_INFINITY, f32::max),
+            Math::Add(list) => all(list).into_iter().sum(),
+            Math::Times(m, k) => m.px(cx, for_font) * k,
+        }
+    }
+
+    /// Whether this is a plain number, with no units.
+    fn is_number(&self) -> bool {
+        match self {
+            Math::Sum(sum) => sum.is_number(),
+            Math::Min(l) | Math::Max(l) | Math::Add(l) => l.iter().all(Math::is_number),
+            Math::Times(m, _) => m.is_number(),
+        }
+    }
+
+    /// The number this is, if it is a plain number.
+    fn number(&self) -> Option<f32> {
+        let all = |l: &[Math]| l.iter().map(Math::number).collect::<Option<Vec<f32>>>();
+        match self {
+            Math::Sum(sum) if sum.is_number() => Some(sum.amounts[NUMBER]),
+            Math::Sum(_) => None,
+            Math::Min(l) => Some(all(l)?.into_iter().fold(f32::INFINITY, f32::min)),
+            Math::Max(l) => Some(all(l)?.into_iter().fold(f32::NEG_INFINITY, f32::max)),
+            Math::Add(l) => Some(all(l)?.into_iter().sum()),
+            Math::Times(m, k) => Some(m.number()? * k),
+        }
+    }
+
+    fn to_css(&self) -> String {
+        let all = |name: &str, list: &[Math]| {
+            let parts: Vec<String> = list.iter().map(Math::to_css).collect();
+            format!("{name}({})", parts.join(", "))
+        };
+        match self {
+            Math::Sum(sum) => sum.to_css(),
+            Math::Min(list) => all("min", list),
+            Math::Max(list) => all("max", list),
+            Math::Add(list) => {
+                let parts: Vec<String> = list.iter().map(Math::to_css).collect();
+                format!("calc({})", parts.join(" + "))
+            }
+            Math::Times(m, k) => format!("calc({} * {})", m.to_css(), num(*k)),
+        }
+    }
+
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match self {
+            Math::Sum(sum) => (0u8, sum.amounts.map(f32::to_bits)).hash(h),
+            Math::Min(list) | Math::Max(list) | Math::Add(list) => {
+                let tag = match self {
+                    Math::Min(_) => 1u8,
+                    Math::Max(_) => 2,
+                    _ => 3,
+                };
+                (tag, list.len()).hash(h);
+                list.iter().for_each(|m| m.hash(h));
+            }
+            Math::Times(m, k) => {
+                (4u8, k.to_bits()).hash(h);
+                m.hash(h);
+            }
+        }
+    }
+}
+
 /// One CSS value, specified or computed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -126,6 +213,8 @@ pub enum Value {
     Length(f32, Unit),
     /// A `calc()` as written.
     Calc(Box<Sum>),
+    /// A `min()`, `max()` or `clamp()` as written.
+    Math(Box<Math>),
     /// A length worked out to pixels.
     Px(f32),
     /// A computed percentage, which layout resolves later.
@@ -152,13 +241,13 @@ pub enum Value {
     /// A computed `animation-name` that a `@keyframes` rule has.
     Frames(Frames),
     Wide(Wide),
-    /// A declared value with `var()` in it, read once the element's
-    /// custom properties are known. Never a computed value.
-    #[doc(hidden)]
-    Pending(Arc<crate::vars::Pending>),
-    /// A `--name: value` declaration. Never a computed value.
-    #[doc(hidden)]
-    Custom(Arc<crate::vars::Custom>),
+    /// A value that uses `var()`, read once the element's custom
+    /// properties are known. Computed values never hold one.
+    Pending(Arc<Pending>),
+    /// One shadow of `box-shadow`.
+    Shadow(Box<Shadow>),
+    /// One layer of `background-image`: a gradient or a `url()`.
+    Image(Box<Image>),
 }
 
 // Values never hold NaN (reading refuses numbers that are not finite), so
@@ -173,6 +262,7 @@ impl Hash for Value {
             Value::Number(n) | Value::Px(n) | Value::Percent(n) => n.to_bits().hash(h),
             Value::Length(n, unit) => (n.to_bits(), unit).hash(h),
             Value::Calc(sum) => sum.amounts.map(f32::to_bits).hash(h),
+            Value::Math(m) => m.hash(h),
             Value::PxPercent(a, b) => (a.to_bits(), b.to_bits()).hash(h),
             Value::Angle(n, unit) => (n.to_bits(), unit).hash(h),
             Value::Color(c) => c.hash(h),
@@ -184,7 +274,9 @@ impl Hash for Value {
             Value::Transform(f) => f.hash(h),
             Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
-            Value::Pending(_) | Value::Custom(_) => {}
+            Value::Pending(p) => p.hash(h),
+            Value::Shadow(s) => s.hash(h),
+            Value::Image(i) => i.hash(h),
         }
     }
 }
@@ -236,8 +328,11 @@ pub(crate) enum Type {
     AutoTracks,
     /// `grid-row-start` and friends.
     GridLine,
-    /// `grid-template-areas`.
+    /// `grid-template-areas`: `none` or strings of cell names.
     Areas,
+    /// `content`: `normal`, `none`, or the text of `::before` and
+    /// `::after` (see `content.rs`).
+    Content,
     /// Values of the inner type, separated by commas, like the
     /// `animation-*` properties take.
     List(&'static Type),
@@ -258,6 +353,10 @@ pub(crate) enum Type {
     Count,
     /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
     Ratio,
+    /// One `box-shadow` shadow, or `none`.
+    Shadow,
+    /// One `background-image` layer, or `none`.
+    Image,
 }
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
@@ -310,10 +409,12 @@ impl Type {
             Type::FontWeight => &FONT_WEIGHTS,
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
-            Type::Tracks | Type::Areas | Type::Transform | Type::Names => &["none"],
+            Type::Tracks | Type::Transform | Type::Names | Type::Areas => &["none"],
+            Type::Content => &["normal", "none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
+            Type::Shadow | Type::Image => &["none"],
             Type::List(inner) => inner.words(),
             Type::Color
             | Type::FontFamily
@@ -391,6 +492,8 @@ impl Type {
                 (s.is_finite() && !(*min0 && s < 0.0)).then_some(Value::Number(s))
             }),
             Type::Easing => anim::easing(input).map(Value::Easing),
+            Type::Shadow => decor::shadow(input),
+            Type::Image => decor::image(input),
             Type::Transform => anim::transform(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
                 Tok::Str(text) => Some(Value::Str(text.boxed())),
@@ -408,6 +511,7 @@ impl Type {
             Type::AutoTracks => grid::tracks(input, false),
             Type::GridLine => grid::line(input),
             Type::Areas => grid::areas(input),
+            Type::Content => input.attempt(crate::content::parse),
             Type::Length { min0, percent, .. } => length(input, *min0, *percent),
             Type::LineWidth => length(input, true, false),
             Type::FontSize => length(input, true, true),
@@ -430,6 +534,7 @@ impl Type {
                 Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
             }
             (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Shadow | Type::Image, v) => decor::compute(v, cx),
             (Type::Ratio, Value::List(parts)) => {
                 let side = Type::Number {
                     min0: true,
@@ -515,6 +620,13 @@ impl Type {
             (_, Value::Grid(g)) => Value::Grid(Arc::new(g.compute(cx))),
             (_, Value::Length(n, Unit::Percent)) => Value::Percent(*n),
             (_, Value::Length(..)) => Value::Px(cx.px(value, false)),
+            (_, Value::Math(_)) => {
+                let px = cx.px(value, false);
+                match self {
+                    Type::Length { min0: true, .. } => Value::Px(px.max(0.0)),
+                    _ => Value::Px(px),
+                }
+            }
             (_, Value::Calc(sum)) => {
                 let px = cx.px_with_percent(sum, 0.0);
                 let min0 = matches!(self, Type::Length { min0: true, .. });
@@ -560,6 +672,7 @@ impl Type {
                 return parts.join(" ");
             }
             (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Content, Value::List(parts)) => return crate::content::to_css(parts),
             (Type::Ratio, Value::List(parts)) => {
                 let n = parts.len();
                 let lead = if n == 3 { "auto " } else { "" };
@@ -573,6 +686,7 @@ impl Type {
             Value::Number(n) => num(*n),
             Value::Length(n, unit) => format!("{}{}", num(*n), unit.name()),
             Value::Calc(sum) => sum.to_css(),
+            Value::Math(m) => m.to_css(),
             Value::Px(n) => format!("{}px", num(*n)),
             Value::Percent(n) => format!("{}%", num(*n)),
             Value::PxPercent(px, pct) => {
@@ -596,8 +710,6 @@ impl Type {
                 .join(", "),
             Value::Ident(name) => name.to_string(),
             Value::Str(text) => format!("{text:?}"),
-            Value::Pending(p) => crate::vars::to_text(&p.toks),
-            Value::Custom(c) => crate::vars::to_text(&c.toks),
             Value::List(list) if list.iter().all(|v| *v == list[0]) => self.to_css(&list[0]),
             Value::List(list) => {
                 let parts: Vec<String> = list.iter().map(|v| self.to_css(v)).collect();
@@ -608,6 +720,9 @@ impl Type {
             Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
             Value::Frames(f) => f.name().to_owned(),
             Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
+            Value::Pending(p) => p.text.to_string(),
+            Value::Shadow(s) => decor::shadow_css(s, |v| self.to_css(v)),
+            Value::Image(i) => decor::image_css(i, |v| self.to_css(v)),
         }
     }
 }
@@ -779,7 +894,7 @@ impl Cx<'_> {
     }
 
     /// A length or `calc()` in pixels. Percentages count only in font sizes.
-    fn px(&self, value: &Value, for_font: bool) -> f32 {
+    pub(crate) fn px(&self, value: &Value, for_font: bool) -> f32 {
         match value {
             Value::Length(n, unit) => n * self.unit_px(*unit, for_font),
             Value::Calc(sum) => (0..NUMBER)
@@ -787,6 +902,7 @@ impl Cx<'_> {
                 .map(|u| sum.amounts[u] * self.unit_px(UNITS[u].0, for_font))
                 .sum(),
             Value::Px(n) => *n,
+            Value::Math(m) => m.px(self, for_font),
             _ => 0.0,
         }
     }
@@ -839,11 +955,17 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
             Tok::Dimension { value, unit } => Value::Length(*value, Unit::from_name(unit)?),
             Tok::Percent(n) if percent => Value::Length(*n, Unit::Percent),
             Tok::Number { value, .. } if *value == 0.0 => Value::Length(0.0, Unit::Px),
-            Tok::Function(name) if is_calc(name) => {
-                let sum = calc(&mut input.block())?;
-                let percent_ok = percent || sum.used & 1 == 0;
-                let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
-                return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
+            Tok::Function(name) if is_calc(name) || math_kind(name).is_some() => {
+                let block = input.block();
+                if let Some(sum) = calc(&mut block.clone()).filter(|_| is_calc(name)) {
+                    let percent_ok = percent || sum.used & 1 == 0;
+                    let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
+                    return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
+                }
+                // With min(), max() or clamp() inside: no percentages yet.
+                let m = math_function(name, &mut block.clone())?;
+                return (!m.is_number() || m.number() == Some(0.0))
+                    .then(|| Value::Math(Box::new(m)));
             }
             _ => return None,
         };
@@ -1012,6 +1134,113 @@ fn number(input: &mut Input) -> Option<Value> {
         }
         _ => None,
     })
+}
+
+/// Which of `min`, `max` and `clamp` a function is: 0, 1 or 2.
+fn math_kind(name: &str) -> Option<u8> {
+    ["min", "max", "clamp"]
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .map(|k| k as u8)
+}
+
+/// Reads the inside of `calc()`, `min()`, `max()` or `clamp()` (named
+/// `name`) as a tree of [`Math`]. Percentages need layout, so a function
+/// with one is refused for now, with its declaration, as before.
+fn math_function(name: &str, input: &mut Input) -> Option<Math> {
+    if is_calc(name) {
+        let m = math_sum(input)?;
+        return input.at_end().then_some(m);
+    }
+    let kind = math_kind(name)?;
+    let mut args = Vec::new();
+    loop {
+        args.push(math_sum(input)?);
+        match input.next() {
+            None => break,
+            Some(Tok::Comma) => {}
+            Some(_) => return None,
+        }
+    }
+    let number = args[0].is_number();
+    if args.iter().any(|a| a.is_number() != number) {
+        return None;
+    }
+    match (kind, args.len()) {
+        (0, _) => Some(Math::Min(args)),
+        (1, _) => Some(Math::Max(args)),
+        (2, 3) => {
+            let [lo, mid, hi]: [Math; 3] = args.try_into().ok()?;
+            Some(Math::Max(vec![lo, Math::Min(vec![mid, hi])]))
+        }
+        _ => None,
+    }
+}
+
+fn math_sum(input: &mut Input) -> Option<Math> {
+    let mut parts = vec![math_product(input)?];
+    loop {
+        let sign = match input.peek() {
+            Some(Tok::Delim('+')) => 1.0,
+            Some(Tok::Delim('-')) => -1.0,
+            _ => break,
+        };
+        input.next();
+        let term = math_product(input)?;
+        if term.is_number() != parts[0].is_number() {
+            return None; // A number plus a length means nothing.
+        }
+        parts.push(if sign < 0.0 {
+            Math::Times(Box::new(term), -1.0)
+        } else {
+            term
+        });
+    }
+    Some(if parts.len() == 1 {
+        parts.pop()?
+    } else {
+        Math::Add(parts)
+    })
+}
+
+fn math_product(input: &mut Input) -> Option<Math> {
+    let mut product = math_value(input)?;
+    loop {
+        let divide = match input.peek() {
+            Some(Tok::Delim('*')) => false,
+            Some(Tok::Delim('/')) => true,
+            _ => return Some(product),
+        };
+        input.next();
+        let other = math_value(input)?;
+        product = match (product.number(), other.number(), divide) {
+            (_, Some(k), true) if k != 0.0 => Math::Times(Box::new(product), 1.0 / k),
+            (_, Some(k), false) => Math::Times(Box::new(product), k),
+            (Some(k), None, false) => Math::Times(Box::new(other), k),
+            _ => return None,
+        };
+    }
+}
+
+fn math_value(input: &mut Input) -> Option<Math> {
+    let mut sum = Sum::default();
+    match input.next()? {
+        Tok::Number { value, .. } => sum.add_term(NUMBER, *value),
+        Tok::Dimension { value, unit } => sum.add_term(Unit::from_name(unit)? as usize, *value),
+        Tok::Open('(') => {
+            let mut block = input.block();
+            let m = math_sum(&mut block)?;
+            return block.at_end().then_some(m);
+        }
+        Tok::Function(name) if is_calc(name) || math_kind(name).is_some() => {
+            return math_function(name, &mut input.block());
+        }
+        _ => return None,
+    }
+    sum.amounts
+        .iter()
+        .all(|a| a.is_finite())
+        .then_some(Math::Sum(sum))
 }
 
 fn is_calc(name: &str) -> bool {

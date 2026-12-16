@@ -7,13 +7,13 @@
 //! groups.
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{DisplayList, Group, ItemKind, Rgba};
+use prism_paint::{Blend, BlendKind, DisplayList, Group, ItemKind, Outline, Rgba, Seg};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, Stroke};
-use vello::peniko::{Blob, Color, Fill, Font, Mix};
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
+use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Mix};
 
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
@@ -72,6 +72,39 @@ impl Painter {
                     colors,
                     styles,
                 } => border(scene, to, rect, widths, colors, styles),
+                ItemKind::Rounded {
+                    fill,
+                    radii,
+                    border,
+                    border_color,
+                } => rounded(scene, to, rect, *fill, radii, *border, *border_color),
+                ItemKind::Shadow {
+                    color: c,
+                    shape,
+                    radii,
+                    blur,
+                    hole,
+                    hole_radii,
+                } => {
+                    scene.push_layer(Mix::Clip, 1.0, to, &outside(rect, hole, hole_radii));
+                    let [x, y, w, h] = shape.map(f64::from);
+                    let shape = Rect::new(x, y, x + w, y + h);
+                    let radius = f64::from(radii.iter().copied().fold(0.0, f32::max));
+                    match *blur > 0.0 {
+                        // CSS blurs by a standard deviation of half the blur.
+                        true => scene.draw_blurred_rounded_rect(
+                            to,
+                            shape,
+                            color(*c),
+                            radius,
+                            f64::from(*blur) / 2.0,
+                        ),
+                        false => rounded(scene, to, shape, *c, radii, 0.0, [0; 4]),
+                    }
+                    scene.pop_layer();
+                }
+                ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
+                ItemKind::Shape(shape) => outline(scene, to, shape),
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -213,6 +246,77 @@ const BANDS: [(u8, Bands); 6] = [
 
 /// Draws a border inside `rect`. Each side is the trapezoid between the
 /// outer and inner edges, so the corners meet on the diagonal.
+/// A gradient filling `rect`, with rounded corners.
+fn gradient(scene: &mut Scene, to: Affine, rect: Rect, blend: &Blend, radii: &[f32; 4]) {
+    let stops: Vec<(f32, Color)> = blend.stops.iter().map(|&(at, c)| (at, color(c))).collect();
+    let extend = if blend.repeating {
+        Extend::Repeat
+    } else {
+        Extend::Pad
+    };
+    let [a, b] = blend.from.map(f64::from);
+    let [c, d] = blend.to.map(f64::from);
+    let (brush, brush_to) = match blend.kind {
+        // A unit circle, stretched to the ellipse and moved to the middle.
+        BlendKind::Radial => (
+            Gradient::new_radial((0.0, 0.0), 1.0),
+            Some(Affine::translate((a, b)) * Affine::scale_non_uniform(c.max(1e-3), d.max(1e-3))),
+        ),
+        // A sweep starts pointing right; CSS starts pointing up, so turn
+        // it back a quarter, then by the gradient's own start.
+        BlendKind::Conic => (
+            Gradient::new_sweep((0.0, 0.0), 0.0, (d * std::f64::consts::TAU) as f32),
+            Some(Affine::translate((a, b)) * Affine::rotate((c - 90.0).to_radians())),
+        ),
+        BlendKind::Linear => (Gradient::new_linear((a, b), (c, d)), None),
+    };
+    let brush = brush.with_stops(&stops[..]).with_extend(extend);
+    let [r0, r1, r2, r3] = radii.map(f64::from);
+    let shape = RoundedRect::from_rect(rect, (r0, r1, r2, r3));
+    scene.fill(Fill::NonZero, to, &brush, brush_to, &shape);
+}
+
+/// A rounded rectangle, filled, with its border drawn as the ring between
+/// its edge and the same shape `border` pixels further in.
+/// The area `rect` less the rounded box `hole`, as a path to clip to: an
+/// outer shadow only shows outside its box. The clip fills by the
+/// nonzero rule, so the hole is drawn turning the other way: built with
+/// its corners swapped left for right, then mirrored.
+fn outside(rect: Rect, hole: &[f32; 4], radii: &[f32; 4]) -> BezPath {
+    let [x, y, w, h] = hole.map(f64::from);
+    let [tl, tr, br, bl] = radii.map(f64::from);
+    let mirrored = RoundedRect::new(x, y, x + w, y + h, (tr, tl, bl, br));
+    let flip = Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x + w, 0.0]);
+    let mut path = rect.inflate(1.0, 1.0).to_path(0.1);
+    path.extend(flip * mirrored.to_path(0.1));
+    path
+}
+
+fn rounded(
+    scene: &mut Scene,
+    to: Affine,
+    rect: Rect,
+    fill: Rgba,
+    radii: &[f32; 4],
+    border: f32,
+    border_color: Rgba,
+) {
+    let [a, b, c, d] = radii.map(f64::from);
+    let outer = RoundedRect::new(rect.x0, rect.y0, rect.x1, rect.y1, (a, b, c, d));
+    if fill[3] > 0 {
+        scene.fill(Fill::NonZero, to, color(fill), None, &outer);
+    }
+    let w = f64::from(border);
+    if w > 0.0 && border_color[3] > 0 {
+        let inside = rect.inset(-w);
+        let less = |r: f64| (r - w).max(0.0);
+        let inner = RoundedRect::from_rect(inside, (less(a), less(b), less(c), less(d)));
+        let mut ring = outer.to_path(0.1);
+        ring.extend(inner.path_elements(0.1));
+        scene.fill(Fill::EvenOdd, to, color(border_color), None, &ring);
+    }
+}
+
 fn border(
     scene: &mut Scene,
     to: Affine,
@@ -301,4 +405,38 @@ fn polygon(points: &[Point]) -> BezPath {
 fn darker([r, g, b, a]: Rgba) -> Rgba {
     let d = |c: u8| (u16::from(c) * 2 / 3) as u8;
     [d(r), d(g), d(b), a]
+}
+
+/// Fills or strokes a shape from an `<svg>` picture.
+fn outline(scene: &mut Scene, to: Affine, shape: &Outline) {
+    // A path must start with a move; one that does not draws nothing.
+    if !matches!(shape.segs.first(), Some(Seg::Move(_))) {
+        return;
+    }
+    let p = |[x, y]: [f32; 2]| Point::new(f64::from(x), f64::from(y));
+    let mut path = BezPath::new();
+    for seg in &shape.segs {
+        match *seg {
+            Seg::Move(a) => path.move_to(p(a)),
+            Seg::Line(a) => path.line_to(p(a)),
+            Seg::Quad(a, b) => path.quad_to(p(a), p(b)),
+            Seg::Cubic(a, b, c) => path.curve_to(p(a), p(b), p(c)),
+            Seg::Close => path.close_path(),
+        }
+    }
+    let brush = color(shape.color);
+    if shape.stroke > 0.0 {
+        let mut stroke = Stroke::new(f64::from(shape.stroke));
+        if shape.round {
+            stroke = stroke.with_caps(Cap::Round).with_join(Join::Round);
+        }
+        scene.stroke(&stroke, to, brush, None, &path);
+    } else {
+        let rule = if shape.even_odd {
+            Fill::EvenOdd
+        } else {
+            Fill::NonZero
+        };
+        scene.fill(rule, to, brush, None, &path);
+    }
 }

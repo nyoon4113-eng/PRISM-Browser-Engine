@@ -323,7 +323,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Kind::Ortho => vertical::intrinsic(cx, v, b),
         Kind::Replaced => {
             // Its own width limits apply later, to its contribution.
-            let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, f32::NAN)[0];
+            let w = replaced_size(cx, b, f32::INFINITY, f32::NAN, fixed_parent_height(cx, b))[0];
             (w, w)
         }
         Kind::Block | Kind::Cell | Kind::Caption if d.has(IFC) => inline::intrinsic(cx, v, b),
@@ -666,6 +666,32 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     Some(clamp_height(cx, v, b, h, f32::NAN))
 }
 
+/// The content height of `b`'s parent when its style fixes it in pixels
+/// and a percentage height of `b` is a percentage of it: the parent is a
+/// block, a flex container or a grid with only its one implicit row.
+/// NaN otherwise. Widths are worked out before heights, so this is how
+/// a picture with `height: 100%` gets its width from the ratio early.
+fn fixed_parent_height(cx: &Cx, b: u32) -> f32 {
+    let p = cx.boxes.get(b).parent;
+    let s = cx.style(p);
+    let fits = match cx.kind(p) {
+        Kind::Block | Kind::Flex => true,
+        Kind::Grid => s.grid_rows.is_none(),
+        _ => false,
+    };
+    match s.height {
+        Size::Lp(lp) if fits && !lp.has_pct() => {
+            let bp = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
+            if s.border_box {
+                (lp.px - bp).max(0.0)
+            } else {
+                lp.px
+            }
+        }
+        _ => f32::NAN,
+    }
+}
+
 /// The `aspect-ratio` of a box that is not replaced, and what to add to
 /// its content box to get the box the ratio is of.
 pub fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
@@ -692,7 +718,9 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
     let d = cx.boxes.get(b);
     let s = &d.style;
     let [nw, nh] = d.natural;
-    let natural = (nw > 0.0 && nh > 0.0).then(|| nw / nh);
+    let natural = (nw > 0.0 && nh > 0.0)
+        .then(|| nw / nh)
+        .or((d.ratio > 0.0).then_some(d.ratio));
     let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
     // The ratio, and what to add to the content box to get the box it is
@@ -730,7 +758,13 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
         (false, false) => Some(width),
     };
     let height = size(s.height, cbh, bpy, fill_h);
-    let fallback_w = if nw.is_nan() { 300.0 } else { nw };
+    // With a ratio but no natural size (an <svg> with only a viewBox),
+    // the box fills its container's width, as in browsers.
+    let fallback_w = match nw.is_nan() {
+        false => nw,
+        true if d.ratio > 0.0 && cbw.is_finite() => (cbw - bpx).max(0.0),
+        true => 300.0,
+    };
     let fallback_h = if nh.is_nan() { 150.0 } else { nh };
     // A replaced box is as wide at its min-content size as at its
     // max-content one: the size it would have with no limits, which is

@@ -8,8 +8,8 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{Align, BoxStyle, Display, Position};
-use prism_css::{Styler, kw};
+use crate::style::{Align, BoxStyle, Display, LEFT, Lp, Position, Size, Space};
+use prism_css::{Color, Prop, Styler, Value, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
 use std::sync::Arc;
@@ -79,6 +79,9 @@ pub struct BoxData {
     pub text: Range<u32>,
     /// Replaced boxes: their natural width and height, NaN if unknown.
     pub natural: [f32; 2],
+    /// Replaced boxes: their natural width over height when known without
+    /// a natural size (an `<svg>` with only a `viewBox`), else NaN.
+    pub ratio: f32,
     /// Cells: how many columns and rows they span.
     pub span: [u16; 2],
 }
@@ -252,6 +255,21 @@ impl Boxes {
     }
 }
 
+/// The kind of box an element with this display makes.
+fn kind_of(display: Display) -> Kind {
+    match display {
+        Display::Inline => Kind::Inline,
+        Display::Flex => Kind::Flex,
+        Display::Grid => Kind::Grid,
+        Display::Table => Kind::Table,
+        Display::RowGroup => Kind::RowGroup,
+        Display::Row => Kind::Row,
+        Display::Cell => Kind::Cell,
+        Display::Caption => Kind::Caption,
+        _ => Kind::Block,
+    }
+}
+
 struct Builder<'a> {
     dom: &'a Dom,
     styler: &'a Styler,
@@ -280,6 +298,7 @@ impl Builder<'_> {
             flags: 0,
             text: 0..0,
             natural: [f32::NAN; 2],
+            ratio: f32::NAN,
             span: [1, 1],
         });
         self.boxes
@@ -379,27 +398,44 @@ impl Builder<'_> {
             }
             return;
         }
-        // Flex and grid items are blocks, whatever their display.
-        let parent_kind = self.boxes.list[parent as usize].kind;
-        let style = if matches!(parent_kind, Kind::Flex | Kind::Grid)
-            && (style.inline || style.display == Display::Inline)
-        {
-            let mut s = (*style).clone();
-            s.inline = false;
-            if s.display == Display::Inline {
-                s.display = Display::Block;
-            }
-            Arc::new(s)
-        } else {
-            style
-        };
+        let style = self.blockify(parent, style);
         if name == "br" {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
+        // Pictures do not load yet. Like Chrome with an image that did not
+        // load, an <img> with alt text shows the text in its place, after
+        // a 16px "broken picture" icon floated to its left. An inline one
+        // becomes an inline-block as wide as that, its width and height no
+        // longer applying; one with a set width keeps its size and cuts
+        // off what does not fit.
+        let alt = dom.attr(node, "alt").filter(|a| !a.trim().is_empty());
+        let sized = matches!(style.width, Size::Lp(_));
+        if let (Some(alt), "img") = (alt, name)
+            && (style.display == Display::Inline || sized)
+        {
+            self.alt_text(node, alt, &style, parent);
+            return;
+        }
+        if name == "input"
+            && let Some((text, placeholder)) = field_text(dom, node)
+            && let Some(natural) = replaced(dom, node, name, self.images.get(&node))
+        {
+            self.field(node, (text, placeholder), &style, natural[0], parent);
+            return;
+        }
         if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
-            self.boxes.list[b as usize].natural = natural;
+            let d = &mut self.boxes.list[b as usize];
+            d.natural = natural;
+            if name == "svg" {
+                d.ratio = view_ratio(dom, node);
+                // An <svg> sized only by its viewBox has no natural size.
+                if !d.ratio.is_nan() {
+                    d.natural = [dom.attr(node, "width"), dom.attr(node, "height")]
+                        .map(|a| a.and_then(svg_px).unwrap_or(f32::NAN));
+                }
+            }
             let flags = &mut self.boxes.list[b as usize].flags;
             if name == "input" && is_check(dom, node) {
                 *flags |= CHECK;
@@ -409,17 +445,7 @@ impl Builder<'_> {
             self.flag_out_of_flow(b);
             return;
         }
-        let kind = match style.display {
-            Display::Inline => Kind::Inline,
-            Display::Flex => Kind::Flex,
-            Display::Grid => Kind::Grid,
-            Display::Table => Kind::Table,
-            Display::RowGroup => Kind::RowGroup,
-            Display::Row => Kind::Row,
-            Display::Cell => Kind::Cell,
-            Display::Caption => Kind::Caption,
-            _ => Kind::Block,
-        };
+        let kind = kind_of(style.display);
         let list_item = style.list_item;
         if style.vertical != 0 && self.frame == 0 && kind != Kind::Inline {
             self.vertical(node, kind, style, parent);
@@ -438,8 +464,119 @@ impl Builder<'_> {
         if list_item {
             self.marker(b, node);
         }
+        self.pseudo(node, b, prism_css::BEFORE);
         for child in dom.children(node) {
             self.node(child, b);
+        }
+        self.pseudo(node, b, prism_css::AFTER);
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// A text field that shows its value, or else its placeholder in
+    /// Chrome's gray: a block (an inline-block if the field is inline) of
+    /// the field's width, holding one line of text cut off at its edges.
+    fn field(
+        &mut self,
+        node: NodeId,
+        (text, placeholder): (&str, bool),
+        style: &Arc<BoxStyle>,
+        width: f32,
+        parent: u32,
+    ) {
+        let mut s = (**style).clone();
+        if s.display == Display::Inline {
+            (s.inline, s.display) = (true, Display::Block);
+        }
+        if s.width == Size::Auto {
+            let edges = s.border[1] + s.border[3] + s.padding[1].px + s.padding[3].px;
+            s.width = Size::Lp(Lp::px(width + if s.border_box { edges } else { 0.0 }));
+        }
+        s.clips = true;
+        s.space = Space {
+            collapse: true,
+            join_lines: true,
+            wrap: false,
+        };
+        let b = self.add(Kind::Block, Some(node), Arc::new(s), parent);
+        self.flag_out_of_flow(b);
+        let mut t = BoxStyle::anonymous(&self.boxes.list[b as usize].style, Display::Inline);
+        if placeholder {
+            let gray = Value::Color(Color::Rgba([117, 117, 117, 255]));
+            t.css = Arc::new(t.css.with(Prop::Color, gray));
+        }
+        let range = self.text(text);
+        let tb = self.add(Kind::Text, None, Arc::new(t), b);
+        self.boxes.list[tb as usize].text = range;
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// The box that stands in for an `<img>` that did not load: see
+    /// [`Builder::node`].
+    fn alt_text(&mut self, node: NodeId, alt: &str, style: &Arc<BoxStyle>, parent: u32) {
+        let mut s = (**style).clone();
+        if s.display == Display::Inline {
+            s.inline = true;
+            (s.width, s.height, s.min_width, s.min_height) =
+                (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
+            (s.max_width, s.max_height, s.ratio) = (Size::None, Size::None, None);
+        } else {
+            s.clips = true;
+        }
+        s.display = Display::Block;
+        let b = self.add(Kind::Block, Some(node), Arc::new(s), parent);
+        self.flag_out_of_flow(b);
+        let mut icon = BoxStyle::anonymous(style, Display::Block);
+        icon.float = LEFT;
+        (icon.width, icon.height) = (Size::Lp(Lp::px(16.0)), Size::Lp(Lp::px(16.0)));
+        let i = self.add(Kind::Block, None, Arc::new(icon), b);
+        self.flag_out_of_flow(i);
+        let range = self.text(alt);
+        let text = Arc::new(BoxStyle::anonymous(style, Display::Inline));
+        let t = self.add(Kind::Text, None, text, b);
+        self.boxes.list[t as usize].text = range;
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Flex and grid items are blocks, whatever their display.
+    fn blockify(&self, parent: u32, style: Arc<BoxStyle>) -> Arc<BoxStyle> {
+        let parent_kind = self.boxes.list[parent as usize].kind;
+        if !matches!(parent_kind, Kind::Flex | Kind::Grid)
+            || !(style.inline || style.display == Display::Inline)
+        {
+            return style;
+        }
+        let mut s = (*style).clone();
+        s.inline = false;
+        if s.display == Display::Inline {
+            s.display = Display::Block;
+        }
+        Arc::new(s)
+    }
+
+    /// Adds the `::before` or `::after` box of `node`, if it has one, as
+    /// the last child of `parent` (the box of `node`).
+    fn pseudo(&mut self, node: NodeId, parent: u32, which: u8) {
+        let Some((css, text)) = self.styler.pseudo(self.dom, node, which) else {
+            return;
+        };
+        let style = self.blockify(parent, Arc::new(BoxStyle::new(css)));
+        let kind = match style.display {
+            Display::None | Display::Column | Display::Contents => return,
+            // An empty table, as the "clearfix" trick makes, is a block
+            // as tall as nothing; a table of text is close to a block too.
+            Display::Table => Kind::Block,
+            Display::RowGroup | Display::Row | Display::Cell | Display::Caption => Kind::Block,
+            d => kind_of(d),
+        };
+        let b = self.add(kind, None, style.clone(), parent);
+        self.flag_out_of_flow(b);
+        if !text.is_empty() {
+            let range = self.text(&text);
+            let t = self.add(Kind::Text, None, style, b);
+            self.boxes.list[t as usize].text = range;
         }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
@@ -738,6 +875,33 @@ impl Builder<'_> {
     }
 }
 
+/// The width over height of an `<svg>`'s `viewBox`, NaN if it has none.
+fn view_ratio(dom: &Dom, node: NodeId) -> f32 {
+    let v: Vec<f32> = dom
+        .attr(node, "viewBox")
+        .or_else(|| dom.attr(node, "viewbox"))
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    match v[..] {
+        [_, _, w, h] if w > 0.0 && h > 0.0 => w / h,
+        _ => f32::NAN,
+    }
+}
+
+/// An `<svg>` width or height attribute in pixels: a plain number or
+/// `px`. Other units and percentages come from CSS instead.
+fn svg_px(v: &str) -> Option<f32> {
+    let v = v.trim();
+    v.strip_suffix("px")
+        .unwrap_or(v)
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 /// The natural size of a replaced element, if `name` is one.
 /// `width` and `height` attributes win over a known `image` size, and one
 /// of them alone keeps the image's ratio.
@@ -797,6 +961,23 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
         "input" => [0.0, 0.0],
         _ => return None,
     })
+}
+
+/// The text a text field shows: its value, or else its placeholder (then
+/// `true`). `None` for other kinds of `<input>` and for empty fields.
+fn field_text(dom: &Dom, node: NodeId) -> Option<(&str, bool)> {
+    let kind = dom
+        .attr(node, "type")
+        .unwrap_or("text")
+        .to_ascii_lowercase();
+    if !["text", "search", "email", "url", "tel", "number", ""].contains(&kind.as_str()) {
+        return None;
+    }
+    let shown = |a: &str| dom.attr(node, a).filter(|v| !v.is_empty());
+    match shown("value") {
+        Some(value) => Some((value, false)),
+        None => shown("placeholder").map(|p| (p, true)),
+    }
 }
 
 /// Whether an input is a check box or a radio button.

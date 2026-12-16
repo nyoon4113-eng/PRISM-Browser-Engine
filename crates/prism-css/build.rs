@@ -101,7 +101,7 @@ fn main() {
             "side" | "flex" => 3,
             "border" => 12,
             "font" => 5,
-            "background" => 1,
+            "background" => 2,
             "animation" => 8,
             "area" => 4,
             "template" => 3,
@@ -258,8 +258,9 @@ fn value_type(words: &[&str]) -> String {
             quoted(&plain)
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
-        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "areas"
-        | "easing" | "transform" | "origin" | "names" | "count" | "ratio" => {
+        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "easing"
+        | "transform" | "origin" | "names" | "count" | "ratio" | "shadow" | "image" | "areas"
+        | "content" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),

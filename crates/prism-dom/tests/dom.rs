@@ -163,6 +163,14 @@ fn closes_tags_the_page_left_open() {
 }
 
 #[test]
+fn tags_close_themselves_only_inside_svg() {
+    assert_eq!(
+        tree("<svg><path/><g><circle /></g><rect/></svg><div/>x"),
+        "html(head body(svg(path g(circle) rect) div('x')))"
+    );
+}
+
+#[test]
 fn end_tags_stop_at_special_elements() {
     assert_eq!(
         tree("<span><button>x</span><i>y"),

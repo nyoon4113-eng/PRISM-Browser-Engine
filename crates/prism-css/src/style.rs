@@ -9,7 +9,7 @@ use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
 use crate::values::{Cx, Family, Unit, Value, Wide, num};
-use crate::vars::{self, Custom, Customs};
+use crate::vars::{self, Var, Vars};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -24,8 +24,8 @@ pub struct ComputedStyle {
     /// through `inherit`. If so, a change to the parent's not-inherited
     /// values must restyle this element too.
     pub(crate) borrows_parent: bool,
-    /// Custom properties (`--name: value`), if any are set.
-    pub(crate) customs: Option<Arc<Customs>>,
+    /// The custom properties (`--name`), which every element inherits.
+    pub(crate) vars: Vars,
     /// If the font size comes from a size word (`medium`, `small`...),
     /// maybe scaled by `em`s or `larger`: the word's number and the
     /// scale's bits. Browsers make those sizes smaller for monospace.
@@ -35,6 +35,8 @@ pub struct ComputedStyle {
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.values.hash(h);
+        self.vars.print().hash(h);
+        self.font_word.hash(h);
     }
 }
 
@@ -52,6 +54,14 @@ impl ComputedStyle {
         &self.values[prop as usize]
     }
 
+    /// A copy with one property changed, for boxes the page cannot style,
+    /// like the gray placeholder text in an empty field.
+    pub fn with(&self, prop: Prop, value: Value) -> ComputedStyle {
+        let mut copy = self.clone();
+        copy.values[prop as usize] = value;
+        copy
+    }
+
     /// A property's computed value as CSS text, like `16px`.
     pub fn to_css(&self, prop: Prop) -> String {
         prop.info().ty.to_css(self.get(prop))
@@ -61,6 +71,9 @@ impl ComputedStyle {
     /// `getComputedStyle` in a browser. Shorthands work too, when one
     /// value can say them.
     pub fn value(&self, name: &str) -> Option<String> {
+        if let Some(name) = vars::custom_name(name) {
+            return self.vars.get(name).map(|toks| vars::to_css(toks));
+        }
         match lookup(&name.to_ascii_lowercase())? {
             Name::Long(prop) => Some(match (prop, self.get(prop)) {
                 // Browsers give a line height as pixels, not as a number.
@@ -100,7 +113,7 @@ impl ComputedStyle {
         let specified = ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
             borrows_parent: false,
-            customs: None,
+            vars: Vars::default(),
             font_word: None,
         };
         let cx = Cx {
@@ -118,7 +131,7 @@ impl ComputedStyle {
                 prop.info().ty.compute(prop.initial(), &cx)
             }),
             borrows_parent: false,
-            customs: None,
+            vars: Vars::default(),
             font_word: Some((MEDIUM, 1f32.to_bits())),
         };
         style.fix_up(false, false);
@@ -126,10 +139,11 @@ impl ComputedStyle {
     }
 
     /// Works out an element's style. `declared[p]` is the value the
-    /// cascade picked for property `p`, if any rule set it.
+    /// cascade picked for property `p`, if any rule set it, and `custom`
+    /// are the custom properties set on it, weakest first.
     pub(crate) fn compute(
         declared_all: &[Option<&Value>; COUNT],
-        customs: &[&Custom],
+        custom: &[&Var],
         parent: &ComputedStyle,
         root: bool,
         env: &Env,
@@ -145,18 +159,19 @@ impl ComputedStyle {
         };
         let mut style = parent.clone();
         style.borrows_parent = false;
-        style.customs = Customs::compute(parent.customs.as_ref(), customs);
-        let unset = Value::Wide(Wide::Unset);
+        style.vars = Vars::with(&parent.vars, custom);
         for prop in Prop::ALL {
             let i = prop as usize;
             let info = prop.info();
-            // A value with var() in it is read now; one that doesn't read
-            // acts as `unset`.
+            // A value with `var()` is read now. If it cannot be, it acts as
+            // `unset`.
             let read;
             let declared = match declared_all[i] {
                 Some(Value::Pending(p)) => {
-                    read = vars::resolve(p, prop, style.customs.as_deref());
-                    Some(read.as_ref().unwrap_or(&unset))
+                    read = vars::substitute(&p.toks, &style.vars)
+                        .and_then(|toks| crate::sheet::read_pending(prop, p, &toks))
+                        .unwrap_or(Value::Wide(Wide::Unset));
+                    Some(&read)
                 }
                 other => other,
             };
@@ -168,7 +183,9 @@ impl ComputedStyle {
                     let (word, scale) = style.font_word.unwrap_or_default();
                     let family = match declared_all[Prop::FontFamily as usize] {
                         Some(Value::Pending(p)) => {
-                            vars::resolve(p, Prop::FontFamily, style.customs.as_deref())
+                            vars::substitute(&p.toks, &style.vars).and_then(|toks| {
+                                crate::sheet::read_pending(Prop::FontFamily, p, &toks)
+                            })
                         }
                         other => other.cloned(),
                     };

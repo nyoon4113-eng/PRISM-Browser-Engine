@@ -5,7 +5,7 @@
 //! Tests for the style stage: the property table, values, selectors,
 //! the cascade, inheritance, style sharing and restyling.
 
-use prism_css::{COUNT, Declarations, Prop, Styler};
+use prism_css::{AFTER, BEFORE, COUNT, Declarations, Prop, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
 
 fn page(html: &str) -> (Dom, Styler) {
@@ -471,6 +471,164 @@ fn media_and_style_elements() {
 }
 
 #[test]
+fn supports_layers_and_media_features() {
+    let (dom, styler) = page(
+        r#"<style>
+          @supports (display: grid) and (not (display: nonsense)) { p { width: 1px } }
+          @supports (colour: red) { p { height: 9px } }
+          @supports selector(:is(a)) or (x: y) { p { min-width: 2px } }
+          @layer base { p { max-width: 3px } }
+          @media (prefers-color-scheme: dark) { p { margin-top: 9px } }
+          @media (prefers-reduced-motion: no-preference) and (hover) { p { margin-left: 4px } }
+          @media (width >= 600px) { p { padding-top: 5px } }
+          @media (100px < width <= 200px) { p { padding-left: 9px } }
+          @media (width < calc(1rem * 2 + 15rem)) { p { padding-right: 9px } }
+          @media (width <= 100px) or (width > calc(10rem * 2)) { p { padding-bottom: 7px } }
+        </style>
+        <p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "p", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "p", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "min-width"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "max-width"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "16px");
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "p", "padding-top"), "5px");
+    assert_eq!(get(&dom, &styler, "p", "padding-left"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "padding-right"), "0px");
+    assert_eq!(get(&dom, &styler, "p", "padding-bottom"), "7px");
+}
+
+#[test]
+fn logical_properties_map_to_sides() {
+    let (dom, styler) = page(
+        r#"<style>
+          p { margin-inline: 1px 2px; padding-block: 3px; inline-size: 50px;
+              margin-block-start: 4px; border-inline-start-width: 5px;
+              max-block-size: 6px }
+        </style>
+        <p id=p>p</p>"#,
+    );
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "1px");
+    assert_eq!(get(&dom, &styler, "p", "margin-right"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "padding-top"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "padding-bottom"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "width"), "50px");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "4px");
+    assert_eq!(get(&dom, &styler, "p", "max-height"), "6px");
+}
+
+#[test]
+fn shadows_and_gradients() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { color: blue; font-size: 10px;
+               box-shadow: 0 1px 2em rgba(0, 0, 0, 0.5), inset 2px 3px red;
+               background: #fff linear-gradient(to right, red, blue 80%) no-repeat }
+          #b { background-image: repeating-radial-gradient(circle at center, red 0 10px, blue 10px 20px),
+                 url("x.png");
+               box-shadow: 1px 1px currentcolor }
+          #c { box-shadow: 1px; background-image: linear-gradient(red) }
+        </style>
+        <p id=a></p><p id=b></p><p id=c></p>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "box-shadow"),
+        "0px 1px 20px 0px rgba(0, 0, 0, 0.5), inset 2px 3px 0px 0px rgb(255, 0, 0)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "background-image"),
+        "linear-gradient(to right, rgb(255, 0, 0), rgb(0, 0, 255) 80%)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "background-color"),
+        "rgb(255, 255, 255)"
+    );
+    assert_eq!(
+        get(&dom, &styler, "b", "background-image"),
+        "repeating-radial-gradient(circle, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 10px, \
+         rgb(0, 0, 255) 10px, rgb(0, 0, 255) 20px), url(\"x.png\")"
+    );
+    // currentcolor is the element's color, worked out.
+    assert_eq!(
+        get(&dom, &styler, "b", "box-shadow"),
+        "1px 1px 0px 0px rgb(0, 0, 0)"
+    );
+    // One length is not a shadow, but one color is a gradient of one color.
+    assert_eq!(get(&dom, &styler, "c", "box-shadow"), "none");
+    assert_eq!(
+        get(&dom, &styler, "c", "background-image"),
+        "linear-gradient(rgb(255, 0, 0))"
+    );
+}
+
+#[test]
+fn gradients_read_back_the_shortest_way() {
+    let image = |css: &str| declared(&format!("background-image: {css}"), "background-image");
+    let same = [
+        "linear-gradient(to top, red, blue)",
+        "linear-gradient(10deg, red 0%, 25%, blue)",
+        "radial-gradient(closest-side at 10px 20%, red, blue)",
+        "radial-gradient(circle closest-side, red, blue)",
+        "radial-gradient(10px 20px, red, blue)",
+        "conic-gradient(from 45deg at 10px 10px, red 0deg, blue 90deg)",
+        "repeating-conic-gradient(red, blue 25%)",
+    ];
+    for css in same {
+        assert_eq!(image(css), css);
+    }
+    // Defaults are left out, and corners say across first.
+    let shorter = [
+        (
+            "linear-gradient(to top left, red, blue)",
+            "linear-gradient(to left top, red, blue)",
+        ),
+        (
+            "radial-gradient(ellipse farthest-corner at center, red, blue)",
+            "radial-gradient(red, blue)",
+        ),
+        (
+            "radial-gradient(circle 10px, red, blue)",
+            "radial-gradient(10px, red, blue)",
+        ),
+        (
+            "conic-gradient(from 0deg at 50% 50%, red, blue)",
+            "conic-gradient(red, blue)",
+        ),
+    ];
+    for (css, short) in shorter {
+        assert_eq!(image(css), short);
+    }
+    let wrong = [
+        "linear-gradient(to left left, red, blue)",
+        "linear-gradient(red, 10%)",
+        "linear-gradient(red, 10%, 20%, blue)",
+        "radial-gradient(circle 10%, red, blue)",
+        "radial-gradient(circle 10px 10px, red, blue)",
+        "radial-gradient(ellipse 10px, red, blue)",
+        "radial-gradient(20px -30px, red, blue)",
+        "conic-gradient(from 10px, red, blue)",
+    ];
+    for css in wrong {
+        assert_eq!(image(css), "", "{css}");
+    }
+}
+
+#[test]
+fn a_counter_needs_a_real_counter_style() {
+    let content = |css: &str| declared(&format!("content: {css}"), "content");
+    assert_ne!(content("counter(item, upper-roman) \".\""), "");
+    assert_ne!(content("counters(item, \".\", symbols(\"*\")) \"x\""), "");
+    for bad in [
+        "counter(item, none)",
+        "counter(item, inherit)",
+        "counters(item)",
+    ] {
+        assert_eq!(content(bad), "", "{bad}");
+    }
+}
+
+#[test]
 fn look_alike_siblings_share_one_record() {
     // Titles differ, but no rule tests them, so they do not stop sharing.
     let items: String = (0..20)
@@ -717,6 +875,240 @@ fn editing_a_style_element_restyles_the_page() {
     dom.set_attr(by_id(&dom, "css"), "media", "print");
     styler.restyle(&mut dom);
     assert_eq!(get(&dom, &styler, "p", "width"), "auto");
+}
+
+#[test]
+fn grid_areas_and_their_shorthands() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { grid-template-areas: "head head" ". main" }
+          #b { grid-template-areas: "a b" "b a" }
+          #c { grid-area: main }
+          #d { grid-area: 2 / side / span 3 }
+          #e { grid-template: [top] "a a" 20px [mid] "b c" [end] / 1fr 2fr }
+          #f { grid-template: 10px auto / repeat(2, 1fr) }
+        </style>
+        <p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=e></p><p id=f></p>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "a", "grid-template-areas"),
+        "\"head head\" \". main\""
+    );
+    // An area that is not a rectangle makes the whole value wrong.
+    assert_eq!(get(&dom, &styler, "b", "grid-template-areas"), "none");
+    for prop in [
+        "grid-row-start",
+        "grid-column-start",
+        "grid-row-end",
+        "grid-column-end",
+    ] {
+        assert_eq!(get(&dom, &styler, "c", prop), "main");
+    }
+    assert_eq!(get(&dom, &styler, "d", "grid-row-start"), "2");
+    assert_eq!(get(&dom, &styler, "d", "grid-column-start"), "side");
+    assert_eq!(get(&dom, &styler, "d", "grid-row-end"), "span 3");
+    assert_eq!(get(&dom, &styler, "d", "grid-column-end"), "side");
+    assert_eq!(
+        get(&dom, &styler, "e", "grid-template-rows"),
+        "[top] 20px [mid] auto [end]"
+    );
+    assert_eq!(get(&dom, &styler, "e", "grid-template-columns"), "1fr 2fr");
+    assert_eq!(
+        get(&dom, &styler, "e", "grid-template-areas"),
+        "\"a a\" \"b c\""
+    );
+    assert_eq!(get(&dom, &styler, "f", "grid-template-rows"), "10px auto");
+    assert_eq!(
+        get(&dom, &styler, "f", "grid-template-columns"),
+        "repeat(2, 1fr)"
+    );
+    assert_eq!(get(&dom, &styler, "f", "grid-template-areas"), "none");
+}
+
+#[test]
+fn old_attributes_style_their_elements() {
+    let (dom, styler) = page(
+        r#"<style>.mine { text-align: left }</style>
+        <center><table id=t bgcolor=#ff6600 width=85% cellpadding=3 border=0>
+          <tr><td id=a align=right valign=top nowrap>x</td>
+              <td id=b class=mine align=right bgcolor="red; color: blue">y</td></tr>
+        </table></center>
+        <font id=f color=green size=+1 face="Verdana, sans-serif">z</font>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "t", "background-color"),
+        "rgb(255, 102, 0)"
+    );
+    assert_eq!(get(&dom, &styler, "t", "width"), "85%");
+    // With no doctype, tables do not take `<center>`'s text-align.
+    assert_eq!(get(&dom, &styler, "t", "text-align"), "start");
+    assert_eq!(get(&dom, &styler, "a", "text-align"), "right");
+    assert_eq!(get(&dom, &styler, "a", "vertical-align"), "top");
+    assert_eq!(get(&dom, &styler, "a", "white-space"), "nowrap");
+    assert_eq!(get(&dom, &styler, "a", "padding-top"), "3px");
+    assert_eq!(get(&dom, &styler, "a", "border-top-style"), "none");
+    // The page's own rules beat hints, and a bad color is dropped whole.
+    assert_eq!(get(&dom, &styler, "b", "text-align"), "left");
+    assert_eq!(
+        get(&dom, &styler, "b", "background-color"),
+        "rgba(0, 0, 0, 0)"
+    );
+    assert_eq!(get(&dom, &styler, "f", "color"), "rgb(0, 128, 0)");
+    assert_eq!(get(&dom, &styler, "f", "font-size"), "18px");
+    assert_eq!(
+        get(&dom, &styler, "f", "font-family"),
+        "Verdana, sans-serif"
+    );
+}
+
+#[test]
+fn before_and_after_get_their_own_style_and_text() {
+    let (dom, styler) = page(
+        r#"<style>
+          p { color: rgb(1, 2, 3) }
+          #a::before { content: "[" attr(title) "] "; font-weight: bold }
+          #a:after { content: open-quote "x" close-quote; color: red }
+          #b::before { content: none }
+          #c::before { color: blue }
+          .row::after { content: ""; display: table; clear: both }
+          #d::before::after, #d::first-line { content: "never" }
+          :is(#d::before) { color: red }
+        </style>
+        <p id=a title="Hi">text</p><p id=b>b</p><p id=c>c</p>
+        <div id=e class=row></div><p id=d>d</p>"#,
+    );
+    let (before, text) = styler.pseudo(&dom, by_id(&dom, "a"), BEFORE).unwrap();
+    assert_eq!(text, "[Hi] ");
+    assert_eq!(before.value("font-weight").as_deref(), Some("700"));
+    // Inherited from the element.
+    assert_eq!(before.value("color").as_deref(), Some("rgb(1, 2, 3)"));
+    let (after, text) = styler.pseudo(&dom, by_id(&dom, "a"), AFTER).unwrap();
+    assert_eq!(text, "\u{201c}x\u{201d}");
+    assert_eq!(after.value("color").as_deref(), Some("rgb(255, 0, 0)"));
+    // `none`, and no `content` at all, make no box.
+    assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
+    assert!(styler.pseudo(&dom, by_id(&dom, "c"), BEFORE).is_none());
+    let (row, text) = styler.pseudo(&dom, by_id(&dom, "e"), AFTER).unwrap();
+    assert_eq!(
+        (text.as_str(), row.value("clear").as_deref()),
+        ("", Some("both"))
+    );
+    assert!(styler.pseudo(&dom, by_id(&dom, "d"), BEFORE).is_none());
+    assert!(styler.pseudo(&dom, by_id(&dom, "d"), AFTER).is_none());
+    // Pseudo-element rules leave the element itself alone.
+    let d = styler.style_of(&dom, by_id(&dom, "d")).unwrap();
+    assert_eq!(d.value("color").as_deref(), Some("rgb(1, 2, 3)"));
+    assert!(prism_css::select(&dom, "p::before").is_empty());
+}
+
+#[test]
+fn list_style_and_details() {
+    let (dom, styler) = page(
+        r#"<style>
+          #a { list-style: none }
+          #b { list-style: inside square }
+        </style>
+        <ul id=a><li>x</li></ul><ul id=b></ul>
+        <details id=d><summary id=s>more</summary><p id=hidden>x</p></details>
+        <details open><summary id=o>more</summary><p id=shown>x</p></details>"#,
+    );
+    assert_eq!(get(&dom, &styler, "a", "list-style-type"), "none");
+    assert_eq!(get(&dom, &styler, "b", "list-style-type"), "square");
+    assert_eq!(get(&dom, &styler, "b", "list-style-position"), "inside");
+    assert_eq!(get(&dom, &styler, "hidden", "display"), "none");
+    assert_eq!(get(&dom, &styler, "shown", "display"), "block");
+    assert_eq!(
+        get(&dom, &styler, "s", "list-style-type"),
+        "disclosure-closed"
+    );
+    assert_eq!(
+        get(&dom, &styler, "o", "list-style-type"),
+        "disclosure-open"
+    );
+}
+
+#[test]
+fn noscript_is_hidden() {
+    let (dom, styler) = page("<p>Hello</p><noscript id=n><p>Turn on JavaScript</p></noscript>");
+    assert_eq!(get(&dom, &styler, "n", "display"), "none");
+}
+
+#[test]
+fn siblings_with_different_hints_keep_their_own_style() {
+    let (dom, styler) = page(
+        "<table><tr><td id=r class=t align=right>1.</td><td id=l class=t>title</td></tr></table>",
+    );
+    assert_eq!(get(&dom, &styler, "r", "text-align"), "right");
+    assert_eq!(get(&dom, &styler, "l", "text-align"), "start");
+}
+
+#[test]
+fn rules_in_no_layer_beat_layered_rules_and_later_layers_beat_earlier_ones() {
+    let (dom, s) = page(
+        "<style>@layer base, theme;
+         @layer theme { #a.x.y { padding-top: 1px } #b { padding-top: 7px !important } }
+         @layer base { #a.x.y.z { padding-top: 2px; padding-left: 3px }
+                       #b { padding-top: 6px !important } }
+         div { padding-top: 4px }
+         @layer base.inner { #a { padding-left: 5px } }
+         @layer { #c { padding-top: 8px } }
+         #c { padding-top: 9px }</style>
+         <div id=a class='x y z'></div><div id=b></div><div id=c></div>",
+    );
+    // An unlayered rule wins over any layered one, however specific.
+    assert_eq!(get(&dom, &s, "a", "padding-top"), "4px");
+    // A layer's own rules beat the layers nested in it.
+    assert_eq!(get(&dom, &s, "a", "padding-left"), "3px");
+    // For !important, the earlier layer wins.
+    assert_eq!(get(&dom, &s, "b", "padding-top"), "6px");
+    assert_eq!(get(&dom, &s, "c", "padding-top"), "9px");
+}
+
+#[test]
+fn a_shadow_tree_keeps_its_rules_and_the_page_keeps_its_own() {
+    let (dom, s) = page(
+        "<style>p { padding-top: 1px } .x { padding-left: 2px }</style>
+         <div id=h class=x><template shadowrootmode=open>
+           <style>:host { padding-top: 5px; padding-left: 6px }
+                  :host(.x) { margin-top: 7px } p { padding-left: 3px }</style>
+           <p id=s>inside</p><slot></slot><slot name=b>fallback</slot>
+         </template><p id=l>light</p><span id=b slot=b>named</span></div>",
+    );
+    // :host styles the host, but the page's own rules win over it.
+    assert_eq!(get(&dom, &s, "h", "padding-top"), "5px");
+    assert_eq!(get(&dom, &s, "h", "padding-left"), "2px");
+    assert_eq!(get(&dom, &s, "h", "margin-top"), "7px");
+    // The page's `p` rule stays out of the shadow tree, and its `p` rule
+    // stays out of the page.
+    assert_eq!(get(&dom, &s, "s", "padding-top"), "0px");
+    assert_eq!(get(&dom, &s, "s", "padding-left"), "3px");
+    assert_eq!(get(&dom, &s, "l", "padding-top"), "1px");
+    assert_eq!(get(&dom, &s, "l", "padding-left"), "0px");
+    // Light children sit in their slots, in place of the fallback.
+    let slot = |id| dom.parent(by_id(&dom, id)).map(|p| dom.name(p).to_owned());
+    assert_eq!(slot("l").as_deref(), Some("slot"));
+    assert_eq!(slot("b").as_deref(), Some("slot"));
+    let named = dom.parent(by_id(&dom, "b")).unwrap();
+    assert_eq!(dom.children(named).count(), 1);
+}
+
+#[test]
+fn form_controls_match_their_state() {
+    let (dom, s) = page(
+        "<style>:enabled { padding-top: 1px } :disabled { padding-top: 2px }
+         :checked { padding-left: 3px } :placeholder-shown { padding-left: 4px }</style>
+         <input id=a placeholder=Find><input id=b disabled value=x placeholder=Find>
+         <input id=c type=checkbox checked><select><option id=d selected>one</select>
+         <div id=e disabled></div>",
+    );
+    assert_eq!(get(&dom, &s, "a", "padding-top"), "1px");
+    assert_eq!(get(&dom, &s, "a", "padding-left"), "4px");
+    assert_eq!(get(&dom, &s, "b", "padding-top"), "2px");
+    assert_eq!(get(&dom, &s, "b", "padding-left"), "0px");
+    assert_eq!(get(&dom, &s, "c", "padding-left"), "3px");
+    assert_eq!(get(&dom, &s, "d", "padding-left"), "3px");
+    // Only form controls are enabled or disabled.
+    assert_eq!(get(&dom, &s, "e", "padding-top"), "0px");
 }
 
 #[test]
