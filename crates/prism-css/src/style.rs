@@ -229,7 +229,7 @@ impl ComputedStyle {
 
     /// Whether children of this box are flex or grid items, which are
     /// always block-level.
-    fn lays_out_items(&self) -> bool {
+    pub(crate) fn lays_out_items(&self) -> bool {
         use kw::display::*;
         matches!(
             self.get(Prop::Display),

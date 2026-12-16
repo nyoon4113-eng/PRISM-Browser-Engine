@@ -7,6 +7,7 @@
 
 use prism_css::{AFTER, BEFORE, COUNT, Declarations, Prop, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
+use std::sync::Arc;
 
 fn page(html: &str) -> (Dom, Styler) {
     let mut dom = Dom::from_html(html);
@@ -330,6 +331,36 @@ fn selectors_match_right_to_left() {
     // pseudo-class is dropped whole.
     assert_eq!(get(&dom, &styler, "never", "color"), "rgb(0, 0, 0)");
     assert_eq!(get(&dom, &styler, "dropped", "color"), "rgb(0, 0, 0)");
+}
+
+#[test]
+fn rules_filed_by_attribute_root_and_is_still_match() {
+    let (dom, styler) = page(
+        r#"<style>
+            [data-x] { width: 1px }
+            [DATA-Y="b"] { height: 2px }
+            :root { color: red }
+            :is(.a, .b) { margin-top: 3px }
+            :where(.a, #z) { margin-left: 4px }
+            p:hover, :is(:focus) { width: 9px }
+            :not(:hover) > i { margin-bottom: 5px }
+            svg[viewbox] { margin-right: 6px }
+          </style>
+          <p id=p data-x data-y=b class="a b">x <i id=i>i</i></p>
+          <div id=z><svg id=s viewBox="0 0 1 1"></svg></div>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "p", "width"),
+        "1px",
+        ":hover never matches"
+    );
+    assert_eq!(get(&dom, &styler, "p", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "color"), "rgb(255, 0, 0)");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "z", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "i", "margin-bottom"), "5px");
+    assert_eq!(get(&dom, &styler, "s", "margin-right"), "6px");
 }
 
 #[test]
@@ -798,6 +829,34 @@ fn restyle_touches_only_what_changed() {
 }
 
 #[test]
+fn restyle_reaches_children_through_custom_properties_and_flex() {
+    let html = r#"<style>
+        .theme { --gap: 7px }
+        p { margin-top: var(--gap, 1px) }
+        .row { display: flex }
+      </style>
+      <div id=a class=theme><p id=p>text</p></div>
+      <div id=r class=row><span id=s>item</span></div>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "s", "display"), "block");
+
+    // Only a custom property changes on the div, yet the p uses it.
+    dom.set_attr(by_id(&dom, "a"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "1px");
+
+    // A flex container's items are block-level; once it stops being
+    // one, the span is inline again.
+    dom.set_attr(by_id(&dom, "r"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "s", "display"), "inline");
+}
+
+#[test]
 fn class_edits_on_outer_elements_reach_only_matching_elements() {
     let html = r#"<style>
         .night em { color: white }
@@ -987,6 +1046,46 @@ fn old_attributes_style_their_elements() {
         get(&dom, &styler, "f", "font-family"),
         "Verdana, sans-serif"
     );
+}
+
+#[test]
+fn a_pseudo_element_needs_a_rule_that_sets_content() {
+    let (dom, styler) = page(
+        r#"<style>
+          *::before { padding-left: 2px }
+          #a::before { --t: "v"; content: var(--t) }
+        </style>
+        <p id=a>a</p><p id=b>b</p>"#,
+    );
+    let (before, text) = styler.pseudo(&dom, by_id(&dom, "a"), BEFORE).unwrap();
+    assert_eq!(text, "v");
+    assert_eq!(before.value("padding-left").as_deref(), Some("2px"));
+    assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
+}
+
+#[test]
+fn look_alike_pseudo_elements_share_a_style_until_the_next_restyle() {
+    let html = r#"<style>
+          .n::after { content: "[" attr(title) "]"; color: red }
+        </style>
+        <p id=a class=n title=1>a</p><p id=b class=n title=2>b</p>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    let (a, b) = (by_id(&dom, "a"), by_id(&dom, "b"));
+    let (sa, ta) = styler.pseudo(&dom, a, AFTER).unwrap();
+    let (sb, tb) = styler.pseudo(&dom, b, AFTER).unwrap();
+    assert!(Arc::ptr_eq(&sa, &sb), "one style for both");
+    assert_eq!((ta.as_str(), tb.as_str()), ("[1]", "[2]"));
+    // Asked again, as a second layout does: the same answer.
+    assert!(Arc::ptr_eq(&styler.pseudo(&dom, a, AFTER).unwrap().0, &sa));
+    assert!(styler.pseudo(&dom, a, BEFORE).is_none());
+    // A restyle forgets them, so new attributes and classes show.
+    dom.set_attr(a, "title", "x");
+    dom.set_attr(b, "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(styler.pseudo(&dom, a, AFTER).unwrap().1, "[x]");
+    assert!(styler.pseudo(&dom, b, AFTER).is_none());
 }
 
 #[test]

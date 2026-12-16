@@ -114,7 +114,31 @@ struct State {
     pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
+    /// The `::before` and `::after` styles worked out since the last pass.
+    pseudos: Mutex<Pseudos>,
 }
+
+/// What [`Styler::pseudo`] found, kept until the next pass so that laying
+/// the page out again (with real fonts, or at a new size) does not match
+/// and compute every pseudo-element again. A pass changes styles, so it
+/// empties this.
+#[derive(Default)]
+struct Pseudos {
+    /// The pass these answers are from.
+    pass: u64,
+    /// Per node: bit `which` set once asked, bit `which + 2` once found.
+    asked: Vec<u8>,
+    /// The answers found, by node and `which`.
+    found: Map<(u32, u8), (Arc<ComputedStyle>, String)>,
+    /// One style for each set of rules and parent style, since many
+    /// elements share both (every footnote mark of a page, say). Sharing
+    /// it saves memory and lets layout share the box style made from it.
+    shared: Map<PseudoKey, Arc<ComputedStyle>>,
+}
+
+/// Which pseudo-element, the record number of its element's style, and the
+/// rules that matched it: all a pseudo-element's style depends on.
+type PseudoKey = (u8, u32, Box<[u32]>);
 
 /// A recently styled element whose style a look-alike sibling may reuse.
 struct Candidate {
@@ -218,6 +242,7 @@ impl Styler {
                 groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
+                pseudos: Mutex::default(),
             }),
             out: Mutex::default(),
         });
@@ -398,6 +423,40 @@ impl Styler {
         if !st.cascade.styles_pseudo(which) {
             return None;
         }
+        let mut memo = st.pseudos.lock().expect("a layout panicked");
+        if memo.pass != st.pass {
+            *memo = Pseudos {
+                pass: st.pass,
+                ..Pseudos::default()
+            };
+        }
+        let i = el.index();
+        if memo.asked.len() <= i {
+            memo.asked.resize(i + 1, 0);
+        }
+        let bit = 1 << which;
+        if memo.asked[i] & bit != 0 {
+            return if memo.asked[i] & (bit << 2) == 0 {
+                None
+            } else {
+                memo.found.get(&(i as u32, which)).cloned()
+            };
+        }
+        memo.asked[i] |= bit;
+        let found = Self::pseudo_style(&st, &mut memo, dom, el, which)?;
+        memo.asked[i] |= bit << 2;
+        memo.found.insert((i as u32, which), found.clone());
+        Some(found)
+    }
+
+    /// Works out what [`Styler::pseudo`] has not seen yet this pass.
+    fn pseudo_style(
+        st: &State,
+        memo: &mut Pseudos,
+        dom: &Dom,
+        el: NodeId,
+        which: u8,
+    ) -> Option<(Arc<ComputedStyle>, String)> {
         let ancestors = st.filters.get(dom.parent(el)?.index())?;
         let matched = st
             .cascade
@@ -406,14 +465,30 @@ impl Styler {
             return None;
         }
         let declared = st.cascade.values(&matched, &[], &[]);
-        let custom = st.cascade.vars(&matched, &[]);
-        let own = &st.records[dom.style(el)? as usize].0;
-        let style = ComputedStyle::compute(&declared, &custom, own, false, &st.env);
+        // `content` starts as `normal` and is not inherited, so with no
+        // rule setting it there is no box, whatever else the rules say.
+        // Pages like `*::before { box-sizing: border-box }` match every
+        // element, so this skips a whole style for most of them.
+        declared[Prop::Content as usize]?;
+        let number = dom.style(el)?;
+        let key = (which, number, matched.into_boxed_slice());
+        let style = match memo.shared.get(&key) {
+            Some(style) => style.clone(),
+            None => {
+                let custom = st.cascade.vars(&key.2, &[]);
+                let own = &st.records[number as usize].0;
+                let style = Arc::new(ComputedStyle::compute(
+                    &declared, &custom, own, false, &st.env,
+                ));
+                memo.shared.insert(key, style.clone());
+                style
+            }
+        };
         let crate::Value::List(_) = style.content() else {
             return None;
         };
         let text = crate::content::text(style.content(), dom, el);
-        Some((Arc::new(style), text))
+        Some((style, text))
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
@@ -835,7 +910,15 @@ impl State {
                 .any(|&p| p.inherited() == inherited && old.get(p) != done.style.get(p))
         };
         match () {
-            _ if differs(true) => Reach::Children,
+            // Custom properties are inherited too. Flex and grid make their
+            // children block-level, so a change of `display` between those
+            // and others restyles the children as well.
+            _ if differs(true)
+                || old.vars != done.style.vars
+                || old.lays_out_items() != done.style.lays_out_items() =>
+            {
+                Reach::Children
+            }
             _ if differs(false) => Reach::Borrowers,
             _ => Reach::None,
         }

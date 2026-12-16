@@ -199,6 +199,7 @@ impl Boxes {
                 ..Boxes::default()
             },
             styles: Vec::new(),
+            pseudo_styles: prism_core::Map::default(),
         };
         let icb = b.add(
             Kind::Block,
@@ -269,6 +270,10 @@ struct Builder<'a> {
     boxes: Boxes,
     /// Box styles by style record, so elements with the same style share.
     styles: Vec<Option<Arc<BoxStyle>>>,
+    /// Box styles of `::before` and `::after` boxes by the address of their
+    /// style, which the styler shares between look-alike ones. The box
+    /// style holds that style, so the address is not reused meanwhile.
+    pseudo_styles: prism_core::Map<usize, Arc<BoxStyle>>,
 }
 
 impl Builder<'_> {
@@ -535,7 +540,12 @@ impl Builder<'_> {
         let Some((css, text)) = self.styler.pseudo(self.dom, node, which) else {
             return;
         };
-        let style = self.blockify(parent, Arc::new(BoxStyle::new(css)));
+        let style = self
+            .pseudo_styles
+            .entry(Arc::as_ptr(&css) as usize)
+            .or_insert_with(|| Arc::new(BoxStyle::new(css)))
+            .clone();
+        let style = self.blockify(parent, style);
         let kind = match style.display {
             Display::None | Display::Column | Display::Contents => return,
             // An empty table, as the "clearfix" trick makes, is a block

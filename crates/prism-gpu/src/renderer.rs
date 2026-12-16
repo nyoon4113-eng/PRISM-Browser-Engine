@@ -240,7 +240,10 @@ impl Renderer {
         };
         let mut drawing = painted.clone();
         drawing.extend(&ahead);
-        self.draw_tiles(gpu, &drawing);
+        // While tiles come into view, the screen's bottom edge is where
+        // drawing them can stop; tiles drawn ahead are drawn whole.
+        let bottom = ahead.is_empty().then_some(offset + self.size[1] as f32);
+        self.draw_tiles(gpu, &drawing, bottom);
         self.draw_overlay(gpu, offset / s, time, moving);
 
         let quads: Vec<Quad> = shown
@@ -293,9 +296,15 @@ impl Renderer {
 
     /// Draws tiles with vello, as many at a time as fit in the scratch
     /// texture, and copies them into their atlas slots.
-    fn draw_tiles(&mut self, gpu: &Gpu, tiles: &[u32]) {
+    ///
+    /// A tile the screen's `bottom` edge (in pixels down the page) cuts
+    /// through is drawn only down to that edge, which on a 1280x800 screen
+    /// of 256-pixel tiles is 224 rows fewer for each tile of the last row:
+    /// the first frame draws only what shows. Such a tile is then marked
+    /// as not painted, so the next frame draws it whole. That frame's cut
+    /// tiles are all it has to draw, and alone they are drawn whole.
+    fn draw_tiles(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
         let tile = self.atlas.tile;
-        let s = f64::from(self.scale());
         // A tile with nothing in it is only the page's background, which
         // the compositor clears the screen to: it needs no drawing and no
         // slot. Its old pixels, if it had any, must no longer show.
@@ -304,90 +313,126 @@ impl Renderer {
         for t in blank {
             self.atlas.release(t);
         }
+        let s = self.scale();
+        // How many rows of each tile show above the bottom edge.
+        let rows_shown = |t: u32| match bottom {
+            Some(b) => ((b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32).min(tile),
+            None => tile,
+        };
+        let (mut whole, mut cut, mut shown) = (Vec::new(), Vec::new(), 0);
+        for t in tiles {
+            match rows_shown(t) {
+                rows if rows == tile => whole.push(t),
+                rows => {
+                    cut.push(t);
+                    shown = shown.max(rows);
+                }
+            }
+        }
+        if whole.is_empty() {
+            whole = std::mem::take(&mut cut);
+        }
         let most = LAYER / tile;
-        for batch in tiles.chunks((most * most) as usize) {
+        for batch in whole.chunks((most * most) as usize) {
             // Vello draws every pixel of the area it is given, so the
             // tiles are laid out in it with as few empty cells as can be.
-            let per_row = cells(batch.len() as u32, most);
-            self.scene.reset();
-            let mut slots = Vec::with_capacity(batch.len());
-            for (i, &t) in batch.iter().enumerate() {
-                let (slot, old) = self.atlas.place(t, self.frame);
-                if let Some(old) = old {
-                    self.tiles.forget(old);
-                }
-                slots.push(slot);
-                let cell = [i as u32 % per_row, i as u32 / per_row].map(|n| f64::from(n * tile));
-                let side = f64::from(tile);
-                let [x, y, ..] = self.tiles.rect(t).map(f64::from);
-                let to = Affine::translate((cell[0], cell[1]))
-                    * Affine::scale(s)
-                    * Affine::translate((-x, -y));
-                let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
-                self.scene
-                    .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
-                let place = Place {
-                    to,
-                    scroll: 0.0,
-                    time: 0.0,
-                    area: clip,
-                };
-                self.painter.draw(
-                    &mut self.scene,
-                    &self.list,
-                    self.tiles.items(t).iter().copied(),
-                    place,
-                );
-                self.scene.pop_layer();
+            self.draw_batch(gpu, batch, cells(batch.len() as u32, most), tile);
+        }
+        // The cut tiles go side by side in one row, as tall as the
+        // tallest of them shows.
+        for batch in cut.chunks(most as usize) {
+            self.draw_batch(gpu, batch, batch.len() as u32, shown);
+        }
+        for t in cut {
+            self.tiles.forget(t);
+        }
+    }
+
+    /// Draws one `batch` of tiles, `per_row` to a row of the scratch
+    /// texture, the last row only `last` pixels tall, and copies them into
+    /// their atlas slots.
+    fn draw_batch(&mut self, gpu: &Gpu, batch: &[u32], per_row: u32, last: u32) {
+        let tile = self.atlas.tile;
+        let s = f64::from(self.scale());
+        self.scene.reset();
+        let mut slots = Vec::with_capacity(batch.len());
+        for (i, &t) in batch.iter().enumerate() {
+            let (slot, old) = self.atlas.place(t, self.frame);
+            if let Some(old) = old {
+                self.tiles.forget(old);
             }
-            let n = batch.len() as u32;
-            let [r, g, b, a] = self.list.background;
-            let rendered = self.vello.render_to_texture(
-                &gpu.device,
-                &gpu.queue,
-                &self.scene,
-                &self.scratch_view,
-                &RenderParams {
-                    base_color: Color::from_rgba8(r, g, b, a),
-                    width: n.min(per_row) * tile,
-                    height: n.div_ceil(per_row) * tile,
-                    antialiasing_method: AaConfig::Area,
+            slots.push(slot);
+            let cell = [i as u32 % per_row, i as u32 / per_row].map(|n| f64::from(n * tile));
+            let side = f64::from(tile);
+            let [x, y, ..] = self.tiles.rect(t).map(f64::from);
+            let to = Affine::translate((cell[0], cell[1]))
+                * Affine::scale(s)
+                * Affine::translate((-x, -y));
+            let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
+            self.scene
+                .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
+            let place = Place {
+                to,
+                scroll: 0.0,
+                time: 0.0,
+                area: clip,
+            };
+            self.painter.draw(
+                &mut self.scene,
+                &self.list,
+                self.tiles.items(t).iter().copied(),
+                place,
+            );
+            self.scene.pop_layer();
+        }
+        let n = batch.len() as u32;
+        let rows = n.div_ceil(per_row);
+        let [r, g, b, a] = self.list.background;
+        let rendered = self.vello.render_to_texture(
+            &gpu.device,
+            &gpu.queue,
+            &self.scene,
+            &self.scratch_view,
+            &RenderParams {
+                base_color: Color::from_rgba8(r, g, b, a),
+                width: n.min(per_row) * tile,
+                height: (rows - 1) * tile + last,
+                antialiasing_method: AaConfig::Area,
+            },
+        );
+        if let Err(e) = rendered {
+            eprintln!("prism-gpu: drawing tiles failed: {e}");
+            return;
+        }
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (i, slot) in slots.into_iter().enumerate() {
+            let [x, y, z] = self.atlas.origin(slot);
+            let i = i as u32;
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.scratch,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: i % per_row * tile,
+                        y: i / per_row * tile,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: tile,
+                    height: tile,
+                    depth_or_array_layers: 1,
                 },
             );
-            if let Err(e) = rendered {
-                eprintln!("prism-gpu: drawing tiles failed: {e}");
-                return;
-            }
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            for (i, slot) in slots.into_iter().enumerate() {
-                let [x, y, z] = self.atlas.origin(slot);
-                let i = i as u32;
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.scratch,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: i % per_row * tile,
-                            y: i / per_row * tile,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.atlas.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x, y, z },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: tile,
-                        height: tile,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
-            gpu.queue.submit([encoder.finish()]);
         }
+        gpu.queue.submit([encoder.finish()]);
     }
 
     /// Draws the lifted items at `scroll` and `time`, if they changed:
