@@ -202,7 +202,9 @@ fn run_file(root: &Path, path: &Path, html: &str, selectors: &[String]) -> Vec<V
         .map(|text| Sheet::parse(text, VIEWPORT[0]))
         .collect();
     styler.style_with(&mut dom, sheets);
-    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEWPORT);
+    let mut layout = Layout::new(false);
+    layout.set_images(images(root, path, &dom));
+    let (page, _) = layout.layout(&dom, &styler, VIEWPORT);
     let cx = Check {
         dom: &dom,
         styler: &styler,
@@ -246,6 +248,63 @@ fn sheets(root: &Path, path: &Path, dom: &Dom) -> Vec<String> {
             std::fs::read_to_string(file).ok()
         })
         .collect()
+}
+
+/// The natural sizes of the page's `<img>` pictures, read from the
+/// headers of the files they name (PNG, GIF, JPEG and SVG).
+fn images(root: &Path, path: &Path, dom: &Dom) -> prism_layout::Images {
+    let dir = path.parent().unwrap_or(root);
+    dom.descendants(Dom::ROOT)
+        .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "img")
+        .filter_map(|n| {
+            let src = dom.attr(n, "src")?;
+            let file = match src.strip_prefix('/') {
+                Some(from_root) => root.join(from_root),
+                None => dir.join(src),
+            };
+            Some((n, picture_size(&std::fs::read(file).ok()?)?))
+        })
+        .collect()
+}
+
+/// The width and height a picture file says it has.
+fn picture_size(b: &[u8]) -> Option<[f32; 2]> {
+    let be = |i: usize| Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?) as f32);
+    let be16 = |i: usize| Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?) as f32);
+    let le16 = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?) as f32);
+    if b.starts_with(b"\x89PNG") {
+        return Some([be(16)?, be(20)?]);
+    }
+    if b.starts_with(b"GIF8") {
+        return Some([le16(6)?, le16(8)?]);
+    }
+    if b.starts_with(&[0xFF, 0xD8]) {
+        // Walk the JPEG's segments to the frame header (SOF0 to SOF15,
+        // leaving out DHT, JPG and DAC).
+        let mut i = 2;
+        while i + 9 < b.len() {
+            let (marker, len) = (b[i + 1], be16(i + 2)? as usize);
+            if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+                return Some([be16(i + 7)?, be16(i + 5)?]);
+            }
+            i += 2 + len;
+        }
+        return None;
+    }
+    // An SVG with a width and height on its root.
+    let text = std::str::from_utf8(b).ok()?;
+    let root = &text[text.find("<svg")?..];
+    let root = &root[..root.find('>')?];
+    let attr = |name: &str| {
+        let at = root.find(&format!(" {name}=\""))? + name.len() + 3;
+        root[at..]
+            .split('"')
+            .next()?
+            .trim_end_matches("px")
+            .parse::<f32>()
+            .ok()
+    };
+    Some([attr("width")?, attr("height")?])
 }
 
 struct Check<'a> {
@@ -342,24 +401,28 @@ impl Check<'_> {
     }
 
     /// `offsetLeft` and `offsetTop`: from the padding edge of the offset
-    /// parent, or from the page when that is the body or there is none.
+    /// parent, or from the page when that is the body or there is none. A
+    /// transformed ancestor counts as positioned, and is the only kind a
+    /// fixed box can have, as in Chrome.
     fn offset(&self, node: NodeId, at: [f32; 2]) -> [f32; 2] {
-        let position = |n| {
+        let value = |n, name| {
             self.styler
                 .style_of(self.dom, n)
-                .and_then(|s| s.value("position"))
+                .and_then(|s| s.value(name))
                 .unwrap_or_default()
         };
-        let own = position(node);
-        if own == "fixed" {
-            return at;
-        }
+        let own = value(node, "position");
+        let transformed = |a| !matches!(value(a, "transform").as_str(), "none" | "");
         let parent = std::iter::successors(self.dom.parent(node), |&a| self.dom.parent(a))
             .filter(|&a| self.dom.kind(a) == NodeKind::Element)
             .find(|&a| {
                 let name = self.dom.name(a);
+                if own == "fixed" {
+                    return transformed(a);
+                }
                 name == "body"
-                    || position(a) != "static"
+                    || value(a, "position") != "static"
+                    || transformed(a)
                     || (own == "static" && matches!(name, "td" | "th" | "table"))
             });
         match parent.filter(|&p| self.dom.name(p) != "body") {

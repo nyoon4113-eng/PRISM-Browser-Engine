@@ -129,9 +129,12 @@ jobs:
           name: scores
       - name: Fetch the html5lib tree-construction tests
         run: bash .github/fetch-wpt.sh wpt
-      - run: cargo build --release -p prism-html5lib -p prism-tier1 -p prism-ratchet
+      - run: cargo build --release -p prism-html5lib -p prism-layout-check -p prism-css-check -p prism-tier1 -p prism-ratchet
       - name: Run the html5lib tree-construction tests
         run: target/release/prism-html5lib wpt/html/syntax/parsing/resources
+      - name: Read 20,000 random broken pages with PRISM and html5ever and compare
+        working-directory: bench/html-check
+        run: cargo run --release
       - name: Time each Tier 1 stage and measure its memory
         run: target/release/prism-tier1 "$PAGE"
       - name: Count each Tier 1 stage's instructions
@@ -141,7 +144,39 @@ jobs:
           node-version: 22
       - name: Time Chrome's style and layout of the same page
         working-directory: bench/chrome
-        run: npm install --no-audit --no-fund && node time.mjs "../../$PAGE"
+        run: npm install --no-audit --no-fund && BOXES=../../chrome-boxes.txt node time.mjs "../../$PAGE"
+      - name: List every element's top and height on that page in PRISM and Chrome
+        run: |
+          target/release/prism-tier1 "$PAGE" --boxes prism-boxes.txt
+          for f in prism-boxes.txt chrome-boxes.txt; do
+            echo "$f, gzipped and in base64:"; gzip -9c "$f" | base64 -w0; echo
+          done
+      - name: Lay out 10,000 random pages of boxes with PRISM and Chrome and compare
+        run: |
+          target/release/prism-layout-check cases cases.txt
+          node bench/chrome/layout.mjs cases.txt chrome-rects.txt
+          target/release/prism-layout-check compare cases.txt chrome-rects.txt
+          echo "Chrome's boxes, gzipped and in base64, to compare against away from CI:"
+          gzip -9c chrome-rects.txt | base64 -w0; echo
+      - name: Style 10,000 random pages with PRISM and Chrome and compare
+        run: |
+          target/release/prism-css-check cases css-cases.txt
+          node bench/chrome/style.mjs css-cases.txt chrome-styles.txt
+          target/release/prism-css-check compare css-cases.txt chrome-styles.txt
+          echo "Chrome's styles, gzipped and in base64, to compare against away from CI:"
+          gzip -9c chrome-styles.txt | base64 -w0; echo
+      - name: Keep the smallest pages where PRISM's styles differ from Chrome's
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: css-check-differences
+          path: css-check-differences.txt
+      - name: Keep the smallest pages where PRISM's layout differs from Chrome's
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: layout-check-differences
+          path: layout-check-differences.txt
       - name: Compare with the baseline
         run: |
           cat scores.txt

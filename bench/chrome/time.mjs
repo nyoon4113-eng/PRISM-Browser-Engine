@@ -17,7 +17,7 @@
 // with the page's height as `chrome.page.height`. Set CHROME to Chrome's
 // path if it isn't /usr/bin/google-chrome.
 
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import puppeteer from 'puppeteer-core';
@@ -43,7 +43,7 @@ try {
   await page.goto(pathToFileURL(resolve(file)).href, { waitUntil: 'load' });
 
   // Runs in the page through DevTools, which works with page scripts off.
-  const { times, height } = await page.evaluate((runs) => {
+  const { times, height, boxes } = await page.evaluate((runs) => {
     const body = document.body;
     const times = [];
     for (let i = 0; i < runs; i++) {
@@ -54,8 +54,16 @@ try {
       void body.offsetHeight;
       times.push(performance.now() - started);
     }
-    return { times, height: document.documentElement.scrollHeight };
+    // One `tag top height` line per element, as `prism-tier1 --boxes`.
+    const boxes = [...document.querySelectorAll('*')]
+      .map((e) => {
+        const r = e.getBoundingClientRect();
+        return `${e.localName} ${Math.round(r.top + scrollY)} ${Math.round(r.height)}`;
+      })
+      .join('\n');
+    return { times, height: document.documentElement.scrollHeight, boxes };
   }, runs);
+  if (process.env.BOXES) writeFileSync(process.env.BOXES, boxes + '\n');
 
   times.sort((a, b) => a - b);
   const best = times[0];

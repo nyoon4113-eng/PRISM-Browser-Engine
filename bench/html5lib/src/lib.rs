@@ -31,7 +31,7 @@
 //! namespace, as `<svg svg>`, and a `<template>`'s contents sit under a
 //! line that says `content`.
 
-use prism_dom::{Dom, NodeId, NodeKind};
+use prism_dom::{Dom, Namespace, NodeId, NodeKind};
 
 /// One tree-construction test.
 #[derive(Debug, Clone, Default)]
@@ -50,48 +50,21 @@ pub struct Test {
     pub scripting: Option<bool>,
 }
 
-/// Why a test can't run against PRISM yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Skip {
-    /// It needs scripting on, and PRISM reads pages with scripting off.
-    ScriptOn,
-    /// It reads a fragment, as `innerHTML` does; PRISM has no way to yet.
-    Fragment,
-    /// Its tree holds what the Tiny DOM doesn't store: comments (and
-    /// processing instructions), a doctype, SVG or MathML elements, or a
-    /// template's contents.
-    Unstored,
-}
-
-impl Skip {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ScriptOn => "need scripting on",
-            Self::Fragment => "read a fragment",
-            Self::Unstored => "need nodes the Tiny DOM doesn't store",
-        }
-    }
-}
-
 impl Test {
-    /// Why this test can't run against PRISM yet, if it can't.
-    pub fn skip(&self) -> Option<Skip> {
-        if self.scripting == Some(true) {
-            return Some(Skip::ScriptOn);
-        }
-        if self.fragment.is_some() {
-            return Some(Skip::Fragment);
-        }
-        let unstored = self.document.lines().any(|line| {
-            let node = line.trim_start();
-            node.starts_with("<!--")
-                || node.starts_with("<!DOCTYPE")
-                || node.starts_with("<?")
-                || node.starts_with("<svg ")
-                || node.starts_with("<math ")
-                || node == "content"
-        });
-        unstored.then_some(Skip::Unstored)
+    /// Reads the test's page with PRISM and writes the tree it built.
+    pub fn read(&self) -> String {
+        // A test for both runs with scripting off.
+        let on = self.scripting == Some(true);
+        let Some(context) = &self.fragment else {
+            return dump(&Dom::from_html_scripting(&self.data, on), Dom::ROOT);
+        };
+        let (ns, name) = match context.split_once(' ') {
+            Some(("svg", name)) => (Namespace::Svg, name),
+            Some(("math", name)) => (Namespace::MathMl, name),
+            _ => (Namespace::Html, context.as_str()),
+        };
+        let (dom, root) = Dom::from_html_fragment(&self.data, name, ns, on);
+        dump(&dom, root)
     }
 }
 
@@ -114,7 +87,7 @@ pub fn parse(file: &str, text: &str) -> Vec<Test> {
         }
         let Some(t) = test.as_mut() else { continue };
         match line {
-            "#errors" | "#new-errors" | "#document" | "#document-fragment" => {
+            "#errors" | "#new-errors" | "#document" | "#document-fragment" | "#description" => {
                 section = line;
                 continue;
             }
@@ -152,10 +125,10 @@ pub fn parse(file: &str, text: &str) -> Vec<Test> {
     tests
 }
 
-/// Writes a page's tree in the html5lib format, without the `| `.
-pub fn dump(dom: &Dom) -> String {
+/// Writes the tree under `root` in the html5lib format, without the `| `.
+pub fn dump(dom: &Dom, root: NodeId) -> String {
     let mut out = String::new();
-    for child in dom.children(Dom::ROOT) {
+    for child in dom.children(root) {
         write_node(dom, child, 0, &mut out);
     }
     out.pop();
@@ -168,18 +141,76 @@ fn write_node(dom: &Dom, node: NodeId, depth: usize, out: &mut String) {
         NodeKind::Text => {
             out.push_str(&format!("{indent}\"{}\"\n", dom.name(node)));
         }
+        NodeKind::Comment => out.push_str(&format!("{indent}<!-- {} -->\n", dom.name(node))),
+        NodeKind::ProcessingInstruction => {
+            let (target, data) = (dom.name(node), dom.pi_data(node));
+            out.push_str(&format!("{indent}<?{target} {data}?>\n"));
+        }
+        NodeKind::Doctype => {
+            let name = dom.name(node);
+            match dom.doctype_ids(node) {
+                (None, None) => out.push_str(&format!("{indent}<!DOCTYPE {name}>\n")),
+                (p, s) => out.push_str(&format!(
+                    "{indent}<!DOCTYPE {name} \"{}\" \"{}\">\n",
+                    p.unwrap_or(""),
+                    s.unwrap_or("")
+                )),
+            }
+        }
         NodeKind::Element => {
-            out.push_str(&format!("{indent}<{}>\n", dom.name(node)));
-            let mut attrs: Vec<(&str, &str)> = dom.attrs(node).collect();
+            let ns = dom.namespace(node);
+            let prefix = match ns {
+                Namespace::Html => "",
+                Namespace::Svg => "svg ",
+                Namespace::MathMl => "math ",
+            };
+            out.push_str(&format!("{indent}<{prefix}{}>\n", dom.name(node)));
+            let mut attrs: Vec<(String, &str)> = dom
+                .attrs(node)
+                .map(|(n, v)| (attr_name(n, ns), v))
+                .collect();
             attrs.sort_unstable();
             for (name, value) in attrs {
                 out.push_str(&format!("{indent}  {name}=\"{value}\"\n"));
+            }
+            if let Some(content) = dom.template_content(node) {
+                out.push_str(&format!("{indent}  content\n"));
+                for child in dom.children(content) {
+                    write_node(dom, child, depth + 2, out);
+                }
             }
             for child in dom.children(node) {
                 write_node(dom, child, depth + 1, out);
             }
         }
-        NodeKind::Document => {}
+        NodeKind::Document | NodeKind::Fragment => {}
+    }
+}
+
+/// An attribute's name as html5lib writes it: on SVG and MathML
+/// elements, the XLink, XML and XMLNS ones show their namespace, as
+/// `xlink href`.
+fn attr_name(name: &str, ns: Namespace) -> String {
+    const NAMESPACED: [&str; 11] = [
+        "xlink:actuate",
+        "xlink:arcrole",
+        "xlink:href",
+        "xlink:role",
+        "xlink:show",
+        "xlink:title",
+        "xlink:type",
+        "xml:lang",
+        "xml:space",
+        "xmlns",
+        "xmlns:xlink",
+    ];
+    if ns != Namespace::Html && name == "xmlns" {
+        // The XMLNS namespace, with the local name `xmlns`.
+        "xmlns xmlns".to_owned()
+    } else if ns != Namespace::Html && NAMESPACED.contains(&name) {
+        name.replacen(':', " ", 1)
+    } else {
+        name.to_owned()
     }
 }
 
@@ -200,40 +231,32 @@ mod tests {
         assert_eq!(tests[0].name, "sample.dat #1");
         assert_eq!(tests[0].data, "<p>One<p>Two");
         assert!(tests[0].document.ends_with("    <p>\n      \"Two\""));
-        assert_eq!(tests[0].skip(), None);
         assert_eq!(tests[1].data, "<b id=x class=y>a\nb");
         assert_eq!(tests[1].fragment.as_deref(), Some("td"));
-        assert_eq!(tests[1].skip(), Some(Skip::Fragment));
-        assert_eq!(tests[2].skip(), Some(Skip::ScriptOn));
+        assert_eq!(tests[2].scripting, Some(true));
     }
 
     #[test]
     fn writes_the_same_format() {
         let tests = parse("sample.dat", SAMPLE);
         let dom = Dom::from_html(&tests[0].data);
-        assert_eq!(dump(&dom), tests[0].document);
+        assert_eq!(dump(&dom, Dom::ROOT), tests[0].document);
         let dom = Dom::from_html("<p b=2 a=1>x\ny");
         assert_eq!(
-            dump(&dom),
+            dump(&dom, Dom::ROOT),
             "<html>\n  <head>\n  <body>\n    <p>\n      a=\"1\"\n      b=\"2\"\n      \"x\ny\""
         );
     }
 
     #[test]
-    fn spots_trees_the_tiny_dom_cannot_hold() {
-        for tree in [
-            "<!-- x -->",
-            "<?x ?>",
-            "<!DOCTYPE html>",
-            "  <svg svg>",
-            "  <math math>",
-            "  content",
-        ] {
-            let test = Test {
-                document: format!("<html>\n{tree}"),
-                ..Test::default()
-            };
-            assert_eq!(test.skip(), Some(Skip::Unstored), "{tree}");
-        }
+    fn writes_comments_doctypes_svg_and_templates() {
+        let dom = Dom::from_html(
+            "<!DOCTYPE html><!--a--><svg viewbox=1><path/></svg><template>t</template>",
+        );
+        assert_eq!(
+            dump(&dom, Dom::ROOT),
+            "<!DOCTYPE html>\n<!-- a -->\n<html>\n  <head>\n  <body>\n    <svg svg>\n      \
+             viewBox=\"1\"\n      <svg path>\n    <template>\n      content\n        \"t\""
+        );
     }
 }
