@@ -98,6 +98,12 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "scope" => Pseudo::Root,
         "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
         | "checked" | "disabled" | "enabled" | "placeholder-shown" => Pseudo::Never,
+        // States no element is in when a page first loads, and `:host`,
+        // which only matches a shadow tree's host (PRISM has none). They
+        // must still be known, or `:root, :host { ... }` would be thrown
+        // away whole.
+        "host" | "autofill" | "-webkit-autofill" | "fullscreen" | "modal" | "popover-open"
+        | "user-invalid" | "user-valid" | "playing" | "paused" => Pseudo::Never,
         _ => return None,
     })
 }
@@ -307,6 +313,9 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
             list: forgiving(args),
             zero: name == "where",
         });
+    }
+    if matches!(name.as_str(), "host" | "host-context") {
+        return Some(Pseudo::Never);
     }
     let (from_end, of_type) = match name.as_str() {
         "nth-child" => (false, false),
