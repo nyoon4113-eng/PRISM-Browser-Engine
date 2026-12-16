@@ -24,7 +24,7 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::Selector;
-use crate::sheet::{Decl, Sheet};
+use crate::sheet::{Decl, Decls, Sheet};
 use crate::values::Value;
 use crate::vars::Custom;
 use prism_core::{Map, Set};
@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 struct Entry {
     selector: Arc<Selector>,
-    decls: Arc<[Decl]>,
+    decls: Arc<Decls>,
     author: bool,
     /// Whether the selector looks at siblings or children.
     structural: bool,
@@ -94,7 +94,7 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<[Decl]>, author: bool, order: u64) {
+    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, order: u64) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
@@ -207,7 +207,7 @@ impl Cascade {
         }
         for &n in matched {
             let e = &self.entries[n as usize];
-            for decl in e.decls.iter() {
+            for decl in e.decls.get() {
                 put(decl, level(e.author, false, decl.important));
             }
         }

@@ -16,21 +16,29 @@ use crate::tokens::{Text, Tok};
 /// Blocks are kept flat: a function like `rgb(` or an opening `(`, `[` or
 /// `{` is followed by the tokens inside it and then one [`Tok::Close`].
 pub(crate) fn tokenize(css: &str) -> Vec<Tok> {
-    let mut lexer = Lexer {
-        s: css,
-        b: css.as_bytes(),
-        at: 0,
-    };
     let mut out = Vec::with_capacity(css.len() / 5);
-    lexer.read(&mut out, None);
+    Lexer::new(css).read(&mut out, None);
     out
 }
 
 /// Where the reader is in the text.
-struct Lexer<'a> {
+pub(crate) struct Lexer<'a> {
     s: &'a str,
     b: &'a [u8],
     at: usize,
+}
+
+/// What ended a rule's prelude (see [`Lexer::prelude`]).
+#[derive(Debug, PartialEq)]
+pub(crate) enum End {
+    /// A `{`, which the reader has passed: the rule's block follows.
+    Block,
+    /// The `;` that ends an at-rule with no block.
+    Semicolon,
+    /// The `}` that closes the block the rules are in.
+    Close,
+    /// The end of the text.
+    Eof,
 }
 
 fn newline(b: u8) -> bool {
@@ -60,12 +68,221 @@ static NAME: [bool; 256] = {
     table
 };
 
+/// The byte that closes the block `tok` opens, if it opens one.
+fn closer(tok: &Tok) -> Option<u8> {
+    match tok {
+        Tok::Function(_) | Tok::Open('(') => Some(b')'),
+        Tok::Open('[') => Some(b']'),
+        Tok::Open(_) => Some(b'}'),
+        _ => None,
+    }
+}
+
 /// Whether byte `b` can't appear in an unquoted URL.
 fn bad_in_url(b: u8) -> bool {
     matches!(b, b'\x01'..=b'\x08' | b'\x0B' | b'\x0E'..=b'\x1F' | b'\x7F' | b'"' | b'\'' | b'(')
 }
 
 impl<'a> Lexer<'a> {
+    pub(crate) fn new(css: &'a str) -> Lexer<'a> {
+        Lexer {
+            s: css,
+            b: css.as_bytes(),
+            at: 0,
+        }
+    }
+
+    /// Reads the prelude of the next rule into `out`: the tokens up to its
+    /// `{`, or up to a `;` if it is an at-rule (its first token other than
+    /// spaces is an `@` word). When `nested`, the rules are inside a block
+    /// and a `}` ends them. Spaces and broken tokens before the first real
+    /// token are left out.
+    pub(crate) fn prelude(&mut self, out: &mut Vec<Tok>, nested: bool) -> End {
+        while let Some(b) = self.byte(0) {
+            match b {
+                b'}' if nested => {
+                    self.at += 1;
+                    return End::Close;
+                }
+                b'{' => {
+                    self.at += 1;
+                    return End::Block;
+                }
+                b';' if matches!(out.first(), Some(Tok::AtKeyword(_))) => {
+                    self.at += 1;
+                    return End::Semicolon;
+                }
+                _ => {}
+            }
+            let start = out.len();
+            self.read_one(b, out);
+            if start == 0 && matches!(out.first(), Some(Tok::Space | Tok::Bad)) {
+                out.clear();
+            }
+        }
+        End::Eof
+    }
+
+    /// Reads the rest of a `{` block into `out`, and passes its `}`.
+    pub(crate) fn block(&mut self, out: &mut Vec<Tok>) {
+        self.read(out, Some(b'}'));
+    }
+
+    /// Passes the rest of a `{` block and its `}` without making tokens,
+    /// and gives where the block's inside ends in the text (the end of the
+    /// text if it never closes). Reading the text from where the block
+    /// started up to there gives the same tokens [`Lexer::block`] would.
+    pub(crate) fn pass_block(&mut self) -> usize {
+        self.pass(b'}')
+    }
+
+    /// Where the reader is in the text, in bytes.
+    pub(crate) fn at(&self) -> usize {
+        self.at
+    }
+
+    /// Passes text up to and over the byte `close`, giving where the text
+    /// before it ends. It looks only at what decides where blocks open and
+    /// close: brackets, and the strings, comments, escapes and unquoted
+    /// `url(`s that can hide them. [`Lexer::read`] cuts in the same places.
+    fn pass(&mut self, close: u8) -> usize {
+        while let Some(b) = self.byte(0) {
+            match b {
+                _ if b == close => {
+                    self.at += 1;
+                    return self.at - 1;
+                }
+                b'{' | b'[' | b'(' => {
+                    self.at += 1;
+                    self.pass(match b {
+                        b'{' => b'}',
+                        b'[' => b']',
+                        _ => b')',
+                    });
+                }
+                b'"' | b'\'' => self.pass_string(b),
+                b'/' if self.starts_with(b"/*") => {
+                    self.next(b);
+                }
+                b'\\' | b'\0' => self.pass_word(),
+                _ if name_byte(b) => self.pass_word(),
+                _ => self.at += 1,
+            }
+        }
+        self.at
+    }
+
+    /// Passes a string, as [`Lexer::string`] reads it.
+    fn pass_string(&mut self, quote: u8) {
+        self.at += 1;
+        while let Some(b) = self.byte(0) {
+            match b {
+                _ if b == quote => {
+                    self.at += 1;
+                    return;
+                }
+                _ if newline(b) => return,
+                b'\\' if !self.escape_at(0) => {
+                    self.at += 1;
+                    self.skip_newline_or_space();
+                }
+                b'\\' => self.pass_escape(),
+                _ => self.at += 1,
+            }
+        }
+    }
+
+    /// Passes a `\` and what it escapes, as [`Lexer::escape`] reads it.
+    fn pass_escape(&mut self) {
+        self.at += 1;
+        let hex = self.b[self.at..].iter().take(6);
+        match hex.take_while(|h| h.is_ascii_hexdigit()).count() {
+            0 => self.at = (self.at + 1).min(self.b.len()),
+            digits => {
+                self.at += digits;
+                self.skip_newline_or_space();
+            }
+        }
+    }
+
+    /// Passes a run of name bytes and escapes. What follows it matters only
+    /// if it is an unquoted `url(`, whose text can hold brackets that open
+    /// nothing.
+    fn pass_word(&mut self) {
+        let start = self.at;
+        let mut plain = true;
+        loop {
+            match self.byte(0) {
+                Some(b) if name_byte(b) => self.at += 1,
+                Some(b'\\') if self.escape_at(0) => {
+                    plain = false;
+                    self.pass_escape();
+                }
+                Some(b'\0') => {
+                    plain = false;
+                    self.at += 1;
+                }
+                _ => break,
+            }
+        }
+        if self.at == start {
+            self.at += 1; // A `\` that escapes nothing.
+            return;
+        }
+        if self.byte(0) != Some(b'(') {
+            return;
+        }
+        // A word after `#` or `@` is a hash or at-keyword, not a function.
+        let after = start.checked_sub(1).map(|i| self.b[i]);
+        if !plain {
+            // Rare: read the token itself to learn what its escapes spell.
+            // A `#` or `@` that turns out to start no token is read alone.
+            self.at = if matches!(after, Some(b'#' | b'@')) {
+                start - 1
+            } else {
+                start
+            };
+            while self.at <= start {
+                if let Some(tok) = self.next(self.b[self.at])
+                    && let Some(closer) = closer(&tok)
+                {
+                    self.pass(closer);
+                }
+            }
+            return;
+        }
+        let url = self.b[start..self.at].eq_ignore_ascii_case(b"url")
+            && !matches!(after, Some(b'#' | b'@'));
+        self.at += 1;
+        let gap = self.b[self.at..].iter().take_while(|&&b| space(b)).count();
+        if !url || matches!(self.byte(gap), Some(b'"' | b'\'')) {
+            self.pass(b')');
+            return;
+        }
+        // An unquoted URL, good or bad, runs to its `)`.
+        while let Some(b) = self.byte(0) {
+            match b {
+                b')' => {
+                    self.at += 1;
+                    return;
+                }
+                b'\\' if self.escape_at(0) => self.pass_escape(),
+                _ => self.at += 1,
+            }
+        }
+    }
+
+    /// Reads the token that starts with byte `b` into `out`, followed by
+    /// its block's tokens and a [`Tok::Close`] if it opens a block.
+    fn read_one(&mut self, b: u8, out: &mut Vec<Tok>) {
+        let Some(tok) = self.next(b) else { return };
+        let closer = closer(&tok);
+        out.push(tok);
+        if closer.is_some() {
+            self.read(out, closer);
+            out.push(Tok::Close);
+        }
+    }
     /// The byte `ahead` bytes on, if the text goes that far.
     fn byte(&self, ahead: usize) -> Option<u8> {
         self.b.get(self.at + ahead).copied()
@@ -115,22 +332,12 @@ impl<'a> Lexer<'a> {
                 self.at += 1;
                 return;
             }
-            let Some(tok) = self.next(b) else { continue };
-            let closer = match tok {
-                Tok::Function(_) | Tok::Open('(') => Some(b')'),
-                Tok::Open('[') => Some(b']'),
-                Tok::Open(_) => Some(b'}'),
-                _ => None,
-            };
-            out.push(tok);
-            if closer.is_some() {
-                self.read(out, closer);
-                out.push(Tok::Close);
-            }
+            self.read_one(b, out);
         }
     }
 
     /// Reads the token that starts with byte `b`, or `None` for a comment.
+    #[inline(always)]
     fn next(&mut self, b: u8) -> Option<Tok> {
         // A token like `~=` if `=` follows, else the one-byte `one`.
         let pair = |lexer: &mut Self, two: Tok, one: Tok| {
@@ -481,7 +688,7 @@ impl<'a> Lexer<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::tokenize;
+    use super::{End, Lexer, tokenize};
     use crate::tokens::Tok::{self, *};
 
     fn t(s: &str) -> Text {
@@ -632,5 +839,127 @@ mod tests {
     fn long_names_stay_whole() {
         let long = "--a-name-longer-than-twenty-two-bytes";
         assert_eq!(tokenize(long), [Ident(t(long))]);
+    }
+
+    #[test]
+    fn preludes_and_passed_blocks() {
+        let css = " a b { c: (d}) url(e}) } @x y; @m { f{g:h} } } z";
+        let mut lx = Lexer::new(css);
+        let mut out = vec![];
+        assert_eq!(lx.prelude(&mut out, false), End::Block);
+        assert_eq!(
+            out,
+            [
+                Tok::Ident(t("a")),
+                Tok::Space,
+                Tok::Ident(t("b")),
+                Tok::Space
+            ]
+        );
+        let start = lx.at();
+        let end = lx.pass_block();
+        assert_eq!(&css[start..end], " c: (d}) url(e}) ");
+        let mut block = vec![];
+        Lexer {
+            at: start,
+            ..Lexer::new(css)
+        }
+        .block(&mut block);
+        assert_eq!(tokenize(&css[start..end]), block);
+
+        out.clear();
+        assert_eq!(lx.prelude(&mut out, false), End::Semicolon);
+        assert_eq!(
+            out,
+            [Tok::AtKeyword(t("x")), Tok::Space, Tok::Ident(t("y"))]
+        );
+        out.clear();
+        assert_eq!(lx.prelude(&mut out, false), End::Block);
+        out.clear();
+        assert_eq!(lx.prelude(&mut out, true), End::Block);
+        assert_eq!(out, [Tok::Ident(t("f"))]);
+        assert_eq!(&css[lx.at()..lx.pass_block()], "g:h");
+        out.clear();
+        assert_eq!(lx.prelude(&mut out, true), End::Close);
+        assert!(out.is_empty());
+        out.clear();
+        assert_eq!(lx.prelude(&mut out, false), End::Eof);
+        assert_eq!(out.last(), Some(&Tok::Ident(t("z"))));
+    }
+
+    /// Passes up to `close` by whole tokens, as reading does.
+    fn pass_by_tokens(lx: &mut Lexer, close: u8) -> usize {
+        while let Some(b) = lx.byte(0) {
+            if b == close {
+                lx.at += 1;
+                return lx.at - 1;
+            }
+            if let Some(tok) = lx.next(b)
+                && let Some(closer) = super::closer(&tok)
+            {
+                pass_by_tokens(lx, closer);
+            }
+        }
+        lx.at
+    }
+
+    fn passes_alike(css: &str) {
+        let (mut fast, mut slow) = (Lexer::new(css), Lexer::new(css));
+        let ends = (fast.pass_block(), pass_by_tokens(&mut slow, b'}'));
+        assert_eq!((ends.0, fast.at), (ends.1, slow.at), "passing {css:?}");
+    }
+
+    #[test]
+    fn passing_cuts_where_reading_does() {
+        for css in [
+            "a:b} c",
+            "a: url(x}) } c",
+            "a: url( 'x}' ) } c",
+            "a: URL(x\\)}) } c",
+            "a: #url(x}) } c",
+            "a: @url(x}) } c",
+            "a: myurl(x}) } c",
+            "a: 10url(x}) } c",
+            "a: \\75 rl(x}) } c",
+            "a: u\\72l(x}) } c",
+            "a: #u\\72l(x}) } c",
+            "a: \0url(x}) } c",
+            "a: 'x\\\n}' } c",
+            "a: 'x\\41\n}' } c",
+            "a: 'x\\\r\n}' } c",
+            "a: 'x\n} c",
+            "a: \"x\\\"}\" } c",
+            "a: /* } */ b } c",
+            "a: [ } ] ( } ) } c",
+            "a: ] ) } c",
+            "a: \\\n} c",
+            "a: x\\",
+            "a: 'x\\",
+            "a: url(x\\",
+            "a: \\75 rl(x\\",
+            "a: url(a\\\nb}) } c",
+            "a: url(a b}) } c",
+            "a: url(a\"}) } c",
+            "a: f\\(x}) } c",
+        ] {
+            passes_alike(css);
+        }
+        // Short random texts made of what decides where blocks end.
+        let bytes = b"u r l ( ) { } [ ] \" ' \\ / * # @ 7 5 \n \r \0 a - : ;";
+        let parts: Vec<u8> = bytes.iter().copied().filter(|&b| b != b' ').collect();
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut css = String::new();
+        for _ in 0..200_000 {
+            css.clear();
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let mut r = seed;
+            for _ in 0..(r % 16) + 1 {
+                r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                css.push(char::from(parts[(r >> 33) as usize % parts.len()]));
+            }
+            passes_alike(&css);
+        }
     }
 }
