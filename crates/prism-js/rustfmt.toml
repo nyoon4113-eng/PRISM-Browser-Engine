@@ -1,0 +1,3 @@
+# PRISM JS keeps short items on one line: struct literals, calls and
+# match arms up to the full line width, so the code reads denser.
+use_small_heuristics = "Max"

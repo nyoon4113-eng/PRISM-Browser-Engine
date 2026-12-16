@@ -464,6 +464,9 @@ pub struct BoxStyle {
     pub fixed_table: bool,
     pub caption_bottom: bool,
     pub visible: bool,
+    /// `writing-mode`: 0 for horizontal, else [`crate::vertical::LR`] or
+    /// [`crate::vertical::RL`].
+    pub vertical: u8,
 }
 
 fn kw(v: &Value) -> u8 {
@@ -651,6 +654,7 @@ impl BoxStyle {
             text_align: kw(c.text_align()),
             space,
             rtl: kw(c.direction()) == kw::direction::RTL,
+            vertical: crate::vertical::mode(kw(c.writing_mode())),
             vertical_align: match c.vertical_align() {
                 Value::Keyword(k) => {
                     use kw::vertical_align as v;

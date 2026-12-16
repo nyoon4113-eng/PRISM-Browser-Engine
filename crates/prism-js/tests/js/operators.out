@@ -1,0 +1,28 @@
+9 5 14 3.5 1 49 -1 1 1.5
+2 7 5 -8 56 -4 15 -2147483648 0
+false true true false true false true false false
+true false true false true false false false
+false false true true true true true
+true true true -3 0 12 16 100 NaN 1 0 NaN 0 5 NaN
+a b 0 c 1 0 3
+3
+2
+10
+2.5
+0.5
+0.125
+2
+10
+11
+44
+22
+15
+5
+0 1 2 2 2 1 0 0
+NaN
+4
+13 13 12
+[ 6, 3 ]
+true false true false true
+string undefined 3 y n
+abcd a12 3a 1,23 [object Object]1 12 4 NaN

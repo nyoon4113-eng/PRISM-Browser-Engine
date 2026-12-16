@@ -1,0 +1,37 @@
+# The engine: how the parts plug in
+
+Each stage of PRISM is its own crate, and each one makes plain data for the next: the Tiny DOM's tables, the computed styles, the laid-out boxes, the display list. The `prism-engine` crate is the hub that connects them. It owns one open page, runs the stages in order, and is the one place where the parts that can be swapped plug in.
+
+**How it works**
+
+1. **The stages hand over data, not calls.** HTML becomes the Tiny DOM (`prism-dom`), style writes each element's style record number into it (`prism-css`), layout turns it into boxes (`prism-layout`) and paint turns the boxes into a display list (`prism-paint`). Nothing is copied or wrapped between stages, so the engine adds no work of its own: its speed test draws the same article through the engine and through the stages called by hand, checks that both draw exactly the same items, and prints both times.
+
+2. **Three parts plug in.** Only the parts that have, or will have, more than one version get an interface:
+
+   - **A script engine**, through the `Script` trait: one function, `run`, that runs a script. A script engine reaches the page only through a `Window`, which can print to the console, find an element by its `id`, and give an element's border box or padding box. Nodes are plain numbers, their rows in the Tiny DOM, so the script engine never sees the DOM itself. PRISM JS plugs in this way, and so can any other engine, in a few lines.
+   - **A text shaper**, through layout's `Shaper` trait: the computer's fonts (`prism-text`), or the fixed-width shaper the tests use.
+   - **A renderer**, which takes the display list. The viewer hands it to the GPU stage (`prism-gpu`); a test can just read it.
+
+3. **Style and layout run only when needed.** The engine keeps the last pass's boxes until the page or the window's size changes. When a script reads `offsetWidth` or calls `getBoundingClientRect()`, PRISM JS asks its host through Refraction, the host asks the `Window`, and the `Window` lays the page out only if something changed since the last pass. A script that reads layout thousands of times from a page it has not changed pays for one pass, and each read after it is a lookup. The Tiny DOM's change tracking says whether the page changed.
+
+4. **Each page gets a fresh script engine.** Loading a page makes a new one, so nothing a script leaves behind reaches the next page. The page's inline scripts run in order after it is read, as if each were marked `defer`. A script that throws prints its error to the console and the rest still run. Scripts are given a limit on how much they may run and how much memory they may keep, so a page that loops forever stops instead of freezing the viewer.
+
+5. **Light Trail still replays.** `document.getElementById` asks the host like a layout read does, and its answer goes into the Light Trail the same way, so a recorded run that looks up elements replays exactly without the page.
+
+**What it supports so far**
+
+- Opening a page, running its inline scripts, laying it out for a window size and building its display list.
+- `document.getElementById`, and every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
+- Building without PRISM JS (the `js` feature), with scripts left unrun or run by another engine.
+
+**What it leaves for later**
+
+- Changing the page from scripts (`textContent`, `appendChild`, `style`), events and timers. When they come, a change marks the Tiny DOM, and the next read or frame lays the page out again.
+- Scripts with a `src`, and modules.
+- Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.
+- One Beam Router shared by every stage. With beams on, styling and layout each keep their own.
+
+**How we check it**
+
+- **The engine tests.** A page goes through every stage; scripts find elements and read the right sizes; a thousand layout reads cost one pass; a new window size lays the page out again and the same size does not; failing scripts report and the rest run; every page gets a fresh script engine; and a second, tiny script engine plugs in the same way PRISM JS does.
+- **The speed test** (`cargo bench -p prism-engine --bench frame`). The same article is opened and laid out again at a new width, through the engine and through the stages called by hand, taking turns. Both must draw exactly the same items. It also times thousands of layout reads from a script and the page's own scripts.

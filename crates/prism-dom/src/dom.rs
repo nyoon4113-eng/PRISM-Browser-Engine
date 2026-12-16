@@ -303,6 +303,38 @@ impl Dom {
         })
     }
 
+    /// The node in row `index`, if the page has that many rows. Code that
+    /// keeps nodes as plain numbers, like a script engine, turns them back
+    /// into nodes with this.
+    pub fn node_at(&self, index: u32) -> Option<NodeId> {
+        ((index as usize) < self.kind.len()).then_some(NodeId(index))
+    }
+
+    /// The first element in the page, in document order, whose `id` is `id`.
+    /// It reads the id column straight through, which is much faster than
+    /// walking the tree; only a page with the same id twice is walked, to
+    /// find the first in document order.
+    pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        let id = Some(self.words.find(id)?);
+        let mut found = (0..self.ids.len() as u32)
+            .map(NodeId)
+            .filter(|n| self.ids[n.index()] == id && self.in_page(*n));
+        let first = found.next()?;
+        if found.next().is_none() {
+            return Some(first);
+        }
+        self.descendants(Self::ROOT)
+            .find(|n| self.ids[n.index()] == id)
+    }
+
+    /// Whether `node` is in the page: the document is above it.
+    fn in_page(&self, mut node: NodeId) -> bool {
+        while let Some(up) = self.parent(node) {
+            node = up;
+        }
+        node == Self::ROOT
+    }
+
     pub fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
         // A node has few attributes, so comparing names is quicker than
         // looking the name up among the page's words.

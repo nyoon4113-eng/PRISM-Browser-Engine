@@ -27,6 +27,7 @@ mod style;
 mod table;
 mod text;
 mod tree;
+mod vertical;
 
 pub use block::Floats;
 pub use flex::FlexData;
