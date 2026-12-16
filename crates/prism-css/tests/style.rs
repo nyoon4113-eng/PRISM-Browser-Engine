@@ -333,6 +333,36 @@ fn selectors_match_right_to_left() {
 }
 
 #[test]
+fn rules_filed_by_attribute_root_and_is_still_match() {
+    let (dom, styler) = page(
+        r#"<style>
+            [data-x] { width: 1px }
+            [DATA-Y="b"] { height: 2px }
+            :root { color: red }
+            :is(.a, .b) { margin-top: 3px }
+            :where(.a, #z) { margin-left: 4px }
+            p:hover, :is(:focus) { width: 9px }
+            :not(:hover) > i { margin-bottom: 5px }
+            svg[viewbox] { margin-right: 6px }
+          </style>
+          <p id=p data-x data-y=b class="a b">x <i id=i>i</i></p>
+          <div id=z><svg id=s viewBox="0 0 1 1"></svg></div>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "p", "width"),
+        "1px",
+        ":hover never matches"
+    );
+    assert_eq!(get(&dom, &styler, "p", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "color"), "rgb(255, 0, 0)");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "z", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "i", "margin-bottom"), "5px");
+    assert_eq!(get(&dom, &styler, "s", "margin-right"), "6px");
+}
+
+#[test]
 fn more_specific_selectors_win() {
     let (dom, styler) = page(
         r#"<style>
@@ -795,6 +825,34 @@ fn restyle_touches_only_what_changed() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn restyle_reaches_children_through_custom_properties_and_flex() {
+    let html = r#"<style>
+        .theme { --gap: 7px }
+        p { margin-top: var(--gap, 1px) }
+        .row { display: flex }
+      </style>
+      <div id=a class=theme><p id=p>text</p></div>
+      <div id=r class=row><span id=s>item</span></div>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "s", "display"), "block");
+
+    // Only a custom property changes on the div, yet the p uses it.
+    dom.set_attr(by_id(&dom, "a"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "1px");
+
+    // A flex container's items are block-level; once it stops being
+    // one, the span is inline again.
+    dom.set_attr(by_id(&dom, "r"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "s", "display"), "inline");
 }
 
 #[test]

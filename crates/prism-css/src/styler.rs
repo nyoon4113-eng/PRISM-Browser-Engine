@@ -835,7 +835,15 @@ impl State {
                 .any(|&p| p.inherited() == inherited && old.get(p) != done.style.get(p))
         };
         match () {
-            _ if differs(true) => Reach::Children,
+            // Custom properties are inherited too. Flex and grid make their
+            // children block-level, so a change of `display` between those
+            // and others restyles the children as well.
+            _ if differs(true)
+                || old.vars != done.style.vars
+                || old.lays_out_items() != done.style.lays_out_items() =>
+            {
+                Reach::Children
+            }
             _ if differs(false) => Reach::Borrowers,
             _ => Reach::None,
         }
