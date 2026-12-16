@@ -315,23 +315,23 @@ impl Renderer {
         }
         let s = self.scale();
         // How many rows of each tile show above the bottom edge.
-        let shows: Vec<(u32, u32)> = tiles
-            .iter()
-            .map(|&t| match bottom {
-                Some(b) => {
-                    let rows = (b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32;
-                    (t, rows.min(tile))
-                }
-                None => (t, tile),
-            })
-            .collect();
-        let (whole, cut): (Vec<(u32, u32)>, Vec<(u32, u32)>) =
-            shows.into_iter().partition(|&(_, rows)| rows == tile);
-        let (whole, cut) = match whole.is_empty() {
-            true => (cut, Vec::new()),
-            false => (whole, cut),
+        let rows_shown = |t: u32| match bottom {
+            Some(b) => ((b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32).min(tile),
+            None => tile,
         };
-        let whole: Vec<u32> = whole.into_iter().map(|(t, _)| t).collect();
+        let (mut whole, mut cut, mut shown) = (Vec::new(), Vec::new(), 0);
+        for t in tiles {
+            match rows_shown(t) {
+                rows if rows == tile => whole.push(t),
+                rows => {
+                    cut.push(t);
+                    shown = shown.max(rows);
+                }
+            }
+        }
+        if whole.is_empty() {
+            whole = std::mem::take(&mut cut);
+        }
         let most = LAYER / tile;
         for batch in whole.chunks((most * most) as usize) {
             // Vello draws every pixel of the area it is given, so the
@@ -340,8 +340,6 @@ impl Renderer {
         }
         // The cut tiles go side by side in one row, as tall as the
         // tallest of them shows.
-        let shown = cut.iter().map(|&(_, rows)| rows).max().unwrap_or(tile);
-        let cut: Vec<u32> = cut.into_iter().map(|(t, _)| t).collect();
         for batch in cut.chunks(most as usize) {
             self.draw_batch(gpu, batch, batch.len() as u32, shown);
         }
