@@ -342,6 +342,8 @@ pub struct Engine {
     pub(crate) ray_on: bool,
     /// How many times Glow has entered Ray code.
     pub(crate) ray_runs: u64,
+    /// How many calls ran as Focus code.
+    pub(crate) focus_runs: u64,
     /// A throw on its way out of Ray code, and where Glow continues.
     pub(crate) ray_error: Option<Throw>,
     pub(crate) ray_pc: usize,
@@ -421,6 +423,7 @@ impl Engine {
             feedback_wanted: opts.feedback,
             ray_on: opts.ray && opts.trail != TrailLevel::Full,
             ray_runs: 0,
+            focus_runs: 0,
             ray_error: None,
             ray_pc: 0,
             ray_value: Value::UNDEFINED,
@@ -544,10 +547,16 @@ impl Engine {
         self.feedback_on = self.feedback_wanted && f.warm.get() > 0;
     }
 
-    /// One more call or loop turn of `f`: counts down its warm-up.
+    /// One more call or loop turn of `f`: counts down its warm-up. Every
+    /// [`SETTLE_STEP`](crate::compiler::SETTLE_STEP) turns, a function
+    /// whose every feedback slot has seen a value settles at once: all its
+    /// code has run, so waiting longer would only keep it in Glow.
     #[inline(always)]
     pub(crate) fn warm_tick(&mut self, f: &Func) {
-        let w = f.warm.get();
+        let mut w = f.warm.get();
+        if w > 1 && (w - 1).is_multiple_of(crate::compiler::SETTLE_STEP) && f.slots_seen() {
+            w = 1;
+        }
         if w > 0 {
             f.warm.set(w - 1);
         }
@@ -832,6 +841,13 @@ impl Engine {
                     return Err(
                         self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
                     );
+                }
+                // A number-only function runs as Focus code when it can.
+                if !construct
+                    && let Some(v) = crate::focus::call(self, &func, st.base + args, argc, st.top)
+                {
+                    self.regs[st.base + dst] = v;
+                    return Ok(None);
                 }
                 self.call_checks(st.top)?;
                 let this = if func.arrow {
@@ -1561,25 +1577,48 @@ impl Engine {
     /// without making a string for each side first. `None` when a side is
     /// a long string, which [`Engine::concat`] joins as a rope instead.
     fn short_concat(&mut self, a: Value, b: Value) -> Option<Value> {
-        let mut out = Vec::with_capacity(32);
+        // A short string has at most 24 units and a printed number at most
+        // 25, so both sides always fit in this buffer on the stack.
+        let (mut out, mut len) = ([0u16; 64], 0);
         for v in [a, b] {
-            match v.as_str() {
-                Some(s) if self.heap.str_len(s) > 24 => return None,
-                Some(s) => out.extend_from_slice(&self.heap.flat(s)),
-                None if v.is_num() => out.extend(convert::num_to_string(v.as_num()).encode_utf16()),
-                None => out.extend(self.type_text(v).encode_utf16()),
-            }
+            let (flat, text, mut digits): (Rc<[u16]>, Vec<u16>, _);
+            digits = [0u16; 24];
+            let units: &[u16] = if let Some(s) = v.as_str() {
+                if self.heap.str_len(s) > 24 {
+                    return None;
+                }
+                flat = self.heap.flat(s);
+                &flat
+            } else if let Some(d) =
+                v.is_num().then_some(v.as_num()).and_then(|n| convert::whole_units(n, &mut digits))
+            {
+                d
+            } else {
+                let rust = if v.is_num() {
+                    convert::num_to_string(v.as_num())
+                } else {
+                    self.type_text(v).into()
+                };
+                text = rust.encode_utf16().collect();
+                &text
+            };
+            out[len..len + units.len()].copy_from_slice(units);
+            len += units.len();
         }
-        Some(self.heap.string(&out))
+        Some(self.heap.string(&out[..len]))
     }
 
     #[inline(never)]
     pub(crate) fn add_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        let pa = self.to_primitive(a, false)?;
-        self.temp.push(pa);
-        let pb = self.to_primitive(b, false);
-        self.temp.pop();
-        let pb = pb?;
+        let (pa, pb) = if a.is_obj() || b.is_obj() {
+            let pa = self.to_primitive(a, false)?;
+            self.temp.push(pa);
+            let pb = self.to_primitive(b, false);
+            self.temp.pop();
+            (pa, pb?)
+        } else {
+            (a, b)
+        };
         if pa.is_str() || pb.is_str() {
             if let Some(v) = self.short_concat(pa, pb) {
                 return Ok(v);

@@ -97,12 +97,15 @@ fn main() {
     for (name, split, words) in &shorts {
         let wanted = match *split {
             "box4" => 4,
-            "pair" | "slash" => 2,
+            "pair" | "slash" | "place" => 2,
             "side" | "flex" => 3,
             "border" => 12,
             "font" => 5,
             "background" => 1,
             "animation" => 8,
+            "area" => 4,
+            "template" => 3,
+            "grid" => 6,
             "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };
@@ -255,8 +258,8 @@ fn value_type(words: &[&str]) -> String {
             quoted(&plain)
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
-        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "easing"
-        | "transform" | "origin" | "names" | "count" | "ratio" => {
+        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "areas"
+        | "easing" | "transform" | "origin" | "names" | "count" | "ratio" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),

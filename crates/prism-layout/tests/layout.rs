@@ -60,6 +60,28 @@ fn text_wraps() {
 }
 
 #[test]
+fn long_words_break_anywhere() {
+    // 12 letters of 10px in 50px: five, five and two letters a line. This
+    // used to panic when the word was the last thing on its line.
+    for wrap in ["overflow-wrap:anywhere", "word-break:break-all"] {
+        let (dom, page) = lay_out(
+            &format!("{BASE}<div id=a style='width:50px;{wrap}'>aaaaaaaaaaaa</div>"),
+            false,
+        );
+        assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 50.0, 30.0], "{wrap}");
+    }
+    // A word broken before another one keeps both.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:50px;overflow-wrap:anywhere'>aaaaaaa<span id=b>bb</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
+    assert!(page.rect(select(&dom, "#b")[0]).is_some());
+}
+
+#[test]
 fn inline_block_shrinks() {
     let (dom, page) = lay_out(
         &format!(
@@ -105,6 +127,97 @@ fn grid_tracks() {
     assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 100.0, 20.0]);
     assert_eq!(rect(&dom, &page, "#b"), [110.0, 0.0, 190.0, 20.0]);
     assert_eq!(rect(&dom, &page, "#c"), [0.0, 30.0, 300.0, 5.0]);
+}
+
+#[test]
+fn grid_named_areas() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style=\"display:grid;grid-template:'h h' 10px 'm s' 20px / 100px 200px\"><div id=s style='grid-area:s'></div><div id=h style='grid-area:h'></div><div id=m style='grid-row:m;grid-column:m-start'></div><div id=p style='grid-area:2/1;height:50%'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s"), [100.0, 10.0, 200.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#h"), [0.0, 0.0, 300.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#m"), [0.0, 10.0, 100.0, 20.0]);
+    // A percentage height is of the grid area: half of the 20px row.
+    assert_eq!(rect(&dom, &page, "#p")[3], 10.0);
+}
+
+#[test]
+fn align_content_and_inline_images() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:100px;align-content:center'><div id=a style='height:20px'></div></div><div style='height:50px;align-content:end'>x<span id=b>y</span></div><div style='width:300px'>y<img id=c style='width:20px;height:10px'>y</div><div style='border:1px solid'><div id=e style='height:30px'><div id=d style='margin-top:10px'></div></div></div>"
+        ),
+        false,
+    );
+    // The 20px block sits in the middle of the 100px container.
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    // The line of text sits at the bottom of its 50px block.
+    let b = rect(&dom, &page, "#b");
+    assert_eq!(b[1] + b[3], 150.0);
+    // An image shares the line with the text around it.
+    let c = rect(&dom, &page, "#c");
+    assert!(c[0] > 0.0 && c[1] < 170.0, "{c:?}");
+    // An empty box whose margin joins its parent's sits at the parent's top.
+    assert_eq!(rect(&dom, &page, "#d")[1], rect(&dom, &page, "#e")[1]);
+}
+
+#[test]
+fn absolute_insets_that_cross() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative;width:20px;height:20px'><div id=a style='position:absolute;inset:12px;margin:auto;width:18px;height:18px'></div><div id=b style='position:absolute;inset:10px;width:10px;height:10px;place-self:unsafe center'></div></div><div style='position:relative;width:20px;height:20px;direction:rtl'><div id=c style='position:absolute;inset:12px;margin:auto;width:18px;height:18px'></div></div>"
+        ),
+        false,
+    );
+    // The insets leave no room, so the end inset gives way: the box starts
+    // at the left inset and its auto margins centre it down.
+    assert_eq!(rect(&dom, &page, "#a")[..2], [12.0, 3.0]);
+    // Unsafe centring may move a box past its start inset.
+    assert_eq!(rect(&dom, &page, "#b")[..2], [5.0, 5.0]);
+    // Right to left, the box ends at the right inset instead.
+    assert_eq!(rect(&dom, &page, "#c")[0], -10.0);
+}
+
+#[test]
+fn table_columns_and_rows() {
+    let t = "<table style='border-spacing:0'>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{padding:0}}</style>{t}<tr><td id=a style='width:50px'><div style='width:10px'></div></td></tr></table><div style='width:1px'>{t}<tr><td id=b style='width:50px'><div style='width:10px'></div></td></tr></table></div>{t}<col style='width:70px'><tr><td id=c>x</td><td id=d><div style='width:30px'></div></td></tr></table><table style='border-spacing:0;table-layout:fixed;width:200px'><tr><td id=e style='width:50px'><div style='width:120px'></div></td><td id=f></td></tr></table>{t}<tr><td id=g rowspan=2><div style='height:40px'></div></td><td><div style='height:10px'></div></td></tr><tr id=h><td><div style='height:30px'></div></td></tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 50.0);
+    // A cell's width sets how wide it wants to be, not how narrow it can be.
+    assert_eq!(rect(&dom, &page, "#b")[2], 10.0);
+    // A <col> sets its column's width.
+    assert_eq!(rect(&dom, &page, "#c")[2], 70.0);
+    assert_eq!(rect(&dom, &page, "#d")[2], 30.0);
+    // In fixed layout the first row's widths win and the rest is shared.
+    assert_eq!(rect(&dom, &page, "#e")[2], 50.0);
+    assert_eq!(rect(&dom, &page, "#f")[2], 150.0);
+    // Rows the spanning cell covers keep what they had: it already fits.
+    assert_eq!(rect(&dom, &page, "#h")[3], 30.0);
+}
+
+#[test]
+fn grid_right_to_left_auto_fit_and_baselines() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:100px 200px;width:300px;direction:rtl'><div id=a></div><div id=b></div></div><div style='display:grid;grid-template-columns:repeat(auto-fit,100px);width:400px;justify-content:center'><div id=c></div></div><div style='display:grid;grid-template-columns:50px 50px;align-items:baseline'><div id=d style='height:20px'></div><div id=e style='height:40px'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[0], 200.0);
+    assert_eq!(rect(&dom, &page, "#b")[0], 0.0);
+    // Three empty auto-fit tracks collapse, so the one left is centred.
+    assert_eq!(rect(&dom, &page, "#c")[0], 150.0);
+    // Without text, a box's baseline is its bottom edge.
+    let (d, e) = (rect(&dom, &page, "#d"), rect(&dom, &page, "#e"));
+    assert_eq!(d[1] + d[3], e[1] + e[3]);
 }
 
 #[test]
@@ -178,4 +291,729 @@ fn floats_side_by_side() {
     assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 20.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#b"), [22.0, 0.0, 20.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#c"), [780.0, 0.0, 20.0, 10.0]);
+}
+
+#[test]
+fn empty_boxes_and_reversed_flex_margins() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='border-top:1px solid'><div id=a style='height:0px;margin:10px 0 -5px'></div><div id=b style='height:5px'></div></div><div style='border-top:1px solid'><div id=c style='margin:10px 0 -5px'></div></div><div style='display:flex;flex-direction:column-reverse'><div id=d style='height:90px;margin:10px 0 12px'></div></div><div style='display:flex;flex-direction:column;width:50px'><div id=e style='height:34px;flex:1 1 0'></div></div>"
+        ),
+        false,
+    );
+    // Both margins of an empty box join, and the next box sits below them.
+    let (a, b) = (rect(&dom, &page, "#a"), rect(&dom, &page, "#b"));
+    assert_eq!(a[1], 11.0);
+    assert_eq!(b[1], 6.0);
+    // An empty box sits below its top margin, not its bottom one.
+    assert_eq!(rect(&dom, &page, "#c")[1], 22.0);
+    // Its margins carry on below its parent, so the flex box starts at 17.
+    // Reversed, the bottom margin is the one that leads.
+    assert_eq!(rect(&dom, &page, "#d")[1], 27.0);
+    // A column with no height sizes an item from its flex basis.
+    assert_eq!(rect(&dom, &page, "#e")[3], 0.0);
+}
+
+#[test]
+fn grid_auto_margins_merged_columns_and_keyword_limits() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:100px'><div id=a style='height:10px;margin:0 auto'><div style='width:30px'></div></div></div><table id=b style='border-spacing:9px'><tr><td colspan=2 style='padding:0'></td></tr></table><canvas id=c width=100 height=100 style='width:0px;min-width:min-content'></canvas><div style='float:left'><div id=d style='width:0px;min-width:max-content'>xx</div></div>"
+        ),
+        false,
+    );
+    // Auto margins keep a grid item at its own width and centre it.
+    let a = rect(&dom, &page, "#a");
+    assert_eq!((a[0], a[2]), (35.0, 30.0));
+    // Columns that no cell starts in merge, so one column holds the cell.
+    assert_eq!(rect(&dom, &page, "#b")[2], 18.0);
+    assert_eq!(rect(&dom, &page, "#c")[2], 100.0);
+    // A float sizes to fit a child whose `min-width` is a content size.
+    assert_eq!(rect(&dom, &page, "#d")[2], 20.0);
+}
+
+#[test]
+fn flex_right_to_left_and_wrap_reverse() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;direction:rtl;width:16px'><div id=a style='width:8px;height:6px'></div></div><div style='display:flex;flex-wrap:wrap-reverse;height:10px;width:16px'><div id=b style='width:8px;height:6px;align-self:start'></div><div id=c style='width:8px;height:6px'></div></div><div style='display:flex;flex-wrap:wrap-reverse;position:relative;height:10px;width:16px'><div id=d style='position:absolute;width:8px;height:6px;align-self:start'></div></div>"
+        ),
+        false,
+    );
+    // A right-to-left row starts at the right.
+    assert_eq!(rect(&dom, &page, "#a")[0], 8.0);
+    // `wrap-reverse` turns `flex-start` (the default) over, but not `start`.
+    assert_eq!(rect(&dom, &page, "#b")[1], 6.0);
+    assert_eq!(rect(&dom, &page, "#c")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#d")[1], 16.0);
+}
+
+#[test]
+fn images_take_the_sizes_they_are_given() {
+    let mut dom = Dom::from_html(&format!(
+        "{BASE}<img id=a><img id=b width=32><div style='display:flex;align-items:flex-start'><img id=c style='height:30px'></div>"
+    ));
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    let images = ["#a", "#b", "#c"].map(|s| (select(&dom, s)[0], [16.0, 8.0]));
+    layout.set_images(images.into_iter().collect());
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
+    let size = |sel: &str| {
+        let r = rect(&dom, &page, sel);
+        [r[2], r[3]]
+    };
+    assert_eq!(size("#a"), [16.0, 8.0]);
+    // One of `width` and `height` keeps the picture's ratio.
+    assert_eq!(size("#b"), [32.0, 16.0]);
+    assert_eq!(size("#c"), [60.0, 30.0]);
+}
+
+#[test]
+fn collapsed_borders_split_and_cells_grow_past_their_height() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table id=t style='border-collapse:collapse;border:1px solid'>\
+             <tr><td id=a style='padding:1px;border:3px solid'></td>\
+             <td id=b style='padding:0;height:6px'><div style='height:50px'></div></td></tr></table>"
+        ),
+        false,
+    );
+    // Every edge is 3px wide (the widest border on it): the table keeps
+    // half of its outer edges and each cell half of the edges around it.
+    // So cell a starts 1.5px in and is 1.5 + 1 + 1 + 1.5 = 5px wide.
+    assert_eq!(rect(&dom, &page, "#a")[..3], [1.5, 1.5, 5.0]);
+    // A cell's height is the least it takes: cell b asks for 6px but its
+    // content is 50px tall, plus half of its 1px top and bottom edges.
+    assert_eq!(rect(&dom, &page, "#b")[3], 51.0);
+    // The table keeps half of its widest outer edges: 1.5 + 5 + 2 + 0.5.
+    assert_eq!(rect(&dom, &page, "#t"), [0.0, 0.0, 9.0, 54.0]);
+}
+
+#[test]
+fn wrap_reverse_keeps_each_margin_on_its_own_side() {
+    // The line is 32px tall and starts at the bottom, but the item's top
+    // margin still sits above it (Chrome: y 10, x 20).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;flex-wrap:wrap-reverse'>\
+             <div id=a style='width:5px;height:2px;margin:10px 0 20px 20px'></div></div>\
+             <div style='display:flex;flex-direction:column;flex-wrap:wrap-reverse'>\
+             <div id=b style='width:98px;height:9px;margin:0 4px 0 0'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[..2], [20.0, 10.0]);
+    // A column's lines start at the right; its right margin stays right.
+    assert_eq!(rect(&dom, &page, "#b")[..2], [698.0, 32.0]);
+}
+
+#[test]
+fn aspect_ratio_carries_a_set_size_across() {
+    // Each case is a page Chrome laid out (the random layout checker).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative;width:600px;height:200px'>\
+             <div id=abs style='height:9px;min-height:86px;aspect-ratio:1/1;\
+             position:absolute;left:37px;right:22px'></div></div>\
+             <div style='display:grid;grid-template-columns:5px 10%;grid-template-rows:141px'>\
+             <div id=grid style='width:171px;aspect-ratio:4/1'></div></div>\
+             <div style='display:flex'><div id=row style='height:6px;aspect-ratio:4/3'></div></div>\
+             <div style='display:flex;flex-direction:column'>\
+             <div id=col style='width:49px;height:88px;box-sizing:border-box;\
+             aspect-ratio:4/1;flex:0 0 0'></div></div>"
+        ),
+        false,
+    );
+    // An absolute box keeps the width its height gives, not its insets'.
+    assert_eq!(rect(&dom, &page, "#abs")[2], 86.0);
+    // A grid item with a ratio is not stretched to its row by `normal`.
+    assert_eq!(rect(&dom, &page, "#grid")[3], 42.75);
+    // A flex item's content width comes from its height and ratio.
+    assert_eq!(rect(&dom, &page, "#row")[2], 8.0);
+    // A column item's least height is the one its width gives.
+    assert_eq!(rect(&dom, &page, "#col")[3], 12.25);
+}
+
+#[test]
+fn cells_center_their_content_not_their_set_height() {
+    // Chrome: the cell is 75px tall and its empty content sits in the middle.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='width:57px;border:6px solid'><tr>\
+             <td style='padding:5px;height:65px'><div id=a style='width:5px'></div></td>\
+             </tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 45.5);
+}
+
+#[test]
+fn auto_margins_are_zero_when_a_block_overflows() {
+    // Chrome: a 113px box with `margin-left: auto` in a 70px parent
+    // starts at the parent's left edge.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:70px'>\
+             <div id=a style='width:113px;margin:0 2px 0 auto'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[0], 0.0);
+}
+
+#[test]
+fn a_wide_table_widens_an_empty_auto_column_before_a_fixed_one() {
+    // Chrome: the 72px column keeps its width and the other one takes
+    // the rest of the 328px table.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<table style='width:328px;border:3px solid'><tr>\
+             <td id=a style='padding:0'><div style='height:19px'></div></td>\
+             <td id=b style='padding:5px;width:72px'></td></tr></table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 234.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 82.0);
+}
+
+#[test]
+fn a_spanning_item_grows_rows_up_to_their_limits_first() {
+    // Chrome: the empty first row is already as tall as its item wants
+    // (0px), so the second row takes all 17px the spanning item needs.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;grid-template-columns:12px 113px;gap:12px'>\
+             <div style='height:29px;grid-row:1 / 3'></div><div id=a></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#g")[3], 29.0);
+    assert_eq!(rect(&dom, &page, "#a")[3], 0.0);
+}
+
+#[test]
+fn flex_lines_and_stretch_follow_chrome() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;flex-direction:column;flex-wrap:wrap-reverse;\
+             align-content:end'><div id=a style='width:126px;height:87px'></div></div>\
+             <div style='display:flex;flex-direction:column'>\
+             <div id=b style='height:77px;aspect-ratio:1/1'></div></div>"
+        ),
+        false,
+    );
+    // `end` stays at the right when wrap-reverse turns the lines over.
+    assert_eq!(rect(&dom, &page, "#a")[0], 800.0 - 126.0);
+    // A stretched item fills the line; its margin does not take the room.
+    assert_eq!(rect(&dom, &page, "#b")[2], 800.0);
+}
+
+#[test]
+fn items_crossing_fr_rows_share_by_flex_factor() {
+    // Chrome: the item spans rows of 3fr, 2fr and 3fr, so one fr is
+    // 119 / 8 and the five rows are 193.375px together.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;grid-template-columns:minmax(29px,2fr);\
+             grid-template-rows:3fr;grid-auto-rows:2fr 3fr;align-items:flex-start'>\
+             <div style='width:3px;grid-row:2'></div>\
+             <div style='width:96px;height:119px;grid-column:1;grid-row:span 3'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#g")[3], 193.375);
+}
+
+#[test]
+fn stretch_limits_and_vendor_names_leave_room_for_margins() {
+    // Each box sits in a 100px wide block with 5px margins, so `stretch`
+    // gives a border box 90px wide.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:100px'>\
+             <div id=min style='display:inline-block;margin:5px;width:0;min-width:stretch'></div>\
+             <div id=max style='display:inline-block;margin:5px;width:500px;max-width:stretch'></div>\
+             <div id=webkit style='display:inline-block;margin:5px;width:-webkit-fill-available'></div>\
+             <div id=moz style='display:inline-block;margin:5px;width:-moz-available'></div></div>"
+        ),
+        false,
+    );
+    for id in ["#min", "#max", "#webkit", "#moz"] {
+        assert_eq!(rect(&dom, &page, id)[2], 90.0, "{id}");
+    }
+}
+
+#[test]
+fn keyword_sizes_follow_chrome() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:100px'>\
+             <div id=fit style='display:inline-block;margin:5px;width:0;min-width:fit-content'>\
+             <span style='display:inline-block;width:50px'></span> \
+             <span style='display:inline-block;width:50px'></span></div></div>\
+             <div style='display:flex;max-height:50px'>\
+             <div id=line style='width:10px;height:80px'></div>\
+             <div id=item style='width:10px'></div>\
+             <div id=stretch style='width:10px;height:stretch;margin:5px'></div></div>\
+             <div style='width:50px'><div style='display:inline-block'>\
+             <div id=img style='display:inline-block;width:100%'>\
+             <canvas width=200 height=10 style='display:block;max-width:100%'></canvas></div>\
+             <div style='width:30px;height:1px'></div></div></div>"
+        ),
+        false,
+    );
+    // `fit-content` as a limit (between 50 and 100 here) leaves room for
+    // the box's own margins.
+    assert_eq!(rect(&dom, &page, "#fit")[2], 90.0);
+    // A single line keeps within the container's `max-height`, and items
+    // stretch to it; a `stretch` height fills the line too.
+    assert_eq!(rect(&dom, &page, "#item")[3], 50.0);
+    assert_eq!(rect(&dom, &page, "#stretch")[3], 40.0);
+    // An image with `max-width: 100%` asks for no least width, so its
+    // shrink-to-fit parent fits the 50px it has.
+    assert_eq!(rect(&dom, &page, "#img")[2], 50.0);
+}
+
+#[test]
+fn replaced_boxes_take_stretch_and_keyword_sizes() {
+    // Each canvas is 20 by 10 and sits in a block 200px wide and 100px
+    // high, with 5px margins.
+    let canvas = |id: &str, style: &str| {
+        format!(
+            "<div style='width:200px;height:100px'><canvas id={id} width=20 height=10 \
+             style='display:block;margin:5px;{style}'></canvas></div>"
+        )
+    };
+    let html = [
+        canvas("height", "height:stretch"),
+        canvas("min", "height:0;min-height:stretch"),
+        canvas("keyword", "width:max-content;height:100%"),
+    ]
+    .concat();
+    let (dom, page) = lay_out(&format!("{BASE}{html}"), false);
+    // `stretch` fills the height less the margins; the ratio sets the width.
+    assert_eq!(rect(&dom, &page, "#height")[2..], [180.0, 90.0]);
+    // A height raised by its limit carries over to the width too.
+    assert_eq!(rect(&dom, &page, "#min")[2..], [180.0, 90.0]);
+    // A content-keyword width comes from the height and the ratio.
+    assert_eq!(rect(&dom, &page, "#keyword")[2..], [200.0, 100.0]);
+}
+
+#[test]
+fn a_spanning_cell_shares_its_width_like_a_table() {
+    // Two fixed 100px columns; the spanning cell needs 300px. Its width is
+    // shared as a table's would be: both columns grow to their 100px, and
+    // the rest is split by width, so they stay equal (146 each).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{padding:0}} td>div{{display:inline-block;height:1px}}</style>\
+             <table style='border-spacing:8px'><tr>\
+             <td id=a style='width:100px'><div style='width:50px'></div> \
+             <div style='width:50px'></div></td>\
+             <td id=b style='width:100px'><div style='width:100px'></div></td>\
+             <td style='width:20px'></td></tr>\
+             <tr><td colspan=2 style='width:260px'><div style='width:300px'></div></td></tr>\
+             </table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 146.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 146.0);
+}
+
+#[test]
+fn empty_columns_merge_unless_a_col_gives_them_a_width() {
+    // `colspan=10` with nothing else in those columns makes one column,
+    // and it stays free to grow, though the cell has a width. A `<col>`
+    // with a width keeps its columns: ten of them, 30px each.
+    let row = "<tr><td id=a></td><td></td></tr>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>td{{width:50px;height:5px;padding:0}} table{{border-spacing:20px}}</style>\
+             <table id=t1 style='width:400px'><tr><td colspan=10 id=s></td><td></td></tr></table>\
+             <table id=t2><col span=10 style='width:30px'>{row}</table>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s")[2], 290.0);
+    assert_eq!(rect(&dom, &page, "#t2")[2], 560.0);
+}
+
+#[test]
+fn fixed_tables_give_percent_columns_their_padding() {
+    // 136px to share: each percentage column wants its share plus 12px of
+    // padding (46, 32.4, 25.6), and the 32px left over goes by those
+    // widths. A 0px column grows only when nothing else can.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>table{{table-layout:fixed;border-spacing:8px}} td{{height:5px}}</style>\
+             <table style='width:168px'><tr><td id=a style='width:25%;padding:6px'></td>\
+             <td id=b style='width:15%;padding:6px'></td>\
+             <td id=c style='width:10%;padding:6px'></td></tr></table>\
+             <table style='width:124px'><tr><td id=z style='width:0;padding:0'></td>\
+             <td id=p style='width:50%;padding:0'></td></tr></table>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2].round();
+    assert_eq!([w("#a"), w("#b"), w("#c")], [60.0, 42.0, 33.0]);
+    assert_eq!([w("#z"), w("#p")], [0.0, 100.0]);
+}
+
+#[test]
+fn flex_items_line_up_by_first_and_last_baselines() {
+    // The inner row-reverse container's first baseline is its leftmost
+    // item's (30px down) and its last baseline its rightmost item's (10px
+    // down). `last baseline` lines the 20px item up with the 10px one.
+    let inner = "<div class=i id=IN><div style='font-size:10px'><span></span></div>\
+                 <div style='font-size:30px'><span></span></div></div>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.t{{display:flex;line-height:0;font-size:20px}}\
+             .i{{display:flex;flex-direction:row-reverse}}\
+             span{{display:inline-block;width:1em;height:1em}}</style>\
+             <div class=t style='align-items:baseline'><div id=a><span></span></div>{}</div>\
+             <div class=t style='align-items:last baseline'><div id=b><span></span></div>{}</div>",
+            inner.replace("IN", "i1"),
+            inner.replace("IN", "i2")
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1];
+    assert_eq!([y("#a") - y("#i1"), y("#i2") - y("#b")], [10.0, 10.0]);
+}
+
+#[test]
+fn auto_margins_beside_a_float_use_the_room_the_float_leaves() {
+    // A 40px box that makes its own layout context sits beside a 20px right
+    // float in a 90px-wide line, leaving 70px. Auto margins share what is left
+    // of that 70px, not of the whole line (CSS 2 section 10.3.3).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.c{{width:90px;padding:5px}}\
+             .f{{float:right;width:20px;height:40px}}\
+             .b{{display:flow-root;width:40px;height:10px}}</style>\
+             <div class=c><div class=f></div>\
+             <div class=b id=a style='margin:0 auto'></div>\
+             <div class=b id=b style='margin-left:auto'></div>\
+             <div class=b id=c style='margin-right:auto'></div></div>"
+        ),
+        false,
+    );
+    let x = |id: &str| rect(&dom, &page, id)[0];
+    assert_eq!([x("#a"), x("#b"), x("#c")], [20.0, 35.0, 5.0]);
+}
+
+#[test]
+fn grid_items_shrink_to_their_minimum_contribution() {
+    // A track whose least size is `auto` takes the item's minimum
+    // contribution: its content size held to what a fixed track allows,
+    // `min-width` when set, or 0 for a box that scrolls along that axis.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;width:300px;font-size:20px}}\
+             span{{display:inline-block;width:100px;height:30px}}</style>\
+             <div class=g style='grid-template-columns:minmax(auto,40px)'>\
+             <div id=a><span></span></div></div>\
+             <div class=g style='grid-template-columns:repeat(2,minmax(auto,0px))'>\
+             <div id=b style='min-width:10px'><span></span></div>\
+             <div id=c style='overflow-x:hidden'><span></span></div></div>\
+             <div class=g style='grid-template-rows:minmax(auto,10px)' id=d>\
+             <div><span></span></div></div>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    assert_eq!([w("#a"), w("#b"), w("#c")], [40.0, 10.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
+}
+
+#[test]
+fn grid_auto_placement_counts_row_items_and_named_spans() {
+    // Items on a fixed row widen the grid before the others are placed, so
+    // #d fits beside #a in the first row. `span line` alone is one track;
+    // `span 2 line` from line 1 runs to the second line called `line`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-rows:50px;grid-auto-columns:100px}}</style>\
+             <div class=g><div id=a style='grid-row:1/span 2'></div>\
+             <div style='grid-row:2/span 2'></div><div style='grid-row:1/span 3'></div>\
+             <div id=d></div></div>\
+             <div class=g style='grid-template-columns:50px [line] 100px 20px [line]'>\
+             <div id=e style='grid-column:span line'></div>\
+             <div id=f style='grid-row:2;grid-column:1/span 2 line'></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!([r("#d")[0], r("#d")[1] - r("#a")[1]], [100.0, 0.0]);
+    assert_eq!([r("#e")[2], r("#f")[2]], [50.0, 170.0]);
+}
+
+#[test]
+fn spanning_items_grow_min_content_tracks_before_max_content_ones() {
+    // The item's least width (80) is shared by both tracks first; only the
+    // track that may reach max-content grows on to fit its full 110.
+    let item = "<div style='grid-column:span 2'><span></span><span class=w></span></div>\
+                <div id=IN style='grid-column:2'></div>";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-rows:10px}}\
+             span{{display:inline-block;width:30px;height:5px}}.w{{width:80px}}</style>\
+             <div style='width:10px'><div class=g style='grid-template-columns:\
+             minmax(min-content,50px) minmax(max-content,140px)'>{}</div></div>\
+             <div style='width:105px'><div class=g style='grid-template-columns:\
+             minmax(50px,min-content) minmax(40px,max-content)'>{}</div></div>",
+            item.replace("IN", "a"),
+            item.replace("IN", "b")
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    assert_eq!([w("#a"), w("#b")], [70.0, 55.0]);
+}
+
+#[test]
+fn grid_tracks_align_safely_and_within_a_clamped_height() {
+    // Tracks wider than the grid: `center` lets them spill out at both
+    // sides, `safe center` keeps them at the start. A `max-height` that
+    // cuts the rows short leaves negative room to align them in too.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;width:60px;grid-template-columns:50px 50px;\
+             grid-auto-rows:20px}}</style>\
+             <div class=g style='justify-content:center'><div id=a></div></div>\
+             <div class=g style='justify-content:safe center'><div id=b></div></div>\
+             <div class=g style='align-content:end;grid-template-rows:50px 50px;max-height:40px'>\
+             <div id=c></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!([r("#a")[0], r("#b")[0]], [-20.0, 0.0]);
+    let grid_top = r("#b")[1] + 20.0;
+    assert_eq!(r("#c")[1] - grid_top, -60.0);
+}
+
+#[test]
+fn grid_items_line_up_by_their_last_baselines() {
+    // #a has 20px below its last line and #b none, so #b moves up from the
+    // end of the row by 20px and the two last baselines meet.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-auto-flow:column;align-items:last baseline;\
+             font-size:0;line-height:0}}span{{display:inline-block;width:10px}}</style>\
+             <div class=g id=g><div id=a style='padding-bottom:20px'>\
+             <span style='height:10px'></span></div>\
+             <div id=b><span style='height:30px'></span></div></div>"
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, "#g")[1];
+    assert_eq!(
+        [y("#a"), y("#b"), rect(&dom, &page, "#g")[3]],
+        [20.0, 0.0, 50.0]
+    );
+}
+
+#[test]
+fn grid_self_start_follows_the_item_and_safe_keeps_to_the_start() {
+    // #a runs right to left, so its self-start is the right edge of its
+    // 100px column. #b is 150px wide in a 100px column: plain center
+    // spills 25px past both edges, safe center keeps it at the start.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-columns:100px 100px;width:200px}}\
+             .g div{{height:10px}}</style>\
+             <div class=g id=g><div id=a style='direction:rtl;width:20px;justify-self:self-start'></div>\
+             <div style='width:20px'></div>\
+             <div id=b style='width:150px;justify-self:center'></div><div></div>\
+             <div id=c style='width:150px;justify-self:safe center'></div></div>"
+        ),
+        false,
+    );
+    let x = |id: &str| rect(&dom, &page, id)[0] - rect(&dom, &page, "#g")[0];
+    assert_eq!([x("#a"), x("#b"), x("#c")], [80.0, -25.0, 0.0]);
+}
+
+#[test]
+fn transforms_hold_fixed_boxes_and_grid_children_start_at_the_content_corner() {
+    // #f is fixed inside a transformed box, so its 100% is that box's
+    // 150px, not the window. #s is held by #o, outside the grid, so it
+    // starts where the grid's content does: 5px border plus 15px padding.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=t style='width:150px;height:150px;transform:translate(10px,20px)'>\
+             <div id=f style='position:fixed;width:100%;height:10px'></div></div>\
+             <div id=o style='position:relative'><div id=g style='display:grid;\
+             border:5px solid;padding:10px 15px'><div id=s style='position:absolute;\
+             width:10px;height:10px'></div></div></div>"
+        ),
+        false,
+    );
+    let r = |id: &str| rect(&dom, &page, id);
+    assert_eq!(
+        [r("#f")[2], r("#s")[0] - r("#o")[0], r("#s")[1] - r("#o")[1]],
+        [150.0, 20.0, 15.0]
+    );
+}
+
+#[test]
+fn flexible_rows_count_small_factors_as_one_and_obey_max_height() {
+    // #g has no height, so 1fr is the largest base / factor with factors
+    // under 1 counting as 1: 10, giving rows of 10 and 20. #h would be 10
+    // and 40 tall but its max-height is 37, so the rows share 37 instead.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-rows:minmax(10px,.5fr) minmax(10px,2fr)}}\
+             .h{{display:grid;grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);max-height:37px}}\
+             </style><div class=g><div id=a></div><div id=b></div></div>\
+             <div class=h><div id=c></div><div id=d></div></div>"
+        ),
+        false,
+    );
+    let h = |id: &str| rect(&dom, &page, id)[3];
+    assert_eq!(
+        [h("#a"), h("#b"), h("#c"), h("#d")],
+        [10.0, 20.0, 10.0, 27.0]
+    );
+}
+
+#[test]
+fn auto_fill_rows_use_percentage_max_heights_and_percentage_padding() {
+    // #g may be 80% of 250px tall, so four 50px rows fit and the item in
+    // the last one starts 150px down. #h may be 200px tall counting its
+    // padding, 10% of 300px on each side, so 140px holds two rows.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>.g{{display:grid;grid-template-rows:repeat(auto-fill,50px)}}\
+             .i{{grid-row:-2;height:10px}}</style>\
+             <div style='height:250px'><div class=g id=g style='max-height:80%'>\
+             <div class=i id=a></div></div></div>\
+             <div style='width:300px'><div class=g id=h style='max-height:200px;\
+             box-sizing:border-box;padding:10%'><div class=i id=b></div></div></div>"
+        ),
+        false,
+    );
+    let y = |id: &str, g: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, g)[1];
+    assert_eq!([y("#a", "#g"), y("#b", "#h")], [150.0, 80.0]);
+}
+
+/// The fixed font, except that every `X` comes from a second, taller font
+/// (ascent and descent both the font size), like a fallback font.
+struct TallX;
+
+impl prism_layout::Shaper for TallX {
+    fn shape(&self, text: &str, runs: &[prism_layout::Run], rtl: bool) -> prism_layout::Shaped {
+        let mut out = prism_layout::Fixed.shape(text, runs, rtl);
+        out.fonts.push(1);
+        for g in &mut out.glyphs {
+            if g.id == 'X' as u32 {
+                g.font = 1;
+            }
+        }
+        out
+    }
+
+    fn metrics(&self, font: &prism_layout::Font) -> prism_layout::Metrics {
+        prism_layout::Fixed.metrics(font)
+    }
+
+    fn face_metrics(&self, face: u32, size: f32) -> Option<prism_layout::Metrics> {
+        (face == 1).then_some(prism_layout::Metrics {
+            ascent: size,
+            descent: size,
+            line_gap: 0.0,
+            x_height: size / 2.0,
+        })
+    }
+}
+
+#[test]
+fn normal_lines_grow_to_fit_fallback_fonts() {
+    let html = "<style>body{margin:0;font-size:10px}.set{line-height:10px}</style>\
+                <div id=a>aX</div><div id=b>ab</div><div id=c class=set>aX</div>\
+                <div id=d class=set>a<span style='line-height:normal'>X</span></div>";
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    layout.set_shaper(std::sync::Arc::new(TallX));
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
+    let h = |sel| rect(&dom, &page, sel)[3];
+    // The X's font reaches 10px above and below the baseline: 20px.
+    assert_eq!(h("#a"), 20.0);
+    // Letters from the box's own font leave the line as it was.
+    assert_eq!(h("#b"), 10.0);
+    // A set line height keeps the line to it.
+    assert_eq!(h("#c"), 10.0);
+    // A span with `normal` grows the line around its own baseline:
+    // 8px above the baseline and 2px below from the strut, 10 and 10
+    // from the X.
+    assert_eq!(h("#d"), 20.0);
+}
+
+#[test]
+fn check_boxes_and_radio_buttons_are_small_squares() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<input type=checkbox id=c><input type=Radio id=r><input id=t>"),
+        false,
+    );
+    let [_, _, cw, ch] = rect(&dom, &page, "#c");
+    assert_eq!([cw, ch], [13.0, 13.0]);
+    let [_, _, rw, rh] = rect(&dom, &page, "#r");
+    assert_eq!([rw, rh], [13.0, 13.0]);
+    // A text field is as tall as Chrome's.
+    assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
+}
+
+#[test]
+fn buttons_lay_out_their_own_content() {
+    // A 13.333px line inside 1px padding and a 2px border, as wide as
+    // its words plus 6px padding and the border on each side.
+    let (dom, page) = lay_out(&format!("{BASE}<button>xx</button>"), false);
+    let [_, _, w, h] = rect(&dom, &page, "button");
+    assert!((h - (13.333 + 6.0)).abs() < 0.01, "{h}");
+    assert!((w - (2.0 * 13.333 + 16.0)).abs() < 0.01, "{w}");
+}
+
+#[test]
+fn odd_leading_goes_below_the_letters() {
+    // 10px letters reach 8px above the baseline and 2px below; the one
+    // spare pixel of an 11px line goes below, so the baseline is 8px down.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:11px}\
+         span{display:inline-block;width:5px;height:5px}</style><div><span></span></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "span")[1], 3.0);
+    assert_eq!(rect(&dom, &page, "div")[3], 11.0);
+}
+
+#[test]
+fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
+    // A check box's baseline is its border's bottom, so only its 3px
+    // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
+    // A field's baseline is its text's, 6px above its bottom.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><input></div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
+    assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
+}
+
+#[test]
+fn an_inline_with_a_block_inside_covers_the_block() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<a id=a><div id=d>xx</div></a><b id=b>xx<div>yy</div></b>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), rect(&dom, &page, "#d"));
+    // Text before the block counts too: two 10px lines.
+    assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
 }

@@ -164,3 +164,24 @@ fn colors_settle_after_warm_up() {
     .expect("runs");
     assert_eq!(colors_of(&vm, "Sub"), "int, int");
 }
+
+#[test]
+fn colors_settle_early_once_all_code_has_run() {
+    let step = prism_js::compiler::SETTLE_STEP;
+    // Every instruction of `t` has run after SETTLE_STEP calls, so its
+    // colors settle there and a later decimal is not recorded.
+    let (mut vm, _) = common::engine(Options::default());
+    vm.run(&format!(
+        "function t(a) {{ return a - 1 }} for (let i = 0; i < {step} + 500; i++) t(i); t(0.5)"
+    ))
+    .expect("runs");
+    assert_eq!(colors_of(&vm, "Sub"), "int, int");
+    // Here one branch has never run, so `t` keeps warming up.
+    let (mut vm, _) = common::engine(Options::default());
+    vm.run(&format!(
+        "function t(a, s) {{ if (s) return a * 2; return a - 1 }}
+         for (let i = 0; i < {step} + 500; i++) t(i, false); t(0.5, false)"
+    ))
+    .expect("runs");
+    assert_eq!(colors_of(&vm, "Sub"), "int|num, int");
+}

@@ -20,3 +20,13 @@ like.push = Array.prototype.push;
 console.log(like.push("d", "e"), like.length, like[4]);
 const nolen = { push: Array.prototype.push };
 console.log(nolen.push(1), nolen.length, [].indexOf(1, { valueOf() { throw "never" } }));
+const t = "abcab-abcabc";
+console.log(t.indexOf("abc"), t.indexOf("abc", 1), t.indexOf("abc", 7), t.indexOf("c", 11), t.indexOf("cc"), t.indexOf("", 3), t.indexOf("", 99), t.indexOf("abcabc", 6), t.indexOf("abcabcd"), "".indexOf(""), "".indexOf("a"));
+const nums = [0, -0, 7, -7, 9007199254740991, -9007199254740991, 9007199254740992, 1e21, 0.5, -1.25, 1e-7, NaN, Infinity, -Infinity];
+let joined = "";
+for (let i = 0; i < nums.length; i++) joined = joined + nums[i] + "|" + ("" + nums[i]) + " ";
+console.log(joined, true + "", null + "", undefined + "!");
+let w = "", w2 = "y";
+for (let i = 0; i < 24; i++) { w = w + "x"; w2 = w2 + "y"; }
+console.log((w + -1.7976931348623157e308).length, (-0.0000012345678901234567 + w).length, (w + w).length, (w2 + 1).length, (w + "z" + w2).length);
+const u = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxabxxxxxxxxxxxxxaabxxxxxxxabc"; console.log(u.indexOf("ab"), u.indexOf("ab", 41), u.indexOf("ab", 43), u.indexOf("aab"), u.indexOf("abc"), u.indexOf("bc"), u.indexOf("xa"), u.indexOf("xab", 50), u.indexOf("abcd"), u.indexOf("c"), u.indexOf("xxxxxxxxxxxxxa"), u.indexOf("cx"), u.indexOf("bc", 66), u.indexOf("bc", 67));
