@@ -1048,6 +1048,21 @@ fn old_attributes_style_their_elements() {
 }
 
 #[test]
+fn a_pseudo_element_needs_a_rule_that_sets_content() {
+    let (dom, styler) = page(
+        r#"<style>
+          *::before { padding-left: 2px }
+          #a::before { --t: "v"; content: var(--t) }
+        </style>
+        <p id=a>a</p><p id=b>b</p>"#,
+    );
+    let (before, text) = styler.pseudo(&dom, by_id(&dom, "a"), BEFORE).unwrap();
+    assert_eq!(text, "v");
+    assert_eq!(before.value("padding-left").as_deref(), Some("2px"));
+    assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
+}
+
+#[test]
 fn before_and_after_get_their_own_style_and_text() {
     let (dom, styler) = page(
         r#"<style>

@@ -406,6 +406,11 @@ impl Styler {
             return None;
         }
         let declared = st.cascade.values(&matched, &[], &[]);
+        // `content` starts as `normal` and is not inherited, so with no
+        // rule setting it there is no box, whatever else the rules say.
+        // Pages like `*::before { box-sizing: border-box }` match every
+        // element, so this skips a whole style for most of them.
+        declared[Prop::Content as usize]?;
         let custom = st.cascade.vars(&matched, &[]);
         let own = &st.records[dom.style(el)? as usize].0;
         let style = ComputedStyle::compute(&declared, &custom, own, false, &st.env);
