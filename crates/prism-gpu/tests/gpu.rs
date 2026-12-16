@@ -58,16 +58,22 @@ impl Screen {
     }
 
     fn with(list: Arc<DisplayList>) -> Screen {
+        Screen::sized(list, SIZE)
+    }
+
+    /// A screen `size` pixels big; as wide as [`SIZE`], so [`at`] can
+    /// find its pixels.
+    fn sized(list: Arc<DisplayList>, size: [u32; 2]) -> Screen {
         let gpu = gpu();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer =
-            Renderer::new(gpu, FontDb::shared(), format, SIZE, 1.0).expect("vello starts");
+            Renderer::new(gpu, FontDb::shared(), format, size, 1.0).expect("vello starts");
         renderer.show(list);
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("screen"),
             size: wgpu::Extent3d {
-                width: SIZE[0],
-                height: SIZE[1],
+                width: size[0],
+                height: size[1],
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -277,6 +283,33 @@ fn a_tile_left_empty_shows_the_page_background() {
     s.renderer.show(list(RESET, false));
     s.draw(0.0);
     assert_pixel(&s.pixels(), 5, 5, WHITE);
+}
+
+#[test]
+fn the_first_frame_draws_tiles_only_down_to_the_screens_edge() {
+    let _turn = turn();
+    // Blue to 280 pixels down, red below: the second row of tiles, 256
+    // to 512, shows only its top 44 pixels on a screen 300 tall.
+    let page = list(
+        &format!(
+            "{RESET}<div style='height:280px;background:blue'></div>\
+             <div style='height:300px;background:red'></div>"
+        ),
+        false,
+    );
+    let mut s = Screen::sized(page, [SIZE[0], 300]);
+    assert_eq!(s.draw(0.0), 4);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 270, BLUE);
+    assert_pixel(&p, 5, 299, RED);
+    // The next frame draws the two cut tiles whole, and then all is done.
+    assert_eq!(s.draw(0.0), 2);
+    assert_eq!(s.draw(0.0), 0);
+    // Their lower parts were drawn, not kept from the first frame.
+    assert_eq!(s.draw(200.0), 0);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 70, BLUE);
+    assert_pixel(&p, 5, 290, RED);
 }
 
 #[test]
