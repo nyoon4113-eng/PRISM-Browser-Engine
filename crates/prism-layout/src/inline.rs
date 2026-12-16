@@ -619,9 +619,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         (left, avail) = room(lb.y, &floats);
                         continue;
                     }
-                    if let Some(split) = emergency(cx, p, &items, avail) {
-                        let rest = items.split_off(split.0);
-                        let mut rest = rest;
+                    // Cut the line, and cut again while what is left is
+                    // still too wide: a long word can fill many lines.
+                    let mut cut_any = false;
+                    while let Some(split) = emergency(cx, p, &items, avail) {
+                        let mut rest = items.split_off(split.0);
                         if let Some((cut, tail)) = split.1 {
                             items.push(cut);
                             rest[0] = tail;
@@ -630,6 +632,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         items = rest;
                         line_w = items.iter().map(|it| it.w).sum();
                         (left, avail) = room(lb.y, &floats);
+                        cut_any = true;
+                        if line_w <= avail + 0.01 {
+                            break;
+                        }
+                    }
+                    if cut_any {
                         continue;
                     }
                 }
@@ -829,7 +837,9 @@ fn emergency(
             w: it.w - cw,
             ..it.clone()
         };
-        return Some((j + 1, Some((head, tail))));
+        // The line ends before item `j`: its head stays on this line and
+        // its tail starts the next one.
+        return Some((j, Some((head, tail))));
     }
     None
 }

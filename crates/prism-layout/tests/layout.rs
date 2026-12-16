@@ -60,6 +60,28 @@ fn text_wraps() {
 }
 
 #[test]
+fn long_words_break_anywhere() {
+    // 12 letters of 10px in 50px: five, five and two letters a line. This
+    // used to panic when the word was the last thing on its line.
+    for wrap in ["overflow-wrap:anywhere", "word-break:break-all"] {
+        let (dom, page) = lay_out(
+            &format!("{BASE}<div id=a style='width:50px;{wrap}'>aaaaaaaaaaaa</div>"),
+            false,
+        );
+        assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 50.0, 30.0], "{wrap}");
+    }
+    // A word broken before another one keeps both.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:50px;overflow-wrap:anywhere'>aaaaaaa<span id=b>bb</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
+    assert!(page.rect(select(&dom, "#b")[0]).is_some());
+}
+
+#[test]
 fn inline_block_shrinks() {
     let (dom, page) = lay_out(
         &format!(
