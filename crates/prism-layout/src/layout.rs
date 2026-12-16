@@ -21,7 +21,7 @@
 
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
-use crate::tree::{ABS, Boxes, FLOAT, IFC, Kind, NONE};
+use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE};
 use crate::{block, flex, grid, inline, table};
 use prism_core::Map;
 use std::sync::Arc;
@@ -370,8 +370,18 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             };
             let out = v.set(b);
             out.h = h;
-            out.baseline = f32::NAN;
-            out.last_baseline = f32::NAN;
+            // A field's text sits on a baseline 6px above its content's
+            // bottom in Chrome: 3px of the font's descent, then the 1px
+            // padding and 2px border its 21px height includes.
+            // A check box's is its border's bottom.
+            out.baseline = if d.has(FIELD) {
+                h - out.padding[2] - out.border[2] - 6.0
+            } else if d.has(CHECK) {
+                h
+            } else {
+                f32::NAN
+            };
+            out.last_baseline = out.baseline;
             out.mt = Collapse::of(out.margin[0]);
             out.mb = Collapse::of(out.margin[2]);
         }

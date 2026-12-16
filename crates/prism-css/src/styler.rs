@@ -664,9 +664,10 @@ impl State {
             text => Declarations::parse(text),
         };
         let compute = |matched: &[u32], inline: &[Decl]| {
-            let declared = self.cascade.values(matched, &hint_decls.0, inline);
+            let (declared, customs) = self.cascade.values(matched, &hint_decls.0, inline);
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
+                &customs,
                 parent_style,
                 root,
                 &self.env,

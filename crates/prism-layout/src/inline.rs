@@ -16,7 +16,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, set_width, sides,
     used_height,
 };
-use crate::style::{BoxStyle, LEFT, Size, VAlign};
+use crate::style::{BoxStyle, LEFT, LineHeight, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
 use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
 use prism_css::kw;
@@ -413,20 +413,31 @@ struct BoxMetrics {
     /// Ascent and descent of its font.
     a: f32,
     d: f32,
-    /// Half the leading: (line height - (a + d)) / 2.
-    half_leading: f32,
+    /// The leading (line height - (a + d)) split above and below the
+    /// letters. Browsers floor the top half to a whole pixel and give the
+    /// rest to the bottom, so 1px of leading all goes below.
+    lead_above: f32,
+    lead_below: f32,
     x_height: f32,
     font_size: f32,
     line_height: f32,
 }
 
+/// Splits `leading` into the space above the letters and below them.
+fn split_leading(leading: f32) -> (f32, f32) {
+    let above = (leading / 2.0).floor();
+    (above, leading - above)
+}
+
 fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
     let m: Metrics = cx.shaper.metrics(&s.font);
     let lh = s.line_height_px(m.normal_line());
+    let (lead_above, lead_below) = split_leading(lh - (m.ascent + m.descent));
     BoxMetrics {
         a: m.ascent,
         d: m.descent,
-        half_leading: (lh - (m.ascent + m.descent)) / 2.0,
+        lead_above,
+        lead_below,
         x_height: m.x_height,
         font_size: s.font.size,
         line_height: lh,
@@ -455,6 +466,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         open: Vec::new(),
         first: true,
         root,
+        face_metrics: p
+            .shaped
+            .fonts
+            .iter()
+            .any(|&f| cx.shaper.face_metrics(f, 1.0).is_some()),
+        used: Vec::new(),
     };
     let mut items: Vec<Item> = Vec::new();
     let mut i = 0;
@@ -602,9 +619,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         (left, avail) = room(lb.y, &floats);
                         continue;
                     }
-                    if let Some(split) = emergency(cx, p, &items, avail) {
-                        let rest = items.split_off(split.0);
-                        let mut rest = rest;
+                    // Cut the line, and cut again while what is left is
+                    // still too wide: a long word can fill many lines.
+                    let mut cut_any = false;
+                    while let Some(split) = emergency(cx, p, &items, avail) {
+                        let mut rest = items.split_off(split.0);
                         if let Some((cut, tail)) = split.1 {
                             items.push(cut);
                             rest[0] = tail;
@@ -613,6 +632,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         items = rest;
                         line_w = items.iter().map(|it| it.w).sum();
                         (left, avail) = room(lb.y, &floats);
+                        cut_any = true;
+                        if line_w <= avail + 0.01 {
+                            break;
+                        }
+                    }
+                    if cut_any {
                         continue;
                     }
                 }
@@ -812,7 +837,9 @@ fn emergency(
             w: it.w - cw,
             ..it.clone()
         };
-        return Some((j + 1, Some((head, tail))));
+        // The line ends before item `j`: its head stays on this line and
+        // its tail starts the next one.
+        return Some((j, Some((head, tail))));
     }
     None
 }
@@ -829,6 +856,11 @@ struct LineBuilder<'a> {
     open: Vec<u32>,
     first: bool,
     root: BoxMetrics,
+    /// Whether the shaper knows the metrics of the fonts the glyphs use,
+    /// so lines may grow to fit them.
+    face_metrics: bool,
+    /// Each line's (font, inline box) pairs, kept to save allocations.
+    used: Vec<(u16, u32)>,
 }
 
 impl LineBuilder<'_> {
@@ -945,14 +977,14 @@ impl LineBuilder<'_> {
         };
         let mut top_aligned: Vec<(usize, f32, f32, bool)> = Vec::new();
         let (mut top, mut bottom) = (
-            -(self.root.a + self.root.half_leading),
-            self.root.d + self.root.half_leading,
+            -(self.root.a + self.root.lead_above),
+            self.root.d + self.root.lead_below,
         );
         for &c in &on_line {
             let m = metrics(c);
             let pm = metrics(parent_box(c));
-            let above = m.a + m.half_leading;
-            let below = m.d + m.half_leading;
+            let above = m.a + m.lead_above;
+            let below = m.d + m.lead_below;
             let rel = valign(cx.style(c).vertical_align, &m, &pm, above, below);
             let base = find(&shift, parent_box(c));
             match rel {
@@ -973,6 +1005,42 @@ impl LineBuilder<'_> {
                 }
             }
         }
+        // A box whose `line-height` is `normal` grows to fit every real
+        // font its letters use, as browsers do: a fallback font for Arabic
+        // or Bengali is often taller than the box's own font.
+        let glyphs = &self.p.shaped.glyphs;
+        let mut used = std::mem::take(&mut self.used);
+        used.clear();
+        let scan = if self.face_metrics { items } else { &[] };
+        for (j, it) in scan.iter().enumerate() {
+            if !matches!(it.seg, Seg::Piece(_)) {
+                continue;
+            }
+            for g in &glyphs[it.glyphs.start as usize..it.glyphs.end as usize] {
+                let key = (g.font, parent_of[j]);
+                if used.last() != Some(&key) && !used.contains(&key) {
+                    used.push(key);
+                }
+            }
+        }
+        for &(font, c) in &used {
+            let st = if c == NONE { s } else { cx.style(c) };
+            let at = shift.iter().position(|e| e.0 == c);
+            if !matches!(st.line_height, LineHeight::Normal)
+                || at.is_some_and(|at| top_aligned.iter().any(|t| t.0 == at))
+            {
+                continue;
+            }
+            let face = self.p.shaped.fonts[font as usize];
+            let Some(fm) = cx.shaper.face_metrics(face, st.font.size) else {
+                continue;
+            };
+            let sh = at.map_or(0.0, |at| shift[at].1);
+            let (gap_above, gap_below) = split_leading(fm.line_gap);
+            top = top.min(sh - fm.ascent - gap_above);
+            bottom = bottom.max(sh + fm.descent + gap_below);
+        }
+        self.used = used;
         // Atomic boxes.
         let mut atomics: Vec<(usize, u32, f32, f32, f32)> = Vec::new(); // item, box, shift, above, below
         for (j, it) in items.iter().enumerate() {
@@ -996,7 +1064,8 @@ impl LineBuilder<'_> {
             let m = BoxMetrics {
                 a: above,
                 d: below,
-                half_leading: 0.0,
+                lead_above: 0.0,
+                lead_below: 0.0,
                 line_height: co.outer_h(),
                 ..pm
             };
@@ -1182,12 +1251,9 @@ impl LineBuilder<'_> {
                         h: m.a + m.d,
                         baseline: base_y + sh,
                     });
-                    let first = !v.get(tb).lp.eq(&self.b)
-                        || self
-                            .lines
-                            .frags
-                            .iter()
-                            .all(|f| !matches!(f.kind, FragKind::Text { b, .. } if b == tb));
+                    // A text box seen first in this paragraph starts its
+                    // rectangle afresh (grow marks the boxes it has seen).
+                    let first = v.get(tb).lp != self.b;
                     grow(
                         v,
                         tb,
@@ -1321,7 +1387,7 @@ pub fn marker(cx: &Cx, v: &mut View, b: u32) {
     let m = metrics_of(cx, s);
     let out = v.get(b);
     let baseline = if out.baseline.is_nan() {
-        out.content_y() + m.half_leading + m.a
+        out.content_y() + m.lead_above + m.a
     } else {
         out.baseline
     };

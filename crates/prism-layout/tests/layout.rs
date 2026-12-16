@@ -60,6 +60,28 @@ fn text_wraps() {
 }
 
 #[test]
+fn long_words_break_anywhere() {
+    // 12 letters of 10px in 50px: five, five and two letters a line. This
+    // used to panic when the word was the last thing on its line.
+    for wrap in ["overflow-wrap:anywhere", "word-break:break-all"] {
+        let (dom, page) = lay_out(
+            &format!("{BASE}<div id=a style='width:50px;{wrap}'>aaaaaaaaaaaa</div>"),
+            false,
+        );
+        assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 50.0, 30.0], "{wrap}");
+    }
+    // A word broken before another one keeps both.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:50px;overflow-wrap:anywhere'>aaaaaaa<span id=b>bb</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
+    assert!(page.rect(select(&dom, "#b")[0]).is_some());
+}
+
+#[test]
 fn inline_block_shrinks() {
     let (dom, page) = lay_out(
         &format!(
@@ -878,4 +900,120 @@ fn auto_fill_rows_use_percentage_max_heights_and_percentage_padding() {
     );
     let y = |id: &str, g: &str| rect(&dom, &page, id)[1] - rect(&dom, &page, g)[1];
     assert_eq!([y("#a", "#g"), y("#b", "#h")], [150.0, 80.0]);
+}
+
+/// The fixed font, except that every `X` comes from a second, taller font
+/// (ascent and descent both the font size), like a fallback font.
+struct TallX;
+
+impl prism_layout::Shaper for TallX {
+    fn shape(&self, text: &str, runs: &[prism_layout::Run], rtl: bool) -> prism_layout::Shaped {
+        let mut out = prism_layout::Fixed.shape(text, runs, rtl);
+        out.fonts.push(1);
+        for g in &mut out.glyphs {
+            if g.id == 'X' as u32 {
+                g.font = 1;
+            }
+        }
+        out
+    }
+
+    fn metrics(&self, font: &prism_layout::Font) -> prism_layout::Metrics {
+        prism_layout::Fixed.metrics(font)
+    }
+
+    fn face_metrics(&self, face: u32, size: f32) -> Option<prism_layout::Metrics> {
+        (face == 1).then_some(prism_layout::Metrics {
+            ascent: size,
+            descent: size,
+            line_gap: 0.0,
+            x_height: size / 2.0,
+        })
+    }
+}
+
+#[test]
+fn normal_lines_grow_to_fit_fallback_fonts() {
+    let html = "<style>body{margin:0;font-size:10px}.set{line-height:10px}</style>\
+                <div id=a>aX</div><div id=b>ab</div><div id=c class=set>aX</div>\
+                <div id=d class=set>a<span style='line-height:normal'>X</span></div>";
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let mut layout = Layout::new(false);
+    layout.set_shaper(std::sync::Arc::new(TallX));
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
+    let h = |sel| rect(&dom, &page, sel)[3];
+    // The X's font reaches 10px above and below the baseline: 20px.
+    assert_eq!(h("#a"), 20.0);
+    // Letters from the box's own font leave the line as it was.
+    assert_eq!(h("#b"), 10.0);
+    // A set line height keeps the line to it.
+    assert_eq!(h("#c"), 10.0);
+    // A span with `normal` grows the line around its own baseline:
+    // 8px above the baseline and 2px below from the strut, 10 and 10
+    // from the X.
+    assert_eq!(h("#d"), 20.0);
+}
+
+#[test]
+fn check_boxes_and_radio_buttons_are_small_squares() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<input type=checkbox id=c><input type=Radio id=r><input id=t>"),
+        false,
+    );
+    let [_, _, cw, ch] = rect(&dom, &page, "#c");
+    assert_eq!([cw, ch], [13.0, 13.0]);
+    let [_, _, rw, rh] = rect(&dom, &page, "#r");
+    assert_eq!([rw, rh], [13.0, 13.0]);
+    // A text field is as tall as Chrome's.
+    assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
+}
+
+#[test]
+fn buttons_lay_out_their_own_content() {
+    // A 13.333px line inside 1px padding and a 2px border, as wide as
+    // its words plus 6px padding and the border on each side.
+    let (dom, page) = lay_out(&format!("{BASE}<button>xx</button>"), false);
+    let [_, _, w, h] = rect(&dom, &page, "button");
+    assert!((h - (13.333 + 6.0)).abs() < 0.01, "{h}");
+    assert!((w - (2.0 * 13.333 + 16.0)).abs() < 0.01, "{w}");
+}
+
+#[test]
+fn odd_leading_goes_below_the_letters() {
+    // 10px letters reach 8px above the baseline and 2px below; the one
+    // spare pixel of an 11px line goes below, so the baseline is 8px down.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:11px}\
+         span{display:inline-block;width:5px;height:5px}</style><div><span></span></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "span")[1], 3.0);
+    assert_eq!(rect(&dom, &page, "div")[3], 11.0);
+}
+
+#[test]
+fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
+    // A check box's baseline is its border's bottom, so only its 3px
+    // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
+    // A field's baseline is its text's, 6px above its bottom.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><input></div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
+    assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
+}
+
+#[test]
+fn an_inline_with_a_block_inside_covers_the_block() {
+    let (dom, page) = lay_out(
+        &format!("{BASE}<a id=a><div id=d>xx</div></a><b id=b>xx<div>yy</div></b>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), rect(&dom, &page, "#d"));
+    // Text before the block counts too: two 10px lines.
+    assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
 }

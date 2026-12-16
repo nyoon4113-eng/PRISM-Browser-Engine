@@ -118,12 +118,12 @@ flex-wrap           | no  | nowrap       | keywords nowrap wrap wrap-reverse
 flex-grow           | no  | 0            | number min0
 flex-shrink         | no  | 1            | number min0
 flex-basis          | no  | auto         | length min0 percent auto content min-content max-content fit-content
-justify-content     | no  | normal       | align normal space-between space-around space-evenly stretch center start end flex-start flex-end left right
-align-content       | no  | normal       | align normal baseline last+baseline space-between space-around space-evenly stretch center start end flex-start flex-end first+baseline=baseline
-align-items         | no  | normal       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
-align-self          | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
-justify-items       | no  | legacy       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right legacy legacy+left legacy+right legacy+center first+baseline=baseline
-justify-self        | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right first+baseline=baseline
+justify-content     | no  | normal       | align normal space-between space-around space-evenly stretch center start end flow-start flow-end left right flex-start=flow-start flex-end=flow-end
+align-content       | no  | normal       | align normal baseline last+baseline space-between space-around space-evenly stretch center start end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+align-items         | no  | normal       | align normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+align-self          | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+justify-items       | no  | legacy       | align normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end left right legacy legacy+left legacy+right legacy+center first+baseline=baseline flex-start=flow-start flex-end=flow-end
+justify-self        | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end left right first+baseline=baseline flex-start=flow-start flex-end=flow-end
 row-gap             | no  | normal       | length min0 percent normal
 column-gap          | no  | normal       | length min0 percent normal
 grid-template-columns | no | none        | tracks

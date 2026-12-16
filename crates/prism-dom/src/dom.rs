@@ -200,6 +200,7 @@ impl Dom {
 
     /// An element's tag name, a text node's or comment's text, a
     /// doctype's name, `#document` or `#document-fragment`.
+    #[inline]
     pub fn name(&self, node: NodeId) -> &str {
         self.words.get(self.name[node.index()])
     }
