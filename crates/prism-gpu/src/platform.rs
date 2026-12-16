@@ -29,5 +29,5 @@ pub fn vello_on_cpu(software: bool) -> bool {
 
 #[cfg(not(windows))]
 pub fn vello_on_cpu(_: bool) -> bool {
-    false
+    std::env::var_os("PRISM_VELLO_CPU").is_some()
 }

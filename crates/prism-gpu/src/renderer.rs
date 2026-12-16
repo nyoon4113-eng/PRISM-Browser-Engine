@@ -238,6 +238,19 @@ impl Renderer {
             ]),
             false => Vec::new(),
         };
+        if std::env::var_os("PRISM_TRACE").is_some() {
+            let blank = painted
+                .iter()
+                .filter(|&&t| self.tiles.items(t).is_empty())
+                .count();
+            eprintln!(
+                "TRACE painted {} blank {} ahead {} lifted {}",
+                painted.len(),
+                blank,
+                ahead.len(),
+                self.list.lifted.len()
+            );
+        }
         let mut drawing = painted.clone();
         drawing.extend(&ahead);
         self.draw_tiles(gpu, &drawing);

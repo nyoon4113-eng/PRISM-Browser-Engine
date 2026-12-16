@@ -74,14 +74,20 @@ jobs:
         run: cargo build --release -p prism-viewer
       - name: Stage times, one thread and beams
         run: |
-          for p in github mdn hacker-news wikipedia rust-book; do
-            echo "== $p"; target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5
-            echo "== $p beams"; target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5 --beams
+          for p in bench/pages/*.html; do
+            n=$(basename $p .html)
+            for k in 1 2; do
+              echo "$n one $(target/release/prism-viewer --headless $p /tmp/s.rgba --runs 5)"
+              echo "$n beams $(target/release/prism-viewer --headless $p /tmp/s.rgba --runs 5 --beams)"
+              echo "$n vellocpu $(PRISM_VELLO_CPU=1 target/release/prism-viewer --headless $p /tmp/s.rgba --runs 5)"
+            done
+            PRISM_TRACE=1 target/release/prism-viewer --headless $p /tmp/s.rgba --runs 1 2>&1 | grep TRACE | head -1 | sed "s/^/$n /"
           done
-          echo "== hacker-news with vello's first stages on the processor"
-          for p in hacker-news rust-book; do
-            PRISM_GPU=software target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5
-          done
+      - name: Where styling GitHub's page goes, with callers
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          perf record -g -F 1999 -o gh.data target/release/prism-viewer --headless bench/pages/github.html /tmp/s.rgba --runs 10 > /dev/null 2>&1 || true
+          perf report -i gh.data --children --stdio --sort sym --percent-limit 2 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | grep -E 'prism|cssparser|selectors|smallvec|alloc|Vec|Arc|hash' | head -70
       - name: Where the time goes
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=-1
