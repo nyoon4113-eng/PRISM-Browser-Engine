@@ -123,16 +123,24 @@ impl Shaper for TextShaper {
     }
 
     fn metrics(&self, font: &Font) -> Metrics {
-        let db = &self.fonts;
-        match db.faces_for(font).iter().find_map(|&f| db.face(f)) {
-            Some(face) => Metrics {
-                ascent: face.metrics.ascent * font.size,
-                descent: face.metrics.descent * font.size,
-                line_gap: face.metrics.line_gap * font.size,
-                x_height: face.metrics.x_height * font.size,
-            },
-            None => Fixed.metrics(font),
-        }
+        let faces = self.fonts.faces_for(font);
+        faces
+            .iter()
+            .find_map(|&f| self.face_metrics(f, font.size))
+            .unwrap_or_else(|| Fixed.metrics(font))
+    }
+
+    fn face_metrics(&self, face: u32, size: f32) -> Option<Metrics> {
+        let m = &self.fonts.face(face)?.metrics;
+        // Browsers round the ascent, descent and gap to whole pixels at
+        // the size used (Skia does in Chrome), so a line of 16px
+        // Liberation Serif is 14 + 3 + 1 = 18px tall, not 18.4px.
+        Some(Metrics {
+            ascent: (m.ascent * size).round(),
+            descent: (m.descent * size).round(),
+            line_gap: (m.line_gap * size).round(),
+            x_height: m.x_height * size,
+        })
     }
 }
 

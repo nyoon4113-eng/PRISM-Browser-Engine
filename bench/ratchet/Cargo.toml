@@ -1,0 +1,9 @@
+# Compares a CI run's scores and speeds with the checked-in baseline.
+[package]
+name = "prism-ratchet"
+description = "Fails CI when a correctness score drops or a speed or memory benchmark gets worse."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false

@@ -1,0 +1,16 @@
+# Times each Tier 1 stage on a saved page and measures the memory it keeps.
+[package]
+name = "prism-tier1"
+description = "Times each Tier 1 stage on a saved page and measures the memory it keeps, for the CI ratchet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+prism-css = { path = "../../crates/prism-css" }
+prism-dom = { path = "../../crates/prism-dom" }
+prism-layout = { path = "../../crates/prism-layout" }
+prism-paint = { path = "../../crates/prism-paint" }
+prism-text = { path = "../../crates/prism-text" }

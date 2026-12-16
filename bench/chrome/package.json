@@ -1,0 +1,10 @@
+{
+  "name": "prism-chrome-timing",
+  "private": true,
+  "description": "Times Chrome's style and layout of a saved page, to compare with PRISM.",
+  "license": "MPL-2.0",
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
