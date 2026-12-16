@@ -8,53 +8,87 @@ on:
 permissions:
   contents: read
 
+env:
+  BRING: |
+    git checkout origin/render-bench -- bench crates/prism-viewer
+    git diff origin/main origin/render-bench -- crates/prism-layout | git apply
+
 jobs:
-  check:
+  hunt:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          fetch-depth: 0
+      - run: eval "$BRING"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy -p prism-css -p prism-paint -p prism-image -p prism-gpu --all-targets -- -D warnings
-      - run: cargo test -p prism-image -p prism-paint -p prism-gpu -p prism-css
-      - name: Sabotage checks (each must make a test fail)
-        run: |
-          set +e
-          bad=0
-          try() {
-            file=$1; from=$2; to=$3; pkg=$4
-            sed -i "s/$from/$to/" "$file"
-            git diff --quiet "$file" && { echo "NOT APPLIED: $from in $file"; bad=1; return; }
-            if cargo test -q -p "$pkg" > /tmp/sab.txt 2>&1; then echo "SURVIVED: $from -> $to"; bad=1; else echo "caught: $from -> $to"; fi
-            git checkout -q -- "$file"
-          }
-          try crates/prism-paint/src/pictures.rs 'of(\&xy\[0\], ow - w)' 'of(\&xy[0], ow)' prism-paint
-          try crates/prism-paint/src/pictures.rs 'k != 3' 'k != 2' prism-paint
-          try crates/prism-paint/src/list.rs 'area.origin = rect;' '' prism-paint
-          try crates/prism-image/src/png.rs 'paeth(left, up, corner)' 'paeth(left, up, 0)' prism-image
-          try crates/prism-image/src/gif.rs '== 1 << size' '== 2 << size' prism-image
-          try crates/prism-image/src/inflate.rs '1, 2, 3, 4, 5, 7, 9' '1, 2, 3, 4, 6, 7, 9' prism-image
-          exit $bad
+      - name: Build the viewer with overflow checks and debug assertions
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+        run: cargo build --release -p prism-viewer
+      - name: Crashes, hangs and differences
+        run: node .github/probe/hunt.mjs target/release/prism-viewer
 
-  render:
-    needs: check
+  sizes:
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [[1280, 6000], [390, 844]]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Bring in the render benchmark from its own branch
-        run: |
-          git checkout origin/render-bench -- bench crates/prism-viewer
-          git diff origin/main origin/render-bench -- crates/prism-layout | git apply
+      - run: eval "$BRING"
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo build --release -p prism-viewer
-      - name: Render benchmark
-        run: node bench/render/bench.mjs --print-pictures --runs 5
+      - name: Compare with Chrome at another size
+        run: |
+          sed -i "s/^const W = 1280;/const W = ${{ matrix.size[0] }};/; s/^const H = 800;/const H = ${{ matrix.size[1] }};/" bench/render/bench.mjs
+          grep -n '^const [WH] =' bench/render/bench.mjs
+          node bench/render/bench.mjs --print-pictures --runs 1 --baseline /tmp/none.json
+
+  profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: eval "$BRING"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers linux-tools-common linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-azure
+      - name: Build with symbols
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          RUSTFLAGS: -C force-frame-pointers=yes
+        run: cargo build --release -p prism-viewer
+      - name: Stage times, one thread and beams
+        run: |
+          for p in github mdn hacker-news wikipedia rust-book; do
+            echo "== $p"; target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5
+            echo "== $p beams"; target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5 --beams
+          done
+          echo "== hacker-news with vello's first stages on the processor"
+          for p in hacker-news rust-book; do
+            PRISM_GPU=software target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 5
+          done
+      - name: Where the time goes
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          for p in github hacker-news; do
+            echo "======== $p"
+            perf record -F 1999 -o $p.data target/release/prism-viewer --headless bench/pages/$p.html /tmp/s.rgba --runs 20 > /dev/null 2>&1 || true
+            echo "-- by thread"; perf report -i $p.data --no-children --stdio --sort comm --percent-limit 1 2>/dev/null | grep -v '^#' | grep -v '^$' | head -20
+            echo "-- by library"; perf report -i $p.data --no-children --stdio --sort dso --percent-limit 1 2>/dev/null | grep -v '^#' | grep -v '^$' | head -20
+            echo "-- by function"; perf report -i $p.data --no-children --stdio --sort dso,sym --percent-limit 0.6 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60
+          done
