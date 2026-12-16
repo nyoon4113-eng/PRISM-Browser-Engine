@@ -329,7 +329,7 @@ impl Renderer {
         let on_cpu = on_cpu(gpu);
         let start = Instant::now();
         match on_cpu {
-            true => self.draw_on_cpu(gpu, &tiles),
+            true => self.draw_on_cpu(gpu, &tiles, bottom),
             false => self.draw_on_gpu(gpu, &tiles, bottom),
         }
         // Each lane is timed once, on a frame with enough tiles to tell.
@@ -342,35 +342,41 @@ impl Renderer {
     }
 
     /// Draws tiles on the processor's cores, one tile to a core at a time,
-    /// and copies their pixels into their atlas slots. They are drawn
-    /// whole: the processor has no reason to stop at the screen's edge.
-    fn draw_on_cpu(&mut self, gpu: &Gpu, tiles: &[u32]) {
+    /// and copies their pixels into their atlas slots. Tiles the screen's
+    /// edge cuts are drawn only down to it, as on the graphics card.
+    fn draw_on_cpu(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
         let tile = self.atlas.tile;
         let s = f64::from(self.scale());
-        let side = f64::from(tile);
+        let (whole, cut) = self.split(tiles, bottom);
+        let todo: Vec<(u32, u32)> = whole
+            .iter()
+            .map(|&t| (t, tile))
+            .chain(cut.iter().copied())
+            .collect();
         let lane = self
             .lane
             .get_or_insert_with(|| Lane::new(&self.painter, tile));
-        let jobs: Vec<Job> = tiles
+        let jobs: Vec<Job> = todo
             .iter()
-            .map(|&t| {
+            .map(|&(t, rows)| {
                 let [x, y, ..] = self.tiles.rect(t).map(f64::from);
                 let place = Place {
                     to: Affine::scale(s) * Affine::translate((-x, -y)),
                     scroll: 0.0,
                     time: 0.0,
-                    area: Rect::new(0.0, 0.0, side, side),
+                    area: Rect::new(0.0, 0.0, f64::from(tile), f64::from(rows)),
                 };
                 Job {
                     items: self.tiles.items(t),
                     place,
+                    rows: rows as u16,
                 }
             })
             .collect();
         let [r, g, b, a] = self.list.background;
         let drawn = lane.draw(&self.list, &jobs, Color::from_rgba8(r, g, b, a));
         drop(jobs);
-        for (&t, pixels) in tiles.iter().zip(drawn) {
+        for (&(t, rows), pixels) in todo.iter().zip(drawn) {
             let (slot, old) = self.atlas.place(t, self.frame);
             if let Some(old) = old {
                 self.tiles.forget(old);
@@ -387,40 +393,50 @@ impl Renderer {
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * tile),
-                    rows_per_image: Some(tile),
+                    rows_per_image: Some(rows),
                 },
                 wgpu::Extent3d {
                     width: tile,
-                    height: tile,
+                    height: rows,
                     depth_or_array_layers: 1,
                 },
             );
         }
+        for (t, _) in cut {
+            self.tiles.forget(t);
+        }
+    }
+
+    /// Splits `tiles` into those drawn whole and those the screen's
+    /// `bottom` edge cuts, with how many of their rows show; see
+    /// [`Renderer::draw_tiles`]. When every tile is cut, all are whole.
+    fn split(&self, tiles: &[u32], bottom: Option<f32>) -> (Vec<u32>, Vec<(u32, u32)>) {
+        let tile = self.atlas.tile;
+        let s = self.scale();
+        let rows_shown = |t: u32| match bottom {
+            Some(b) => ((b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32).min(tile),
+            None => tile,
+        };
+        let (mut whole, mut cut) = (Vec::new(), Vec::new());
+        for &t in tiles {
+            match rows_shown(t) {
+                rows if rows == tile => whole.push(t),
+                rows => cut.push((t, rows)),
+            }
+        }
+        if whole.is_empty() {
+            return (cut.into_iter().map(|c| c.0).collect(), Vec::new());
+        }
+        (whole, cut)
     }
 
     /// Draws tiles with vello on the graphics card; see
     /// [`Renderer::draw_tiles`].
     fn draw_on_gpu(&mut self, gpu: &Gpu, tiles: &[u32], bottom: Option<f32>) {
         let tile = self.atlas.tile;
-        let s = self.scale();
-        // How many rows of each tile show above the bottom edge.
-        let rows_shown = |t: u32| match bottom {
-            Some(b) => ((b - self.tiles.rect(t)[1] * s).ceil().max(1.0) as u32).min(tile),
-            None => tile,
-        };
-        let (mut whole, mut cut, mut shown) = (Vec::new(), Vec::new(), 0);
-        for &t in tiles {
-            match rows_shown(t) {
-                rows if rows == tile => whole.push(t),
-                rows => {
-                    cut.push(t);
-                    shown = shown.max(rows);
-                }
-            }
-        }
-        if whole.is_empty() {
-            whole = std::mem::take(&mut cut);
-        }
+        let (whole, cut) = self.split(tiles, bottom);
+        let shown = cut.iter().map(|c| c.1).max().unwrap_or(tile);
+        let cut: Vec<u32> = cut.into_iter().map(|c| c.0).collect();
         let most = LAYER / tile;
         for batch in whole.chunks((most * most) as usize) {
             // Vello draws every pixel of the area it is given, so the

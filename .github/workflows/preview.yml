@@ -52,8 +52,8 @@ jobs:
           components: rustfmt, clippy
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test -p prism-gpu -p prism-viewer
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked -p prism-gpu -p prism-viewer
 
   profile:
     if: false

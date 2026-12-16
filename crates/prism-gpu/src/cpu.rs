@@ -24,10 +24,12 @@ use vello::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
 use vello::peniko::{BrushRef, Color, Fill, Font};
 use vello_cpu::{Image, RenderContext, RenderMode};
 
-/// A square of pixels the processor draws into, one tile at a time.
+/// Pixels the processor draws into, one tile at a time: `side` wide and
+/// `rows` tall, fewer than `side` for a tile the screen's edge cuts.
 pub struct Canvas {
     ctx: RenderContext,
     side: u16,
+    rows: u16,
     /// The last shape drawn, kept so its room is reused.
     path: BezPath,
     /// Pictures made ready for vello_cpu, by the identity of their
@@ -39,11 +41,13 @@ pub struct Canvas {
 type Pictures = Arc<Mutex<HashMap<u64, Image>>>;
 
 impl Canvas {
-    /// A canvas of `side` by `side` pixels, keeping pictures in `images`.
-    fn new(side: u16, images: Pictures) -> Canvas {
+    /// A canvas `side` pixels wide and `rows` tall, keeping pictures in
+    /// `images`.
+    fn new(side: u16, rows: u16, images: Pictures) -> Canvas {
         Canvas {
-            ctx: RenderContext::new(side, side),
+            ctx: RenderContext::new(side, rows),
             side,
+            rows,
             path: BezPath::new(),
             images,
         }
@@ -60,16 +64,16 @@ impl Canvas {
         place: Place,
         background: Color,
     ) -> Vec<u8> {
-        let side = f64::from(self.side);
+        let (w, h) = (self.side, self.rows);
         self.ctx.reset();
         self.ctx.set_paint(background);
-        self.ctx.fill_rect(&Rect::new(0.0, 0.0, side, side));
+        self.ctx
+            .fill_rect(&Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
         painter.draw(self, list, items.iter().copied(), place);
         self.ctx.flush();
-        let n = usize::from(self.side);
-        let mut pixels = vec![0; n * n * 4];
+        let mut pixels = vec![0; usize::from(w) * usize::from(h) * 4];
         self.ctx
-            .render_to_buffer(&mut pixels, self.side, self.side, RenderMode::OptimizeSpeed);
+            .render_to_buffer(&mut pixels, w, h, RenderMode::OptimizeSpeed);
         unpremultiply(&mut pixels);
         pixels
     }
@@ -187,10 +191,12 @@ impl draw::Canvas for Canvas {
     }
 }
 
-/// One tile to draw: its items, and where they land on the canvas.
+/// One tile to draw: its items, where they land on the canvas, and how
+/// many of its rows to draw.
 pub struct Job<'a> {
     pub items: &'a [u32],
     pub place: Place,
+    pub rows: u16,
 }
 
 /// The processor lane: a painter for each core, and the pictures they
@@ -219,10 +225,15 @@ impl Lane {
         let done = Mutex::new(vec![Vec::new(); jobs.len()]);
         let work = |painter: &Mutex<Painter>| {
             let mut painter = painter.lock().unwrap_or_else(|e| e.into_inner());
-            let mut canvas = Canvas::new(self.side, self.images.clone());
+            let mut canvas = Canvas::new(self.side, self.side, self.images.clone());
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(job) = jobs.get(i) else { break };
+                // A cut tile, at most one row of them a frame, gets a
+                // canvas of its own height.
+                if canvas.rows != job.rows {
+                    canvas = Canvas::new(self.side, job.rows, self.images.clone());
+                }
                 let pixels = canvas.draw(&mut painter, list, job.items, job.place, background);
                 done.lock().unwrap_or_else(|e| e.into_inner())[i] = pixels;
             }
@@ -270,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_processor_paints_shapes_where_they_go() {
-        let mut canvas = Canvas::new(16, Default::default());
+        let mut canvas = Canvas::new(16, 16, Default::default());
         canvas.ctx.reset();
         canvas.ctx.set_paint(Color::WHITE);
         canvas.ctx.fill_rect(&Rect::new(0.0, 0.0, 16.0, 16.0));
