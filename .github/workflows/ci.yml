@@ -230,7 +230,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Time the HTML pack against html5ever
+      - name: Time the HTML pack against html5ever and the style pack against Stylo
         working-directory: bench/turbo-meter
         run: cargo run --release -- ../pages 15
 

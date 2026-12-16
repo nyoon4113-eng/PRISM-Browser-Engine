@@ -16,6 +16,10 @@
 //! are small enough to hand out whole: they all go out as one last job,
 //! and each beam styles its subtrees from top to bottom, with no waiting.
 //!
+//! Nothing below a `display: none` element is styled, since none of it
+//! shows: its descendants have no style, and [`Styler::style_of`] gives
+//! `None` for them. When it shows again, its whole subtree is styled.
+//!
 //! Workers only read. They put their results in a list, and the main
 //! thread writes them into the page between levels, so no two threads
 //! ever write the same thing.
@@ -43,6 +47,10 @@ const UA_SHEET: &str = include_str!("ua.css");
 
 /// How many recent elements each beam remembers for style sharing.
 const SHARE_CANDIDATES: usize = 8;
+
+/// How much sheet text the styler keeps read sheets for, across pages.
+/// Past this, it forgets them all and starts again.
+const SHEET_CACHE_BYTES: usize = 16 << 20;
 
 /// The router's two kinds of job: one level's elements, and whole
 /// subtrees.
@@ -116,6 +124,16 @@ struct State {
     pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
+    /// Author sheets already read, by a hash of their text and the window
+    /// width, so the next page of a site with the same CSS skips reading
+    /// it. Each keeps a second hash and the length of its text, to check
+    /// that a hit is real without keeping a copy of the text.
+    parsed: Map<u64, ((u64, usize), Sheet)>,
+    /// The bytes of sheet text read into `parsed`.
+    parsed_bytes: usize,
+    /// Whether to keep sheets in `parsed` at all; see
+    /// [`Styler::keep_sheets`].
+    keep_sheets: bool,
 }
 
 /// A recently styled element whose style a look-alike sibling may reuse.
@@ -222,6 +240,9 @@ impl Styler {
                 groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
+                parsed: Map::default(),
+                parsed_bytes: 0,
+                keep_sheets: false,
             }),
             out: Mutex::default(),
         });
@@ -254,11 +275,26 @@ impl Styler {
         self.router.as_mut()
     }
 
-    /// Reads the page's `<style>` elements and styles every element.
+    /// Keeps the sheets this styler reads, so that a later page with the
+    /// same CSS (the next page of a site) skips reading it. Off at first:
+    /// a styler that styles one page saves nothing by it and would hold
+    /// the sheets for nothing.
+    pub fn keep_sheets(&mut self, on: bool) {
+        let mut st = self.write();
+        st.keep_sheets = on;
+        if !on {
+            st.parsed.clear();
+            st.parsed_bytes = 0;
+        }
+    }
+
+    /// Reads the page's `<style>` elements and styles every element. With
+    /// [`Styler::keep_sheets`] on, a sheet this styler read before, on this
+    /// page or an earlier one, at the same window width, is not read again.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let width = self.read().env.viewport.0;
         let texts = sheet_texts(dom, width);
-        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let sheets = self.write().read_sheets(&texts, width);
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -371,9 +407,51 @@ impl Styler {
         self.run_levels(dom, seeds, &|_, _| None)
     }
 
-    /// The computed style of a node, once it has been styled.
+    /// The computed style of a node, once the page has been styled, as
+    /// `getComputedStyle` gives it. Nodes inside a `display: none` element
+    /// are not styled with the page, so theirs is worked out now (and not
+    /// kept), from the nearest styled ancestor down.
     pub fn style_of(&self, dom: &Dom, node: NodeId) -> Option<Arc<ComputedStyle>> {
-        Some(self.read().records[dom.style(node)? as usize].0.clone())
+        let st = self.read();
+        if let Some(n) = dom.style(node) {
+            return Some(st.records[n as usize].0.clone());
+        }
+        // Text takes its element's style.
+        let node = match dom.kind(node) {
+            NodeKind::Element => node,
+            NodeKind::Text => dom.parent(node)?,
+            _ => return None,
+        };
+        let mut chain = vec![node];
+        let top = loop {
+            let up = dom.parent(*chain.last()?)?;
+            if let Some(n) = dom.style(up) {
+                break (up, n);
+            }
+            if dom.kind(up) != NodeKind::Element {
+                return None;
+            }
+            chain.push(up);
+        };
+        let (mut style, mut hash) = st.records[top.1 as usize].clone();
+        let mut filter = *st.filters.get(top.0.index())?;
+        let atoms = hints::Atoms::new(dom);
+        let (mut cache, mut tested) = (Cache::default(), Vec::new());
+        for &el in chain.iter().rev() {
+            if el.index() >= st.filters.len() {
+                return None;
+            }
+            (style, hash) = st.style_one(
+                (dom, &atoms),
+                el,
+                (&style, hash),
+                &filter,
+                &mut cache,
+                &mut tested,
+            );
+            filter = filter_of(&filter, el, dom);
+        }
+        Some(style)
     }
 
     /// The style record with this number, as stored in the style column.
@@ -426,6 +504,9 @@ impl Styler {
                 let mut st = self.write();
                 let mut single = Vec::new();
                 for &(n, _) in &level {
+                    if !st.shown_parent(n) {
+                        continue;
+                    }
                     match whole(n, &st.dom).filter(|_| forced[&n]) {
                         Some(size) => subtrees.push((n, size)),
                         None => single.push(n),
@@ -439,7 +520,11 @@ impl Styler {
             let mut next: Map<NodeId, bool> = Map::default();
             for done in styled {
                 let node = done.node;
+                let hidden = done.style.hides_subtree();
                 let reach = st.apply(done, &mut report);
+                if hidden {
+                    continue;
+                }
                 let force = forced[&node] || reach == Reach::All;
                 for child in elements(&st.dom, node) {
                     let borrows = || {
@@ -568,8 +653,14 @@ impl Worker {
         let (style, hash, shared) = match self.recent.iter().find(share) {
             Some(c) => (c.style.clone(), c.hash, true),
             None => {
-                let (style, hash) =
-                    st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                let (style, hash) = st.style_one(
+                    (&st.dom, &st.hint_atoms),
+                    el,
+                    parent,
+                    ancestors,
+                    &mut self.cache,
+                    &mut self.tested,
+                );
                 if self.recent.len() == SHARE_CANDIDATES {
                     self.recent.remove(0);
                 }
@@ -604,6 +695,9 @@ impl Worker {
                 let done = &self.out[i];
                 (done.node, done.style.clone(), done.hash, done.filter)
             };
+            if style.hides_subtree() {
+                continue;
+            }
             self.recent.clear();
             let first = self.out.len();
             for child in elements(&st.dom, node) {
@@ -616,6 +710,48 @@ impl Worker {
 }
 
 impl State {
+    /// Each sheet in `texts`, read at `width`: from the ones kept from
+    /// earlier pages when the text is the same, otherwise read now and kept.
+    fn read_sheets(&mut self, texts: &[String], width: f32) -> Vec<Sheet> {
+        let mut sheets = Vec::with_capacity(texts.len());
+        for text in texts {
+            let key = hash_of(&(text, width.to_bits()));
+            let check = (check_hash(text), text.len());
+            if let Some((kept, sheet)) = self.parsed.get(&key)
+                && *kept == check
+            {
+                sheets.push(sheet.clone());
+                continue;
+            }
+            let sheet = Sheet::parse(text, width);
+            if !self.keep_sheets {
+                sheets.push(sheet);
+                continue;
+            }
+            if self.parsed_bytes + text.len() > SHEET_CACHE_BYTES {
+                self.parsed.clear();
+                self.parsed_bytes = 0;
+            }
+            if text.len() <= SHEET_CACHE_BYTES {
+                self.parsed_bytes += text.len();
+                self.parsed.insert(key, (check, sheet.clone()));
+            }
+            sheets.push(sheet);
+        }
+        sheets
+    }
+
+    /// Whether `el`'s parent is styled and shows its children. Below
+    /// `display: none` nothing is styled, as in other engines.
+    fn shown_parent(&self, el: NodeId) -> bool {
+        let Some(parent) = self.dom.parent(el) else {
+            return false;
+        };
+        self.dom
+            .style(parent)
+            .is_some_and(|n| !self.records[n as usize].0.hides_subtree())
+    }
+
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
         self.outer.resize(nodes, Box::default());
@@ -647,18 +783,18 @@ impl State {
     /// so it does not grow anew for every element).
     fn style_one(
         &self,
+        (dom, atoms): (&Dom, &hints::Atoms),
         el: NodeId,
         (parent_style, parent_hash): (&Arc<ComputedStyle>, u64),
         ancestors: &Bloom,
         cache: &mut Cache,
         tested: &mut Vec<(u32, bool)>,
     ) -> (Arc<ComputedStyle>, u64) {
-        let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
         let matched = self.cascade.matched(el, dom, ancestors, tested);
-        let hints = hints::of(dom, el, &self.hint_atoms);
+        let hints = hints::of(dom, el, atoms);
         let hint_decls = match hints.as_str() {
             "" => Declarations(Vec::new()),
             text => Declarations::parse(text),
@@ -778,6 +914,17 @@ impl State {
             .dom
             .parent(el)
             .expect("styled elements are in the page");
+        if done.style.hides_subtree() {
+            // Nothing below is styled, so no style kept from before
+            // stays behind to be mistaken for a current one.
+            if old != Some(n) {
+                let below: Vec<NodeId> = self.dom.descendants(el).collect();
+                for node in below {
+                    self.dom.clear_style(node);
+                }
+            }
+            return Reach::None;
+        }
         let font_size = done.style.font_size_px();
         if self.dom.kind(parent) == NodeKind::Document && font_size != self.env.root_font_size {
             // `rem` everywhere now means something else.
@@ -789,6 +936,10 @@ impl State {
             Some(old) if old == n => return Reach::None,
             Some(old) => &self.records[old as usize].0,
         };
+        if old.hides_subtree() {
+            // Shown again: nothing below has a style yet.
+            return Reach::All;
+        }
         let differs = |inherited: bool| {
             Prop::ALL
                 .iter()
@@ -832,6 +983,15 @@ fn subtree_sizes(dom: &Dom) -> Vec<u32> {
         }
     }
     sizes
+}
+
+/// A second hash of a sheet's text, made another way than [`hash_of`], so
+/// that a kept sheet is known to be for the same text without keeping a
+/// copy of the text.
+fn check_hash(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 fn hash_of(value: &impl Hash) -> u64 {

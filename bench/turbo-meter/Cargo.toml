@@ -17,6 +17,11 @@ prism-turbo = { path = "../../crates/prism-turbo" }
 # comparable.
 html5ever = "=0.40.1"
 markup5ever_rcdom = "=0.40.1"
+# Blitz puts Stylo on a DOM of its own. Pinned to the same commit as
+# bench/stylo-compare.
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95", default-features = false }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95" }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0b16c296e1e64173009381396f24223344f62d95" }
 
 [profile.release]
 debug = false

@@ -2604,6 +2604,7 @@ name = "prism-turbo"
 version = "0.0.1"
 dependencies = [
  "prism-core",
+ "prism-css",
  "prism-dom",
 ]
 

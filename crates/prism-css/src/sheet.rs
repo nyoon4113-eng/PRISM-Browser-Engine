@@ -57,7 +57,8 @@ impl Decls {
 /// A style sheet, read and ready to match.
 #[derive(Clone)]
 pub struct Sheet {
-    pub(crate) rules: Vec<Rule>,
+    /// Shared, so a sheet kept for the next page costs no second copy.
+    pub(crate) rules: Arc<[Rule]>,
     pub(crate) keyframes: Vec<Arc<anim::Rule>>,
 }
 
