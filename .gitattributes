@@ -1,0 +1,5 @@
+# Saved web pages and small test pages that PRISM is checked against.
+# They are test data, not PRISM's own code, so GitHub leaves them out of
+# the repository's language bar.
+bench/**/*.html linguist-vendored
+crates/**/tests/**/*.html linguist-vendored
