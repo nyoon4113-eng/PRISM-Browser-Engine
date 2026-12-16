@@ -32,9 +32,12 @@ const AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
 async function get(url) {
-  const res = await fetch(url, { headers: { 'user-agent': AGENT, accept: '*/*' } });
+  const res = await fetch(url, {
+    headers: { 'user-agent': AGENT, accept: '*/*' },
+    signal: AbortSignal.timeout(20_000),
+  });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  return { text: await res.text(), url: res.url };
+  return { text: await res.text(), url: res.url, type: res.headers.get('content-type') ?? '' };
 }
 
 const attr = (tag, name) => {
@@ -73,7 +76,8 @@ async function sheet(url, depth = 0) {
 }
 
 export async function capture(url) {
-  const { text, url: at } = await get(url);
+  const { text, url: at, type } = await get(url);
+  if (!/html/i.test(type)) throw new Error(`${url}: not a web page (${type})`);
   let html = text
     .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
     .replace(/<script\b[^>]*\/>/gi, '')
