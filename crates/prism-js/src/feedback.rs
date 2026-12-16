@@ -1,0 +1,216 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Rainbow typing: which type "colors" each instruction has seen.
+//!
+//! Every instruction that can see different types (math, comparisons,
+//! property access, calls) owns a feedback slot. A slot is two bytes:
+//! the color set of its first value and of its second value. Property
+//! access also remembers up to [`MAX_SHAPES`] object shapes per slot.
+//! Ray blocks will later compile one version per color pattern.
+//!
+//! The same slots hold inline caches. Objects of one shape keep a
+//! property at the same place, and properties are never deleted, so a
+//! property instruction remembers the last shape it found its property on
+//! and where. The next object with that shape needs one compare, not a
+//! search. Caches only make lookups faster; they never change a result.
+
+use crate::compiler::Func;
+use crate::engine::Engine;
+use crate::heap::{Atom, DICT_SHAPE, Kind};
+use crate::trail::Event;
+use crate::value::{Value, color, num_color};
+use std::cell::Cell;
+
+/// Shapes remembered per slot. More than this and the slot is "megamorphic":
+/// it has seen too many shapes for a fast path to help.
+pub const MAX_SHAPES: usize = 4;
+
+/// An empty inline cache. No real shape has this id.
+pub const NO_SHAPE: u32 = DICT_SHAPE - 1;
+
+/// One feedback slot, as Glow keeps it. Glow fills it while it runs.
+#[derive(Debug)]
+pub struct Slot {
+    /// The color sets seen (first value, second value).
+    pub colors: Cell<[u8; 2]>,
+    /// The shape a property access saw last, so the usual case (the same
+    /// shape again) skips the shape list.
+    pub last_shape: Cell<u32>,
+    /// The inline cache: a shape, and where objects of that shape keep the
+    /// instruction's property.
+    pub ic: Cell<(u32, u32)>,
+}
+
+impl Default for Slot {
+    fn default() -> Slot {
+        Slot {
+            colors: Cell::new([0; 2]),
+            last_shape: Cell::new(u32::MAX),
+            ic: Cell::new((NO_SHAPE, 0)),
+        }
+    }
+}
+
+/// What one feedback slot has seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotFeedback {
+    /// Colors of the first value (bits from [`color`]).
+    pub first: u8,
+    /// Colors of the second value, for instructions with two.
+    pub second: u8,
+    /// Object shape ids seen by property access.
+    pub shapes: Vec<u32>,
+}
+
+impl Engine {
+    /// The color of one value.
+    #[inline]
+    pub(crate) fn color(&self, v: Value) -> u8 {
+        if v.is_num() { num_color(v.as_num()) } else { self.other_color(v) }
+    }
+
+    fn other_color(&self, v: Value) -> u8 {
+        if v.is_str() {
+            color::STRING
+        } else if v.is_bool() {
+            color::BOOLEAN
+        } else if let Some(i) = v.as_obj() {
+            kind_color(&self.heap.obj(i).kind)
+        } else {
+            color::NULLISH
+        }
+    }
+
+    /// Records the color of a one-value instruction. The common case,
+    /// nothing new, is one load and one compare.
+    #[inline(always)]
+    pub(crate) fn note1(&mut self, f: &Func, slot: usize, v: Value) {
+        if self.feedback_on {
+            let c = self.color(v);
+            let seen = f.slots[slot].colors.get();
+            if seen[0] & c != c {
+                self.new_colors(f, slot, [c, 0]);
+            }
+        }
+    }
+
+    /// Records the colors of a two-value instruction.
+    #[inline(always)]
+    pub(crate) fn note2(&mut self, f: &Func, slot: usize, a: Value, b: Value) {
+        if self.feedback_on {
+            let (ca, cb) = (self.color(a), self.color(b));
+            let seen = f.slots[slot].colors.get();
+            if seen[0] & ca != ca || seen[1] & cb != cb {
+                self.new_colors(f, slot, [ca, cb]);
+            }
+        }
+    }
+
+    /// [`Engine::note2`] for two numbers, the most common case.
+    #[inline]
+    pub(crate) fn note_nums(&mut self, f: &Func, slot: usize, a: f64, b: f64) {
+        let c = [num_color(a), num_color(b)];
+        // Both sides in one compare.
+        let (seen, new) = (u16::from_ne_bytes(f.slots[slot].colors.get()), u16::from_ne_bytes(c));
+        if seen & new != new {
+            self.new_colors(f, slot, c);
+        }
+    }
+
+    /// A slot gained colors: store them and tell the Light Trail.
+    #[cold]
+    fn new_colors(&mut self, f: &Func, slot: usize, add: [u8; 2]) {
+        let cell = &f.slots[slot].colors;
+        let old = cell.get();
+        let new = [old[0] | add[0], old[1] | add[1]];
+        cell.set(new);
+        if self.trail.on() {
+            let func = f.id;
+            for side in 0..2 {
+                if new[side] != old[side] {
+                    let slot = (slot * 2 + side) as u32;
+                    let colors = new[side];
+                    self.trail.push(Event::Colors { func, slot, colors });
+                }
+            }
+        }
+    }
+
+    /// A property access on `o` at slot `slot`. Records its color, and for
+    /// objects its shape, then checks the inline cache: on a hit, returns
+    /// the object and where it keeps the property. The usual case reads
+    /// the object once.
+    #[inline(always)]
+    pub(crate) fn prop_site(&mut self, f: &Func, slot: usize, o: Value) -> Option<(u32, usize)> {
+        let Some(i) = o.as_obj() else {
+            self.note1(f, slot, o);
+            return None;
+        };
+        let obj = self.heap.obj(i);
+        let shape = obj.shape;
+        if self.feedback_on {
+            let c = kind_color(&obj.kind);
+            if f.slots[slot].colors.get()[0] & c != c || f.slots[slot].last_shape.get() != shape {
+                self.new_shape(f, slot, c, shape);
+            }
+        }
+        let (cached, off) = f.slots[slot].ic.get();
+        (shape == cached).then_some((i, off as usize))
+    }
+
+    /// A property access saw a new color or a shape other than the last one.
+    #[cold]
+    fn new_shape(&mut self, f: &Func, slot: usize, c: u8, shape: u32) {
+        if f.slots[slot].colors.get()[0] & c != c {
+            self.new_colors(f, slot, [c, 0]);
+        }
+        if f.slots[slot].last_shape.replace(shape) != shape {
+            let seen = self.shapes.entry((f.id, slot as u16)).or_default();
+            if !seen.contains(&shape) && seen.len() < MAX_SHAPES {
+                seen.push(shape);
+            }
+        }
+    }
+
+    /// What feedback slot `slot` of function `func` has seen.
+    pub fn slot_feedback(&self, func: u32, slot: usize) -> SlotFeedback {
+        let [first, second] = self.funcs[func as usize].slots[slot].colors.get();
+        let shapes = self.shapes.get(&(func, slot as u16)).cloned().unwrap_or_default();
+        SlotFeedback { first, second, shapes }
+    }
+
+    /// Fills the inline cache after a full lookup found an own property.
+    pub(crate) fn ic_fill(&self, f: &Func, slot: usize, o: Value, key: Atom) {
+        if let Some(i) = o.as_obj() {
+            let obj = self.heap.obj(i);
+            if let (Some(off), false) = (self.heap.find(obj, key), obj.shape == DICT_SHAPE) {
+                f.slots[slot].ic.set((obj.shape, off as u32));
+            }
+        }
+    }
+
+    /// Where the global object keeps name `k` of the current function, or
+    /// `None` when it has no such own property (yet).
+    #[inline(always)]
+    pub(crate) fn global_slot(&self, f: &Func, k: usize) -> Option<usize> {
+        let cached = f.globals[k].get();
+        if cached != u32::MAX {
+            return Some(cached as usize);
+        }
+        let g = self.heap.obj(self.global.as_obj().expect("global"));
+        let off = self.heap.find(g, f.atoms[k])?;
+        f.globals[k].set(off as u32);
+        Some(off)
+    }
+}
+
+/// The color of an object, by its kind.
+fn kind_color(kind: &Kind) -> u8 {
+    match kind {
+        Kind::Array(_) => color::ARRAY,
+        Kind::Closure { .. } | Kind::Native(_) => color::FUNCTION,
+        _ => color::OBJECT,
+    }
+}

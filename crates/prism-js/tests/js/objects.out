@@ -1,0 +1,16 @@
+1 2 three 4 2 undefined
+10 n true { x: [ 1, 2 ] }
+[ 1, 2, 3, <2 empty items>, 6 ] 6 undefined
+8 8 2 -1
+[ x: 1 ] 0
+5
+0 39 undefined
+9801 100
+1,2,3 1,2  1---2
+[object Object] [object Array] [object Null]
+true false true
+hi ann
+true true
+3 3 1
+{ key: 1, '1.5': 2, true: 3, null: 4 }
+0 m

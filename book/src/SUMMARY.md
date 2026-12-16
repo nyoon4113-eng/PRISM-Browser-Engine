@@ -23,6 +23,8 @@
   - [GPU: from a display list to the screen](gpu.md)
 - [PRISM JS, the light engine](prism-js-the-light-engine.md)
   - [PRISM JS design: split the beam](prism-js-design.md)
+  - [Glow, the first light level](glow-the-first-light-level.md)
+  - [Ray blocks: the second light level](ray-blocks.md)
 - [Refraction, the WebAssembly fast lane](refraction-the-webassembly-fast-lane.md)
 - [Speed and memory features](speed-and-memory-features.md)
 - [Security and video DRM](security-and-video-drm.md)

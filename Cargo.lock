@@ -2525,6 +2525,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-js"
+version = "0.0.1"
+
+[[package]]
 name = "prism-layout"
 version = "0.0.1"
 dependencies = [
