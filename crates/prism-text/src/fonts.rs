@@ -10,6 +10,7 @@
 
 use crate::scan::{self, Info};
 use crate::system;
+use prism_core::Map;
 use prism_css::Family;
 use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
@@ -122,7 +123,7 @@ pub struct FontDb {
     faces: Vec<OnceLock<Option<Face>>>,
     /// Font files read so far, by path; faces of one `.ttc` file share it.
     files: Mutex<HashMap<PathBuf, Option<&'static [u8]>>>,
-    picked: RwLock<HashMap<Key, Arc<[u32]>>>,
+    picked: RwLock<Map<Key, Arc<[u32]>>>,
     /// The family each letter no page font had fell back to.
     fallbacks: RwLock<HashMap<char, Option<String>>>,
 }

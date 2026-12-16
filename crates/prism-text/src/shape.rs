@@ -46,7 +46,7 @@ impl TextShaper {
     /// How many words it has shaped and kept, and how many times it used
     /// one again instead of shaping it.
     pub fn words(&self) -> (usize, usize) {
-        let kept = self.words.shards.iter().map(|s| lock(s).len()).sum();
+        let kept = self.words.shards.iter().map(|s| lock(s).len).sum();
         let reused = self.words.reused.load(std::sync::atomic::Ordering::Relaxed);
         (kept, reused)
     }
@@ -54,7 +54,7 @@ impl TextShaper {
 
 /// A glyph of a word shaped alone: in font units, with where its letter
 /// starts in the word.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct WordGlyph {
     id: u32,
     advance: i32,
@@ -63,8 +63,16 @@ struct WordGlyph {
     cluster: u32,
 }
 
-/// A word's text and the face and ligature setting it was shaped with.
-type WordKey = (u32, bool, Box<str>);
+/// Words shaped with one face and ligature setting, by their text.
+type FaceWords = Map<Box<str>, Arc<[WordGlyph]>>;
+
+/// One sixteenth of the words: the words of each face and ligature setting
+/// in their own table, so a lookup needs no new key, only the word's text.
+#[derive(Default)]
+struct Shard {
+    faces: Map<(u32, bool), FaceWords>,
+    len: usize,
+}
 
 /// Words shaped before. Most words on a page come back many times ("the",
 /// "of", "browser"), so each is shaped once and its glyphs are copied
@@ -74,7 +82,7 @@ type WordKey = (u32, bool, Box<str>);
 /// a letter and a space. Only left-to-right text is cut into words.
 #[derive(Default)]
 struct Words {
-    shards: [Mutex<Map<WordKey, Arc<[WordGlyph]>>>; 16],
+    shards: [Mutex<Shard>; 16],
     reused: std::sync::atomic::AtomicUsize,
 }
 
@@ -97,21 +105,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Words {
     /// The glyphs of `word` in face `key`, shaped now if it is new.
     fn get(&self, face: &Face, key: u32, ligatures: bool, word: &str) -> Arc<[WordGlyph]> {
-        let k = (key, ligatures, Box::<str>::from(word));
-        let hash = BuildHasherDefault::<Fx>::default().hash_one(&k);
+        let hash = BuildHasherDefault::<Fx>::default().hash_one((key, ligatures, word));
         let shard = &self.shards[(hash >> 60) as usize];
-        if let Some(found) = lock(shard).get(&k) {
+        let found = lock(shard)
+            .faces
+            .get(&(key, ligatures))
+            .and_then(|words| words.get(word).cloned());
+        if let Some(found) = found {
             self.reused
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return found.clone();
+            return found;
         }
-        let glyphs: Arc<[WordGlyph]> =
-            shape_range(face, word, 0..word.len(), false, ligatures).into();
+        let glyphs: Arc<[WordGlyph]> = shape_range(face, word, 0..word.len(), false, ligatures);
         let mut shard = lock(shard);
-        if shard.len() >= WORDS_PER_SHARD {
-            shard.clear();
+        if shard.len >= WORDS_PER_SHARD {
+            *shard = Shard::default();
         }
-        shard.insert(k, glyphs.clone());
+        let words = shard.faces.entry((key, ligatures)).or_default();
+        if words.insert(word.into(), glyphs.clone()).is_none() {
+            shard.len += 1;
+        }
         glyphs
     }
 }
@@ -360,15 +373,17 @@ fn pick(db: &FontDb, faces: &[u32], ch: char, emoji: bool, font: &Font) -> Optio
 
 /// Shapes `range` of `text` (with the letters around it as context) in
 /// one go; clusters count from the range's start.
-fn shape_range(
+fn shape_range<T: FromIterator<WordGlyph>>(
     face: &Face,
     text: &str,
     range: Range<usize>,
     rtl: bool,
     ligatures: bool,
-) -> Vec<WordGlyph> {
+) -> T {
     let Range { start, end } = range;
-    let mut buffer = UnicodeBuffer::new();
+    // The buffer of the last call on this thread, emptied: shaping a word
+    // then needs no new memory for its letters and glyphs.
+    let mut buffer = BUFFER.take().unwrap_or_default();
     buffer.push_str(&text[start..end]);
     // The letters around it, so Arabic letters at its ends still join.
     let before = text[..start]
@@ -394,7 +409,7 @@ fn shape_range(
     buffer.set_flags(flags);
     let plan = face.plan(buffer.direction(), buffer.script(), ligatures);
     let shaped = rustybuzz::shape_with_plan(&face.hb, &plan, buffer);
-    shaped
+    let glyphs = shaped
         .glyph_infos()
         .iter()
         .zip(shaped.glyph_positions())
@@ -405,7 +420,14 @@ fn shape_range(
             y: pos.y_offset,
             cluster: info.cluster,
         })
-        .collect()
+        .collect();
+    BUFFER.set(Some(shaped.clear()));
+    glyphs
+}
+
+thread_local! {
+    /// Each thread's spare shaping buffer; see [`shape_range`].
+    static BUFFER: std::cell::Cell<Option<UnicodeBuffer>> = const { std::cell::Cell::new(None) };
 }
 
 /// Splits left-to-right text into words: letters and the spaces after them.
@@ -447,14 +469,17 @@ fn shape_seg(
         }));
     };
     if rtl {
-        add(&shape_range(face, text, start..end, true, ligatures), start);
+        add(
+            &shape_range::<Vec<_>>(face, text, start..end, true, ligatures),
+            start,
+        );
     } else {
         for (i, word) in split_words(&text[start..end]) {
             let at = start + i;
             if word.len() <= LONGEST_WORD {
                 add(&words.get(face, seg.face, ligatures, word), at);
             } else {
-                let glyphs = shape_range(face, text, at..at + word.len(), false, ligatures);
+                let glyphs: Vec<_> = shape_range(face, text, at..at + word.len(), false, ligatures);
                 add(&glyphs, at);
             }
         }
@@ -556,6 +581,52 @@ mod tests {
             break_all: false,
             keep_all: false,
         }
+    }
+
+    /// The first face of the default font, when this computer has one.
+    fn some_face() -> Option<(FontDb, u32)> {
+        let db = FontDb::system();
+        let key = *db.faces_for(&run(0..0).font).first()?;
+        Some((db, key))
+    }
+
+    #[test]
+    fn a_reused_buffer_shapes_like_a_new_one() {
+        let Some((db, key)) = some_face() else { return };
+        let face = db.face(key).expect("a face");
+        let texts = [
+            ("abc مرحبا def", 4..14, true),
+            ("office waffle", 0..7, false),
+            ("x مرحبا", 2..12, true),
+            ("fi fl ffi", 0..9, false),
+        ];
+        let reused: Vec<Vec<WordGlyph>> = texts
+            .iter()
+            .map(|(t, r, rtl)| shape_range(face, t, r.clone(), *rtl, true))
+            .collect();
+        for ((t, r, rtl), glyphs) in texts.iter().zip(&reused) {
+            let fresh: Vec<WordGlyph> = std::thread::scope(|s| {
+                s.spawn(|| shape_range(face, t, r.clone(), *rtl, true))
+                    .join()
+                    .expect("shaping on a new thread")
+            });
+            assert_eq!(glyphs, &fresh, "{t}");
+        }
+    }
+
+    #[test]
+    fn words_are_kept_apart_by_face_and_ligatures() {
+        let Some((db, key)) = some_face() else { return };
+        let face = db.face(key).expect("a face");
+        let words = Words::default();
+        let a = words.get(face, key, true, "office ");
+        let b = words.get(face, key, true, "office ");
+        assert!(Arc::ptr_eq(&a, &b));
+        words.get(face, key, false, "office ");
+        words.get(face, key + 1, true, "office ");
+        let kept: usize = words.shards.iter().map(|s| lock(s).len).sum();
+        let reused = words.reused.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((kept, reused), (3, 1));
     }
 
     #[test]
