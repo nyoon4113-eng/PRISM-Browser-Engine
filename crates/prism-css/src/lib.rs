@@ -7,8 +7,8 @@
 //!
 //! The parts, in the order the work flows:
 //!
-//! - `tokens`: splits CSS text into tokens. This is the only place the
-//!   `cssparser` crate is used.
+//! - `lexer` and `tokens`: split CSS text into tokens, as the CSS Syntax
+//!   spec says to.
 //! - `props`: the property table, written by `build.rs` from
 //!   `properties.txt`. Adding a property is one row there.
 //! - `values`, `color`, `grid`, `decor` (shadows and gradients) and
@@ -22,6 +22,7 @@
 //!   element's animations.
 //! - `vars`: custom properties (`--name`) and `var()`, swapped in when
 //!   an element's style is worked out.
+//! - `hints`: old HTML attributes that set style, like `cellspacing`.
 //! - `cascade`: picking the winning declaration for each property.
 //! - `style`: computed styles, inheritance and initial values.
 //! - `styler`: styling a page level by level on prism-core beams, with
@@ -36,6 +37,7 @@ mod content;
 mod decor;
 mod grid;
 mod hints;
+mod lexer;
 mod props;
 mod selector;
 mod shadow;

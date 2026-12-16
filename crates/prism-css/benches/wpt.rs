@@ -147,10 +147,29 @@ fn main() {
             weak.join(", ")
         }
     );
+    record(&[
+        ("css.wpt.pass".into(), pass),
+        ("css.wpt.checks".into(), total),
+    ]);
     // PRISM must not claim a property whose tests mostly fail.
     if !weak.is_empty() {
         std::process::exit(1);
     }
+}
+
+/// Adds `name value` lines to the file `PRISM_SCORES` names, if set, for
+/// the CI ratchet (`bench/ratchet`).
+fn record(scores: &[(String, u32)]) {
+    let Some(path) = std::env::var_os("PRISM_SCORES").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let lines: String = scores.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("a scores file");
+    std::io::Write::write_all(&mut file, lines.as_bytes()).expect("room in the scores file");
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

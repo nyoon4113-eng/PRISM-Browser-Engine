@@ -8,7 +8,7 @@ use crate::anim;
 use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
-use crate::values::{Cx, Value, Wide, num};
+use crate::values::{Cx, Family, Unit, Value, Wide, num};
 use crate::vars::{self, Var, Vars};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
@@ -26,12 +26,17 @@ pub struct ComputedStyle {
     pub(crate) borrows_parent: bool,
     /// The custom properties (`--name`), which every element inherits.
     pub(crate) vars: Vars,
+    /// If the font size comes from a size word (`medium`, `small`...),
+    /// maybe scaled by `em`s or `larger`: the word's number and the
+    /// scale's bits. Browsers make those sizes smaller for monospace.
+    pub(crate) font_word: Option<(u8, u32)>,
 }
 
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.values.hash(h);
         self.vars.print().hash(h);
+        self.font_word.hash(h);
     }
 }
 
@@ -75,6 +80,10 @@ impl ComputedStyle {
                 (Prop::LineHeight, Value::Number(n)) => {
                     format!("{}px", num(n * self.font_size_px()))
                 }
+                // CSS Text: `word-spacing: normal` computes to `0px`, and
+                // `letter-spacing: 0` to `normal`.
+                (Prop::WordSpacing, Value::Keyword(_)) => "0px".into(),
+                (Prop::LetterSpacing, Value::Px(px)) if *px == 0.0 => "normal".into(),
                 _ => self.to_css(prop),
             }),
             Name::Short(sh) => {
@@ -105,6 +114,7 @@ impl ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
             borrows_parent: false,
             vars: Vars::default(),
+            font_word: None,
         };
         let cx = Cx {
             parent: &specified,
@@ -122,8 +132,9 @@ impl ComputedStyle {
             }),
             borrows_parent: false,
             vars: Vars::default(),
+            font_word: Some((MEDIUM, 1f32.to_bits())),
         };
-        style.fix_up(false);
+        style.fix_up(false, false);
         style
     }
 
@@ -131,7 +142,7 @@ impl ComputedStyle {
     /// cascade picked for property `p`, if any rule set it, and `custom`
     /// are the custom properties set on it, weakest first.
     pub(crate) fn compute(
-        declared: &[Option<&Value>; COUNT],
+        declared_all: &[Option<&Value>; COUNT],
         custom: &[&Var],
         parent: &ComputedStyle,
         root: bool,
@@ -155,7 +166,7 @@ impl ComputedStyle {
             // A value with `var()` is read now. If it cannot be, it acts as
             // `unset`.
             let read;
-            let declared = match declared[i] {
+            let declared = match declared_all[i] {
                 Some(Value::Pending(p)) => {
                     read = vars::substitute(&p.toks, &style.vars)
                         .and_then(|toks| crate::sheet::read_pending(prop, p, &toks))
@@ -164,7 +175,24 @@ impl ComputedStyle {
                 }
                 other => other,
             };
+            if prop == Prop::FontSize {
+                style.font_word = font_word(declared, parent.font_word);
+            }
             match declared {
+                _ if prop == Prop::FontSize && style.font_word.is_some() => {
+                    let (word, scale) = style.font_word.unwrap_or_default();
+                    let family = match declared_all[Prop::FontFamily as usize] {
+                        Some(Value::Pending(p)) => {
+                            vars::substitute(&p.toks, &style.vars).and_then(|toks| {
+                                crate::sheet::read_pending(Prop::FontFamily, p, &toks)
+                            })
+                        }
+                        other => other.cloned(),
+                    };
+                    let mono = monospace(family.as_ref(), parent);
+                    let table = if mono { MONO_SIZE_PX } else { SIZE_PX };
+                    style.values[i] = Value::Px(table[word as usize] * f32::from_bits(scale));
+                }
                 Some(Value::Wide(Wide::Inherit)) if !info.inherited => {
                     style.borrows_parent = true;
                     style.values[i] = parent.values[i].clone();
@@ -195,12 +223,23 @@ impl ComputedStyle {
                 _ => {}
             }
         }
-        style.fix_up(root);
+        style.fix_up(root, parent.lays_out_items());
         style
     }
 
-    /// Rules that tie properties together.
-    fn fix_up(&mut self, root: bool) {
+    /// Whether children of this box are flex or grid items, which are
+    /// always block-level.
+    fn lays_out_items(&self) -> bool {
+        use kw::display::*;
+        matches!(
+            self.get(Prop::Display),
+            Value::Keyword(FLEX | INLINE_FLEX | GRID | INLINE_GRID)
+        )
+    }
+
+    /// Rules that tie properties together. The root's box, and flex and
+    /// grid items' boxes (`item`), are always block-level.
+    fn fix_up(&mut self, root: bool, item: bool) {
         use Prop::*;
         // A border with no style has no width.
         for (style, width) in [
@@ -235,7 +274,7 @@ impl ComputedStyle {
             self.values[Float as usize] = Value::Keyword(kw::float::NONE);
         }
         let floats = *self.get(Float) != Value::Keyword(kw::float::NONE);
-        if root || out_of_flow || floats {
+        if root || item || out_of_flow || floats {
             use kw::display::*;
             if let Value::Keyword(d) = self.get(Display) {
                 let block = match *d {
@@ -252,5 +291,42 @@ impl ComputedStyle {
                 self.values[Display as usize] = Value::Keyword(block);
             }
         }
+    }
+}
+
+/// `medium`'s place in the font size words.
+const MEDIUM: u8 = 3;
+/// The font size words in pixels, as browsers have them; monospace text
+/// is 13px at `medium`, not 16px.
+const SIZE_PX: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0];
+const MONO_SIZE_PX: [f32; 8] = [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0];
+
+/// Whether the font size comes from a size word, and how it is scaled:
+/// a word starts it, `em`, `%`, `larger` and `smaller` keep it, and any
+/// other size ends it.
+fn font_word(declared: Option<&Value>, parent: Option<(u8, u32)>) -> Option<(u8, u32)> {
+    let scaled = |by: f32| parent.map(|(w, s)| (w, (f32::from_bits(s) * by).to_bits()));
+    match declared {
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => parent,
+        Some(Value::Wide(Wide::Initial)) => Some((MEDIUM, 1f32.to_bits())),
+        Some(Value::Keyword(k)) if (*k as usize) < SIZE_PX.len() => Some((*k, 1f32.to_bits())),
+        Some(Value::Keyword(8)) => scaled(1.2),
+        Some(Value::Keyword(_)) => scaled(1.0 / 1.2),
+        Some(Value::Length(n, Unit::Em)) => scaled(*n),
+        Some(Value::Length(n, Unit::Percent)) => scaled(n / 100.0),
+        _ => None,
+    }
+}
+
+/// Whether the text will be in the browser's monospace font alone: the
+/// family is just `monospace`, declared or inherited.
+fn monospace(declared: Option<&Value>, parent: &ComputedStyle) -> bool {
+    let only_mono =
+        |v: &Value| matches!(v, Value::Families(f) if f.len() == 1 && f[0] == Family::Generic(2));
+    match declared {
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => {
+            only_mono(parent.get(Prop::FontFamily))
+        }
+        Some(v) => only_mono(v),
     }
 }

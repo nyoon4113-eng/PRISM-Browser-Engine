@@ -97,7 +97,7 @@ fn main() {
     for (name, split, words) in &shorts {
         let wanted = match *split {
             "box4" => 4,
-            "pair" | "slash" => 2,
+            "pair" | "slash" | "place" => 2,
             "side" | "flex" => 3,
             "border" => 12,
             "font" => 5,
@@ -105,6 +105,7 @@ fn main() {
             "animation" => 8,
             "area" => 4,
             "template" => 3,
+            "grid" => 6,
             "any" => words.len(),
             _ => panic!("unknown way to split {name}: {split}"),
         };

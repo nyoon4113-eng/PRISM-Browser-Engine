@@ -42,6 +42,29 @@ pub(crate) enum Tree {
 /// top of this file). Says whether the page has any shadow tree.
 pub(crate) fn flatten(dom: &mut Dom) -> bool {
     let mut found = false;
+    // A tree inside another tree's template only joins the page once the
+    // outer one is moved in, so look again until no new tree turns up.
+    loop {
+        let (any, roots) = find_roots(dom);
+        found |= any;
+        if roots.is_empty() {
+            return found;
+        }
+        // In page order, so a tree inside another tree is moved after it,
+        // and its elements get its own number.
+        for (host, template) in roots {
+            if dom.attr(host, HOST).is_none() {
+                found = true;
+                attach(dom, host, template);
+            }
+        }
+    }
+}
+
+/// Whether the page has a shadow tree already, and each template that
+/// still waits to become one, with its host.
+fn find_roots(dom: &Dom) -> (bool, Vec<(NodeId, NodeId)>) {
+    let mut found = false;
     let mut roots = Vec::new();
     for n in dom.descendants(Dom::ROOT) {
         if dom.kind(n) != NodeKind::Element {
@@ -56,23 +79,16 @@ pub(crate) fn flatten(dom: &mut Dom) -> bool {
             roots.push((host, n));
         }
     }
-    // In page order, so a tree inside another tree is moved after it, and
-    // its elements get its own number.
-    for (host, template) in roots {
-        if dom.attr(host, HOST).is_some() {
-            continue;
-        }
-        found = true;
-        attach(dom, host, template);
-    }
-    found
+    (found, roots)
 }
 
 fn attach(dom: &mut Dom, host: NodeId, template: NodeId) {
     let scope = host.index().to_string();
     dom.set_attr(host, HOST, &scope);
     let light: Vec<NodeId> = dom.children(host).filter(|&c| c != template).collect();
-    let shadow: Vec<NodeId> = dom.children(template).collect();
+    // The template's contents sit apart from the page, as HTML says.
+    let content = dom.template_content(template).unwrap_or(template);
+    let shadow: Vec<NodeId> = dom.children(content).collect();
     for &n in light.iter().chain([&template]) {
         dom.remove(n);
     }

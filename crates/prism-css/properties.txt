@@ -29,6 +29,7 @@
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
+#   areas                     none, or rows of named cells as strings
 #   list T ...                values of type T separated by commas
 #   time [min0]               a time, like 2s or 150ms
 #   easing                    linear, ease, cubic-bezier(), steps() and so on
@@ -40,19 +41,19 @@
 #   ratio                     auto, a ratio like 16 / 9, or both
 #   color, font-family, font-size, font-style, font-weight, line-height
 #
-# In keywords and align, a+b+c and b+a+c are the same value, and a=b means
-# the value a is another way to write b.
+# In keywords and align, a+b+c and b+a+c are the same value. In any list of
+# words, a=b means the value a is another way to write b.
 
 font-size           | yes | medium       | font-size
 color               | yes | black        | color
 display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none
 position            | no  | static       | keywords static relative absolute fixed sticky
-width               | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
-height              | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
-min-width           | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
-min-height          | no  | auto         | length min0 percent auto min-content max-content fit-content stretch
-max-width           | no  | none         | length min0 percent none min-content max-content fit-content stretch
-max-height          | no  | none         | length min0 percent none min-content max-content fit-content stretch
+width               | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
+height              | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
+min-width           | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
+min-height          | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
+max-width           | no  | none         | length min0 percent none min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
+max-height          | no  | none         | length min0 percent none min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
 aspect-ratio        | no  | auto         | ratio
 margin-top          | no  | 0            | length percent auto
 margin-right        | no  | 0            | length percent auto
@@ -127,16 +128,17 @@ flex-wrap           | no  | nowrap       | keywords nowrap wrap wrap-reverse
 flex-grow           | no  | 0            | number min0
 flex-shrink         | no  | 1            | number min0
 flex-basis          | no  | auto         | length min0 percent auto content min-content max-content fit-content
-justify-content     | no  | normal       | align normal space-between space-around space-evenly stretch center start end flex-start flex-end left right
-align-content       | no  | normal       | align normal baseline last+baseline space-between space-around space-evenly stretch center start end flex-start flex-end first+baseline=baseline
-align-items         | no  | normal       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
-align-self          | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end first+baseline=baseline
-justify-items       | no  | legacy       | align normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right legacy legacy+left legacy+right legacy+center first+baseline=baseline
-justify-self        | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flex-start flex-end flow-start flow-end left right first+baseline=baseline
+justify-content     | no  | normal       | align normal space-between space-around space-evenly stretch center start end flow-start flow-end left right flex-start=flow-start flex-end=flow-end
+align-content       | no  | normal       | align normal baseline last+baseline space-between space-around space-evenly stretch center start end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+align-items         | no  | normal       | align normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+align-self          | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end first+baseline=baseline flex-start=flow-start flex-end=flow-end
+justify-items       | no  | legacy       | align normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end left right legacy legacy+left legacy+right legacy+center first+baseline=baseline flex-start=flow-start flex-end=flow-end
+justify-self        | no  | auto         | align auto normal stretch baseline last+baseline center start end self-start self-end flow-start flow-end left right first+baseline=baseline flex-start=flow-start flex-end=flow-end
 row-gap             | no  | normal       | length min0 percent normal
 column-gap          | no  | normal       | length min0 percent normal
 grid-template-columns | no | none        | tracks
 grid-template-rows  | no  | none         | tracks
+grid-template-areas | no  | none         | areas
 grid-auto-columns   | no  | auto         | auto-tracks
 grid-auto-rows      | no  | auto         | auto-tracks
 grid-auto-flow      | no  | row          | keywords row column dense column+dense row+dense=dense
@@ -144,7 +146,6 @@ grid-row-start      | no  | auto         | grid-line
 grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
-grid-template-areas | no  | none         | areas
 content             | no  | normal       | content
 transform           | no  | none         | transform
 transform-origin    | no  | 50% 50%      | origin
@@ -181,6 +182,9 @@ padding-inline      | shorthand | pair   | padding-left padding-right
 padding-block       | shorthand | pair   | padding-top padding-bottom
 inset-inline        | shorthand | pair   | left right
 inset-block         | shorthand | pair   | top bottom
+border-block-width  | shorthand | pair   | border-top-width border-bottom-width
+border-block-style  | shorthand | pair   | border-top-style border-bottom-style
+border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
@@ -189,6 +193,10 @@ grid-column         | shorthand | slash  | grid-column-start grid-column-end
 list-style          | shorthand | any  | list-style-position list-style-type list-style-image
 grid-area           | shorthand | area   | grid-row-start grid-column-start grid-row-end grid-column-end
 grid-template       | shorthand | template | grid-template-rows grid-template-columns grid-template-areas
+grid                | shorthand | grid   | grid-template-rows grid-template-columns grid-template-areas grid-auto-rows grid-auto-columns grid-auto-flow
+place-content       | shorthand | place  | align-content justify-content
+place-items         | shorthand | place  | align-items justify-items
+place-self          | shorthand | place  | align-self justify-self
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
 background          | shorthand | background | background-color background-image
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color
