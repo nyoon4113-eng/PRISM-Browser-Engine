@@ -244,7 +244,7 @@ impl Lane {
 /// as vello_cpu gives them) into plain ones (as vello gives them).
 /// Opaque pixels, nearly all of a page, are left as they are.
 fn unpremultiply(pixels: &mut [u8]) {
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         if a != 0 && a != 255 {
             for c in &mut p[..3] {

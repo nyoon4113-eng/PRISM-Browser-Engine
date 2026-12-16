@@ -18,13 +18,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo build --release -p prism-viewer
-      - run: git diff Cargo.lock | head -80
+      - run: echo '@@LOCK'; git diff Cargo.lock; echo '@@END'
       - name: Stage times, base then new, three sizes
         run: |
           nproc
-          for p in bench/pages/*.html; do n=$(basename $p .html); echo "A $n $(target/release/prism-viewer --headless $p /tmp/a.rgba --size 1280x6000 --runs 5)"; done
           for size in 1280x6000 1280x800 390x844; do
-            for i in 1 2; do
+            for i in 1; do
               for side in base new; do
                 v=target/release/prism-viewer; lane=cpu; [ $side = base ] && lane=gpu
                 for p in bench/pages/*.html; do
@@ -36,7 +35,11 @@ jobs:
             for p in bench/pages/*.html; do n=$(basename $p .html); cmp -s /tmp/base-$n-$size.rgba /tmp/new-$n-$size.rgba && echo "SAME $size $n" || echo "DIFF $size $n $(python3 -c "
           import sys
           a=open('/tmp/base-$n-$size.rgba','rb').read(); b=open('/tmp/new-$n-$size.rgba','rb').read()
-          print(sum(1 for i in range(0,min(len(a),len(b)),4) if a[i:i+4]!=b[i:i+4]), 'pixels differ')
+          W=int('$size'.split('x')[0])
+          d=[max(abs(a[i+k]-b[i+k]) for k in range(3)) for i in range(0,min(len(a),len(b)),4)]
+          big=[i for i,v in enumerate(d) if v>64]
+          ys=sorted(set(i//W for i in big))
+          print(sum(1 for v in d if v), 'differ,', sum(1 for v in d if v>16),'by >16,', len(big),'by >64; rows', ys[:3], ys[-3:] if ys else '', 'n rows', len(ys))
           ")"; done
           done
 
