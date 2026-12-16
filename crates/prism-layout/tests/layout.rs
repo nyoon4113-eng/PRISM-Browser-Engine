@@ -1017,3 +1017,30 @@ fn an_inline_with_a_block_inside_covers_the_block() {
     // Text before the block counts too: two 10px lines.
     assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
 }
+
+#[test]
+fn grid_left_and_right_are_physical_in_right_to_left_text() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:50px;width:200px;direction:rtl;justify-content:left'><div id=l></div></div>\
+             <div style='display:grid;grid-template-columns:50px;width:200px;direction:rtl;justify-content:right'><div id=r></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#l")[0], 0.0);
+    assert_eq!(rect(&dom, &page, "#r")[0], 150.0);
+}
+
+#[test]
+fn a_percentage_row_minimum_in_a_grid_of_unknown_height_acts_as_auto() {
+    // As `auto`, the item's 20px content is held to the row's 15px most;
+    // read as `min-content` it would make the row 20px.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;grid-template-rows:minmax(100%,15px)'>\
+             <div><div style='height:20px'></div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#g")[3], 15.0);
+}

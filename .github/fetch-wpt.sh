@@ -13,6 +13,6 @@ git -C "$dir" remote add origin https://github.com/web-platform-tests/wpt
 git -C "$dir" sparse-checkout set --no-cone 'css/*/parsing/*' 'css/support/*' \
   'css/CSS2/normal-flow/*' 'css/css-align/*' 'css/css-flexbox/*' 'css/css-grid/*' \
   'css/css-position/*' 'css/css-sizing/*' 'css/css-tables/*' \
-  'html/syntax/parsing/resources/*'
+  'html/syntax/parsing/resources/*' 'images/*'
 git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$WPT_COMMIT"
 git -C "$dir" checkout -q FETCH_HEAD
