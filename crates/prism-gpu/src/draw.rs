@@ -2,9 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Turning display list items into a vello scene: rectangles, borders and
+//! Turning display list items into drawing: rectangles, borders and
 //! glyphs, inside the layers of their clipped, see-through and moved
-//! groups.
+//! groups. The same painter draws into a vello scene, for the graphics
+//! card, and onto the processor's canvas (see [`crate::cpu`]).
 
 use prism_css::kw::border_top_style as style;
 use prism_paint::{
@@ -13,13 +14,101 @@ use prism_paint::{
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
-use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
-use vello::peniko::{Blob, Color, Extend, Fill, Font, Gradient, Image, ImageFormat, Mix};
+use vello::peniko::{Blob, BrushRef, Color, Extend, Fill, Font, Gradient, Image, ImageFormat, Mix};
+use vello::{Glyph, Scene};
+
+/// Where a [`Painter`] draws: a vello [`Scene`], which the graphics card
+/// draws, or a [`crate::cpu::Canvas`], which the processor draws. Both
+/// take the same shapes, paints and layers.
+pub trait Canvas {
+    /// Fills `shape`, placed by `to`, with `brush`, itself placed by
+    /// `brush_to` within the shape's space.
+    fn fill<'b>(
+        &mut self,
+        rule: Fill,
+        to: Affine,
+        brush: impl Into<BrushRef<'b>>,
+        brush_to: Option<Affine>,
+        shape: &impl Shape,
+    );
+    /// Draws the line of `shape` in `color`.
+    fn stroke(&mut self, style: &Stroke, to: Affine, color: Color, shape: &impl Shape);
+    /// Draws what follows only inside `shape`, until the matching
+    /// [`Canvas::pop`].
+    fn clip(&mut self, to: Affine, shape: &impl Shape);
+    /// Draws what follows see-through by `alpha` (inside `clip`, if
+    /// given), until the matching [`Canvas::pop`].
+    fn fade(&mut self, alpha: f32, to: Affine, clip: Option<Rect>);
+    /// Closes the last layer opened.
+    fn pop(&mut self);
+    /// A rounded box blurred by `std_dev`, for shadows.
+    fn blur(&mut self, to: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64);
+    /// Draws `glyphs` of `font` at `size`, filled with `color`.
+    fn glyphs(
+        &mut self,
+        font: &Font,
+        size: f32,
+        to: Affine,
+        color: Color,
+        glyphs: impl Iterator<Item = Glyph>,
+    );
+}
+
+impl Canvas for Scene {
+    fn fill<'b>(
+        &mut self,
+        rule: Fill,
+        to: Affine,
+        brush: impl Into<BrushRef<'b>>,
+        brush_to: Option<Affine>,
+        shape: &impl Shape,
+    ) {
+        Scene::fill(self, rule, to, brush, brush_to, shape);
+    }
+
+    fn stroke(&mut self, style: &Stroke, to: Affine, color: Color, shape: &impl Shape) {
+        Scene::stroke(self, style, to, color, None, shape);
+    }
+
+    fn clip(&mut self, to: Affine, shape: &impl Shape) {
+        self.push_layer(Mix::Clip, 1.0, to, shape);
+    }
+
+    fn fade(&mut self, alpha: f32, to: Affine, clip: Option<Rect>) {
+        // A layer of everything, when it does not clip.
+        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
+        self.push_layer(Mix::Normal, alpha, to, &clip.unwrap_or(all));
+    }
+
+    fn pop(&mut self) {
+        self.pop_layer();
+    }
+
+    fn blur(&mut self, to: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64) {
+        self.draw_blurred_rounded_rect(to, rect, color, radius, std_dev);
+    }
+
+    fn glyphs(
+        &mut self,
+        font: &Font,
+        size: f32,
+        to: Affine,
+        color: Color,
+        glyphs: impl Iterator<Item = Glyph>,
+    ) {
+        self.draw_glyphs(font)
+            .font_size(size)
+            .transform(to)
+            .brush(color)
+            .draw(Fill::NonZero, glyphs);
+    }
+}
 
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
-/// identity.
+/// identity. A copy shares the fonts and pictures already loaded.
+#[derive(Clone)]
 pub struct Painter {
     fonts: Arc<FontDb>,
     loaded: HashMap<u32, Option<Font>>,
@@ -61,7 +150,7 @@ impl Painter {
     /// drawn at `place`.
     pub fn draw(
         &mut self,
-        scene: &mut Scene,
+        scene: &mut impl Canvas,
         list: &DisplayList,
         items: impl IntoIterator<Item = u32>,
         place: Place,
@@ -94,22 +183,16 @@ impl Painter {
                     hole,
                     hole_radii,
                 } => {
-                    scene.push_layer(Mix::Clip, 1.0, to, &outside(rect, hole, hole_radii));
+                    scene.clip(to, &outside(rect, hole, hole_radii));
                     let [x, y, w, h] = shape.map(f64::from);
                     let shape = Rect::new(x, y, x + w, y + h);
                     let radius = f64::from(radii.iter().copied().fold(0.0, f32::max));
                     match *blur > 0.0 {
                         // CSS blurs by a standard deviation of half the blur.
-                        true => scene.draw_blurred_rounded_rect(
-                            to,
-                            shape,
-                            color(*c),
-                            radius,
-                            f64::from(*blur) / 2.0,
-                        ),
+                        true => scene.blur(to, shape, color(*c), radius, f64::from(*blur) / 2.0),
                         false => rounded(scene, to, shape, *c, radii, 0.0, [0; 4]),
                     }
-                    scene.pop_layer();
+                    scene.pop();
                 }
                 ItemKind::Gradient { blend, radii } => gradient(scene, to, rect, blend, radii),
                 ItemKind::Shape(shape) => outline(scene, to, shape),
@@ -152,19 +235,12 @@ impl Painter {
                     let near = |g: &&PlacedGlyph| {
                         near.contains(to * Point::new(f64::from(g.x), f64::from(g.y)))
                     };
-                    scene
-                        .draw_glyphs(font)
-                        .font_size(*size)
-                        .transform(to)
-                        .brush(color(*c))
-                        .draw(
-                            Fill::NonZero,
-                            placed.iter().filter(near).map(|g| vello::Glyph {
-                                id: g.id,
-                                x: g.x,
-                                y: g.y,
-                            }),
-                        );
+                    let glyphs = placed.iter().filter(near).map(|g| Glyph {
+                        id: g.id,
+                        x: g.x,
+                        y: g.y,
+                    });
+                    scene.glyphs(font, *size, to, color(*c), glyphs);
                 }
             }
         }
@@ -187,7 +263,7 @@ impl Painter {
 
     /// Closes the open layers that are not around `group` and opens the
     /// ones that are, from the outside in.
-    fn enter(&mut self, scene: &mut Scene, list: &DisplayList, group: u32, place: Place) {
+    fn enter(&mut self, scene: &mut impl Canvas, list: &DisplayList, group: u32, place: Place) {
         let mut chain = Vec::new();
         let mut g = group;
         while g != 0 {
@@ -228,10 +304,10 @@ impl Painter {
     }
 
     /// Closes open layers until `keep` are left.
-    fn leave(&mut self, scene: &mut Scene, keep: usize) {
+    fn leave(&mut self, scene: &mut impl Canvas, keep: usize) {
         while self.open.len() > keep {
             if let Some((_, true, _)) = self.open.pop() {
-                scene.pop_layer();
+                scene.pop();
             }
         }
     }
@@ -250,17 +326,15 @@ impl Painter {
 
 /// Opens the layer of a group, if it needs one: a clip, or see-through
 /// drawing (`opacity` below 1). Gives whether it opened one.
-fn layer(scene: &mut Scene, group: &Group, opacity: f32, to: Affine) -> bool {
+fn layer(scene: &mut impl Canvas, group: &Group, opacity: f32, to: Affine) -> bool {
     let clip = group.clip.map(|[x, y, w, h]| {
         let [x, y, w, h] = [x, y, w, h].map(f64::from);
         Rect::new(x, y, x + w, y + h)
     });
     if opacity < 1.0 {
-        // A layer of everything, when it does not clip.
-        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
-        scene.push_layer(Mix::Normal, opacity, to, &clip.unwrap_or(all));
+        scene.fade(opacity, to, clip);
     } else if let Some(clip) = clip {
-        scene.push_layer(Mix::Clip, 1.0, to, &clip);
+        scene.clip(to, &clip);
     } else {
         return false;
     }
@@ -298,7 +372,7 @@ const BANDS: [(u8, Bands); 6] = [
 /// Draws a border inside `rect`. Each side is the trapezoid between the
 /// outer and inner edges, so the corners meet on the diagonal.
 /// A gradient filling `rect`, with rounded corners.
-fn gradient(scene: &mut Scene, to: Affine, rect: Rect, blend: &Blend, radii: &[f32; 4]) {
+fn gradient(scene: &mut impl Canvas, to: Affine, rect: Rect, blend: &Blend, radii: &[f32; 4]) {
     let stops: Vec<(f32, Color)> = blend.stops.iter().map(|&(at, c)| (at, color(c))).collect();
     let extend = if blend.repeating {
         Extend::Repeat
@@ -344,7 +418,7 @@ fn outside(rect: Rect, hole: &[f32; 4], radii: &[f32; 4]) -> BezPath {
 }
 
 fn rounded(
-    scene: &mut Scene,
+    scene: &mut impl Canvas,
     to: Affine,
     rect: Rect,
     fill: Rgba,
@@ -369,7 +443,7 @@ fn rounded(
 }
 
 fn border(
-    scene: &mut Scene,
+    scene: &mut impl Canvas,
     to: Affine,
     rect: Rect,
     widths: &[f32; 4],
@@ -418,9 +492,9 @@ fn border(
                     .with_dashes(0.0, [0.0, 2.0 * w]),
                 false => Stroke::new(w).with_dashes(0.0, [3.0 * w, 2.0 * w]),
             };
-            scene.push_layer(Mix::Clip, 1.0, to, &band(0.0, 1.0));
-            scene.stroke(&stroke, to, color(c), None, &line);
-            scene.pop_layer();
+            scene.clip(to, &band(0.0, 1.0));
+            scene.stroke(&stroke, to, color(c), &line);
+            scene.pop();
             continue;
         }
         let Some((_, bands)) = BANDS.iter().find(|(k, _)| *k == s) else {
@@ -459,7 +533,7 @@ fn darker([r, g, b, a]: Rgba) -> Rgba {
 }
 
 /// Fills or strokes a shape from an `<svg>` picture.
-fn outline(scene: &mut Scene, to: Affine, shape: &Outline) {
+fn outline(scene: &mut impl Canvas, to: Affine, shape: &Outline) {
     // A path must start with a move; one that does not draws nothing.
     if !matches!(shape.segs.first(), Some(Seg::Move(_))) {
         return;
@@ -481,7 +555,7 @@ fn outline(scene: &mut Scene, to: Affine, shape: &Outline) {
         if shape.round {
             stroke = stroke.with_caps(Cap::Round).with_join(Join::Round);
         }
-        scene.stroke(&stroke, to, brush, None, &path);
+        scene.stroke(&stroke, to, brush, &path);
     } else {
         let rule = if shape.even_odd {
             Fill::EvenOdd
