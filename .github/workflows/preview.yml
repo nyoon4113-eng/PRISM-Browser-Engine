@@ -8,12 +8,15 @@ jobs:
   cpucheck:
     runs-on: ubuntu-latest
     steps:
-      - name: vello_cpu versions and their shape libraries
+      - uses: actions/checkout@v4
+      - name: vello_cpu 0.0.2 beside vello 0.5
         run: |
-          curl -s -A "prism-ci" https://crates.io/api/v1/crates/vello_cpu | python3 -c "import json,sys;d=json.load(sys.stdin);[print(v['num'],v['created_at'][:10],v.get('rust_version')) for v in d['versions']]"
-          for v in $(curl -s -A "prism-ci" https://crates.io/api/v1/crates/vello_cpu | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(v['num'] for v in d['versions'] if not v['yanked']))"); do
-            echo "== $v"
-            curl -s -A "prism-ci" https://crates.io/api/v1/crates/vello_cpu/$v/dependencies | python3 -c "import json,sys;d=json.load(sys.stdin);print(', '.join(x['crate_id']+' '+x['req']+(' opt' if x['optional'] else '') for x in d['dependencies'] if x['kind']=='normal'))"
-          done
-          for c in vello_common; do for v in $(curl -s -A "prism-ci" https://crates.io/api/v1/crates/$c | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(v['num'] for v in d['versions'] if not v['yanked']))"); do
-            echo "== $c $v"; curl -s -A "prism-ci" https://crates.io/api/v1/crates/$c/$v/dependencies | python3 -c "import json,sys;d=json.load(sys.stdin);print(', '.join(x['crate_id']+' '+x['req'] for x in d['dependencies'] if x['kind']=='normal'))"; done; done
+          sed -i 's/^vello = "0.5"$/vello = "0.5"\nvello_cpu = { version = "=0.0.2", features = ["multithreading"] }/' crates/prism-gpu/Cargo.toml
+          cargo fetch --target x86_64-unknown-linux-gnu -q
+          cargo tree -p prism-gpu -e normal --depth 1
+          cargo tree -p prism-gpu -i peniko -e normal --depth 1; cargo tree -p prism-gpu -i kurbo -e normal --depth 1
+          D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.0.2); ls $D/src; echo "D=$D" >> $GITHUB_ENV
+          grep -n "pub fn \|pub struct\|pub enum" $D/src/render.rs | head -80
+          C=$(ls -d ~/.cargo/registry/src/*/vello_common-0.0.2); ls $C/src
+          grep -rn "pub fn \|pub struct\|pub enum" $D/src/lib.rs $C/src/glyph.rs $C/src/paint.rs 2>/dev/null | head -60
+          sed -n 1,60p $D/src/lib.rs
