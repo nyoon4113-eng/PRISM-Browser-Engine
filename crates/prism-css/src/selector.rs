@@ -169,6 +169,18 @@ fn nth(a: i32, b: i32, from_end: bool, of_type: bool) -> Pseudo {
     }
 }
 
+/// A bucket of rules in the cascade: an element looks only in the buckets
+/// of its own id, classes, tag and attribute names (and `:root`'s, for the
+/// root), and in the one for rules that have no key.
+pub(crate) enum Key {
+    Id(Box<str>),
+    Class(Box<str>),
+    Tag(Box<str>),
+    /// An attribute's name, in lower case.
+    Attr(Box<str>),
+    Root,
+}
+
 /// A selector, stored right to left: `compounds[0]` is the element being
 /// styled, and `combinators[i]` joins `compounds[i]` to `compounds[i + 1]`.
 #[derive(Debug)]
@@ -291,6 +303,9 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     }
     compounds.reverse();
     combinators.reverse();
+    // A state PRISM does not have, like `:hover`, fails every element, so
+    // the cascade can leave the whole selector out.
+    never |= compounds.iter().any(Compound::never);
     // A pseudo-element counts like a tag.
     let specificity =
         compounds.iter().map(Compound::specificity).sum::<u32>() + u32::from(pseudo != ELEMENT);
@@ -550,6 +565,55 @@ impl Compound {
             };
         }
         total
+    }
+
+    /// Adds the keys of the buckets the cascade files this compound under
+    /// (see [`Key`]) and says whether they cover every element it can
+    /// match. When they don't, the rule goes with those every element
+    /// tries, and `out` is left as it was.
+    pub(crate) fn keys(&self, out: &mut Vec<Key>) -> bool {
+        let key = if let Some(id) = &self.id {
+            Key::Id(id.clone())
+        } else if let Some(class) = self.classes.first() {
+            Key::Class(class.clone())
+        } else if let Some(tag) = &self.tag {
+            Key::Tag(tag.clone())
+        } else if let Some(a) = self
+            .attrs
+            .iter()
+            .find(|a| !matches!(a.test, Some(('!', _))))
+        {
+            // `:not([name])`, which shadow trees add, matches without it.
+            Key::Attr(a.name.to_ascii_lowercase().into())
+        } else if self.pseudos.iter().any(|p| matches!(p, Pseudo::Root)) {
+            Key::Root
+        } else {
+            // `:is(.a, b)` matches only what `.a` or `b` matches.
+            let start = out.len();
+            for p in &self.pseudos {
+                if let Pseudo::Is { list, .. } = p {
+                    if list.iter().all(|s| s.compounds[0].keys(out)) {
+                        return true;
+                    }
+                    out.truncate(start);
+                }
+            }
+            return false;
+        };
+        out.push(key);
+        true
+    }
+
+    /// Whether no element can match, because of a pseudo-class that is
+    /// always false here (like `:hover`) or an `:is()` none of whose
+    /// selectors can match. `:not()` of those is always true, so it
+    /// does not count.
+    fn never(&self) -> bool {
+        self.pseudos.iter().any(|p| match p {
+            Pseudo::Never => true,
+            Pseudo::Is { list, .. } => list.iter().all(|s| s.never),
+            _ => false,
+        })
     }
 
     /// Calls `f` with the Bloom filter hash of every name this compound

@@ -19,14 +19,16 @@
 //! comes later.
 //!
 //! Rules are sorted into buckets by the most telling part of their last
-//! compound: its id, else a class, else its tag. An element only looks at
-//! the buckets for its own id, classes and tag, plus the rules that have
-//! none of these. Most rules on a page are never even looked at.
+//! compound: its id, else a class, else its tag, else an attribute name,
+//! else `:root`; `:is(.a, b)` goes under both `.a` and `b`. An element
+//! only looks at the buckets for its own id, classes, tag and attribute
+//! names, plus the rules that have none of these. Most rules on a page
+//! are never even looked at.
 
 use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
-use crate::selector::{ELEMENT, Selector};
+use crate::selector::{ELEMENT, Key, Selector};
 use crate::shadow::Tree;
 use crate::sheet::{Decl, Decls, Sheet};
 use crate::values::Value;
@@ -42,8 +44,6 @@ struct Entry {
     author: bool,
     /// The rank of the rule's layer: later layers rank higher.
     layer: u16,
-    /// Whether the selector looks at siblings or children.
-    structural: bool,
     /// Specificity in the high half, rule order in the low half, so one
     /// number sorts matches into cascade order.
     key: u64,
@@ -52,11 +52,29 @@ struct Entry {
 /// Rules sorted by the most telling part of their last compound.
 #[derive(Default)]
 struct Buckets {
-    by_id: Map<Box<str>, Vec<u32>>,
-    by_class: Map<Box<str>, Vec<u32>>,
-    by_tag: Map<Box<str>, Vec<u32>>,
-    other: Vec<u32>,
+    /// By id, class, tag and attribute name, in that order.
+    names: [Map<Box<str>, Vec<Slot>>; 4],
+    root: Vec<Slot>,
+    other: Vec<Slot>,
 }
+
+/// A rule in a bucket, with what the Bloom filter needs right beside it:
+/// most rules an element looks at fail that test, and this way it reads
+/// one small, nearby record instead of the rule and then its selector.
+#[derive(Clone, Copy)]
+struct Slot {
+    rule: u32,
+    /// The selector's ancestor hashes; `len` of them count.
+    hashes: [u32; 4],
+    len: u8,
+    /// Whether the selector looks at siblings or children.
+    structural: bool,
+}
+
+const ID: usize = 0;
+const CLASS: usize = 1;
+const TAG: usize = 2;
+const ATTR: usize = 3;
 
 /// Every rule of every sheet, sorted into buckets.
 #[derive(Default)]
@@ -122,15 +140,32 @@ impl Cascade {
         order: u64,
     ) {
         let n = self.entries.len() as u32;
-        let subject = &selector.compounds[0];
-        let b = &mut self.buckets[usize::from(selector.pseudo)];
-        let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
-            (Some(id), ..) => b.by_id.entry(id.clone()).or_default(),
-            (_, Some(class), _) => b.by_class.entry(class.clone()).or_default(),
-            (_, _, Some(tag)) => b.by_tag.entry(tag.clone()).or_default(),
-            _ => &mut b.other,
+        let structural = selector.structural();
+        let mut slot = Slot {
+            rule: n,
+            hashes: [0; 4],
+            len: selector.ancestor_hashes.len() as u8,
+            structural,
         };
-        bucket.push(n);
+        slot.hashes[..usize::from(slot.len)].copy_from_slice(&selector.ancestor_hashes);
+        let b = &mut self.buckets[usize::from(selector.pseudo)];
+        let mut keys = Vec::new();
+        if !selector.compounds[0].keys(&mut keys) {
+            b.other.push(slot);
+        }
+        for key in keys {
+            let bucket = match key {
+                Key::Id(name) => b.names[ID].entry(name).or_default(),
+                Key::Class(name) => b.names[CLASS].entry(name).or_default(),
+                Key::Tag(name) => b.names[TAG].entry(name).or_default(),
+                Key::Attr(name) => b.names[ATTR].entry(name).or_default(),
+                Key::Root => &mut b.root,
+            };
+            // `:is(.a x, .b x)` gives the key `x` twice.
+            if bucket.last().is_none_or(|s| s.rule != n) {
+                bucket.push(slot);
+            }
+        }
         selector.outer_names(&mut |h, below, after| {
             for (reaches, map) in [
                 (below, &mut self.below_rules),
@@ -148,7 +183,6 @@ impl Cascade {
                 self.tested_names.insert(h);
             });
         }
-        let structural = selector.structural();
         self.structural |= structural;
         let key = u64::from(selector.specificity) << 32 | order;
         self.entries.push(Entry {
@@ -156,7 +190,6 @@ impl Cascade {
             decls,
             author,
             layer,
-            structural,
             key,
         });
     }
@@ -181,7 +214,7 @@ impl Cascade {
     /// Whether any rule styles pseudo-element `pseudo` (like `::before`).
     pub fn styles_pseudo(&self, pseudo: u8) -> bool {
         let b = &self.buckets[usize::from(pseudo)];
-        !(b.by_id.is_empty() && b.by_class.is_empty() && b.by_tag.is_empty() && b.other.is_empty())
+        !(b.names.iter().all(|m| m.is_empty()) && b.root.is_empty() && b.other.is_empty())
     }
 
     /// The rules for `el`'s pseudo-element `pseudo` (or for `el` itself,
@@ -196,31 +229,48 @@ impl Cascade {
     ) -> Vec<u32> {
         let b = &self.buckets[usize::from(pseudo)];
         let mut found: Vec<u32> = Vec::new();
-        let mut look = |list: Option<&Vec<u32>>| {
-            for &n in list.into_iter().flatten() {
-                let e = &self.entries[n as usize];
-                let hit = e.selector.matches_with(el, dom, ancestors);
-                if e.structural {
-                    tested.push((n, hit));
+        let mut look = |list: Option<&Vec<Slot>>| {
+            for slot in list.into_iter().flatten() {
+                let hashes = &slot.hashes[..usize::from(slot.len)];
+                let hit = hashes.iter().all(|&h| ancestors.may_contain(h))
+                    && self.entries[slot.rule as usize].selector.matches(el, dom);
+                if slot.structural {
+                    tested.push((slot.rule, hit));
                 }
                 if hit {
-                    found.push(n);
+                    found.push(slot.rule);
                 }
             }
         };
+        let mut key = |kind: usize, name: &str| look(b.names[kind].get(name));
         if let Some(id) = dom.id(el) {
-            look(b.by_id.get(id));
+            key(ID, id);
         }
         let mut seen: Vec<&str> = Vec::new();
         for class in dom.classes(el) {
             if !seen.contains(&class) {
                 seen.push(class);
-                look(b.by_class.get(class));
+                key(CLASS, class);
             }
         }
-        look(b.by_tag.get(dom.name(el)));
+        key(TAG, dom.name(el));
+        for (name, _) in dom.attrs(el) {
+            match name.bytes().any(|c| c.is_ascii_uppercase()) {
+                true => key(ATTR, &name.to_ascii_lowercase()),
+                false => key(ATTR, name),
+            }
+        }
+        if dom
+            .parent(el)
+            .is_some_and(|p| dom.kind(p) == NodeKind::Document)
+        {
+            look(Some(&b.root));
+        }
         look(Some(&b.other));
         found.sort_unstable_by_key(|&n| self.entries[n as usize].key);
+        // A rule under two keys of the element, like `:is(.a, .b)` on an
+        // element with both classes, is found twice.
+        found.dedup();
         found
     }
 

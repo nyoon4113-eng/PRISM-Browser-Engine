@@ -333,6 +333,36 @@ fn selectors_match_right_to_left() {
 }
 
 #[test]
+fn rules_filed_by_attribute_root_and_is_still_match() {
+    let (dom, styler) = page(
+        r#"<style>
+            [data-x] { width: 1px }
+            [DATA-Y="b"] { height: 2px }
+            :root { color: red }
+            :is(.a, .b) { margin-top: 3px }
+            :where(.a, #z) { margin-left: 4px }
+            p:hover, :is(:focus) { width: 9px }
+            :not(:hover) > i { margin-bottom: 5px }
+            svg[viewbox] { margin-right: 6px }
+          </style>
+          <p id=p data-x data-y=b class="a b">x <i id=i>i</i></p>
+          <div id=z><svg id=s viewBox="0 0 1 1"></svg></div>"#,
+    );
+    assert_eq!(
+        get(&dom, &styler, "p", "width"),
+        "1px",
+        ":hover never matches"
+    );
+    assert_eq!(get(&dom, &styler, "p", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "p", "color"), "rgb(255, 0, 0)");
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "3px");
+    assert_eq!(get(&dom, &styler, "p", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "z", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "i", "margin-bottom"), "5px");
+    assert_eq!(get(&dom, &styler, "s", "margin-right"), "6px");
+}
+
+#[test]
 fn more_specific_selectors_win() {
     let (dom, styler) = page(
         r#"<style>
