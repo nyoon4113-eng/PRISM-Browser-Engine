@@ -256,8 +256,13 @@ impl Renderer {
         // While tiles come into view, the screen's bottom edge is where
         // drawing them can stop; tiles drawn ahead are drawn whole.
         let bottom = ahead.is_empty().then_some(offset + self.size[1] as f32);
+        let t0 = Instant::now();
         self.draw_tiles(gpu, &drawing, bottom);
+        gpu.wait();
+        let t1 = Instant::now();
         self.draw_overlay(gpu, offset / s, time, moving);
+        gpu.wait();
+        let t2 = Instant::now();
 
         let quads: Vec<Quad> = shown
             .iter()
@@ -300,6 +305,10 @@ impl Renderer {
             self.list.background,
             &layers,
         );
+        gpu.wait();
+        if std::env::var("PRISM_TRACE").is_ok() {
+            eprintln!("TRACE tiles {} drawn {:.1} overlay {:.1} compose {:.1} lifted {}", drawing.len(), (t1-t0).as_secs_f64()*1e3, (t2-t1).as_secs_f64()*1e3, t2.elapsed().as_secs_f64()*1e3, self.list.lifted.len());
+        }
         Drawn {
             painted: painted.len(),
             ahead: ahead.len(),
@@ -465,14 +474,17 @@ impl Renderer {
         let mut helpers = std::mem::take(&mut self.helpers.ready);
         let drawn: Vec<Result<Shared, Error>> = std::thread::scope(|scope| {
             let list = &list;
+            let t = Instant::now();
             let running: Vec<_> = helpers
                 .iter_mut()
                 .zip(&jobs)
-                .map(|(h, jobs)| scope.spawn(move || h.draw(list, jobs, tile, s)))
+                .map(|(h, jobs)| scope.spawn(move || { let t = Instant::now(); let r = h.draw(list, jobs, tile, s); if std::env::var("PRISM_TRACE").is_ok() { eprintln!("TRACE helper {} tiles {:.1} ms", jobs.len(), t.elapsed().as_secs_f64()*1e3); } r }))
                 .collect();
             for batch in mine.chunks((most * most) as usize) {
                 self.draw_batch(gpu, batch, cells(batch.len() as u32, most), tile);
             }
+            gpu.wait();
+            if std::env::var("PRISM_TRACE").is_ok() { eprintln!("TRACE mine {} tiles {:.1} ms", mine.len(), t.elapsed().as_secs_f64()*1e3); }
             let failed = || Err::<Shared, Error>("a helper stopped".into());
             running
                 .into_iter()

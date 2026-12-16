@@ -22,7 +22,12 @@ jobs:
         run: |
           git worktree add /tmp/base ${BASE:-origin/render-github-speed}
           cd /tmp/base && cargo build --release -p prism-viewer
+      - name: Trace
+        run: |
+          for n in rust-book rust-blog wikipedia github; do echo "=== $n"; PRISM_TRACE=1 target/release/prism-viewer --headless bench/pages/$n.html /tmp/t.rgba --size 1280x6000 --runs 3 2>&1 | tail -12; done
+          for n in rust-book wikipedia; do echo "=== $n desktop"; PRISM_TRACE=1 target/release/prism-viewer --headless bench/pages/$n.html /tmp/t.rgba --size 1280x800 --runs 3 2>&1 | tail -4; done
       - name: Stage times, base then new, three sizes
+        if: false
         run: |
           nproc
           for size in 1280x6000 1280x800 390x844; do
@@ -43,6 +48,7 @@ jobs:
           done
 
   gpucheck:
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
