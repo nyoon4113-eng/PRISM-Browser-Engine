@@ -238,19 +238,6 @@ impl Renderer {
             ]),
             false => Vec::new(),
         };
-        if std::env::var_os("PRISM_TRACE").is_some() {
-            let blank = painted
-                .iter()
-                .filter(|&&t| self.tiles.items(t).is_empty())
-                .count();
-            eprintln!(
-                "TRACE painted {} blank {} ahead {} lifted {}",
-                painted.len(),
-                blank,
-                ahead.len(),
-                self.list.lifted.len()
-            );
-        }
         let mut drawing = painted.clone();
         drawing.extend(&ahead);
         self.draw_tiles(gpu, &drawing);
@@ -343,6 +330,7 @@ impl Renderer {
                     to,
                     scroll: 0.0,
                     time: 0.0,
+                    area: clip,
                 };
                 self.painter.draw(
                     &mut self.scene,
@@ -422,6 +410,7 @@ impl Renderer {
             to: Affine::scale(f64::from(self.atlas.tile as f32 / TILE)),
             scroll,
             time,
+            area: Rect::new(0.0, 0.0, f64::from(self.size[0]), f64::from(self.size[1])),
         };
         let items = self.list.lifted.iter().copied();
         self.painter.draw(&mut self.scene, &self.list, items, place);
@@ -445,17 +434,18 @@ impl Renderer {
 }
 
 /// How many of `n` tiles to put in each row of the scratch texture, which
-/// takes at most `most` across: the fewest cells in all, and of those the
-/// squarest shape. For 20 tiles that is 5 rows of 4, not 3 rows of 8 with
-/// 4 cells drawn for nothing.
+/// takes at most `most` across and `most` down: the fewest cells in all,
+/// and of those the squarest shape. For 20 tiles that is 5 rows of 4, not
+/// 3 rows of 8 with 4 cells drawn for nothing.
 fn cells(n: u32, most: u32) -> u32 {
     let n = n.max(1);
     (1..=most.min(n))
+        .filter(|&across| n.div_ceil(across) <= most)
         .min_by_key(|&across| {
             let rows = n.div_ceil(across);
             (across * rows, across.abs_diff(rows))
         })
-        .unwrap_or(1)
+        .unwrap_or(most)
 }
 
 /// How big the tiles of the atlas are for a screen of `size` pixels and

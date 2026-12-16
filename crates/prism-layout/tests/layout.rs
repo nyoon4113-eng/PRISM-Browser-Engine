@@ -166,6 +166,20 @@ fn text_moves_once_with_its_relative_inline() {
 }
 
 #[test]
+fn an_icon_sized_by_its_aspect_ratio_stays_on_its_line() {
+    // MDN's sidebar: a link that shrinks to fit holds a name and an empty
+    // icon 10 pixels tall that is twice as wide as it is tall.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='float:left'><a>abc<span id=i style='display:inline-block;height:10px;aspect-ratio:2'></span></a></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#i"), [30.0, 0.0, 20.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "div")[2], 50.0);
+}
+
+#[test]
 fn beams_match_one_thread() {
     let mut html = String::from(BASE);
     for i in 0..300 {
