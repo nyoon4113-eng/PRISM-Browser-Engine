@@ -9,32 +9,62 @@ permissions:
   contents: read
 
 jobs:
-  callgrind:
+  stages:
     runs-on: ubuntu-latest
-    env:
-      PAGE: bench/tier1/wikipedia-web-browser.html
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@1.97.0
-      - run: sudo apt-get update -q && sudo apt-get install -yq valgrind fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
-      - run: cargo build --release -p prism-tier1
-      - run: |
-          git worktree add /tmp/base origin/main
-          cd /tmp/base && cargo build --release -p prism-tier1
-      - name: Stages
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: cargo build --release -p prism-viewer
+      - name: Build the base
         run: |
-          for side in /tmp/base .; do echo "=== $side"; (cd $side && target/release/prism-tier1 "$PAGE" && bench/tier1/count.sh target/release/prism-tier1 "$PAGE"); done
-      - name: Profiles
+          git worktree add /tmp/base ${BASE:-origin/render-github-speed}
+          cd /tmp/base && cargo build --release -p prism-viewer
+      - name: Stage times, base then new, three sizes
         run: |
-          for stage in style layout list; do
-            for side in /tmp/base .; do
-              echo "=== $stage $side"
-              (cd $side && valgrind --tool=callgrind --callgrind-out-file=/tmp/cg --collect-atstart=no "--toggle-collect=*stage_${stage}*" target/release/prism-tier1 "$PAGE" --once 2>/dev/null >/dev/null
-               callgrind_annotate /tmp/cg 2>/dev/null | head -160 | cut -c1-260
-               echo "--- inclusive"
-               callgrind_annotate --inclusive=yes /tmp/cg 2>/dev/null | grep -E "prism_" | head -80 | cut -c1-260)
+          nproc
+          for size in 1280x6000 1280x800 390x844; do
+            for i in 1 2; do
+              for side in base new; do
+                v=target/release/prism-viewer; [ $side = base ] && v=/tmp/base/target/release/prism-viewer
+                for p in bench/pages/*.html; do
+                  n=$(basename $p .html)
+                  echo "T $size $side $i $n $($v --headless $p /tmp/$side-$n-$size.rgba --size $size --runs 5)"
+                done
+              done
             done
+            for p in bench/pages/*.html; do n=$(basename $p .html); cmp -s /tmp/base-$n-$size.rgba /tmp/new-$n-$size.rgba && echo "SAME $size $n" || echo "DIFF $size $n $(python3 -c "
+          import sys
+          a=open('/tmp/base-$n-$size.rgba','rb').read(); b=open('/tmp/new-$n-$size.rgba','rb').read()
+          print(sum(1 for i in range(0,min(len(a),len(b)),4) if a[i:i+4]!=b[i:i+4]), 'pixels differ')
+          ")"; done
+          done
+
+  profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers linux-tools-common linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-azure
+      - name: Build with symbols and frame pointers
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          RUSTFLAGS: -C force-frame-pointers=yes
+        run: cargo build --release -p prism-viewer
+      - name: Profile tall pages
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          PERF=$(command -v perf || true); [ -x "$PERF" ] && $PERF version >/dev/null 2>&1 || PERF=$(find /usr/lib /usr/bin /usr/libexec -name perf -type f 2>/dev/null | head -1)
+          for n in rust-blog wikipedia; do
+            echo "=== $n"
+            target/release/prism-viewer --headless bench/pages/$n.html /tmp/x.rgba --size 1280x6000 --runs 5
+            $PERF record -F 4000 -g -o /tmp/perf.data target/release/prism-viewer --headless bench/pages/$n.html /tmp/x.rgba --size 1280x6000 --runs 15 >/dev/null
+            echo "== by thread"
+            $PERF report -i /tmp/perf.data --no-children --sort comm --stdio -g none 2>/dev/null | grep -v "^#" | grep -v "^$" | head -12
+            echo "== self, by dso and symbol"
+            $PERF report -i /tmp/perf.data --no-children --sort dso,symbol --percent-limit 0.5 --stdio -g none 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-180 | head -45
+            echo "== main thread, including callees"
+            $PERF report -i /tmp/perf.data --comm prism-viewer --children --sort symbol --percent-limit 1.5 --stdio -g none 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-180 | head -60
           done

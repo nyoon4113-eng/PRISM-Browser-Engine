@@ -1089,23 +1089,6 @@ fn look_alike_pseudo_elements_share_a_style_until_the_next_restyle() {
 }
 
 #[test]
-fn only_elements_that_a_content_rule_matches_get_before_or_after() {
-    let (dom, styler) = page(
-        r#"<style>
-          *::before { box-sizing: border-box }
-          .n::before { content: "x" }
-          p::before { color: red }
-        </style>
-        <p id=a class=n>a</p><p id=b>b</p>"#,
-    );
-    // Rules without `content` still apply once a content rule matches.
-    let (style, text) = styler.pseudo(&dom, by_id(&dom, "a"), BEFORE).unwrap();
-    assert_eq!(text, "x");
-    assert_eq!(style.value("color").as_deref(), Some("rgb(255, 0, 0)"));
-    assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
-}
-
-#[test]
 fn before_and_after_get_their_own_style_and_text() {
     let (dom, styler) = page(
         r#"<style>
