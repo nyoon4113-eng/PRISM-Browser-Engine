@@ -34,7 +34,7 @@ jobs:
       - name: Profile GitHub
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          PERF=$(ls /usr/lib/linux-tools/*/perf | head -1)
+          PERF=$(command -v perf || true); [ -x "$PERF" ] && $PERF version >/dev/null 2>&1 || PERF=$(find /usr/lib /usr/bin /usr/libexec -name perf -type f 2>/dev/null | head -1); echo "perf: $PERF"; $PERF version
           $PERF record -F 4000 -g -o /tmp/perf.data target/release/prism-viewer --headless bench/pages/github.html /tmp/g.rgba --runs 30
           echo "== self time, main thread and all"
           $PERF report -i /tmp/perf.data --no-children --sort symbol --percent-limit 0.4 --stdio -g none 2>/dev/null | grep -v "^#" | grep -v "^$" | head -80
