@@ -8,6 +8,7 @@ use crate::atlas::{Atlas, LAYER};
 use crate::compose::{Compose, Layer, Quad};
 use crate::draw::{Painter, Place};
 use crate::gpu::{Error, Gpu};
+use crate::helper::{self, Drawn as Shared, Helpers, Job};
 use crate::platform;
 use prism_paint::{DisplayList, TILE, Tiles};
 use prism_text::FontDb;
@@ -21,6 +22,10 @@ use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 /// Rows of tiles above and below the screen drawn ahead of time, in frames
 /// that had nothing else to draw.
 const AHEAD: f32 = 1.0;
+
+/// A frame with at least this many tiles to draw shares them out to the
+/// helpers, if there are any. A 1280x800 screen shows 20 tiles.
+const SHARE_FROM: usize = 32;
 
 /// What a frame took.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -36,6 +41,8 @@ pub struct Drawn {
 pub struct Renderer {
     painter: Painter,
     vello: vello::Renderer,
+    /// More software GPUs that draw a big frame's tiles with this one.
+    helpers: Helpers,
     scene: Scene,
     /// Where tiles are drawn before they are copied into the atlas.
     scratch: Texture,
@@ -104,6 +111,7 @@ impl Renderer {
         let size = size.map(|n| n.max(1));
         let (tile, slots) = atlas_for(size, scale);
         let mut renderer = Renderer {
+            helpers: Helpers::start(helper::how_many(gpu), &fonts),
             painter: Painter::new(fonts),
             vello,
             scene: Scene::new(),
@@ -138,6 +146,11 @@ impl Renderer {
         if let Some(o) = &mut self.overlay {
             o.drawn = None;
         }
+    }
+
+    /// Waits until the helpers are ready, for a timed run.
+    pub fn wait_for_helpers(&mut self) {
+        self.helpers.wait();
     }
 
     pub fn list(&self) -> &Arc<DisplayList> {
@@ -332,6 +345,7 @@ impl Renderer {
         if whole.is_empty() {
             whole = std::mem::take(&mut cut);
         }
+        let whole = self.share(gpu, whole);
         let most = LAYER / tile;
         for batch in whole.chunks((most * most) as usize) {
             // Vello draws every pixel of the area it is given, so the
@@ -354,37 +368,27 @@ impl Renderer {
     fn draw_batch(&mut self, gpu: &Gpu, batch: &[u32], per_row: u32, last: u32) {
         let tile = self.atlas.tile;
         let s = f64::from(self.scale());
-        self.scene.reset();
         let mut slots = Vec::with_capacity(batch.len());
-        for (i, &t) in batch.iter().enumerate() {
+        for &t in batch {
             let (slot, old) = self.atlas.place(t, self.frame);
             if let Some(old) = old {
                 self.tiles.forget(old);
             }
             slots.push(slot);
-            let cell = [i as u32 % per_row, i as u32 / per_row].map(|n| f64::from(n * tile));
-            let side = f64::from(tile);
-            let [x, y, ..] = self.tiles.rect(t).map(f64::from);
-            let to = Affine::translate((cell[0], cell[1]))
-                * Affine::scale(s)
-                * Affine::translate((-x, -y));
-            let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
-            self.scene
-                .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
-            let place = Place {
-                to,
-                scroll: 0.0,
-                time: 0.0,
-                area: clip,
-            };
-            self.painter.draw(
-                &mut self.scene,
-                &self.list,
-                self.tiles.items(t).iter().copied(),
-                place,
-            );
-            self.scene.pop_layer();
         }
+        self.scene.reset();
+        let tiles = batch
+            .iter()
+            .map(|&t| (self.tiles.rect(t), self.tiles.items(t)));
+        encode(
+            &mut self.scene,
+            &mut self.painter,
+            &self.list,
+            tiles,
+            per_row,
+            tile,
+            s,
+        );
         let n = batch.len() as u32;
         let rows = n.div_ceil(per_row);
         let [r, g, b, a] = self.list.background;
@@ -435,6 +439,94 @@ impl Renderer {
         gpu.queue.submit([encoder.finish()]);
     }
 
+    /// Shares a frame's `whole` tiles out to the helpers when there are
+    /// enough of them, draws this GPU's share at the same time, and copies
+    /// the helpers' pixels into the atlas. Gives back the tiles still to
+    /// draw: all of them when there was no sharing, and otherwise none.
+    fn share(&mut self, gpu: &Gpu, whole: Vec<u32>) -> Vec<u32> {
+        self.helpers.collect();
+        let n = self.helpers.ready.len();
+        if n == 0 || whole.len() < SHARE_FROM {
+            return whole;
+        }
+        let tile = self.atlas.tile;
+        let most = LAYER / tile;
+        // Each helper draws no more than its scratch texture holds.
+        let each = whole.len().div_ceil(n + 1).min((most * most) as usize);
+        let (mine, theirs) = whole.split_at(whole.len() - (each * n).min(whole.len() - each));
+        let jobs: Vec<Vec<Job>> = theirs
+            .chunks(each)
+            .map(|c| {
+                let job = |&t: &u32| (t, self.tiles.rect(t), self.tiles.items(t).to_vec());
+                c.iter().map(job).collect()
+            })
+            .collect();
+        let (list, s) = (self.list.clone(), f64::from(self.scale()));
+        let mut helpers = std::mem::take(&mut self.helpers.ready);
+        let drawn: Vec<Result<Shared, Error>> = std::thread::scope(|scope| {
+            let list = &list;
+            let running: Vec<_> = helpers
+                .iter_mut()
+                .zip(&jobs)
+                .map(|(h, jobs)| scope.spawn(move || h.draw(list, jobs, tile, s)))
+                .collect();
+            for batch in mine.chunks((most * most) as usize) {
+                self.draw_batch(gpu, batch, cells(batch.len() as u32, most), tile);
+            }
+            let failed = || Err::<Shared, Error>("a helper stopped".into());
+            running
+                .into_iter()
+                .map(|r| r.join().unwrap_or_else(|_| failed()))
+                .collect()
+        });
+        self.helpers.ready = helpers;
+        for (drawn, jobs) in drawn.into_iter().zip(&jobs) {
+            match drawn {
+                Ok(d) => self.copy_in(gpu, &d),
+                // Drawn here instead.
+                Err(e) => {
+                    eprintln!("prism-gpu: a helper could not draw: {e}");
+                    let batch: Vec<u32> = jobs.iter().map(|j| j.0).collect();
+                    self.draw_batch(gpu, &batch, cells(batch.len() as u32, most), tile);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Copies the tiles a helper drew into their atlas slots.
+    fn copy_in(&mut self, gpu: &Gpu, d: &Shared) {
+        let tile = self.atlas.tile;
+        for (i, &t) in d.tiles.iter().enumerate() {
+            let (slot, old) = self.atlas.place(t, self.frame);
+            if let Some(old) = old {
+                self.tiles.forget(old);
+            }
+            let [x, y, z] = self.atlas.origin(slot);
+            let i = i as u32;
+            let offset = (i / d.per_row) * tile * d.stride + (i % d.per_row) * tile * 4;
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &d.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: u64::from(offset),
+                    bytes_per_row: Some(d.stride),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: tile,
+                    height: tile,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// Draws the lifted items at `scroll` and `time`, if they changed:
     /// while animations are `moving`, and when the page scrolled under
     /// items that scroll with it.
@@ -478,11 +570,42 @@ impl Renderer {
     }
 }
 
+/// Puts `tiles` (where each is on the page, and its items) into `scene`,
+/// `per_row` to a row of `tile`-pixel cells at `s` pixels per CSS pixel,
+/// each clipped to its cell.
+pub(crate) fn encode<'a>(
+    scene: &mut Scene,
+    painter: &mut Painter,
+    list: &DisplayList,
+    tiles: impl Iterator<Item = ([f32; 4], &'a [u32])>,
+    per_row: u32,
+    tile: u32,
+    s: f64,
+) {
+    for (i, (rect, items)) in tiles.enumerate() {
+        let cell = [i as u32 % per_row, i as u32 / per_row].map(|n| f64::from(n * tile));
+        let side = f64::from(tile);
+        let [x, y, ..] = rect.map(f64::from);
+        let to =
+            Affine::translate((cell[0], cell[1])) * Affine::scale(s) * Affine::translate((-x, -y));
+        let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
+        scene.push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
+        let place = Place {
+            to,
+            scroll: 0.0,
+            time: 0.0,
+            area: clip,
+        };
+        painter.draw(scene, list, items.iter().copied(), place);
+        scene.pop_layer();
+    }
+}
+
 /// How many of `n` tiles to put in each row of the scratch texture, which
 /// takes at most `most` across and `most` down: the fewest cells in all,
 /// and of those the squarest shape. For 20 tiles that is 5 rows of 4, not
 /// 3 rows of 8 with 4 cells drawn for nothing.
-fn cells(n: u32, most: u32) -> u32 {
+pub(crate) fn cells(n: u32, most: u32) -> u32 {
     let n = n.max(1);
     (1..=most.min(n))
         .filter(|&across| n.div_ceil(across) <= most)
