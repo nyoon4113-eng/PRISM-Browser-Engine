@@ -9,14 +9,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: vello_cpu 0.0.2 beside vello 0.5
+      - name: vello_cpu 0.0.2 sources
         run: |
           sed -i 's/^vello = "0.5"$/vello = "0.5"\nvello_cpu = { version = "=0.0.2", features = ["multithreading"] }/' crates/prism-gpu/Cargo.toml
           cargo fetch --target x86_64-unknown-linux-gnu -q
-          cargo tree -p prism-gpu -e normal --depth 1
-          cargo tree -p prism-gpu -i peniko -e normal --depth 1; cargo tree -p prism-gpu -i kurbo -e normal --depth 1
-          D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.0.2); ls $D/src; echo "D=$D" >> $GITHUB_ENV
-          grep -n "pub fn \|pub struct\|pub enum" $D/src/render.rs | head -80
-          C=$(ls -d ~/.cargo/registry/src/*/vello_common-0.0.2); ls $C/src
-          grep -rn "pub fn \|pub struct\|pub enum" $D/src/lib.rs $C/src/glyph.rs $C/src/paint.rs 2>/dev/null | head -60
-          sed -n 1,60p $D/src/lib.rs
+          D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.0.2); C=$(ls -d ~/.cargo/registry/src/*/vello_common-0.0.2)
+          echo "@@@ render.rs"; grep -v "^\s*//" $D/src/render.rs | grep -v "^\s*$"
+          echo "@@@ lib.rs"; grep -v "^\s*//" $D/src/lib.rs | grep -v "^\s*$"
+          echo "@@@ paint.rs"; grep -v "^\s*//" $C/src/paint.rs | grep -v "^\s*$"
+          echo "@@@ glyph.rs"; sed -n 25,200p $C/src/glyph.rs | grep -v "^\s*//" | grep -v "^\s*$"
+          echo "@@@ encode kinds"; grep -n "Sweep\|Radial\|Linear\|Extend\|fn encode_into" $C/src/encode.rs | head -30
+          echo "@@@ pixmap"; grep -n "pub fn" $C/src/pixmap.rs
