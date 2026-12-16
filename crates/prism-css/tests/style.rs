@@ -708,6 +708,25 @@ fn lengths_stay_within_what_layout_can_hold() {
 }
 
 #[test]
+fn sheets_read_on_many_threads_keep_their_order() {
+    // Over 64 KB of CSS in twelve sheets, each giving #t its own width:
+    // the last sheet wins, however the sheets are shared out.
+    let filler: String = (0..300)
+        .map(|i| format!(".f{i} {{ color: red }}\n"))
+        .collect();
+    let sheets: String = (0..12)
+        .map(|i| format!("<style>{filler}#t {{ width: {i}px }}</style>"))
+        .collect();
+    let html = format!("{sheets}<p id=t>t</p>");
+    for beams in [false, true] {
+        let mut dom = Dom::from_html(&html);
+        let mut styler = Styler::new(beams);
+        styler.style_page(&mut dom);
+        assert_eq!(get(&dom, &styler, "t", "width"), "11px", "beams {beams}");
+    }
+}
+
+#[test]
 fn cached_styles_never_carry_over_to_a_new_pass() {
     // Both pages match the same rules under the same parents, so only the
     // sheets differ. The second must not reuse the first one's styles.

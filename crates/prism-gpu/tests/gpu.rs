@@ -265,6 +265,21 @@ fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
 }
 
 #[test]
+fn a_tile_left_empty_shows_the_page_background() {
+    let _turn = turn();
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='width:50px;height:50px;background:red'></div>"
+    ));
+    s.draw(0.0);
+    assert_pixel(&s.pixels(), 5, 5, RED);
+    // The box is gone: its tile now holds nothing and is not drawn, so
+    // its old pixels must not show through.
+    s.renderer.show(list(RESET, false));
+    s.draw(0.0);
+    assert_pixel(&s.pixels(), 5, 5, WHITE);
+}
+
+#[test]
 fn a_change_draws_only_the_tiles_it_touches() {
     let _turn = turn();
     let page = |color: &str| {

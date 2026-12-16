@@ -295,9 +295,20 @@ impl Renderer {
     /// texture, and copies them into their atlas slots.
     fn draw_tiles(&mut self, gpu: &Gpu, tiles: &[u32]) {
         let tile = self.atlas.tile;
-        let per_row = LAYER / tile;
         let s = f64::from(self.scale());
-        for batch in tiles.chunks((per_row * per_row) as usize) {
+        // A tile with nothing in it is only the page's background, which
+        // the compositor clears the screen to: it needs no drawing and no
+        // slot. Its old pixels, if it had any, must no longer show.
+        let (blank, tiles): (Vec<u32>, Vec<u32>) =
+            tiles.iter().partition(|&&t| self.tiles.items(t).is_empty());
+        for t in blank {
+            self.atlas.release(t);
+        }
+        let most = LAYER / tile;
+        for batch in tiles.chunks((most * most) as usize) {
+            // Vello draws every pixel of the area it is given, so the
+            // tiles are laid out in it with as few empty cells as can be.
+            let per_row = cells(batch.len() as u32, most);
             self.scene.reset();
             let mut slots = Vec::with_capacity(batch.len());
             for (i, &t) in batch.iter().enumerate() {
@@ -422,6 +433,21 @@ impl Renderer {
     }
 }
 
+/// How many of `n` tiles to put in each row of the scratch texture, which
+/// takes at most `most` across and `most` down: the fewest cells in all,
+/// and of those the squarest shape. For 20 tiles that is 5 rows of 4, not
+/// 3 rows of 8 with 4 cells drawn for nothing.
+fn cells(n: u32, most: u32) -> u32 {
+    let n = n.max(1);
+    (1..=most.min(n))
+        .filter(|&across| n.div_ceil(across) <= most)
+        .min_by_key(|&across| {
+            let rows = n.div_ceil(across);
+            (across * rows, across.abs_diff(rows))
+        })
+        .unwrap_or(most)
+}
+
 /// How big the tiles of the atlas are for a screen of `size` pixels and
 /// `scale` pixels to a CSS pixel, and how many it needs: room for the
 /// screen's tiles, the rows ahead above and below, and as many again to
@@ -430,4 +456,22 @@ fn atlas_for(size: [u32; 2], scale: f32) -> (u32, u32) {
     let tile = ((TILE * scale).round() as u32).clamp(16, LAYER);
     let [cols, rows] = size.map(|n| n.div_ceil(tile) + 1);
     (tile, 2 * cols * (rows + 2 * AHEAD as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cells;
+
+    #[test]
+    fn tiles_fill_the_drawn_area() {
+        assert_eq!(cells(20, 8), 4);
+        assert_eq!(cells(1, 8), 1);
+        assert_eq!(cells(7, 8) * 7_u32.div_ceil(cells(7, 8)), 7);
+        assert_eq!(cells(64, 8), 8);
+        assert_eq!(cells(0, 8), 1);
+        for n in 1..=64 {
+            let across = cells(n, 8);
+            assert!(across <= 8 && n.div_ceil(across) <= 8, "{n} tiles");
+        }
+    }
 }
