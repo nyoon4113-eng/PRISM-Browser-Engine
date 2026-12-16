@@ -430,6 +430,9 @@ fn register_loops_over_properties_stay_exact() {
         // A field that stops holding a number, then a number element.
         "let s = 0; let t = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = 'q'; if (r == 36) ps[9] = 5;
            for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x; t = t + 1 } } console.log(s, t)",
+        // A field that becomes undefined (the first value that is no number).
+        "let s = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = undefined;
+           for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x } if (r == 30) console.log(s) }",
         // NaN, -0 and huge numbers written into fields from registers.
         "let z = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits = (i - i) / z; p.y = (0 - 1) * z * i; p.x = p.x * 1e300 }
          const k = {}; k[ps[3].hits] = 1; console.log(ps[3].hits, ps[3].hits !== ps[3].hits, k.NaN, 1 / ps[3].y, ps[3].x)",

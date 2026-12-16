@@ -890,17 +890,26 @@ impl Asm {
                             self.movapd(d, x);
                             made_plain = false;
                         }
+                        // A number field goes straight into its register,
+                        // checked in memory (no trip through rax).
+                        (_, Some(d)) => {
+                            self.cmp_mem(8, 10, 8 * off as i64); // cmp r8, the field
+                            self.jcc(0x86, Target::Exit(pc)); // jbe: not a number
+                            self.movsd_mem(false, d, 10, 8 * off as i64);
+                        }
                         _ => {
                             self.load(0, 10, 8 * off as i64);
                             self.value_out(a[0], pc);
                         }
                     }
                 } else if let Some(x) = self.xmm(a[2]) {
-                    self.movq_rax(x);
-                    if !self.plain.contains(&a[2]) {
+                    if self.plain.contains(&a[2]) {
+                        self.movsd_mem(true, x, 10, 8 * off as i64);
+                    } else {
+                        self.movq_rax(x);
                         self.canonical_nan(x, false);
+                        self.store(10, 8 * off as i64, 0);
                     }
-                    self.store(10, 8 * off as i64, 0);
                     let g = self.region.as_ref().expect("in a register loop");
                     let spare = 3 + g.regs.len() as u8 + g.array.is_some() as u8;
                     if self.rereads.contains(&pc) && spare <= 15 {
@@ -951,6 +960,13 @@ impl Asm {
             self.bytes(&[0x40 | (a >> 3) << 2 | (b >> 3)]);
         }
         self.bytes(&[0x0F, 0x2E, 0xC0 | (a & 7) << 3 | (b & 7)]);
+    }
+    /// movsd xmm`x`, [base + disp], or with `store` the other way round.
+    fn movsd_mem(&mut self, store: bool, x: u8, base: u8, disp: i64) {
+        self.bytes(&[0xF2]);
+        self.rex(false, x, base);
+        self.bytes(&[0x0F, if store { 0x11 } else { 0x10 }]);
+        self.mem(x, base, disp);
     }
     /// movapd xmm`d`, xmm`s`.
     fn movapd(&mut self, d: u8, s: u8) {
