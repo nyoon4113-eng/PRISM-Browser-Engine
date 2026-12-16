@@ -330,6 +330,46 @@ fn the_style_column_holds_record_numbers_and_is_not_an_edit() {
 }
 
 #[test]
+fn elements_are_found_by_id_and_by_row() {
+    let dom = Dom::from_html("<p id=a>1</p><div><span id=b>2</span><i id=b>3</i></div>");
+    let a = dom.element_by_id("a").expect("a");
+    assert_eq!(dom.name(a), "p");
+    let b = dom.element_by_id("b").expect("b");
+    assert_eq!(dom.name(b), "span", "the first one in document order");
+    assert_eq!(dom.element_by_id("c"), None);
+    assert_eq!(dom.element_by_id(""), None);
+    assert_eq!(dom.node_at(a.index() as u32), Some(a));
+    assert_eq!(dom.node_at(dom.node_count() as u32), None);
+}
+
+#[test]
+fn removed_elements_are_not_found_by_id() {
+    let mut dom = Dom::from_html("<p id=a>1</p><div id=b><i id=c></i></div>");
+    let a = dom.element_by_id("a").expect("a");
+    dom.remove(a);
+    assert_eq!(dom.element_by_id("a"), None);
+    let b = dom.element_by_id("b").expect("b");
+    dom.remove(b);
+    assert_eq!(dom.element_by_id("c"), None, "its parent left the page");
+}
+
+#[test]
+fn the_same_id_twice_finds_the_first_in_document_order() {
+    let mut dom = Dom::from_html("<p id=a>1</p><p id=b>2</p>");
+    let late = dom.create_element("i");
+    dom.set_attr(late, "id", "b");
+    dom.insert(Dom::ROOT, late, dom.first_child(Dom::ROOT));
+    assert_eq!(
+        dom.element_by_id("b"),
+        Some(late),
+        "made last, but first in the page"
+    );
+    let unattached = dom.create_element("u");
+    dom.set_attr(unattached, "id", "a");
+    assert_eq!(dom.name(dom.element_by_id("a").expect("a")), "p");
+}
+
+#[test]
 fn keeps_comments_doctypes_templates_and_svg() {
     use prism_dom::Namespace;
     let dom = Dom::from_html(

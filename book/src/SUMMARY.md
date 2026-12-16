@@ -21,6 +21,7 @@
   - [Text: from letters to glyphs](text.md)
   - [Paint: from boxes to a display list](paint.md)
   - [GPU: from a display list to the screen](gpu.md)
+- [The engine: how the parts plug in](the-engine.md)
 - [PRISM JS, the light engine](prism-js-the-light-engine.md)
   - [PRISM JS design: split the beam](prism-js-design.md)
   - [Glow, the first light level](glow-the-first-light-level.md)

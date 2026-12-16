@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Built-in functions, all in one table: `console.log`, `Math`, a few
-//! string and array methods, number parsing and the error types.
+//! string and array methods, number parsing, the error types and
+//! `document.getElementById`.
 
 use crate::convert;
 use crate::engine::{Engine, ErrKind, Throw};
@@ -27,6 +28,7 @@ pub(crate) enum Owner {
     FunctionProto,
     ErrorProto,
     NodeProto,
+    Document,
 }
 
 /// One built-in function.
@@ -310,6 +312,13 @@ natives! {
             vm.heap.add_prop(o.as_obj().expect("object"), a, Value::num(v));
         }
         Ok(o)
+    };
+    Document "getElementById" 1 |vm, _, a| {
+        let id = vm.to_rust_string(arg(a, 0))?;
+        Ok(match vm.element_by_id(&id) {
+            Some(n) => vm.heap.new_obj(vm.intr.node, Kind::Node(n)),
+            None => Value::NULL,
+        })
     };
 }
 
@@ -607,6 +616,7 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
 pub(crate) fn install(vm: &mut Engine) {
     let console = vm.new_object();
     let math = vm.new_object();
+    let document = vm.new_object();
     let mut ctors = Vec::new();
     for (n, native) in NATIVES.iter().enumerate() {
         let f = vm.heap.new_obj(vm.intr.function, Kind::Native(n as u16));
@@ -623,6 +633,7 @@ pub(crate) fn install(vm: &mut Engine) {
             Owner::FunctionProto => i.function,
             Owner::ErrorProto => i.errors[0],
             Owner::NodeProto => i.node,
+            Owner::Document => document,
         };
         let a = vm.heap.atom(native.name);
         vm.heap.add_prop(owner.as_obj().expect("object"), a, f);
@@ -669,7 +680,9 @@ pub(crate) fn install(vm: &mut Engine) {
         let a = vm.heap.atom(k);
         vm.heap.add_prop(owner.as_obj().expect("object"), a, Value::num(v));
     }
-    for (k, v) in [("console", console), ("Math", math), ("globalThis", vm.global)] {
+    let globals =
+        [("console", console), ("Math", math), ("document", document), ("globalThis", vm.global)];
+    for (k, v) in globals {
         let a = vm.heap.atom(k);
         vm.heap.add_prop(vm.global.as_obj().expect("global"), a, v);
     }

@@ -43,8 +43,13 @@ pub enum Event {
     /// The host answered a layout question about `node`. Replay feeds the
     /// same answers back, so a run that reads layout still repeats.
     /// `answer` is the number's bits (`f64::to_bits`), so events compare exactly.
+    /// With `node` [`LOOKUP`], it is the answer to a `document.getElementById`
+    /// lookup instead: the node found, or -1.
     Refract { node: u32, answer: u64 },
 }
+
+/// The `node` of a [`Event::Refract`] that answers an element lookup.
+pub const LOOKUP: u32 = u32::MAX;
 
 const MAGIC: &[u8; 8] = b"PRISMTRL";
 const VERSION: u8 = 4;

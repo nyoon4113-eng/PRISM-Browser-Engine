@@ -10,8 +10,8 @@
 //! Page Down, the space bar, Home and End. F5 reads the page again.
 //!
 //! Three threads share the work: this one handles the window, the loader
-//! styles and lays pages out, and the compositor draws. A slow layout
-//! never holds up scrolling.
+//! runs pages through prism-engine (scripts, style, layout, paint), and the
+//! compositor draws. A slow layout never holds up scrolling.
 //!
 //! `prism-viewer --headless page.html shot.rgba` draws the page with no
 //! window instead and times each stage (see [`headless`]).
