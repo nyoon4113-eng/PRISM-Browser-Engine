@@ -256,9 +256,12 @@ impl Styler {
 
     /// Reads the page's `<style>` elements and styles every element.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
-        let width = self.read().env.viewport.0;
-        let texts = sheet_texts(dom, width);
-        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let (width, height) = self.read().env.viewport;
+        let texts = sheet_texts(dom, width, height);
+        let sheets = texts
+            .iter()
+            .map(|t| Sheet::parse_for(t, width, height))
+            .collect();
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -269,11 +272,11 @@ impl Styler {
     pub fn style_with(&mut self, dom: &mut Dom, author: Vec<Sheet>) -> Report {
         let seeds = {
             let mut st = self.write();
-            let width = st.env.viewport.0;
+            let (width, height) = st.env.viewport;
             let ua = match &st.ua {
                 Some((w, ua)) if *w == width => ua.clone(),
                 _ => {
-                    let ua = Sheet::parse(UA_SHEET, width);
+                    let ua = Sheet::parse_for(UA_SHEET, width, height);
                     st.ua = Some((width, ua.clone()));
                     ua
                 }
@@ -327,7 +330,7 @@ impl Styler {
         // leaves the sheets as they were (like a class on `<style>`) does not.
         if sheet_changed {
             let st = self.read();
-            if hash_of(&sheet_texts(dom, st.env.viewport.0)) != st.sheets {
+            if hash_of(&sheet_texts(dom, st.env.viewport.0, st.env.viewport.1)) != st.sheets {
                 drop(st);
                 return self.style_page(dom);
             }
@@ -860,7 +863,8 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
 
 /// The text of the page's `<style>` sheets, in page order. Sheets for
 /// other media (like `media="print"`) and of other types are left out.
-fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
+fn sheet_texts(dom: &Dom, width: f32, height: f32) -> Vec<String> {
+    let window = crate::media::Window { width, height };
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
         .filter(|&n| {
@@ -869,7 +873,7 @@ fn sheet_texts(dom: &Dom, width: f32) -> Vec<String> {
         })
         .filter(|&n| {
             dom.attr(n, "media")
-                .is_none_or(|m| crate::sheet::media_holds(m, width))
+                .is_none_or(|m| crate::media::media_holds(m, window))
         })
         .map(|n| dom.children(n).map(|c| dom.name(c)).collect())
         .collect()
