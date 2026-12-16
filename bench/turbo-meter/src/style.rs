@@ -107,10 +107,7 @@ pub fn section(pages: &[(String, String)], rounds: usize, out: &mut String) {
         a / b,
         c / d
     );
-    let _ = writeln!(
-        out,
-        "Stylo skips elements inside `display: none`, so it styles fewer.\n"
-    );
+    let _ = writeln!(out, "Both skip elements inside `display: none`.\n");
 
     // The second page of the same site.
     let (mut first, mut again) = (0.0, 0.0);
@@ -155,11 +152,12 @@ pub fn section(pages: &[(String, String)], rounds: usize, out: &mut String) {
     style.style(&mut dom);
     let target = middle_classed(&dom);
     let class = dom.attr(target, "class").unwrap_or("").to_string();
+    let mut styled = 0;
     let full = median_of(rounds, || {
         let mut dom = html::read(text);
         dom.set_attr(target, "class", "");
         let started = Instant::now();
-        style.style(&mut dom);
+        styled = style.style(&mut dom).styled;
         started.elapsed().as_secs_f64() * 1e3
     });
     let mut restyled = 0;
@@ -181,8 +179,7 @@ pub fn section(pages: &[(String, String)], rounds: usize, out: &mut String) {
     let _ = writeln!(out, "|---|---:|---:|---:|");
     let _ = writeln!(
         out,
-        "| Style the whole page again | {full:.3} | {} | 1.00x |",
-        html::count(&dom).elements
+        "| Style the whole page again | {full:.3} | {styled} | 1.00x |"
     );
     let _ = writeln!(
         out,

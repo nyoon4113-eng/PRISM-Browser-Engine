@@ -375,6 +375,12 @@ impl Dom {
         self.style[node.index()] = style;
     }
 
+    /// Takes away the node's style record, as for a node the style stage
+    /// skipped (like one inside `display: none`). Not tracked either.
+    pub fn clear_style(&mut self, node: NodeId) {
+        self.style[node.index()] = NONE;
+    }
+
     // Building. A new node is not part of the page, and not tracked,
     // until it is inserted.
 
