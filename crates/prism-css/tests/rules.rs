@@ -195,10 +195,16 @@ fn is_and_where_match_any_of_their_selectors() {
 fn host_and_passing_states_never_match_but_keep_the_list() {
     let cases = [
         // Tailwind writes its variables for `:root, :host`.
-        (":root, :host { --m: 1px } div { margin-top: var(--m) }", "1px"),
+        (
+            ":root, :host { --m: 1px } div { margin-top: var(--m) }",
+            "1px",
+        ),
         (":host(.c), div { margin-top: 1px }", "1px"),
         ("div:host { margin-top: 1px }", "0px"),
-        ("div:popover-open, div:fullscreen { margin-top: 1px }", "0px"),
+        (
+            "div:popover-open, div:fullscreen { margin-top: 1px }",
+            "0px",
+        ),
         ("div:not(:modal) { margin-top: 1px }", "1px"),
     ];
     for (css, want) in cases {
