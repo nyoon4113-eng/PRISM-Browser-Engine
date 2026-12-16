@@ -11,17 +11,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: What vello_cpu needs
         run: |
-          cargo search vello_cpu --limit 3
-          cargo info vello_cpu || true
-          cargo tree -p prism-gpu -e normal --depth 2 | grep -E "vello|peniko|kurbo|skrifa" | sort -u
-          mkdir /tmp/x && cd /tmp/x && cargo init -q --name x
+                    mkdir /tmp/x && cd /tmp/x && cargo init -q --name x
           cargo add vello_cpu
-          cargo tree -e normal --depth 2
+          cargo add vello_cpu --features multithreading
+          cargo fetch -q
+          D=$(ls -d ~/.cargo/registry/src/*/vello_cpu-0.5.0)
+          grep -rn "pub fn " $D/src/render.rs | head -60
+          grep -rn "pub fn new\|pub fn new_with" $D/src/render.rs $D/src/lib.rs | head
+          sed -n 1,80p $D/src/lib.rs | grep -v "^//!\s*$" | head -80
       - name: Time a tall CPU raster
         run: |
           cd /tmp/x
           cat > src/main.rs <<'RS'
-          use vello_cpu::{RenderContext, Pixmap, kurbo::{Rect, RoundedRect, Affine}, peniko::Color};
+          use vello_cpu::{RenderContext, Pixmap, kurbo::{Rect, RoundedRect, Affine, Shape}, peniko::Color};
           fn main() {
               let (w, h) = (1280u16, 6000u16);
               for round in 0..3 {
