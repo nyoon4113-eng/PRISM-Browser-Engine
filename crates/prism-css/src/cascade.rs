@@ -28,7 +28,7 @@ use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::{ELEMENT, Selector};
 use crate::shadow::Tree;
-use crate::sheet::{Decl, Sheet};
+use crate::sheet::{Decl, Decls, Sheet};
 use crate::values::Value;
 use crate::vars::Var;
 use prism_core::{Map, Set};
@@ -37,8 +37,8 @@ use std::sync::Arc;
 
 struct Entry {
     selector: Arc<Selector>,
-    decls: Arc<[Decl]>,
-    vars: Arc<[Var]>,
+    /// Read the first time the rule matches.
+    decls: Arc<Decls>,
     author: bool,
     /// The rank of the rule's layer: later layers rank higher.
     layer: u16,
@@ -106,12 +106,7 @@ impl Cascade {
                             .and_then(|l| ranks.get(l))
                             .copied()
                             .unwrap_or(UNLAYERED);
-                        c.add(
-                            selector,
-                            (rule.decls.clone(), rule.vars.clone()),
-                            (author, layer),
-                            order,
-                        );
+                        c.add(selector, rule.decls.clone(), (author, layer), order);
                     }
                 }
             }
@@ -122,7 +117,7 @@ impl Cascade {
     fn add(
         &mut self,
         selector: Arc<Selector>,
-        (decls, vars): (Arc<[Decl]>, Arc<[Var]>),
+        decls: Arc<Decls>,
         (author, layer): (bool, u16),
         order: u64,
     ) {
@@ -159,7 +154,6 @@ impl Cascade {
         self.entries.push(Entry {
             selector,
             decls,
-            vars,
             author,
             layer,
             structural,
@@ -252,7 +246,7 @@ impl Cascade {
         };
         for &n in matched {
             let e = &self.entries[n as usize];
-            for decl in e.decls.iter() {
+            for decl in e.decls.get() {
                 put(decl, level(e.author, false, decl.important, e.layer));
             }
         }
@@ -275,7 +269,8 @@ impl Cascade {
         for &n in matched {
             let e = &self.entries[n as usize];
             found.extend(
-                e.vars
+                e.decls
+                    .vars()
                     .iter()
                     .map(|v| (level(e.author, false, v.important, e.layer), v)),
             );

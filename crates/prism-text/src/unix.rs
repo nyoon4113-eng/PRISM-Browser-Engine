@@ -3,10 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Fonts on Linux and other Unix systems, for building and testing PRISM
-//! there. The fallback lists name the Liberation, Noto and DejaVu
-//! families most distributions ship. Chrome on Linux sets `sans-serif` in
-//! Arial and `serif` in Times New Roman, which Linux draws with their
-//! Liberation twins, so those come first.
+//! there. The fallback lists name the Noto and DejaVu families most
+//! distributions ship. Serif and sans-serif text tries Liberation first:
+//! Chrome on Linux draws them in Times New Roman and Arial, which
+//! fontconfig maps to Liberation Serif and Liberation Sans, fonts made to
+//! the same sizes, so lines come out the same height as Chrome's.
 
 use std::path::PathBuf;
 
@@ -65,4 +66,17 @@ pub(crate) const FALLBACK: &[&str] = &[
 /// fontconfig, which PRISM does not use, so the lists above decide.
 pub(crate) fn fallback(_ch: char) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GENERIC;
+
+    #[test]
+    fn serif_and_sans_try_the_fonts_chrome_uses_first() {
+        // Chrome draws serif and sans-serif in fonts the size of Times New
+        // Roman and Arial, which on Linux are the Liberation fonts.
+        assert_eq!(GENERIC[0][0], "liberation serif");
+        assert_eq!(GENERIC[1][0], "liberation sans");
+    }
 }

@@ -190,6 +190,62 @@ fn shorthands_split_and_join() {
 }
 
 #[test]
+fn block_direction_names_set_the_physical_properties() {
+    // Text runs in horizontal lines, so inline sizes are widths and the
+    // block direction is top to bottom.
+    let css = "inline-size:50px; max-block-size:9px; margin-block:3px 4px; inset-block-end:2px";
+    assert_eq!(declared(css, "width"), "50px");
+    assert_eq!(declared(css, "max-height"), "9px");
+    assert_eq!(declared(css, "margin-top"), "3px");
+    assert_eq!(declared(css, "margin-bottom"), "4px");
+    assert_eq!(declared(css, "bottom"), "2px");
+    assert_eq!(declared("padding-block:5px", "padding-bottom"), "5px");
+}
+
+#[test]
+fn grid_shorthands_split_and_join() {
+    let d = declared;
+    assert_eq!(d("place-items: center", "justify-items"), "center");
+    assert_eq!(d("place-items: end start", "justify-items"), "start");
+    assert_eq!(d("place-items: center", "place-items"), "center");
+    assert_eq!(d("place-content: end start", "place-content"), "end start");
+    assert_eq!(d("grid-area: a", "grid-column-end"), "a");
+    assert_eq!(d("grid-area: 2 / 3", "grid-row-end"), "auto");
+    assert_eq!(d("grid-area: 1 / 2 / 3 / 4", "grid-area"), "1 / 2 / 3 / 4");
+    let areas = "grid-template-areas: 'a a' '. b'";
+    assert_eq!(d(areas, "grid-template-areas"), "\"a a\" \". b\"");
+    assert_eq!(
+        d("grid-template-areas: 'a b' 'b a'", "grid-template-areas"),
+        ""
+    );
+    assert_eq!(
+        d("grid-template-areas: 'a' 'b b'", "grid-template-areas"),
+        ""
+    );
+    let t = "grid-template: 'a a' 10px 'b c' / 1fr 2fr";
+    assert_eq!(d(t, "grid-template-rows"), "10px auto");
+    assert_eq!(d(t, "grid-template-columns"), "1fr 2fr");
+    assert_eq!(
+        d("grid-template: 10px / 20px", "grid-template"),
+        "10px / 20px"
+    );
+    assert_eq!(d("grid: auto-flow / 10px 20px", "grid-auto-flow"), "row");
+    assert_eq!(
+        d("grid: auto-flow / 10px 20px", "grid-template-columns"),
+        "10px 20px"
+    );
+    assert_eq!(
+        d("grid: 10px / auto-flow dense 5px", "grid-auto-flow"),
+        "column dense"
+    );
+    assert_eq!(
+        d("grid: 10px / auto-flow dense 5px", "grid-auto-columns"),
+        "5px"
+    );
+    assert_eq!(d("grid: 10px / 20px", "grid-auto-flow"), "row");
+}
+
+#[test]
 fn important_and_bad_declarations() {
     let d = Declarations::parse("color: red !important; width: ; bogus: 1; height: 5px");
     assert_eq!(d.value("color"), "red");
@@ -1129,4 +1185,109 @@ fn the_mask_shorthand_sets_each_layer() {
     let bg = "background: rgba(0,0,0,0.8) url(a.svg) center no-repeat";
     assert_eq!(declared(bg, "background-position"), "center center");
     assert_eq!(declared(bg, "background-repeat"), "no-repeat");
+}
+
+#[test]
+fn old_html_attributes_give_hints_that_rules_beat() {
+    let (dom, styler) = page(
+        "<style>#b { width: 30px }</style>\
+         <table id=t cellspacing=0 cellpadding=4 border=2 width=50%>\
+         <tr valign=top><td id=a width=40 nowrap bgcolor=ff0000>x</td>\
+         <td id=b width=40 align=center>y</td></tr></table>\
+         <div id=d align=right>z</div>",
+    );
+    let cases = [
+        ("t", "border-spacing", "0px"),
+        ("t", "width", "50%"),
+        ("t", "border-top-width", "2px"),
+        ("t", "border-top-style", "outset"),
+        ("a", "padding-left", "4px"),
+        ("a", "border-top-style", "inset"),
+        ("a", "width", "40px"),
+        ("a", "white-space", "nowrap"),
+        ("a", "background-color", "rgb(255, 0, 0)"),
+        ("a", "vertical-align", "top"),
+        ("b", "width", "30px"),
+        ("b", "text-align", "center"),
+        ("d", "text-align", "right"),
+    ];
+    for (id, prop, want) in cases {
+        assert_eq!(get(&dom, &styler, id, prop), want, "#{id} {prop}");
+    }
+}
+
+#[test]
+fn custom_properties_feed_var() {
+    let (dom, styler) = page(
+        "<style>body { --gap: 7px; --fam: monospace } p { margin-top: var(--gap); \
+         padding: var(--gap) 2px; } #b { margin-top: var(--none, 3px) } \
+         #c { margin-top: var(--none) }</style><p id=a></p><p id=b></p><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "a", "padding-top"), "7px");
+    assert_eq!(get(&dom, &styler, "a", "padding-left"), "2px");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "3px");
+    // A var() with nothing to read acts as `unset`.
+    assert_eq!(get(&dom, &styler, "c", "margin-top"), "0px");
+}
+
+#[test]
+fn monospace_text_is_smaller_at_the_size_words() {
+    let (dom, styler) = page(
+        "<style>.m { font-family: monospace } #c { font-size: 2em }</style>\
+         <p id=a class=m></p><p id=b class=m style='font-size: large'></p>\
+         <p id=c class=m></p><p id=d class=m style='font-size: 16px'></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "font-size"), "13px");
+    assert_eq!(get(&dom, &styler, "b", "font-size"), "16px");
+    assert_eq!(get(&dom, &styler, "c", "font-size"), "26px");
+    // A size in pixels stays as written.
+    assert_eq!(get(&dom, &styler, "d", "font-size"), "16px");
+}
+
+#[test]
+fn flex_and_grid_items_are_block_level() {
+    let (dom, styler) = page(
+        "<div style='display: flex'><span id=a></span></div>\
+         <div style='display: grid'><em id=b style='display: inline-flex'></em></div>\
+         <div><span id=c></span></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "display"), "block");
+    assert_eq!(get(&dom, &styler, "b", "display"), "flex");
+    assert_eq!(get(&dom, &styler, "c", "display"), "inline");
+}
+
+#[test]
+fn values_compute_the_way_the_specs_say() {
+    let (dom, styler) = page(
+        "<ul id=a style='align-items: flex-end; word-spacing: normal; letter-spacing: 0'>\
+         <li id=b><ul id=c></ul></li></ul>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "list-style-type"), "disc");
+    assert_eq!(get(&dom, &styler, "c", "list-style-type"), "circle");
+    assert_eq!(get(&dom, &styler, "a", "align-items"), "flow-end");
+    assert_eq!(get(&dom, &styler, "a", "word-spacing"), "0px");
+    assert_eq!(get(&dom, &styler, "a", "letter-spacing"), "normal");
+    assert_eq!(
+        declared("font: oblique 4px/20px serif", "font-style"),
+        "oblique"
+    );
+}
+
+#[test]
+fn check_boxes_and_radio_buttons_get_chromes_margins() {
+    let (dom, styler) = page("<input type=checkbox id=c><input type=RADIO id=r><input id=t>");
+    assert_eq!(get(&dom, &styler, "c", "margin-left"), "4px");
+    assert_eq!(get(&dom, &styler, "c", "margin-bottom"), "3px");
+    assert_eq!(get(&dom, &styler, "r", "margin-left"), "5px");
+    assert_eq!(get(&dom, &styler, "r", "margin-bottom"), "0px");
+    assert_eq!(get(&dom, &styler, "t", "margin-left"), "0px");
+}
+
+#[test]
+fn hidden_inputs_stay_hidden() {
+    let (dom, styler) =
+        page("<style>input { display: block }</style><input type=Hidden id=h><input id=t>");
+    assert_eq!(get(&dom, &styler, "h", "display"), "none");
+    assert_eq!(get(&dom, &styler, "t", "display"), "block");
 }
