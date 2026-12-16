@@ -430,6 +430,9 @@ fn register_loops_over_properties_stay_exact() {
         // A field that stops holding a number, then a number element.
         "let s = 0; let t = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = 'q'; if (r == 36) ps[9] = 5;
            for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x; t = t + 1 } } console.log(s, t)",
+        // A field that becomes undefined (the first value that is no number).
+        "let s = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = undefined;
+           for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x } if (r == 30) console.log(s) }",
         // NaN, -0 and huge numbers written into fields from registers.
         "let z = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits = (i - i) / z; p.y = (0 - 1) * z * i; p.x = p.x * 1e300 }
          const k = {}; k[ps[3].hits] = 1; console.log(ps[3].hits, ps[3].hits !== ps[3].hits, k.NaN, 1 / ps[3].y, ps[3].x)",
@@ -514,6 +517,35 @@ fn trails_replay_property_loops_with_ray() {
     assert_eq!(with_ray, without);
     let saved = TrailFile::from_bytes(&with_ray.to_bytes()).expect("reads back");
     replay(src, &saved).expect("replays");
+}
+
+#[test]
+fn register_loops_store_one_nan_after_plain_math() {
+    // Adding a finite constant to a number read from memory cannot make a
+    // new NaN, so such a write skips the NaN fix. Each line here makes a
+    // NaN some other way, which must still be stored in the one form.
+    let lines = [
+        "p.v = p.n + 1e309",
+        "p.v = p.big - p.big",
+        "p.v = p.big * p.zero",
+        "w = (i - i) / z; let t = w; p.v = t",
+        "p.u = (i - i) / z; p.v = p.u + 1",
+        "if (i >= 150) w = (i - i) / z; else w = p.n; p.v = w",
+        "p.v = 1e309 - p.big",
+        "w = (i - i) / z; w++; p.v = w",
+    ];
+    for line in lines {
+        let src = format!(
+            "const ps = []; for (let i = 0; i < 300; i++) ps.push({{ v: 0, u: 0, n: -1e309, big: 1e309, zero: 0 }});
+             let z = 0; let w = 1;
+             for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) {{ const p = ps[i]; {line} }}; ps[200].v"
+        );
+        let opts = Options { warm_up: 400, ..Options::default() };
+        let (mut vm, _) = common::engine(opts);
+        let v = vm.run(&src).expect("runs");
+        assert_eq!(v, Value::num(f64::NAN), "{line}");
+        assert!(ran(vm.ray_runs()), "{line}");
+    }
 }
 
 #[test]

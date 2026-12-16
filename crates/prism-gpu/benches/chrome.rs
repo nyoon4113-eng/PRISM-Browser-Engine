@@ -124,6 +124,21 @@ fn save_bmp(path: &Path, pixels: &[[u8; 4]]) {
     }
 }
 
+/// Adds `name value` lines to the file `PRISM_SCORES` names, if set, for
+/// the CI ratchet (`bench/ratchet`).
+fn record(scores: &[(String, u32)]) {
+    let Some(path) = std::env::var_os("PRISM_SCORES").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let lines: String = scores.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("a scores file");
+    std::io::Write::write_all(&mut file, lines.as_bytes()).expect("room in the scores file");
+}
+
 fn main() {
     let Some(chrome) = std::env::var_os("PRISM_CHROME").map(PathBuf::from) else {
         println!("Set PRISM_CHROME to a folder of Chrome's screenshots to compare with.");
@@ -189,6 +204,13 @@ fn main() {
             failed.push(name.to_owned());
         }
     }
+    record(&[
+        (
+            "chrome.pages.match".into(),
+            (names.len() - failed.len()) as u32,
+        ),
+        ("chrome.pages".into(), names.len() as u32),
+    ]);
     assert!(
         failed.is_empty(),
         "these pages do not match Chrome: {}",

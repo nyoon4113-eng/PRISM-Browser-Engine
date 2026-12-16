@@ -24,15 +24,16 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::COUNT;
 use crate::selector::Selector;
-use crate::sheet::{Decl, Sheet};
+use crate::sheet::{Decl, Decls, Sheet};
 use crate::values::Value;
+use crate::vars::Custom;
 use prism_core::{Map, Set};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::sync::Arc;
 
 struct Entry {
     selector: Arc<Selector>,
-    decls: Arc<[Decl]>,
+    decls: Arc<Decls>,
     author: bool,
     /// Whether the selector looks at siblings or children.
     structural: bool,
@@ -70,6 +71,11 @@ impl Cascade {
     /// Sorts the rules of `ua` (the user-agent sheet) and `author` sheets.
     pub fn new(ua: Sheet, author: Vec<Sheet>) -> Cascade {
         let mut c = Cascade::default();
+        // Attributes that give presentational hints change the style as
+        // much as attributes that rules test.
+        for name in crate::hints::NAMES {
+            c.tested_names.insert(bloom::hash(bloom::ATTR, name));
+        }
         let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
         let mut order = 0u64;
         for (sheet, author) in sheets {
@@ -88,7 +94,7 @@ impl Cascade {
         c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<[Decl]>, author: bool, order: u64) {
+    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, order: u64) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         let bucket = match (&subject.id, subject.classes.first(), &subject.tag) {
@@ -171,30 +177,47 @@ impl Cascade {
     }
 
     /// The winning value of every property, or `None` where no rule sets
-    /// it, given the rules that match (from [`matched`]) and the element's
+    /// it, given the rules that match (from [`matched`]), the element's
+    /// presentational hints (which come before every author rule) and its
     /// `style=""` declarations.
     ///
     /// [`matched`]: Cascade::matched
-    pub fn values<'a>(&'a self, matched: &[u32], inline: &'a [Decl]) -> [Option<&'a Value>; COUNT] {
+    pub fn values<'a>(
+        &'a self,
+        matched: &[u32],
+        hints: &'a [Decl],
+        inline: &'a [Decl],
+    ) -> ([Option<&'a Value>; COUNT], Vec<&'a Custom>) {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u8; COUNT];
+        let mut customs = Vec::new();
         let mut put = |decl: &'a Decl, level: u8| {
+            if let Value::Custom(c) = &decl.value {
+                customs.push((level, &**c));
+                return;
+            }
             let p = decl.prop as usize;
             if level >= levels[p] {
                 levels[p] = level;
                 values[p] = Some(&decl.value);
             }
         };
+        for decl in hints {
+            put(decl, level(true, false, false));
+        }
         for &n in matched {
             let e = &self.entries[n as usize];
-            for decl in e.decls.iter() {
+            for decl in e.decls.get() {
                 put(decl, level(e.author, false, decl.important));
             }
         }
         for decl in inline {
             put(decl, level(true, true, decl.important));
         }
-        values
+        // Weakest first, in order within a level, so the last one of a
+        // name wins.
+        customs.sort_by_key(|c| c.0);
+        (values, customs.into_iter().map(|c| c.1).collect())
     }
 
     /// Whether the selectors in `tested` give `el` the same results.

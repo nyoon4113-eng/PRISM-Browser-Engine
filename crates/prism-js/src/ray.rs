@@ -659,6 +659,12 @@ struct Asm {
     /// In a register loop: the last value written to this object's slot
     /// (register, slot offset), kept in this spare xmm register.
     kept: Option<(i64, u32, u8)>,
+    /// In a register loop: registers that cannot hold a NaN in the
+    /// processor's form since the last landing. They were read from memory
+    /// (always one form), or made from such a number by adding or taking
+    /// away a finite constant, which turns no number into a new NaN and
+    /// passes a NaN through unchanged. Writing one needs no NaN fix.
+    plain: Vec<i64>,
 }
 
 impl Asm {
@@ -737,6 +743,19 @@ impl Asm {
     fn region_inst(&mut self, func: &Func, i: &Inst) {
         use Op::*;
         let (a, pc) = (&i.args, i.pc);
+        let plain = |r: i64| self.plain.contains(&r) || self.consts.iter().any(|c| c.0 == r);
+        let finite =
+            |r: i64| self.consts.iter().any(|c| c.0 == r && f64::from_bits(c.1).is_finite());
+        let (out, mut made_plain) = match i.op {
+            LoadInt | LoadNum | GetElem => (Some(a[0]), true),
+            GetProp => (Some(a[0]), true),
+            Mov => (Some(a[0]), plain(a[1])),
+            Inc | Dec => (Some(a[0]), plain(a[1])),
+            IncJmpLt => (Some(a[0]), plain(a[0])),
+            Add | Sub => (Some(a[0]), finite(a[1]) && plain(a[2]) || finite(a[2]) && plain(a[1])),
+            Mul | Div => (Some(a[0]), false),
+            _ => (None, false),
+        };
         let arith = |op: Op| match op {
             Add | Inc => 0x58,
             Sub | Dec => 0x5C,
@@ -867,16 +886,30 @@ impl Asm {
                 if i.op == GetProp {
                     match (kept, self.xmm(a[0])) {
                         // The value just written is still in a spare register.
-                        (Some((o, k, x)), Some(d)) if o == obj && k == off => self.movapd(d, x),
+                        (Some((o, k, x)), Some(d)) if o == obj && k == off => {
+                            self.movapd(d, x);
+                            made_plain = false;
+                        }
+                        // A number field goes straight into its register,
+                        // checked in memory (no trip through rax).
+                        (_, Some(d)) => {
+                            self.cmp_mem(8, 10, 8 * off as i64); // cmp r8, the field
+                            self.jcc(0x86, Target::Exit(pc)); // jbe: not a number
+                            self.movsd_mem(false, d, 10, 8 * off as i64);
+                        }
                         _ => {
                             self.load(0, 10, 8 * off as i64);
                             self.value_out(a[0], pc);
                         }
                     }
                 } else if let Some(x) = self.xmm(a[2]) {
-                    self.movq_rax(x);
-                    self.canonical_nan(x, false);
-                    self.store(10, 8 * off as i64, 0);
+                    if self.plain.contains(&a[2]) {
+                        self.movsd_mem(true, x, 10, 8 * off as i64);
+                    } else {
+                        self.movq_rax(x);
+                        self.canonical_nan(x, false);
+                        self.store(10, 8 * off as i64, 0);
+                    }
                     let g = self.region.as_ref().expect("in a register loop");
                     let spare = 3 + g.regs.len() as u8 + g.array.is_some() as u8;
                     if self.rereads.contains(&pc) && spare <= 15 {
@@ -889,6 +922,12 @@ impl Asm {
                 }
             }
             _ => unreachable!("register loops hold only the instructions `uses` knows"),
+        }
+        if let Some(r) = out {
+            self.plain.retain(|&p| p != r);
+            if made_plain {
+                self.plain.push(r);
+            }
         }
     }
     /// Register `r` = the value in rax: kept as it is in memory, or in an
@@ -921,6 +960,13 @@ impl Asm {
             self.bytes(&[0x40 | (a >> 3) << 2 | (b >> 3)]);
         }
         self.bytes(&[0x0F, 0x2E, 0xC0 | (a & 7) << 3 | (b & 7)]);
+    }
+    /// movsd xmm`x`, [base + disp], or with `store` the other way round.
+    fn movsd_mem(&mut self, store: bool, x: u8, base: u8, disp: i64) {
+        self.bytes(&[0xF2]);
+        self.rex(false, x, base);
+        self.bytes(&[0x0F, if store { 0x11 } else { 0x10 }]);
+        self.mem(x, base, disp);
     }
     /// movapd xmm`d`, xmm`s`.
     fn movapd(&mut self, d: u8, s: u8) {
@@ -1010,6 +1056,7 @@ impl Asm {
     fn forget_regs(&mut self) {
         (self.mirror, self.rax_is, self.rax_next) = (None, None, None);
         (self.redo, self.redo_next, self.kept) = (None, None, None);
+        self.plain.clear();
     }
     /// Ends the register loop: falling out writes the registers back, and
     /// so does each stub that a jump out of the loop goes through.
@@ -1143,9 +1190,7 @@ impl Asm {
     /// Glow at `pc`, which then stops.
     fn region_turn(&mut self, pc: usize, t: usize, undo: Option<u8>) {
         self.bytes(&[0x49, 0x83, 0xE9, 0x01]); // sub r9, 1
-        let none = self.forward(Some(0x82)); // jb: there was none
-        self.jmp(Target::Pc(t));
-        self.here(none);
+        self.jcc(0x83, Target::Pc(t)); // jae: there was some
         self.bytes(&[0x49, 0xFF, 0xC1]); // inc r9: back to 0
         if let Some(v) = undo {
             self.movapd(v, 0);
