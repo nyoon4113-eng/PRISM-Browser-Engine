@@ -34,7 +34,6 @@ mod compose;
 mod compositor;
 mod draw;
 mod gpu;
-mod helper;
 mod platform;
 mod renderer;
 

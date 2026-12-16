@@ -31,15 +31,3 @@ pub fn vello_on_cpu(software: bool) -> bool {
 pub fn vello_on_cpu(_: bool) -> bool {
     false
 }
-
-/// Whether a software GPU gets helper GPUs to draw tiles at the same time
-/// (see `helper`). WARP already draws on every core.
-#[cfg(windows)]
-pub fn helpers() -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn helpers() -> bool {
-    true
-}

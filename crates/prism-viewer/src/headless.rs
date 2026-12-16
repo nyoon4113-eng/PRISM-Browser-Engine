@@ -171,9 +171,6 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
-    // Helpers are made on threads of their own; a timed run waits for
-    // them so it measures drawing, not making them.
-    renderer.wait_for_helpers();
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screen"),
         size: wgpu::Extent3d {

@@ -286,29 +286,6 @@ fn a_tile_left_empty_shows_the_page_background() {
 }
 
 #[test]
-fn a_tall_screens_tiles_shared_out_to_helpers_land_in_place() {
-    let _turn = turn();
-    // A stripe of its own color every 100 pixels, 4096 pixels down: 32
-    // tiles in the first frame, enough to share out on a software GPU.
-    let colors: Vec<[u8; 4]> = (0..41u8)
-        .map(|i| [i * 6, 255 - i * 6, i * 3, 255])
-        .collect();
-    let stripes: String = colors
-        .iter()
-        .map(|[r, g, b, _]| format!("<div style='height:100px;background:rgb({r},{g},{b})'></div>"))
-        .collect();
-    let mut s = Screen::sized(list(&format!("{RESET}{stripes}"), false), [SIZE[0], 4096]);
-    s.renderer.wait_for_helpers();
-    s.draw(0.0);
-    let p = s.pixels();
-    for (i, &color) in colors.iter().enumerate() {
-        let y = i as u32 * 100 + 50;
-        assert_pixel(&p, 5, y, color);
-        assert_pixel(&p, SIZE[0] - 5, y, color);
-    }
-}
-
-#[test]
 fn the_first_frame_draws_tiles_only_down_to_the_screens_edge() {
     let _turn = turn();
     // Blue to 280 pixels down, red below: the second row of tiles, 256
