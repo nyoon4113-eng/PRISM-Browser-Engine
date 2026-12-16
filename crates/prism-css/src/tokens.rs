@@ -2,14 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Splits CSS text into tokens. This is the only place PRISM uses the
-//! `cssparser` crate: it turns its tokens into PRISM's own flat list.
+//! CSS tokens: what [`crate::lexer`] cuts CSS text into.
 //!
 //! Blocks are kept flat. A function like `rgb(` or an opening `(`, `[` or
-//! `{` is followed by the tokens inside it and then one [`Tok::Close`], so
-//! the rest of PRISM never has to deal with `cssparser`'s types.
+//! `{` is followed by the tokens inside it and then one [`Tok::Close`].
 
-use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::fmt;
 use std::ops::Deref;
 
@@ -118,70 +115,4 @@ pub(crate) enum Tok {
     Bad,
 }
 
-/// Splits `css` into tokens. Comments are dropped.
-pub(crate) fn tokenize(css: &str) -> Vec<Tok> {
-    let mut input = ParserInput::new(css);
-    let mut parser = Parser::new(&mut input);
-    let mut out = Vec::new();
-    read(&mut parser, &mut out);
-    out
-}
-
-fn read(parser: &mut Parser<'_, '_>, out: &mut Vec<Tok>) {
-    while let Ok(token) = parser.next_including_whitespace() {
-        let tok = convert(token);
-        let block = matches!(tok, Tok::Function(_) | Tok::Open(_));
-        out.push(tok);
-        if block {
-            let _ = parser.parse_nested_block(|inner| {
-                read(inner, out);
-                Ok::<(), ParseError<'_, ()>>(())
-            });
-            out.push(Tok::Close);
-        }
-    }
-}
-
-fn convert(token: &Token<'_>) -> Tok {
-    let text = |s: &str| Text::from(s);
-    match token {
-        Token::Ident(s) => Tok::Ident(text(s)),
-        Token::Function(s) => Tok::Function(text(s)),
-        Token::AtKeyword(s) => Tok::AtKeyword(text(s)),
-        Token::Hash(s) => Tok::Hash {
-            name: text(s),
-            id: false,
-        },
-        Token::IDHash(s) => Tok::Hash {
-            name: text(s),
-            id: true,
-        },
-        Token::QuotedString(s) => Tok::Str(text(s)),
-        Token::UnquotedUrl(s) => Tok::Url(text(s)),
-        Token::Number {
-            value, int_value, ..
-        } => Tok::Number {
-            value: *value,
-            int: int_value.is_some(),
-        },
-        Token::Percentage { unit_value, .. } => Tok::Percent(unit_value * 100.0),
-        Token::Dimension { value, unit, .. } => Tok::Dimension {
-            value: *value,
-            unit: text(unit),
-        },
-        Token::Delim(c) => Tok::Delim(*c),
-        Token::Colon => Tok::Colon,
-        Token::Semicolon => Tok::Semicolon,
-        Token::Comma => Tok::Comma,
-        Token::IncludeMatch => Tok::Match('~'),
-        Token::DashMatch => Tok::Match('|'),
-        Token::PrefixMatch => Tok::Match('^'),
-        Token::SuffixMatch => Tok::Match('$'),
-        Token::SubstringMatch => Tok::Match('*'),
-        Token::WhiteSpace(_) => Tok::Space,
-        Token::ParenthesisBlock => Tok::Open('('),
-        Token::SquareBracketBlock => Tok::Open('['),
-        Token::CurlyBracketBlock => Tok::Open('{'),
-        _ => Tok::Bad,
-    }
-}
+pub(crate) use crate::lexer::tokenize;

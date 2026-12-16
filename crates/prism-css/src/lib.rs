@@ -7,8 +7,8 @@
 //!
 //! The parts, in the order the work flows:
 //!
-//! - `tokens`: splits CSS text into tokens. This is the only place the
-//!   `cssparser` crate is used.
+//! - `lexer` and `tokens`: split CSS text into tokens, as the CSS Syntax
+//!   spec says to.
 //! - `props`: the property table, written by `build.rs` from
 //!   `properties.txt`. Adding a property is one row there.
 //! - `values`, `color` and `grid`: reading values, and working out
@@ -31,6 +31,7 @@ mod cascade;
 mod color;
 mod grid;
 mod hints;
+mod lexer;
 mod props;
 mod selector;
 mod sheet;
