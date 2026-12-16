@@ -49,7 +49,7 @@ pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
-pub use styler::{Report, Styler};
+pub use styler::{Pseudos, Report, Styler};
 pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};
 pub use vars::Customs;
 

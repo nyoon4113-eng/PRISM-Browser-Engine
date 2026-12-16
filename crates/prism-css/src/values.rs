@@ -258,6 +258,10 @@ pub(crate) enum Type {
     Count,
     /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
     Ratio,
+    /// `content`: `normal`, `none`, or a list of parts, each a string
+    /// (quote marks become strings too) or an `attr()` as an identifier,
+    /// read against the element when its box is made.
+    Content,
 }
 
 /// In an [`Type::Align`] keyword, the bit for `safe`.
@@ -314,6 +318,7 @@ impl Type {
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
+            Type::Content => &["normal", "none"],
             Type::List(inner) => inner.words(),
             Type::Color
             | Type::FontFamily
@@ -346,6 +351,9 @@ impl Type {
         if let Type::Ratio = self {
             return ratio(input);
         }
+        if let Type::Content = self {
+            return content(input);
+        }
         if let Type::Display(words) = self {
             return display(input, words);
         }
@@ -363,7 +371,12 @@ impl Type {
         }
         match self {
             Type::Keywords(_) | Type::Display(_) | Type::FontStyle => None,
-            Type::Align(_) | Type::Flags(_) | Type::List(_) | Type::Origin | Type::Ratio => None,
+            Type::Align(_)
+            | Type::Flags(_)
+            | Type::List(_)
+            | Type::Origin
+            | Type::Ratio
+            | Type::Content => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
                 Tok::Str(text)
@@ -560,6 +573,18 @@ impl Type {
                 return parts.join(" ");
             }
             (Type::Names, Value::Ident(name)) => return escape_ident(name),
+            (Type::Content, Value::List(parts)) => {
+                let part = |v: &Value| match v {
+                    Value::Ident(name) => format!("attr({})", escape_ident(name)),
+                    Value::Keyword(k) => CONTENT_WORDS[*k as usize].to_owned(),
+                    Value::List(raw) => match &raw[0] {
+                        Value::Str(css) => css.to_string(),
+                        _ => String::new(),
+                    },
+                    v => self.to_css(v),
+                };
+                return parts.iter().map(part).collect::<Vec<_>>().join(" ");
+            }
             (Type::Ratio, Value::List(parts)) => {
                 let n = parts.len();
                 let lead = if n == 3 { "auto " } else { "" };
@@ -719,6 +744,135 @@ fn ratio(input: &mut Input) -> Option<Value> {
         )),
         Some(pair) => Some(Value::List(pair.into())),
     }
+}
+
+/// `content`: `normal`, `none`, or a list of parts, maybe followed by
+/// `/` and alternative text for screen readers. Inside the list, a
+/// string is [`Value::Str`], `attr(name)` is [`Value::Ident`], the quote
+/// words are [`Value::Keyword`]s 0 to 3 ([`CONTENT_WORDS`]), the `/` is
+/// `Keyword(4)`, and a part shown as nothing for now (`counter()`,
+/// `counters()`, `url()`) is a one-item [`Value::List`] holding its text.
+fn content(input: &mut Input) -> Option<Value> {
+    if let Some(word) = input.try_keyword(&["normal", "none"]) {
+        return Some(Value::Keyword(word));
+    }
+    let mut parts = Vec::new();
+    let mut alt = false;
+    while let Some(tok) = input.next() {
+        let raw = |css: String| Value::List([Value::Str(css.into())].into());
+        parts.push(match tok {
+            Tok::Delim('/') if !alt && !parts.is_empty() => {
+                alt = true;
+                Value::Keyword(4)
+            }
+            Tok::Str(t) => Value::Str(t.boxed()),
+            Tok::Url(url) if !alt => raw(format!("url({:?})", &**url)),
+            Tok::Ident(word) if !alt => {
+                let place = CONTENT_WORDS
+                    .iter()
+                    .position(|w| w.eq_ignore_ascii_case(word))?;
+                Value::Keyword(place as u8)
+            }
+            Tok::Function(name) => {
+                let name = name.to_ascii_lowercase();
+                let mut args = input.block();
+                match name.as_str() {
+                    "attr" => match args.next() {
+                        Some(Tok::Ident(attr)) if args.at_end() => {
+                            Value::Ident(attr.to_ascii_lowercase().into())
+                        }
+                        _ => return None,
+                    },
+                    "counter" | "counters" => raw(counter(&name, &mut args)?),
+                    "url" if !alt => match args.next() {
+                        Some(Tok::Str(url)) if args.at_end() => raw(format!("url({:?})", &**url)),
+                        _ => return None,
+                    },
+                    "image-set" | "linear-gradient" | "radial-gradient" | "conic-gradient"
+                        if !alt =>
+                    {
+                        raw(String::new())
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        });
+    }
+    let done = !matches!(parts.last(), None | Some(Value::Keyword(4)));
+    done.then(|| Value::List(parts.into()))
+}
+
+/// The quote words of `content`, then the `/` before alternative text.
+pub(crate) const CONTENT_WORDS: [&str; 5] = [
+    "open-quote",
+    "close-quote",
+    "no-open-quote",
+    "no-close-quote",
+    "/",
+];
+
+/// The arguments of `counter(name, style?)` or `counters(name, "joiner",
+/// style?)`, written back the way CSS serializes them: the default
+/// `decimal` style is left out.
+fn counter(name: &str, args: &mut Input) -> Option<String> {
+    let Some(Tok::Ident(counter)) = args.next() else {
+        return None;
+    };
+    let mut out = format!("{name}({}", escape_ident(counter));
+    if name == "counters" {
+        let (Some(Tok::Comma), Some(Tok::Str(joiner))) = (args.next(), args.next()) else {
+            return None;
+        };
+        out += &format!(", {:?}", &**joiner);
+    }
+    if args.peek() == Some(&Tok::Comma) {
+        args.next();
+        match args.next()? {
+            Tok::Ident(style) if style.eq_ignore_ascii_case("decimal") => {}
+            // A style can't be named `none` or a word every property takes.
+            Tok::Ident(style) if NOT_STYLES.iter().any(|w| w.eq_ignore_ascii_case(style)) => {
+                return None;
+            }
+            Tok::Ident(style) => out += &format!(", {}", escape_ident(style)),
+            Tok::Function(f) if f.eq_ignore_ascii_case("symbols") => {
+                out += &format!(", symbols({})", symbols(&mut args.block())?);
+            }
+            _ => return None,
+        }
+    }
+    args.at_end().then_some(out + ")")
+}
+
+const NOT_STYLES: [&str; 7] = [
+    "none",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+    "default",
+];
+
+/// The inside of `symbols()`: a type, then strings, as CSS writes them
+/// back (the default `symbolic` type left out). `numeric` and
+/// `alphabetic` need two strings; `additive` is not allowed.
+fn symbols(args: &mut Input) -> Option<String> {
+    const KINDS: [&str; 5] = ["symbolic", "cyclic", "numeric", "alphabetic", "fixed"];
+    let kind = args.try_keyword(&KINDS).unwrap_or(0);
+    let mut out = if kind == 0 {
+        String::new()
+    } else {
+        format!("{} ", KINDS[kind as usize])
+    };
+    let mut count = 0;
+    while let Some(tok) = args.next() {
+        let Tok::Str(text) = tok else { return None };
+        out += &format!("{}{:?}", if count > 0 { " " } else { "" }, &**text);
+        count += 1;
+    }
+    let least = if matches!(kind, 2 | 3) { 2 } else { 1 };
+    (count >= least).then_some(out)
 }
 
 fn fraction(input: &mut Input, min0: bool, percent: bool) -> Option<Value> {

@@ -823,3 +823,48 @@ fn hidden_inputs_stay_hidden() {
     assert_eq!(get(&dom, &styler, "h", "display"), "none");
     assert_eq!(get(&dom, &styler, "t", "display"), "block");
 }
+
+#[test]
+fn content_reads_and_writes_back_like_the_css_tests() {
+    let cases = [
+        ("open-quote / \"alt text\"", "open-quote / \"alt text\""),
+        ("counter(n, dECiMaL)", "counter(n)"),
+        (
+            "counters(n, \".\", DECIMAL) \"x\"",
+            "counters(n, \".\") \"x\"",
+        ),
+        (
+            "counter(n, symbols(symbolic \"a\"))",
+            "counter(n, symbols(\"a\"))",
+        ),
+        (
+            "counter(n, symbols(numeric \"a\" \"b\"))",
+            "counter(n, symbols(numeric \"a\" \"b\"))",
+        ),
+        ("url(\"p.svg\") \"hi\"", "url(\"p.svg\") \"hi\""),
+        ("counter(\\})", "counter(\\})"),
+    ];
+    for (css, want) in cases {
+        assert_eq!(
+            declared(&format!("content: {css}"), "content"),
+            want,
+            "{css}"
+        );
+    }
+    let refused = [
+        "attr()",
+        "counter()",
+        "counters(n)",
+        "counter(n, none)",
+        "counter(n, symbols(fixed))",
+        "counter(n, symbols(numeric \"a\"))",
+        "counter(n, symbols(additive \"a\" \"b\"))",
+        "\"a\" / url(\"p.svg\")",
+        "\"a\" / no-close-quote",
+        "/ \"a\"",
+        "\"a\" /",
+    ];
+    for css in refused {
+        assert_eq!(declared(&format!("content: {css}"), "content"), "", "{css}");
+    }
+}

@@ -1151,3 +1151,30 @@ fn line_breaks_closed_details_and_closed_dialogs() {
     assert_eq!(rect(&dom, &page, "#o")[3], 60.0);
     assert!(page.rect(select(&dom, "#g")[0]).is_none());
 }
+
+#[test]
+fn before_and_after_make_boxes() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>\
+             .cf::after {{ content: ''; display: table; clear: both }}\
+             #s::before {{ content: attr(data-x) '-' }}\
+             #s::after {{ content: none }}\
+             #t::before {{ color: red }}\
+             #b::before {{ content: 'q'; display: block }}\
+             </style>\
+             <div id=c class=cf><div style='float:left;width:10px;height:30px'></div></div>\
+             <p style='margin:0'><span id=s data-x=ab>x</span><span id=t>x</span></p>\
+             <div id=b>x</div>"
+        ),
+        false,
+    );
+    // A clearfix `::after` holds the floats in.
+    assert_eq!(rect(&dom, &page, "#c")[3], 30.0);
+    // Its text, with `attr()` read from the element, goes before.
+    assert_eq!(rect(&dom, &page, "#s")[2], 40.0);
+    // A rule with no `content` makes no box.
+    assert_eq!(rect(&dom, &page, "#t")[2], 10.0);
+    // A block `::before` takes a line of its own.
+    assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
+}

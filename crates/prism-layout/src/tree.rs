@@ -204,6 +204,7 @@ impl Boxes {
             styles: Vec::new(),
             frame: 0,
             turned: Vec::new(),
+            generated: std::collections::HashMap::new(),
         };
         let icb = b.add(
             Kind::Block,
@@ -264,6 +265,11 @@ struct Builder<'a> {
     frame: u8,
     /// Turned box styles for inside vertical elements, by style record.
     turned: Vec<Option<Arc<BoxStyle>>>,
+    /// Box styles of `::before` and `::after` boxes, by where their
+    /// computed style is in memory: pages give many elements the same
+    /// one, which the styler hands out as one object. Each box style
+    /// holds its computed style, so no address is reused while here.
+    generated: std::collections::HashMap<*const prism_css::ComputedStyle, Arc<BoxStyle>>,
 }
 
 impl Builder<'_> {
@@ -446,6 +452,10 @@ impl Builder<'_> {
         if list_item {
             self.marker(b, node);
         }
+        let pseudos = self.styler.pseudos_of(node);
+        if let Some(p) = &pseudos {
+            self.generated(node, p[0].clone(), b);
+        }
         // A closed `<details>` shows only its summary.
         let closed = name == "details" && dom.attr(node, "open").is_none();
         let mut summary = false;
@@ -458,8 +468,73 @@ impl Builder<'_> {
             }
             self.node(child, b);
         }
+        if let Some(p) = &pseudos {
+            self.generated(node, p[1].clone(), b);
+        }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Makes the box of a `::before` or `::after` pseudo-element of
+    /// `node`, with style `css`, as the next child of `parent`. Its text
+    /// is its `content`, with each `attr()` read from `node`. Pictures
+    /// and counters in `content` show as nothing for now.
+    fn generated(&mut self, node: NodeId, css: Option<Arc<prism_css::ComputedStyle>>, parent: u32) {
+        let Some(css) = css else {
+            return;
+        };
+        let prism_css::Value::List(parts) = css.content() else {
+            return;
+        };
+        let mut text = String::new();
+        for part in parts.iter() {
+            match part {
+                prism_css::Value::Str(s) => text.push_str(s),
+                prism_css::Value::Ident(name) => {
+                    text.push_str(self.dom.attr(node, name).unwrap_or(""));
+                }
+                // Quote words; the alternative text after `/` (4) is
+                // never shown.
+                prism_css::Value::Keyword(0) => text.push('\u{201c}'),
+                prism_css::Value::Keyword(1) => text.push('\u{201d}'),
+                prism_css::Value::Keyword(4) => break,
+                _ => {}
+            }
+        }
+        let mut style = self
+            .generated
+            .entry(Arc::as_ptr(&css))
+            .or_insert_with(|| Arc::new(BoxStyle::new(css)))
+            .clone();
+        if style.display == Display::None {
+            return;
+        }
+        let parent_kind = self.boxes.list[parent as usize].kind;
+        if matches!(parent_kind, Kind::Flex | Kind::Grid) && style.display == Display::Inline {
+            let s = Arc::make_mut(&mut style);
+            s.inline = false;
+            s.display = Display::Block;
+        }
+        if self.frame != 0 {
+            style = Arc::new(crate::vertical::turned(&style, self.frame));
+        }
+        let kind = match style.display {
+            Display::Inline => Kind::Inline,
+            Display::Flex => Kind::Flex,
+            Display::Grid => Kind::Grid,
+            Display::Table => Kind::Table,
+            _ => Kind::Block,
+        };
+        let g = self.add(kind, None, style.clone(), parent);
+        self.flag_out_of_flow(g);
+        if !text.is_empty() {
+            let range = self.text(&text);
+            let t = self.add(Kind::Text, None, style, g);
+            self.boxes.list[t as usize].text = range;
+            self.boxes.ends[t as usize] = t + 1;
+        }
+        self.fix(g);
+        self.boxes.ends[g as usize] = self.boxes.list.len() as u32;
     }
 
     /// An image that has not loaded, as Chrome shows one (HTML section

@@ -24,8 +24,10 @@ use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
 use crate::hints;
 use crate::props::Prop;
+use crate::selector::{AFTER, BEFORE};
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
+use crate::values::Value;
 use prism_core::{
     Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
 };
@@ -105,6 +107,9 @@ struct State {
     /// Per node: a fingerprint of its element children, to see whether
     /// they changed since it was last styled.
     kids: Vec<u64>,
+    /// The styles of the `::before` and `::after` boxes of the few
+    /// elements that have one, by node number.
+    pseudos: Map<u32, Arc<Pseudos>>,
     /// The elements of the level being styled.
     level: Vec<NodeId>,
     /// Elements whose whole subtree is styled in one go.
@@ -118,11 +123,16 @@ struct State {
     sheets: u64,
 }
 
+/// The styles of an element's `::before` and `::after` boxes. A box is
+/// made only when its `content` is not `normal` or `none`.
+pub type Pseudos = [Option<Arc<ComputedStyle>>; 2];
+
 /// A recently styled element whose style a look-alike sibling may reuse.
 struct Candidate {
     node: NodeId,
     style: Arc<ComputedStyle>,
     hash: u64,
+    pseudos: Option<Arc<Pseudos>>,
     /// The results of the selectors it tried that look at siblings.
     tested: Vec<(u32, bool)>,
 }
@@ -139,6 +149,9 @@ struct Cache {
     /// equal to one of these is dropped for it, so equal styles are one
     /// object and later checks compare pointers, not every value.
     styles: Map<u64, Arc<ComputedStyle>>,
+    /// Each distinct pair of `::before` and `::after` styles, by where
+    /// the two styles are, so elements with the same pair share one.
+    pseudos: Map<[usize; 2], Arc<Pseudos>>,
 }
 
 thread_local! {
@@ -180,6 +193,7 @@ struct Styled {
     filter: Bloom,
     outer: Box<[u64]>,
     shared: bool,
+    pseudos: Option<Arc<Pseudos>>,
 }
 
 impl Styler {
@@ -217,6 +231,7 @@ impl Styler {
                 filters: Vec::new(),
                 outer: Vec::new(),
                 kids: Vec::new(),
+                pseudos: Map::default(),
                 level: Vec::new(),
                 subtrees: Vec::new(),
                 groups: Vec::new(),
@@ -377,6 +392,12 @@ impl Styler {
     /// The computed style of a node, once it has been styled.
     pub fn style_of(&self, dom: &Dom, node: NodeId) -> Option<Arc<ComputedStyle>> {
         Some(self.read().records[dom.style(node)? as usize].0.clone())
+    }
+
+    /// The styles of `node`'s `::before` and `::after` boxes, if it has
+    /// either. Most elements have neither, which costs one look.
+    pub fn pseudos_of(&self, node: NodeId) -> Option<Arc<Pseudos>> {
+        self.read().pseudos.get(&(node.index() as u32)).cloned()
     }
 
     /// The style record with this number, as stored in the style column.
@@ -568,11 +589,19 @@ impl Worker {
         let filter = filter_of(ancestors, el, &st.dom);
         let outer = st.cascade.outer_names(el, &st.dom);
         let share = |c: &&Candidate| st.can_share(c, el, ancestors);
-        let (style, hash, shared) = match self.recent.iter().find(share) {
-            Some(c) => (c.style.clone(), c.hash, true),
+        let (style, hash, shared, pseudos) = match self.recent.iter().find(share) {
+            Some(c) => (c.style.clone(), c.hash, true, c.pseudos.clone()),
             None => {
-                let (style, hash) =
-                    st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                let mut hits = Vec::new();
+                let (style, hash) = st.style_one(
+                    el,
+                    parent,
+                    ancestors,
+                    &mut self.cache,
+                    &mut self.tested,
+                    &mut hits,
+                );
+                let pseudos = st.pseudos_of((&style, hash), hits, &mut self.cache);
                 if self.recent.len() == SHARE_CANDIDATES {
                     self.recent.remove(0);
                 }
@@ -580,9 +609,10 @@ impl Worker {
                     node: el,
                     style: style.clone(),
                     hash,
+                    pseudos: pseudos.clone(),
                     tested: self.tested.clone(),
                 });
-                (style, hash, false)
+                (style, hash, false, pseudos)
             }
         };
         self.out.push(Styled {
@@ -592,6 +622,7 @@ impl Worker {
             filter,
             outer,
             shared,
+            pseudos,
         });
     }
 
@@ -625,6 +656,77 @@ impl State {
         self.kids.resize(nodes, 0);
     }
 
+    /// The styles of an element's `::before` and `::after` boxes, from
+    /// its style (with its hash) and the rules that match them, or `None`
+    /// when it has neither. A pseudo-element's style is worked out only
+    /// when its rules set `content`, which is rare: a rule like
+    /// `*::before { box-sizing: border-box }` makes no box.
+    fn pseudos_of(
+        &self,
+        (style, hash): (&Arc<ComputedStyle>, u64),
+        mut hits: Vec<u32>,
+        cache: &mut Cache,
+    ) -> Option<Arc<Pseudos>> {
+        if hits.is_empty() {
+            return None;
+        }
+        hits.sort_unstable_by_key(|&n| self.cascade.key(n));
+        let mut out: Pseudos = [None, None];
+        for (i, which) in [BEFORE, AFTER].into_iter().enumerate() {
+            let matched: Vec<u32> = hits
+                .iter()
+                .copied()
+                .filter(|&n| self.cascade.pseudo_of(n) == which)
+                .collect();
+            if !self.cascade.sets(&matched, Prop::Content) {
+                continue;
+            }
+            // Pseudo-elements share the element styles' cache: their rules
+            // are never an element's, so the keys never clash.
+            let key = hash_of(&(hash, &matched, "", ""));
+            let hit = |c: &&Cached| equal(&c.parent, style) && c.matched == matched;
+            let s = match cache.hits.get(&key).filter(hit) {
+                Some(c) => c.style.clone(),
+                None => {
+                    let (declared, customs) = self.cascade.values(&matched, &[], &[]);
+                    let s = ComputedStyle::compute(&declared, &customs, style, false, &self.env);
+                    // Elements that differ only in what children don't
+                    // inherit give equal pseudo-element styles: keep one.
+                    let h = hash_of(&s);
+                    let s = match cache.styles.get(&h) {
+                        Some(same) if **same == s => same.clone(),
+                        _ => Arc::new(s),
+                    };
+                    cache.styles.entry(h).or_insert_with(|| s.clone());
+                    cache.hits.entry(key).or_insert_with(|| Cached {
+                        parent: style.clone(),
+                        matched,
+                        inline: "".into(),
+                        hints: "".into(),
+                        style: s.clone(),
+                        hash: 0,
+                    });
+                    s
+                }
+            };
+            if matches!(s.content(), Value::List(_)) {
+                out[i] = Some(s);
+            }
+        }
+        if out == [None, None] {
+            return None;
+        }
+        let at = |s: &Option<Arc<ComputedStyle>>| s.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
+        let key = [at(&out[0]), at(&out[1])];
+        Some(
+            cache
+                .pseudos
+                .entry(key)
+                .or_insert_with(|| Arc::new(out))
+                .clone(),
+        )
+    }
+
     /// Style sharing: `el` can take a recent element's style if both have
     /// the same parent and tag, and the same values for every attribute a
     /// rule could test (`id`, `class`, `style` and those named in
@@ -647,7 +749,8 @@ impl State {
     /// Matches and computes one element's style, and gives its hash.
     /// Puts the results of the selectors tried that look at siblings or
     /// children in `tested`, which it clears first (one list is reused,
-    /// so it does not grow anew for every element).
+    /// so it does not grow anew for every element), and the rules that
+    /// match its `::before` and `::after` boxes in `pseudos`.
     fn style_one(
         &self,
         el: NodeId,
@@ -655,12 +758,13 @@ impl State {
         ancestors: &Bloom,
         cache: &mut Cache,
         tested: &mut Vec<(u32, bool)>,
+        pseudos: &mut Vec<u32>,
     ) -> (Arc<ComputedStyle>, u64) {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
-        let matched = self.cascade.matched(el, dom, ancestors, tested);
+        let matched = self.cascade.matched(el, dom, ancestors, tested, pseudos);
         let hints = hints::of(dom, el, &self.hint_atoms);
         let hint_decls = match hints.as_str() {
             "" => Declarations(Vec::new()),
@@ -771,12 +875,19 @@ impl State {
             }
             child = self.dom.next_sibling(c);
         }
+        let key = el.index() as u32;
+        let pseudos_changed = self.pseudos.get(&key) != done.pseudos.as_ref();
+        match done.pseudos {
+            Some(p) => drop(self.pseudos.insert(key, p)),
+            None if pseudos_changed => drop(self.pseudos.remove(&key)),
+            None => {}
+        }
         self.filters[el.index()] = done.filter;
         self.outer[el.index()] = done.outer;
         self.kids[el.index()] = kids;
         report.styled += 1;
         report.shared += usize::from(done.shared);
-        report.changed += usize::from(old != Some(n));
+        report.changed += usize::from(old != Some(n) || pseudos_changed);
         let parent = self
             .dom
             .parent(el)
