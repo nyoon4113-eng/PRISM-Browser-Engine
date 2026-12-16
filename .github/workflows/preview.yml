@@ -29,12 +29,12 @@ jobs:
           for side in /tmp/base .; do echo "=== $side"; (cd $side && target/release/prism-tier1 "$PAGE" && bench/tier1/count.sh target/release/prism-tier1 "$PAGE"); done
       - name: Profiles
         run: |
-          for stage in style layout text list; do
+          for stage in style layout list; do
             for side in /tmp/base .; do
               echo "=== $stage $side"
               (cd $side && valgrind --tool=callgrind --callgrind-out-file=/tmp/cg --collect-atstart=no "--toggle-collect=*stage_${stage}*" target/release/prism-tier1 "$PAGE" --once 2>/dev/null >/dev/null
-               callgrind_annotate /tmp/cg 2>/dev/null | head -45 | cut -c1-170
+               callgrind_annotate /tmp/cg 2>/dev/null | head -160 | cut -c1-260
                echo "--- inclusive"
-               callgrind_annotate --inclusive=yes /tmp/cg 2>/dev/null | head -40 | cut -c1-170)
+               callgrind_annotate --inclusive=yes /tmp/cg 2>/dev/null | grep -E "prism_" | head -80 | cut -c1-260)
             done
           done
