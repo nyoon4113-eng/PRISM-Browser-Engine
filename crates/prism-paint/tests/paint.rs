@@ -323,6 +323,29 @@ fn opacity_and_fixed_boxes_get_groups() {
 }
 
 #[test]
+fn lifted_boxes_land_on_screen_as_the_painter_moves_them() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>@keyframes go {{ to {{ transform: translateX(100px) }} }}\
+         #b {{ animation: go 1s linear infinite }}</style>\
+         <div style='height:200px'></div>\
+         <div id=b style='height:10px;width:10px;background:blue'></div>\
+         <div style='position:fixed;top:0;background:green;width:10px;height:10px'></div>"
+    ));
+    let list = &p.list;
+    let at = |color, time| {
+        let r = list
+            .on_screen(&list.items[p.fill(color)], 50.0, time)
+            .unwrap();
+        r.map(|v| v.round())
+    };
+    // The animated box scrolls with the page and moves as it is at that
+    // moment; the fixed one stays at the top of the window.
+    assert_eq!(at(BLUE, 0.0), [0.0, 150.0, 10.0, 10.0]);
+    assert_eq!(at(BLUE, 0.5), [50.0, 150.0, 10.0, 10.0]);
+    assert_eq!(at(GREEN, 0.5), [0.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
 fn hidden_boxes_paint_nothing_but_visible_children_do() {
     let p = Painted::new(&format!(
         "{BASE}<div style='visibility:hidden;background:red;height:20px'>\

@@ -267,6 +267,37 @@ impl DisplayList {
         }
         Some(r)
     }
+
+    /// Where `item` can show in the window when the page is scrolled down
+    /// `scroll` CSS pixels, `time` seconds into its animations: the part
+    /// [`DisplayList::shown`] gives, moved as the painter moves it. Each
+    /// animated group moves it as it is at `time`, a fixed group starts
+    /// again from the window, and anything else scrolls with the page.
+    pub fn on_screen(&self, item: &Item, scroll: f32, time: f32) -> Option<[f32; 4]> {
+        let mut r = match self.groups[item.group as usize].clip {
+            Some(clip) => intersect(item.rect, clip),
+            None => item.rect,
+        };
+        if r[2] <= 0.0 || r[3] <= 0.0 {
+            return None;
+        }
+        let mut g = item.group;
+        while let Some(group) = self.groups.get(g as usize) {
+            let matrix = match &group.motion {
+                Some(m) => Some(m.at(time).1),
+                None => group.transform,
+            };
+            if let Some(m) = matrix {
+                r = motion::bounds(m, r);
+            }
+            let up = self.groups.get(group.parent as usize);
+            if group.fixed && !up.is_some_and(|u| u.fixed) {
+                return Some(r);
+            }
+            g = group.parent;
+        }
+        Some([r[0], r[1] - scroll, r[2], r[3]])
+    }
 }
 
 /// The overlap of two rectangles; its size is 0 or less if they do not

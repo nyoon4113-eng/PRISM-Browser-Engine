@@ -62,6 +62,10 @@ struct Overlay {
     layers: TextureView,
     /// Drawn, and at this scroll.
     drawn: Option<f32>,
+    /// Where on the screen the lifted items were drawn (x, y, width,
+    /// height in pixels), the texture's top-left corner holding them; none
+    /// when none of them shows.
+    area: Option<[u32; 4]>,
 }
 
 impl Renderer {
@@ -177,6 +181,7 @@ impl Renderer {
                 texture,
                 layers,
                 drawn: None,
+                area: None,
             });
         }
         if let Some(o) = &mut self.overlay {
@@ -256,26 +261,20 @@ impl Renderer {
                 Some([x * s, y * s - offset, t, t, sx, sy, layer, 0.0])
             })
             .collect();
-        let over = [[
-            0.0,
-            0.0,
-            self.size[0] as f32,
-            self.size[1] as f32,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        ]];
         let overlay = self.overlay.as_ref().expect("made by resize");
+        let over = overlay.area.map(|a| {
+            let [x, y, w, h] = a.map(|n| n as f32);
+            [x, y, w, h, 0.0, 0.0, 0.0, 0.0]
+        });
         let mut layers = vec![Layer {
             pixels: &self.atlas.view,
             quads: &quads,
             blend: false,
         }];
-        if !self.list.lifted.is_empty() {
+        if let (false, Some(over)) = (self.list.lifted.is_empty(), &over) {
             layers.push(Layer {
                 pixels: &overlay.layers,
-                quads: &over,
+                quads: std::slice::from_ref(over),
                 blend: true,
             });
         }
@@ -450,12 +449,20 @@ impl Renderer {
             return;
         }
         overlay.drawn = Some(scroll);
+        // Vello draws every pixel it is given, so only the part of the
+        // screen the lifted items can cover is drawn: on a tall screen,
+        // a fixed bar is a sliver of it.
+        let s = self.atlas.tile as f32 / TILE;
+        overlay.area = lifted_area(&self.list, scroll, time, s, self.size);
+        let Some([x, y, width, height]) = overlay.area else {
+            return;
+        };
         self.scene.reset();
         let place = Place {
-            to: Affine::scale(f64::from(self.atlas.tile as f32 / TILE)),
+            to: Affine::translate((-f64::from(x), -f64::from(y))) * Affine::scale(f64::from(s)),
             scroll,
             time,
-            area: Rect::new(0.0, 0.0, f64::from(self.size[0]), f64::from(self.size[1])),
+            area: Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
         };
         let items = self.list.lifted.iter().copied();
         self.painter.draw(&mut self.scene, &self.list, items, place);
@@ -467,8 +474,8 @@ impl Renderer {
             &view,
             &RenderParams {
                 base_color: Color::TRANSPARENT,
-                width: self.size[0],
-                height: self.size[1],
+                width,
+                height,
                 antialiasing_method: AaConfig::Area,
             },
         );
@@ -476,6 +483,44 @@ impl Renderer {
             eprintln!("prism-gpu: drawing lifted boxes failed: {e}");
         }
     }
+}
+
+/// The part of a screen of `size` pixels that `list`'s lifted items can
+/// cover at `scroll` and `time`, `s` pixels to a CSS pixel: x, y, width
+/// and height in whole pixels, one more all round for the soft edges
+/// shapes are drawn with. None if none of them shows.
+fn lifted_area(
+    list: &DisplayList,
+    scroll: f32,
+    time: f32,
+    s: f32,
+    size: [u32; 2],
+) -> Option<[u32; 4]> {
+    // Left, top, right and bottom edges, in CSS pixels.
+    let mut edges = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for &i in &list.lifted {
+        if let Some([x, y, w, h]) = list.on_screen(&list.items[i as usize], scroll, time) {
+            edges = [
+                edges[0].min(x),
+                edges[1].min(y),
+                edges[2].max(x + w),
+                edges[3].max(y + h),
+            ];
+        }
+    }
+    let [l, t, r, b] = edges.map(|v| v * s);
+    let screen = size.map(|n| n as f32);
+    let x0 = (l.floor() - 1.0).clamp(0.0, screen[0]);
+    let y0 = (t.floor() - 1.0).clamp(0.0, screen[1]);
+    let x1 = (r.ceil() + 1.0).clamp(0.0, screen[0]);
+    let y1 = (b.ceil() + 1.0).clamp(0.0, screen[1]);
+    // Not a number anywhere gives an empty area.
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0].map(|v| v as u32))
 }
 
 /// How many of `n` tiles to put in each row of the scratch texture, which
@@ -505,7 +550,48 @@ fn atlas_for(size: [u32; 2], scale: f32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::cells;
+    use super::{cells, lifted_area};
+    use prism_paint::{DisplayList, Group, Item, ItemKind};
+
+    #[test]
+    fn only_the_lifted_items_area_is_drawn() {
+        let group = |parent, fixed| Group {
+            parent,
+            opacity: 1.0,
+            clip: None,
+            fixed,
+            transform: None,
+            motion: None,
+            moving: false,
+        };
+        let item = |rect, group| Item {
+            rect,
+            group,
+            kind: ItemKind::Fill([0, 0, 255, 255]),
+        };
+        let mut list = DisplayList {
+            size: [300.0, 3000.0],
+            groups: vec![group(u32::MAX, false), group(0, true)],
+            items: vec![
+                item([0.0, 0.0, 300.0, 3000.0], 0),
+                item([10.0, 0.0, 100.0, 20.0], 1),
+            ],
+            ..DisplayList::default()
+        };
+        let area = |list: &DisplayList, scroll| lifted_area(list, scroll, 0.0, 2.0, [600, 2000]);
+        // Nothing lifted, nothing drawn.
+        assert_eq!(area(&list, 0.0), None);
+        // A fixed bar: its pixels at twice the size, one more all round,
+        // wherever the page is scrolled.
+        list.lifted = vec![1];
+        assert_eq!(area(&list, 0.0), Some([19, 0, 202, 41]));
+        assert_eq!(area(&list, 500.0), Some([19, 0, 202, 41]));
+        // A lifted item that scrolled off the screen shows nowhere.
+        list.items.push(item([0.0, 100.0, 50.0, 50.0], 0));
+        list.lifted = vec![2];
+        assert_eq!(area(&list, 0.0), Some([0, 199, 101, 102]));
+        assert_eq!(area(&list, 400.0), None);
+    }
 
     #[test]
     fn tiles_fill_the_drawn_area() {
