@@ -1,0 +1,4164 @@
+<!-- Saved from https://lobste.rs/ on 2026-12-15 for PRISM's render benchmark. -->
+<!doctype html>
+<html lang="en" >
+<head>
+  <meta http-equiv="content-type" content="text/html; charset=utf-8">
+  <link rel="icon" sizes="144x144" type="image/png" href="/touch-icon-144.png">
+  <link rel="apple-touch-icon" sizes="57x57" href="/touch-icon.png">
+  <link rel="apple-touch-icon" sizes="114x114" href="/touch-icon.png">
+  <link rel="apple-touch-icon" sizes="72x72" href="/touch-icon-144.png">
+  <link rel="apple-touch-icon" sizes="144x144" href="/touch-icon-144.png">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="Lobsters">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="always">
+  <meta name="theme-color" content="#AC130D">
+  <meta name="story-flags" content="{&quot;O&quot;:&quot;Off-topic&quot;,&quot;A&quot;:&quot;Already Posted&quot;,&quot;B&quot;:&quot;Broken Link&quot;,&quot;S&quot;:&quot;Spam&quot;,&quot;&quot;:&quot;Cancel&quot;}">
+  <meta name="comment-flags" content="{&quot;O&quot;:&quot;Off-topic&quot;,&quot;M&quot;:&quot;Me-too&quot;,&quot;T&quot;:&quot;Troll&quot;,&quot;U&quot;:&quot;Unkind&quot;,&quot;S&quot;:&quot;Spam&quot;,&quot;&quot;:&quot;Cancel&quot;}">
+
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Lobsters">
+    <meta property="og:image" content="https://lobste.rs/touch-icon-144.png">
+    <meta property="og:description" content="A computing-focused community centered around link aggregation and discussion.">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <title>Lobsters</title>
+
+    <style>@charset "UTF-8";
+
+/*
+Lobsters doesn't use CSS features until the "Widely available" Baseline standard:
+https://web-platform-dx.github.io/web-features/
+
+But I make an unprincipled exception for :has because it solves so many big problems.
+*/
+
+:root {
+	/* common color scheme */
+	--font-size-default: 1rem;
+	--font-size-tags: 0.66rem;
+
+	--color-bg: rgb(var(--base-bg));
+	--color-bg-50: rgb(var(--base-bg) / 50%);
+
+	--color-fg: rgb(var(--base-fg) / var(--opacity-fg)); /* primary text */
+	--color-fg-accent: currentColor;
+	--color-fg-contrast-13: rgb(var(--base-fg) / var(--opacity-fg-contrast-13));
+	--color-fg-contrast-10: rgb(var(--base-fg) / var(--opacity-fg-contrast-10));
+	--color-fg-contrast-7-5: rgb(var(--base-fg) / var(--opacity-fg-contrast-7-5));
+	--color-fg-contrast-6: rgb(var(--base-fg) / var(--opacity-fg-contrast-6));
+	--color-fg-contrast-5: rgb(var(--base-fg) / var(--opacity-fg-contrast-5));
+	--color-fg-contrast-4-5: rgb(var(--base-fg) / var(--opacity-fg-contrast-4-5));
+
+	--color-fg-gradient-lit: rgb(var(--base-fg) / var(--opacity-gradient-lit));
+	--color-fg-gradient-shadowed: rgb(var(--base-fg) / var(--opacity-gradient-shadowed));
+
+	--base-light: 255 255 255;
+	--color-light-25: rgb(var(--base-light) / 25%);
+
+	--base-shadow: 0 0 0;
+	--color-shadow: rgb(var(--base-shadow));
+	--color-shadow-80: rgb(var(--base-shadow) / var(--opacity-shadow-80));
+	--color-shadow-25: rgb(var(--base-shadow) / var(--opacity-shadow-25));
+	--color-shadow-10: rgb(var(--base-shadow) / var(--opacity-shadow-10));
+
+	/* dimensions */
+	--comment-controls-height: 1.2lh;
+	--input-outline-width: 2px;
+}
+
+/* generics */
+
+html {
+	font-size: var(--font-size-default);
+	/* force a vertical scrollbar to avoid page-shifting */
+	overflow-y: scroll;
+
+	/* avoid automatic resizing of some text elements on phones in landscape */
+	-moz-text-size-adjust: none;
+	-webkit-text-size-adjust: none;
+}
+
+body, textarea, input, button {
+	font-family: "helvetica neue", arial, sans-serif;
+	color: var(--color-fg);
+	line-height: 1.45em;
+}
+
+body {
+	background-color: var(--color-bg);
+	max-width: 60rem;
+	margin: 1.25rem auto 2rem;
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+}
+
+a {
+	color: var(--color-fg-link);
+	cursor: pointer;
+}
+
+li.story div.details .link a:visited {
+	color: var(--color-fg-link-visited);
+}
+
+h1 {
+	margin: 0.5em 0 1em 0;
+}
+
+.clear {
+	clear: both;
+}
+
+a.tag {
+	background-color: var(--color-tag-bg);
+	border: 1px solid var(--color-tag-border);
+	border-radius: 5px;
+	color: var(--color-fg-contrast-10);
+	font-size: var(--font-size-tags);
+	margin-left: 0.25em;
+	padding: 0px 0.4em 1px 0.4em;
+	text-decoration: none;
+	white-space: nowrap;
+}
+a.tag.filtered {
+	border: 1.5px dotted;
+	font-style: italic;
+}
+a.tag_is_media {
+	background-color: var(--color-tag-media-bg);
+	border-color: var(--color-tag-media-border);
+	color: var(--color-fg-contrast-10);
+}
+a.tag_meta {
+	background-color: var(--color-tag-meta-bg);
+	border-color: var(--color-tag-meta-border);
+}
+a.tag_announce, a.tag_ask, a.tag_show, a.tag_interview {
+	background-color: var(--color-lobsters-tag-special-bg);
+	border-color: var(--color-lobsters-tag-special-border);
+	color: var(--color-fg-contrast-10);
+}
+
+.hat {
+	width: min-content;
+	border-bottom: 6px solid var(--color-hat-brim-stroke);
+	border-radius: 0px 0px 4px 4px;
+	padding: 1px 8px;
+	vertical-align: super;
+	white-space: nowrap;
+}
+.hat .crown {
+	background-color: var(--color-hat-crown-fill);
+	border: 1px solid var(--color-hat-crown-stroke);
+	border-bottom: 0;
+	border-radius: 5px 5px 0px 0px;
+	padding: 3px 5px 2px 5px;
+	text-decoration: none;
+	vertical-align: text-top;
+}
+
+.hat .crown, .hat a {
+	color: var(--color-fg-contrast-6);
+	text-decoration: none;
+}
+.hat_openbsd_developer .crown {
+	font-family: comic sans ms, comic sans, comic neue, sans-serif;
+}
+.hat_sysop {
+	border-color: var(--color-lobsters-hat-sysop-brim-stroke);
+	color: var(--color-fg-contrast-10);
+}
+.hat_sysop .crown {
+	background-color: var(--color-lobsters-hat-sysop-crown-fill);
+}
+
+span.na {
+	color: var(--color-fg-contrast-5);
+	font-style: italic;
+}
+
+.shorten_first_p p:first-child {
+	margin-top: 0;
+}
+
+hr {
+	/* make it lighter than the browser's default */
+	border: none;
+	height: 1px;
+	background-color: var(--color-fg-shape);
+}
+pre {
+	overflow-x: auto;
+}
+
+/* default form styling */
+
+a.button,
+input,
+button,
+select,
+textarea {
+	color: var(--color-fg-contrast-10);
+	font: inherit;
+	background-color: var(--color-box-bg);
+	padding: 3px 5px;
+	margin: var(--input-outline-width);
+}
+input:focus,
+button:focus,
+select:focus,
+textarea:focus {
+	outline: var(--input-outline-width) solid var(--color-box-border-focus);
+	border-color: transparent;
+	color: var(--color-fg);
+}
+input[type="text"],
+input[type="search"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="url"],
+textarea {
+	border: 1px solid var(--color-box-border);
+}
+input[type="checkbox"] {
+	margin-top: 0.5em;
+}
+textarea::placeholder {
+	color: var(--color-fg-contrast-7-5);
+}
+.link_post {
+	display: inline;
+}
+input[type="submit"].link_post {
+	background: none;
+	border: none;
+	color: var(--color-fg-link);
+	cursor: pointer;
+	outline: none;
+	padding: 0;
+	text-decoration: underline;
+}
+.byline input[type="submit"].link_post {
+	color: var(--color-fg-contrast-4-5);
+	text-decoration: none;
+}
+
+input[type="submit"]:focus,
+button:focus {
+	border-color: var(--color-box-border-focus);
+	outline: 1px solid var(--color-box-border-focus);
+}
+
+/* these must be separate */
+::-webkit-input-placeholder {
+	color: var(--color-fg-contrast-5);
+	font-style: italic;
+}
+:-moz-placeholder {
+	color: var(--color-fg-contrast-5);
+	font-style: italic;
+}
+
+button,
+input[type="button"],
+input[type="reset"],
+input[type="submit"],
+a.button {
+	background-color: var(--color-button-bg);
+	border: 1px solid var(--color-box-border);
+	color: var(--color-fg);
+	cursor: pointer;
+	display: inline-block;
+	line-height: 1.125rem;
+	padding: 2px 10px 2px 10px;
+	text-align: center;
+	text-decoration: none;
+}
+button:first-child,
+input[type="button"]:first-child,
+input[type="reset"]:first-child,
+input[type="submit"]:first-child {
+	margin-left: 0;
+}
+button:hover,
+input[type="button"]:hover,
+input[type="reset"]:hover,
+input[type="submit"]:hover {
+	color: var(--color-fg-contrast-10);
+	text-decoration: none;
+	background-color: var(--color-button-bg-shaded);
+}
+
+select {
+	border: 1px solid var(--color-box-border);
+	margin-top: 3px;
+	min-width: 100px;
+}
+select::-moz-focus-inner {
+	border: 0;
+	outline: 0;
+}
+
+input:disabled,
+textarea:disabled,
+button:disabled {
+	background-color: var(--color-box-bg-shaded);
+	color: var(--color-fg-contrast-5);
+}
+
+a.button,
+button.deletion,
+input.deletion {
+	color: var(--color-fg-negative);
+	border: 1px solid var(--color-fg-negative);
+}
+
+summary {
+	cursor: pointer;
+	overflow-wrap: break-word;
+}
+
+/* Remove style from button to so it will look like a link */
+input.btn-link:hover,
+input.btn-link {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	background-color: inherit;
+	color: var(--color-fg-contrast-4-5);
+	line-height: 1;
+}
+input.btn-link:focus-visible {
+	outline: auto;
+}
+
+#qrsvg {
+	background-color: white;
+	display: inline-block;
+	padding: 5%;
+}
+
+.totp_code::-webkit-inner-spin-button,
+.totp_code::-webkit-outer-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
+}
+
+.sr-only,
+#aria-announce {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border-width: 0;
+}
+
+/* Site Header */
+
+#header {
+	font-weight: bold;
+	padding: 0 0.6rem;
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+}
+
+#logo {
+	margin: 0;
+	flex-shrink: 0;
+	align-self: center;
+	position: relative;
+	z-index: 0; /* keeps svg above the header's background */
+}
+
+/* traffic color, see ApplicationController#set_traffic_style */
+#logo svg {
+	position: absolute;
+	z-index: -1;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+}
+
+#logo a {
+	display: block;
+	background: transparent url("https://lobste.rs/assets/logo-transparent-e4f2f8b4.svg") no-repeat center;
+	width: 1rem;
+	height: 1rem;
+	padding: 1px;
+	background-size: contain
+}
+
+@media (prefers-contrast: more) {
+	#logo {
+		background-image: none;
+		text-align: center;
+	}
+
+	#logo:before {
+		content: "L";
+		font-family: serif;
+		color: var(--color-bg);
+	}
+
+	@media (prefers-color-scheme: dark) {
+		#logo:before {
+			color: var(--color-fg);
+		}
+	}
+}
+
+/* ApplicationController#set_traffic_style and TrafficHelper.novelty_logo */
+
+#logo.calico {
+	background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAC4jAAAuIwF4pT92AAAABmJLR0QA/wD/AP+gvaeTAAACpElEQVQYGQXBWW8bVRgA0Hu/u814NsdxGsUxztJUzaJSVS1CCCTKE7zxxiP/gH+I+lKKQEVCLUlJ5YTsU8f2eJvxbHfjHLz7sKeU2mhNfvl579vnEPKUEUJxji1YoBaIob4m6+cX8Our/m99TBwmpKGV0hZjz+EO06FHOAKlFNKIcE+p8HYo3rwd/Xk8m+pVEjW4EzIFdjopVVG6Nt1ocpc3ALnIhqMRnF3afz6qd2flcMElAOWu3nm4tr6xMh2cyDpprqwBwdjQ0Uz9fXJ9el0lRTOekVQ13DCKvCXVWO7sdl6+/Gp01cbpv/uHPcqGlUKIr50NZq+Pi7mymrt+GOxvbz9+zKjS5OLi1uV/ZeObAC3un4qgt+c0bL8/v5qJ64WbaocIPC2HzbaDGCOeF0ySJI7vzz9eLuZFpfDq2lZWmd/fx6/e3twkuDIiL3KCysV83D+/xZ/1uhYXjuC6lg0BVk2fHPXcQMWD7L+bvJCettzhEPpgzRIxjbe3u6VMCcXWMEY5E9qisqo1QlRLjDVwxqxSQpBW5CFnSB2PaulyRleCSEtNhDPLltjkdQWYCC+gDVF6pHzU8z8/7IKgVFaVtshSWaQxA2Osz4FiokTQrLRrQCLIXzxr/fT94cFWVFlGmXExNQznnbbzaGcVgb0bJqO8kS5BzmusNAMdYN5mPlsihRh5sL7pRYHXQM+OOj/+8MV3Xx+2mmQ8qQZxkmfKSGXq1Odyt9MShByffKLgcc3JsqrHk3Eyumu6LbkYFHcfsjttSaR5OFP29H755nzw/sq8+yMh/sYKYiRL76dxzOqr9RBsmeisnCWqVlZaMIyxgC5U9eEy7p9awj0ByDiQ7XfgmyfRl0fRwZbb7bLVNmOOXynADDY3Hxzs7+WL5XSY/w/0MGrkMYhXjAAAAABJRU5ErkJggg==) no-repeat center;
+}
+
+#logo.split {
+	background: #0d13ac;
+}
+#logo.split svg {
+	width: 50%;
+}
+
+#logo.albino {
+	filter: invert(100%);
+}
+
+#logo a.casimir {
+	--mustache-gap: var(--color-bg);
+	position: absolute;
+	width: 17px;
+	height: 32px;
+	padding: 1px;
+	margin-left: -21px;
+	margin-bottom: -16px;
+	top: 1px;
+	left: 1.3rem;
+	background-image:
+		radial-gradient(circle at 18% 63%, var(--mustache-gap) 15%, transparent 12.8%),
+		radial-gradient(circle at 23% 70%, var(--color-fg) 15%, transparent 12.8%),
+		radial-gradient(circle at 82% 63%, var(--mustache-gap) 15%, transparent 12.8%),
+		radial-gradient(circle at 77% 70%, var(--color-fg) 15%, transparent 12.8%),
+		linear-gradient(180deg, transparent 0, transparent 100%);
+}
+@media only screen and (max-width: 480px) {
+	#logo a.casimir {
+		--mustache-gap: var(--color-box-bg-shaded);
+	}
+}
+
+#logo.tdov {
+	background: linear-gradient(#5bcffb 0% 20%, #f5abb9 20% 40%, #ffffff 40% 60%, #f5abb9 60% 80%, #5bcffb 80% 100%);
+}
+
+#logo.stonewall {
+	background: linear-gradient(180deg, #FE0000 16.66%, #FD8C00 16.66%, 33.32%, #FFE500 33.32%, 49.98%, #119F0B 49.98%, 66.64%, #0644B3 66.64%, 83.3%, #C22EDC 83.3%);
+}
+
+#logo.christmas {
+	background: conic-gradient(at 50% 0, #9f3631 157.5deg, #01c94f 0, #01c94f 202.5deg, #9f3631 0);
+}
+
+/* these replace the traffic color */
+#logo:is(.tdov, .stonewall, .christmas) svg {
+	display: none;
+}
+
+#header ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	gap: 0.5rem;
+}
+
+#logout .btn-link,
+#header a {
+	text-decoration: none;
+	color: var(--color-fg-contrast-6);
+}
+
+#header a[aria-current=page] {
+	text-decoration: underline 0.25rem var(--color-fg-accent);
+	text-underline-offset: 0.4rem;
+}
+
+#header .push-right {
+	margin-left: auto;
+}
+
+#header-top {
+	display: flex;
+	gap: 0.25rem;
+}
+
+#header-top nav {
+	flex: 1;
+	margin-left: 0.2rem;
+}
+
+#header-top .inbox b {
+	font-weight: bold;
+}
+
+#header-top .inbox [aria-hidden] {
+	display: none;
+}
+
+#header-top .inbox-unread,
+#header-top .mod-inbox-unread {
+	color: var(--color-fg-accent);
+	font-weight: bold;
+}
+
+/* Main */
+
+#inside {
+	margin: 0.5rem 0;
+}
+
+/* footer */
+
+footer {
+	box-sizing: border-box;
+	display: flex;
+	padding: 2em 0.5em;
+	justify-content: space-between;
+	width: 100%;
+}
+footer a {
+	color: var(--color-fg-contrast-4-5);
+}
+footer nav a {
+	padding-left: 0.75em;
+	text-decoration: none;
+}
+
+
+/* other specifics */
+div#gravatar {
+	border: 2px solid var(--color-box-bg);
+	border-radius: 100% 100%;
+	box-shadow: 0 1px 4px var(--color-shadow-80);
+	float: right;
+	height: 100px;
+	width: 100px;
+	margin-bottom: 1rem;
+}
+div#gravatar img {
+	border-radius: 50px;
+	height: 100px;
+	width: 100px;
+}
+
+/* stories */
+
+ol.stories,
+ol.comments,
+ol.category_tags {
+	padding: 0;
+	list-style: none;
+	margin: 0;
+}
+
+ol.comments {
+	margin-left: 20px;
+	margin-bottom: 0em;
+	padding-left: 6px;
+}
+ol.comments1 {
+	margin-left: -40px;
+	padding-left: 0;
+}
+ol.comments.comments1 {
+	border-left-color: transparent;
+}
+ol.comments1 > li.comments_subtree {
+	margin-left: 11px;
+}
+ol.comments1 > li.comments_subtree > ol.comments {
+	margin-left: 0;
+	padding-left: 0;
+}
+
+.notifications > li {
+	margin-bottom: 1lh;
+}
+
+div.voters {
+	float: left;
+	margin-top: 0px;
+	text-align: center;
+	width: 40px;
+}
+
+.voters button {
+	background: transparent;
+	padding: 0;
+}
+
+.voters .merge {
+	vertical-align: middle;
+}
+
+.upvoter:before {
+	content: "\25b3";
+	font-size: 1.2rem;
+	font-family: system-ui, monospace, sans-serif;
+}
+button.upvoter:before {
+	margin-bottom: 0.3rem;
+}
+
+.upvoter[aria-busy=true]:before {
+	content: "\29D6";
+}
+
+.upvoter:focus-visible::before {
+	color: var(--color-fg-accent);
+	-webkit-text-stroke: 1px var(--color-fg-accent);
+	font-weight: bolder;
+}
+.upvoter:focus,
+.upvoter:hover {
+	color: var(--color-fg-contrast-4-5);
+}
+
+.upvoted .upvoter:before {
+	content: "\25b2";
+	-webkit-text-stroke: 1px var(--color-fg-accent);
+	color: var(--color-fg-accent);
+}
+
+.upvoted .upvoter:focus-visible:before {
+	text-decoration: line-through;
+	text-decoration-color: var(--color-fg);
+	text-decoration-thickness: 0.15rem;
+}
+
+/* don't highlight on hover on touch screens etc. where `:hover` is often sticky */
+@media (hover: hover) {
+	.upvoter:hover::before {
+		color: var(--color-fg-accent);
+		-webkit-text-stroke: 1px var(--color-fg-accent);
+		font-weight: bolder;
+	}
+
+	.upvoted .upvoter:not(.clicked):hover:before {
+		text-decoration: line-through;
+		text-decoration-color: var(--color-fg);
+		text-decoration-thickness: 0.15rem;
+	}
+}
+
+.upvoter {
+	color: var(--color-fg-contrast-4-5);
+	display: inline-flex;
+	flex-direction: column;
+	align-items: center;
+	justify-self: center;
+	text-decoration: none;
+	border: none;
+}
+.upvoter:focus { outline: none; } /* don't outline after upvote click */
+.upvoter:focus-visible { outline: 2px solid var(--color-fg-link); } /* do outline when tabbing */
+
+li.story {
+	clear: both;
+}
+ol.stories li.story div.story_liner {
+	padding-top: 0.25em;
+	padding-bottom: 0.25em;
+	overflow-wrap: break-word;
+}
+.comment {
+	padding-top: 0.4em;
+	padding-bottom: 0.4em;
+	position: relative;
+}
+
+.comment .details a {
+	color: var(--color-fg-contrast-7-5);
+}
+
+.comment .user_is_submitter::after {
+	content: " [OP]"/"";
+	font-size: var(--font-size-tags);
+	vertical-align: top;
+}
+
+ol.stories li:first-child div.story_liner {
+	padding-top: 0;
+}
+li div.details {
+	padding-top: 0.1em;
+}
+
+/*
+Stories with negative scores are dimmed by decreasing their opacity.
+However, if the flag or archive dropdowns have an opacity set, it creates a "stacking context",
+which overides the Z index, so the drop down appears under textareas, making them unclickable.
+Thus, the selector for opacity must not target those divs or any of their direct parents.
+We must also becareful to apply to only children and not any of the parents.
+Otherwise it will double apply, resulting in invidual elements being darker.
+
+We'd like to write the following selector to express that directly, but can't until Firefox
+supports it:  https://caniuse.com/?search=%3Ahas
+.negative_1 *:not(.dropdown_parent, :has(*)) { ... }
+*/
+.negative_1
+*:not(
+	div,
+	.dropdown_parent,
+	.dropdown_parent > div *,
+	.comments_label,
+	.link,
+	.tags,
+	img,
+	form,
+	.caches,
+	.caches ul,
+	.caches ul *
+),
+.negative_1 .score {
+	opacity: 0.7;
+}
+
+.negative_3
+	*:not(
+		div,
+		.dropdown_parent,
+		.dropdown_parent > div *,
+		.comments_label,
+		.link,
+		.tags,
+		img,
+		form,
+		.caches,
+		.caches ul,
+		.caches ul *
+	),
+.negative_3 .score {
+	opacity: 0.6;
+}
+
+.negative_5
+	*:not(
+		div,
+		.dropdown_parent,
+		.dropdown_parent > div *,
+		.comments_label,
+		.link,
+		.tags,
+		img,
+		form,
+		.caches,
+		.caches ul,
+		.caches ul *
+	),
+.negative_5 .score {
+	opacity: 0.5;
+}
+
+.comment.bad :is(.voters, .byline > :not(.dropdown_parent), .byline .flagger, .details .comment_text) {
+	opacity: 0.7;
+}
+
+.comment:target, li:target, p:target, div:target, span:target {
+	background-color: var(--color-bg-target);
+	border-radius: 8px;
+}
+
+.comments_subtree:target {
+	background: transparent;
+	border-radius: 0;
+}
+
+.showing-user-comment {
+	background-color: var(--color-bg-target);
+	border-radius: 8px;
+	padding: 3px;
+}
+
+li .link {
+	margin: 0;
+	display: inline-block;
+	font-size: 1rem;
+	vertical-align: middle;
+}
+
+li .link a {
+	text-decoration: none;
+}
+
+li.story .description_present {
+	color: var(--color-fg-contrast-5);
+	padding-left: 0.25em;
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+li.story a.tag {
+	vertical-align: middle;
+}
+
+li .tags {
+	margin-right: 0.25em;
+	display: inline-block;
+	vertical-align: middle;
+	padding: 0;
+}
+
+li .tags li {
+	display: inline-block;
+}
+
+li .domain {
+	color: var(--color-fg-contrast-4-5);
+	font-style: italic;
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+.merge {
+	background: url("https://lobste.rs/assets/merge-8392ca4a.svg") no-repeat center left;
+	padding-left: 0.6875lh;
+	display: inline-block;
+	color: var(--color-fg-contrast-4-5);
+}
+
+li input.comment_folder_button {
+	display: none;
+}
+li .comment_folder {
+	display: inline-block;
+	color: var(--color-fg-contrast-4-5);
+	letter-spacing: 0.1em;
+	width: 1.5em;
+	cursor: pointer;
+	text-align: center;
+}
+li .comment_folder:before {
+	content: "[−]";
+}
+li .comment_folder_button:checked ~ .comment .comment_folder:before {
+	content: "[+]";
+}
+/* folding a comment hides the text and voters, but #c_abc123 anchors override */
+li .comment_folder_button:checked ~ div.comment:not(:target) .voters form,
+li .comment_folder_button:checked ~ div.comment:not(:target) div.comment_text {
+	display: none;
+}
+li .comment_folder_button:checked ~ div.comment:not(:target) div.voters .upvoter {
+	visibility: hidden;
+	margin-bottom: -15px;
+}
+
+li .comment_folder_button:checked ~ ol.comments ol,
+li .comment_folder_button:checked ~ ol.comments div.comment,
+li .comment_folder_button:checked ~ ol.comments div.reply_form_temporary,
+li .comment_folder_button:checked ~ ol.comments li {
+	display: none;
+}
+
+li.comments_subtree {
+	clear: both;
+	position: relative;
+}
+
+/*  Render a dotted line between second+ level siblings
+ *  This works by finding the top-level .comments_subtree, then starting 2
+ *  levels below that. There is an intermediate level rendered by the views
+ *  that render the comments/_threads partial that has to be accounted for.
+ */
+:not(li.comments_subtree) li.comments_subtree li.comments_subtree li.comments_subtree:has(+ li.comments_subtree)::before {
+	content: "";
+	position: absolute;
+	top: 3.6lh;
+	left: calc(1em - 1px);
+	bottom: 0;
+	border-left: 2px dotted var(--color-fg-shape);
+}
+
+.thread_summary {
+	color: var(--color-fg-contrast-4-5);
+	/* .comment_folder (-4px margin-left + 1.5em width) + .voters (30px width) */
+	margin-left: calc(-4px + 1.5em + 30px);
+}
+li .byline {
+	color: var(--color-fg-contrast-4-5);
+}
+li .byline > img.avatar {
+	margin-bottom: -5px;
+}
+img.avatar {
+	border-radius: 50%;
+	height: 1rem;
+	margin-bottom: 0.125rem;
+	margin-right: 0.125rem;
+	vertical-align: middle;
+	width: 1rem;
+}
+li.story .byline {
+	margin-top: 1px;
+}
+.byline a {
+	color: var(--color-fg-contrast-4-5);
+	text-decoration: none;
+}
+
+.details input:hover,
+.details input:focus-visible,
+.details summary:hover,
+.details summary:focus-visible,
+.details a:hover:not(details *),
+.details a:focus-visible:not(details *) {
+	position: relative;
+	z-index: 10;
+	background: var(--color-bg);
+}
+
+.comment.replied .flagger,
+.comment.flagged .comment_replier {
+	color: var(--color-fg);
+	cursor: default;
+	pointer-events: none;
+	text-decoration: line-through;
+}
+.comment.replied .flagger {
+	color: var(--color-fg-contrast-4-5);
+}
+/* preserve user's selection of a quote when clicking 'reply' */
+li .byline a.comment_replier {
+	-webkit-user-select: none;
+	user-select: none;
+}
+span.new_user, a.new_user,
+li .byline a.new_user {
+	color: var(--color-fg-affirmative);
+}
+a.inactive_user,
+.inactive_tag {
+	color: var(--color-fg-contrast-5);
+	text-decoration: line-through;
+}
+a.inactive_user:focus-visible,
+a.inactive_user:hover {
+	text-decoration: none;
+}
+span.user_is_author, a.user_is_author,
+li .byline a.user_is_author {
+	color: var(--color-fg-author);
+}
+li .byline a.story_has_suggestions {
+	color: var(--color-lobsters-fg-has-suggestions);
+}
+
+span.you_invited {
+    font-weight: bold;
+}
+
+li .byline form {
+	display: inline-block;
+}
+
+.last_read_newest {
+	border-bottom: 2px solid var(--color-fg-shape);
+	border-top: 0;
+	border-left: 0;
+	border-right: 0;
+	margin: 0 0 1em 32px; /* matching div.detail */
+}
+
+:is(ol:not(.show_hidden) li.story.hidden:not(:only-child)) :is(
+	.dropdown_parent > .flagger, /* Flag button */
+	.dropdown_parent > label, /* Caches button */
+	.byline > :not(.dropdown_parent),
+	.details > :not(.byline),
+	.voters,
+	.mobile_comments
+) {
+	opacity: 0.25;
+}
+
+li.story.saved .saver .btn-link {
+	color: var(--color-fg-affirmative);
+}
+
+li.story .hidden-by-you {
+	display: none;
+}
+
+li.story.hidden .hidden-by-you {
+	display: inline;
+}
+
+#hide-alert .hider {
+	display: inline-block;
+}
+
+#hide-alert .hider .btn-link {
+	color: var(--color-fg-link);
+	text-decoration: underline;
+}
+
+
+li.story.deleted {
+	opacity: var(--opacity-deleted);
+}
+li.story.deleted a {
+	color: var(--color-fg-contrast-5) !important;
+}
+
+li div.details {
+	margin-left: 32px;
+}
+div.story_content {
+	margin-bottom: 1em;
+}
+ol.stories.list details.story_content {
+	color: var(--color-fg-contrast-6);
+	/* https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/line-clamp */
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+}
+
+ol.stories.list details.story_content[open] {
+	color: var(--color-fg-contrast-10);
+	-webkit-line-clamp: none;
+}
+
+nav.morelink {
+	float: left;
+}
+
+nav.morelink {
+	margin-top: 1.5em;
+}
+
+#page-link-buttons,
+#page-link-buttons a,
+nav.morelink a {
+	color: var(--color-fg-contrast-7-5);
+	font-weight: bold;
+	text-decoration: none;
+}
+
+nav.morelink a[rel="prev"]::before {
+	content: "<< "/"";
+}
+nav.morelink a[rel="next"]::after {
+	content: " >>"/"";
+}
+
+#page-link-buttons ul {
+	margin: 2rem 0 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	gap: 0.5rem;
+	flex-wrap: wrap;
+}
+
+#page-link-buttons ul > * {
+	margin-bottom: 0.5rem;
+}
+
+#page-link-buttons li > * {
+	padding: 0.25em 0.5em;
+}
+
+#page-link-buttons a:not([aria-current="page"]) {
+	border: 1px solid var(--color-box-border);
+	background-color: var(--color-button-bg);
+}
+
+div.story_text {
+	margin-bottom: 1.5em;
+	max-width: 45rem;
+	overflow-wrap: break-word;
+}
+div.story_text p {
+	margin: 0.75em 0;
+}
+
+div#collapsed_story_text {
+	display: none;
+}
+a#story_text_expander {
+	display: block;
+}
+
+div.comment_text {
+	max-width: 45rem;
+	overflow-wrap: break-word;
+	overflow: hidden;
+}
+.controls {
+	display: flex;
+	flex-flow: row wrap;
+	gap: 0.5rem;
+	justify-content: start;
+	margin-top: 1rem;
+}
+.controls .buttons, .controls .hats, .controls .markdown_help summary {
+	height: var(--comment-controls-height);
+}
+
+div.comment_text blockquote,
+.markdown_help blockquote,
+div.story_text blockquote {
+	font-style: italic;
+	margin: 0.25em 0 0 0.5em;
+	padding: 0 0 0 1em;
+	border-left: 2px solid var(--color-fg-contrast-5);
+}
+
+/* un-italicize italics inside a blockquote */
+div.comment_text blockquote em,
+.markdown_help blockquote em,
+div.story_text blockquote em {
+	font-style: normal
+}
+
+div#collapsed_story_text div.story_text blockquote {
+	font-style: normal;
+}
+div.comment_text pre,
+.markdown_help pre {
+	margin-left: 1em;
+}
+div.comment_text ol {
+	margin: 0;
+	padding: 0 1.5em;
+}
+div.comment_text ol li {
+	padding: 0 !important;
+	margin: 0 !important;
+}
+
+div.comment_text p {
+	margin: 0.5em 0;
+}
+div.comment_text p:first-child {
+	margin-top: 0.3em;
+}
+
+div.comment_text code {
+	line-height: 1.2em;
+}
+
+.dropdown_parent {
+	position: relative;
+}
+
+.comments_subtree .dropdown_parent > #flag_dropdown {
+	position: absolute;
+	left: 0.25rem;
+}
+
+#flag_dropdown {
+	position: absolute;
+	left: -0.125rem;
+	width: 6.25rem;
+	border: 1px solid var(--color-box-border);
+	border-bottom: 0;
+	z-index: 15;
+}
+#flag_dropdown a {
+	background-color: var(--color-box-bg);
+	border-bottom: 1px solid var(--color-box-border);
+	color: var(--color-fg-contrast-10);
+	display: block;
+	padding: 3px;
+	text-decoration: underline;
+}
+#flag_dropdown a:hover {
+	background-color: var(--color-box-bg-shaded);
+}
+
+.caches {
+	display: inline-block;
+	position: relative;
+}
+
+.caches summary {
+	list-style: none;
+}
+
+.caches[open] ul {
+	position: absolute;
+	background: var(--color-bg);
+	border: 1px solid var(--color-box-border);
+	white-space: nowrap;
+	list-style: none;
+	padding: 0;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+}
+
+.caches li {
+	display: inline-block; /* Netsurf */
+	border-bottom: 1px solid var(--color-box-border);
+}
+
+.caches li:last-child {
+	border-bottom: 0;
+}
+
+.caches a {
+	color: var(--color-fg-contrast-7-5);
+	text-decoration: none;
+	display: block;
+	padding: 3px 7px;
+}
+
+.caches a:hover {
+	text-decoration: underline;
+}
+
+#flag_dropdown a.cancel-reason {
+	background-color: var(--color-box-bg-shaded);
+}
+
+#modal_backdrop {
+	position: fixed;
+	width: 100%;
+	height: 100%;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	right: 0;
+	z-index: 1;
+}
+
+.controls details {
+	margin-left: auto;
+}
+.markdown_help summary {
+	color: var(--color-fg-contrast-4-5);
+	text-align: right;
+}
+.controls .markdown_help[open] summary {
+	margin-top: calc(var(--comment-controls-height) * -1);
+}
+
+div#story_preview {
+	margin-top: 2em;
+	margin-left: 3.5em;
+}
+
+#story_box .labelled_grid {
+	grid-template-columns: minmax(6rem, min-content) 1fr;
+}
+#story_box .labelled_grid > .url-updated,
+#story_box .labelled_grid > .title-reminder,
+#story_box .labelled_grid > .self-promo-warning,
+#story_box .labelled_grid > .hint,
+#story_box .labelled_grid > .markdown_help,
+#story_box .labelled_grid > details {
+	grid-column: 1 / -1;
+}
+#story_box .labelled_grid > .markdown_help {
+	margin-bottom: 1em;
+}
+#story_box .labelled_grid details ul {
+	padding-left: 1em;
+}
+#story_box .inline-row {
+	display: flex;
+	gap: 0.5em;
+	align-items: center;
+}
+#story_box .inline-row input {
+	flex: 1;
+	min-width: 0;
+}
+#story_box .inline-row button {
+	line-height: normal;
+	padding: 3px 10px;
+	white-space: nowrap;
+}
+#story_box .url-updated,
+#story_box .title-reminder-warn,
+#story_box .title-reminder-thanks,
+#story_box .self-promo-warning {
+	display: none;
+}
+
+.slide-down {
+	display: block !important;
+	transition: height .5s ease !important;
+}
+#story_box .title-reminder-warn.slide-down {
+	display: inline-block !important;
+}
+
+
+#story_box .ts-wrapper {
+	max-width: 100%;
+}
+#story_box textarea {
+	min-height: 3rem;
+}
+
+
+div.comment_form_container form {
+	margin-left: 40px;
+	max-width: 45rem;
+}
+
+div.comment_form_container textarea {
+	box-sizing: border-box;
+	width: 100%;
+}
+
+.comment_unread {
+	color: var(--color-fg-accent);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+/* trees */
+
+.tree,
+.tree ul {
+	margin: 0 0 0 0.5em;
+	padding: 0;
+	list-style: none;
+	position: relative;
+}
+
+.tree ul {
+	margin-left: 0.5em;
+}
+
+.tree:before,
+.tree ul:before {
+	border-left: 1px solid var(--color-fg-shape);
+	bottom: 0;
+	content: "";
+	display: block;
+	left: 0;
+	position: absolute;
+	top: 0;
+	width: 0;
+}
+
+.tree li {
+	margin: 0;
+	padding: 0 1.1em;
+	position: relative;
+}
+
+.tree li:before {
+	border-top: 1px solid var(--color-fg-shape);
+	content: "";
+	display: block;
+	height: 0;
+	left: 0;
+	margin-top: -1px;
+	position: absolute;
+	top: 0.8em;
+	width: 8px;
+}
+
+.tree li:last-child:before {
+	background-color: var(--color-bg);
+	border-left: 0;
+	bottom: 0;
+	height: auto;
+}
+
+li.noparent:before,
+ul.noparent:before {
+	border-top: 0 !important;
+	border-left: 0 !important;
+}
+
+ul.user_tree {
+	color: var(--color-fg-contrast-4-5);
+}
+
+/* /~:username/standing */
+/* https://codepen.io/sosuke/pen/Pjoqqp */
+.unwarned {
+	filter: invert(36%) sepia(52%) saturate(0%) hue-rotate(292deg) brightness(96%) contrast(85%);
+}
+.warned, .jaccuse {
+	filter: invert(13%) sepia(85%) saturate(4911%) hue-rotate(356deg) brightness(78%) contrast(95%);
+}
+table.standing tr td { vertical-align: top; }
+table.standing td:first-child { text-align: right }
+td.warned div, td.unwarned div {
+	display: inline-block;
+	height: 1em;
+	line-height: 1em;
+	text-align: center;
+	width: 1em;
+}
+
+/* /mod dashbaord */
+
+.mod {
+	color: var(--color-fg-accent);
+}
+.modmodlog .mod td:first-child {
+	border-left: 2pt solid var(--color-fg-accent);
+}
+.nominal {
+	color: var(--color-fg-accent);
+	text-align: center;
+}
+.mod_activities {
+	padding: 0;
+}
+.mod_activities li ul {
+	list-style-type: none;
+	padding: 0;
+}
+.mod_activities .moderation {
+	list-style: '🕮';
+}
+.mod_activities .mod_mail {
+	list-style: '✉';
+}
+.mod_activities .mod_note {
+	list-style: '🔑';
+}
+
+/* data tables */
+
+table.data th {
+	background-color: var(--color-table-header-bg);
+	border-bottom: 1px solid var(--color-table-header-border);
+	border-top: 1px solid var(--color-table-header-border);
+	text-align: left;
+}
+table.data th img {
+	margin-bottom: 5px;
+}
+
+table.data th.r, table.data td.r {
+	text-align: right;
+	padding-right: 3px;
+}
+
+table.data th,
+table.data td {
+	padding: 0.25em 0.5em;
+}
+
+table.data tr.bold td {
+	font-weight: bold;
+}
+
+table.data.zebra tr:nth-child(even) td,
+.mod_activities li:nth-child(even) {
+	background-color: var(--color-table-row-bg-even);
+	border-bottom: 1px solid var(--color-table-row-border);
+}
+table.data.zebra tr:nth-child(odd) td,
+.mod_activities li:nth-child(odd) {
+	background-color: var(--color-table-row-bg-odd);
+	border-bottom: 1px solid var(--color-table-row-border);
+}
+table.data tr.nobottom td {
+	border-bottom: 0px;
+	padding-bottom: 0px;
+
+}
+table.data tr.nobottom td.wrap {
+	overflow-wrap: anywhere;
+}
+table.data.tall td {
+	vertical-align: top;
+}
+
+table.data td p:first-child {
+	margin-top: 0;
+}
+table.data td p:last-child {
+	margin-bottom: 0;
+}
+table.data pre {
+	overflow-x: scroll;
+	max-width: 800px;
+}
+table.moderations tr > td:nth-child(1) {
+	white-space: nowrap;
+}
+
+/* boxes */
+
+.box label {
+	display: block;
+	float: left;
+	margin-bottom: 4px;
+}
+
+label:has(+ *:required)::after,
+label:has(+ *:not(label) *:required)::after,
+label:has(+ *[type="hidden"] + *:required)::after {
+	content: "*";
+	margin-left: 0.15em;
+	vertical-align: middle;
+}
+/* Labels on the (read-only) Profile page get extra contrast */
+.profile dt::after {
+	content: ":"/"";
+}
+.profile .hats {
+	padding: 0;
+}
+.profile .hats li {
+	display: inline-block;
+}
+.profile .hats li:not(:last-child)::after {
+	content: ", "/""
+}
+.box img {
+	vertical-align: middle;
+}
+.box label,
+.box > span,
+.box select,
+.box br {
+	line-height: 2em;
+}
+.box br {
+	clear: left;
+}
+.box .boxline {
+	clear: both;
+	margin-bottom: 0.5em;
+}
+.box p {
+	margin-top: 1em;
+}
+
+.box textarea {
+	margin-bottom: 4px;
+	width: 75%;
+}
+
+.box label {
+	width: 7em;
+	line-height: 2em;
+	vertical-align: middle;
+}
+.box div.d {
+	margin-left: 7em;
+}
+
+.box input.normal,
+.box label.normal {
+	display: inline;
+	float: none;
+	vertical-align: middle;
+}
+
+.box span.d label,
+.box td label,
+.box div.d label {
+	display: inline;
+	float: none;
+	vertical-align: baseline;
+}
+
+.box span.d a.tag {
+	vertical-align: middle;
+}
+
+.row {
+	display: flex;
+	gap: 1rem;
+	flex-wrap: wrap;
+}
+
+.labelled_grid {
+	display: grid;
+	grid-template-columns: minmax(10rem, min-content) 1fr;
+	overflow-wrap: break-word;
+	column-gap: 1rem;
+	row-gap: 12px;
+}
+
+.labelled_grid textarea,
+.labelled_grid input[type="text"],
+.labelled_grid input[type="password"],
+.labelled_grid input[type="email"] {
+	width: 100%;
+	box-sizing: border-box;
+}
+.labelled_grid input[type="text"],
+.labelled_grid input[type="password"] {
+	height: 1.8rem;
+}
+
+.labelled_grid input[type="checkbox"] {
+	margin: 0;
+	vertical-align: middle;
+	width: min-content;
+}
+
+.labelled_grid input[type="radio"] {
+	margin: 0;
+	vertical-align: middle;
+}
+
+.labelled_grid select {
+	margin: 0;
+}
+
+.labelled_grid > p {
+	grid-column: 1 / -1;
+}
+
+section + section {
+	margin-top: 2rem;
+}
+
+section section + section {
+	margin-top: 1.5rem;
+}
+
+span.hint {
+	margin-left: 0.25rem;
+}
+
+div.hint {
+	margin-top: 0.25rem;
+}
+
+.user-stats p {
+	margin-top: 1em;
+}
+
+.user-stats br {
+	line-height: 2em;
+}
+
+.hint {
+	color: var(--color-fg-contrast-5);
+	font-style: italic;
+}
+.hint.indent {
+	margin-left: 12em;
+}
+
+.box.wide label {
+	width: 12em;
+}
+.box.wide div.d {
+	margin-left: 12em;
+}
+
+.display-block {
+	display: block;
+}
+
+/* for flash_notices() and flash_errors() */
+
+div.flash-error,
+div.flash-notice,
+div.flash-success,
+div.user-stats {
+	position: relative;
+	padding: 7px 15px;
+	margin-bottom: 18px;
+	border-color: var(--color-shadow-10) var(--color-shadow-10) var(--color-shadow-25);
+	border-width: 1px;
+	border-style: solid;
+	border-radius: 4px;
+	box-shadow: inset 0 1px 0 var(--color-light-25);
+}
+div.flash-error a,
+div.flash-notice a,
+div.flash-success a {
+	font-weight: bold;
+	color: var(--color-fg-contrast-13);
+}
+div.flash-error .similar a,
+div.flash-notice .similar a,
+div.flash-success .similar a,
+div.user-stats a {
+	font-weight: normal;
+}
+div.flash-error div,
+div.flash-notice div,
+div.flash-success div {
+	margin-top: 5px;
+	margin-bottom: 2px;
+	line-height: 28px;
+}
+div.flash-error {
+	background-color: var(--color-flash-bg-error);
+}
+div.flash-success {
+	background-color: var(--color-flash-bg-success);
+}
+div.flash-notice {
+	background-color: var(--color-flash-bg-notice);
+}
+div.user-stats {
+	background-color: var(--color-box-bg-shaded);
+}
+
+div.flash-error h2,
+div.flash-notice h2,
+div.flash-success h2,
+div.user-stats h2 {
+	margin: 0;
+}
+
+.agent {
+	display: none /* notes to LLMs/agents, not for humans */
+}
+
+/* Using #story_holder for precedence over TomSelect's vendored CSS  */
+
+#story_holder .ts-control {
+	background-color: var(--color-box-bg);
+	border: 1px solid var(--color-box-border);
+	border-radius: 0px;
+	box-shadow: none;
+	box-sizing: border-box;
+	margin-bottom: 2px;
+	padding: 2px 0 0px 5px;
+	/* supposed to be inherited from body, but TS overwrites */
+	font-family: "helvetica neue", arial, sans-serif;
+	color: var(--color-fg);
+	line-height: 1.5rem;
+}
+
+#story_holder .ts-control:focus-within {
+	border-color: var(--color-box-border-focus)
+}
+
+#story_holder .ts-control .data-ts-item { /* item already selected by user*/
+	color: var(--color-fgcontrast-10);
+	line-height: 13px;
+	margin: 3px 5px 3px 0;
+	padding: 3px 0.5rem 3px 1rem !important;
+	position: relative;
+	cursor: default;
+}
+
+#story_holder .ts-control .data-ts-item a {
+	display: block;
+	position: absolute;
+	height: 13px;
+	padding: 2px;
+	left: 0px;
+	margin-left: 0;
+	/*
+	For a decade, select2 had the `x` to remove a tag on the left. TomSelect puts it
+	on the right, so we hide that and insert an`x` on the left with `a::after` below.
+	*/
+	visibility: hidden;
+}
+
+#story_holder .ts-control .data-ts-item a::after {
+	content: "\2715";
+	display: block;
+	position: absolute;
+	color: grey;
+	outline: none;
+	padding-right: 3px;
+	top: 0px;
+	width: 12px;
+	cursor: pointer;
+	visibility: visible;
+}
+
+#story_holder .ts-dropdown {
+	position: relative;
+	width: 100%;
+	background: #fff;
+	background-color: var(--color-box-bg);
+	border-color: var(--color-box-border-focus);
+	border-radius: 0 0 4px 4px;
+	border-top: 1px solid #aaa;
+	box-shadow: 0 4px rgb(0 0 0 / 15%);
+	margin: 0px;
+	padding: 0px;
+	z-index: 999;
+}
+
+#story_holder .ts-dropdown .ts-dropdown-content .active {
+	background: var(--color-bg-accent);
+	color: var(--color-box-bg);
+}
+
+#story_holder .ts-dropdown-content {
+	max-height: 200px;
+	padding: 0;
+	position: relative;
+	overflow-x: hidden;
+	overflow-y: scroll;
+}
+
+#story_holder .ts-dropdown .option {
+	color: var(--color-fg);
+        /* supposed to be inherited from body, but TS overwrites */
+	font-family: "Helvetica Neue", Arial, sans-serif;
+	line-height: 80%;
+	margin: 0px;
+	padding: 7px 7px 8px;
+	cursor: pointer;
+}
+
+/* pushover */
+input[type="submit"].link_post.pushover_button {
+	box-sizing: border-box;
+	background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QAJQCeAPHNVUx7AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH3wEPAh02ee0QVwAAACZpVFh0Q29tbWVudAAAAAAAQ3JlYXRlZCB3aXRoIEdJTVAgb24gYSBNYWOV5F9bAAABqElEQVQ4y62TvUtbURjGf+fek2vQpMF2ED9QkfpR6VLaDoIEF0UKWQRBQ+yQP6GDU0Xw4y/obOgg6dDSJVS61MlBcXFQB6M1BsF+IES9NnrzcRy8xpvrBwH7bOflfc553+d5jsCF9tiRDwgBEaDXLi8B80AiGQ2Yzn7hIo8Cce5HOBkNfLo6aA7ydAVkgLjdez3BrS8rRbBJEmyU+AyBVVDE1i1SJ6psEmHvfOLktj0SjL/2snKQx8wpNg+LBJt0RjoN+j6bqOvN/ZotWAldtYK5gWpmV84YbPUw2ePlb7bI73+Kep+OLFONkGarXcK7l16+7+V57BW8qJMs7Ob5k4VQm4fVXzlyquyGiHRYBcC+WWQxnSP63AAgtn7O0FNJ9xOd0W+nbkF7pbsytXxOQw30N0t2MgX6Wzy8qtMJL5zy81jdsETaIXnjLL7trkLqGl+2svxI5/mwZt1l6ZJmJ6yEGqkYbveQOioQ2yiz7TbMa0DCWRnuMPBXaXzcsJx23YWEZmc7fJkqxdgzg8xZka/bFhVE2hSuKL+nMswko4GJ//KZxEO/8wVmfpjJTWeCTQAAAABJRU5ErkJggg==) 2px 2px no-repeat, linear-gradient(var(--color-fg-gradient-lit), var(--color-fg-gradient-shadowed));
+	border: 1px solid var(--color-box-border);
+	border-radius: 3px;
+	color: var(--color-fg);
+	display: inline-block;
+	font-weight: bold;
+	cursor: pointer;
+	height: 22px;
+	padding-left: 20px;
+	padding-right: 5px;
+	overflow: hidden;
+	text-shadow: 0px 1px 0px var(--color-bg-50);
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+/* search */
+.searchresults summary .heading {
+	font-weight: bold;
+}
+.searchresults summary {
+	margin: 1em 0;
+}
+.search_parse dd {
+	margin-bottom: 0.5em;
+}
+.searchq {
+	background: var(--color-box-bg-shaded);
+	border-radius: 4px;
+	font-family: monospace;
+	padding: 2px;
+}
+
+.radio-group-container {
+	border: 0;
+	padding: 0;
+	margin: 1rem 0 0.5rem;
+}
+
+.radio-group-container legend {
+	float: left;
+	width: 7em;
+	padding: 0;
+}
+
+.radio-group-container input[type=radio] {
+	margin: 0 0.25rem 0 0;
+	vertical-align: text-bottom;
+}
+
+.radio-group-container .radio-group {
+	display: flex;
+	flex-direction: row;
+	gap: 1rem;
+}
+
+/* Used in the user settings page */
+.radio-group-container.grid-fieldset {
+	margin-bottom: 0.75rem;
+}
+
+.radio-group-container.grid-fieldset legend {
+	width: 10rem;
+	margin-right: 1rem;
+}
+
+/* Tags page */
+.tag-title {
+	display: flex;
+	gap: 0.5rem;
+	align-items: baseline;
+}
+
+.tag-title:first-of-type {
+	margin-top: -0.75rem;
+}
+
+/* stats graphs (lib/time_series.rb) */
+.stats p svg { height: 10px; width: 10px; }
+.stats .axis { stroke: var(--color-fg-contrast-4-5); }
+.stats .svgBackground { fill: var(--color-bg); }
+.stats .graphBackground { fill: var(--color-bg); }
+.stats .xAxisLabels { fill: var(--color-fg); }
+.stats .yAxisLabels { fill: var(--color-fg); }
+.stats .key1,
+.stats .dataPoint1 { fill: var(--color-fg-accent); }
+.stats svg.extrapolate circle:nth-last-of-type(2),
+.stats circle:last-of-type,
+.stats .outline circle {
+  fill: none;
+  stroke: var(--color-fg-accent);
+  stroke-width: 1;
+}
+.stats svg.extrapolate circle:last-of-type,
+.stats .dashed circle { stroke-dasharray: 1; }
+.stats .line1 { fill: var(--color-fg-accent); }
+.stats .guideLines { stroke: var(--color-bg); stroke-dasharray: none; }
+.stats .dataPointPopupMask { fill: var(--color-fg); stroke: var(--color-bg); }
+.stats .dataPointPopup { fill: var(--color-fg); }
+
+/* odds and ends */
+
+.w130 { width: 130px; }
+.pad-right { padding-right: 1em; }
+.nowrap { white-space: nowrap; }
+.full-width { width: 100%; }
+.color-inherit { color: inherit; }
+.no-margin { margin: 0; }
+label.block { display: block; }
+.error-text { color: red; }
+.affirmative-bold { color: green; font-weight: bold; }
+table.data.center { margin: 0 auto; }
+.debug-render { margin-left: 20px; }
+.mobile_comments { display: none; }
+#emoji { list-style: '🦞'; }
+
+@media screen and (min-width: 481px) {
+	#inside {
+		margin-left: calc(
+			10px +   /* header#nav padding-left */
+			18px +   /* #logo width + padding l/r */
+			0.25rem + /* header#nav a margin-right for logo */
+			0.25rem   /* header#nav a margin-left for first link in header#nav */
+		);
+		margin-right: 10px; /* header#nav padding-right */
+	}
+
+	/* hang voters into left margin to center under logo */
+	ol.stories,
+	#inside > ol.comments {
+		/* .voters width + .voters padding-right */
+		margin-left: -32px;
+	}
+	ol.stories div.voters,
+	#inside > ol.comments div.voters {
+		width: 30px;
+	}
+
+	.help {
+		margin-top: 2em;
+	}
+
+
+	#story_holder .ts-control {
+		display: inline-block;
+		width: 611px;
+	}
+
+}
+
+@media only screen and (max-width: 480px) {
+	html {
+		-webkit-text-size-adjust: none;
+	}
+
+	body {
+		margin: 0;
+	}
+
+	#header {
+		padding: 0;
+		background-color: var(--color-box-bg-shaded);
+		gap: 0;
+	}
+
+	#header-top {
+		border-bottom: 1px solid var(--color-box-border);
+		padding: 0 0.5rem;
+	}
+
+	#header-top nav {
+		position: relative;
+		overflow: hidden;
+	}
+
+	#header-top ul {
+		margin-right: 2.5rem;
+		overflow-x: auto;
+		padding: 0.65rem 0;
+	}
+
+	#header-top a[aria-current=page] {
+		text-underline-offset: 0.8rem;
+	}
+
+	#header .inbox {
+		position: absolute;
+		right: 0.25rem;
+		background: var(--color-box-bg-shaded);
+		z-index: 2;
+	}
+
+	#header .inbox b:first-child {
+		display: none;
+	}
+
+	#header .inbox b[aria-hidden] {
+		display: inline-block;
+		vertical-align: sub;
+		font-size: 1.5rem;
+	}
+
+	/* Consider using	css masks when available */
+	/* https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Masking/Introduction */
+	#header-top .inbox::before,
+	#header-top ul::before {
+		position: absolute;
+		top: 1rem;
+		z-index: 1;
+		width: 2rem;
+		height: 1.1rem;
+		pointer-events: none;
+		content: "";
+		left: -0.5rem;
+		background: linear-gradient(
+			to left,
+			transparent,
+			var(--color-box-bg-shaded)
+		);
+	}
+
+	#header-top .inbox::before {
+		top: 0.4rem;
+		left: -2rem;
+		background: linear-gradient(
+			to right,
+			transparent,
+			var(--color-box-bg-shaded)
+		);
+	}
+
+	#header-top li:first-child {
+		margin-left: 0.25rem;
+	}
+
+	#header-top li:last-child {
+		margin-right: 0.5rem;
+	}
+
+	#subnav {
+		padding: 0.25rem 0.75rem;
+	}
+
+	#inside {
+		margin: 0 0.5rem;
+	}
+
+	legend,
+	form label:not(:has(> input[type="radio"])),
+	.profile label {
+		font-weight: bold;
+	}
+
+	.comment {
+		padding-left: 0;
+	}
+
+	.comment .preview {
+		padding-left: 25px;
+	}
+
+	ol.comments {
+		margin-left: 0;
+	}
+	ol.stories,
+	div#inside > ol.comments {
+		margin: 0 0 0 -0.5rem;
+		padding-left: 0;
+	}
+	ol.comments1 > li.comments_subtree {
+		margin-left: 0;
+	}
+
+	div.voters {
+		width: 30px;
+	}
+
+	div.comment_form_container {
+		margin-left: 0;
+	}
+
+	div.comment_form_container form {
+		margin-left: 25px;
+	}
+
+	ol.stories.list {
+		margin-top: 0;
+	}
+
+	ol.stories.list li.story {
+		display: table;
+	}
+	ol.stories.list li.story div.story_liner {
+		display: table-cell;
+		padding-top: 0.5em;
+		padding-bottom: 0.75em;
+		width: 100%;
+	}
+
+	ol.stories.list li.story:first-child div.story_liner {
+		padding-top: 0;
+	}
+
+	ol.stories.list li.story .mobile_comments {
+		display: table-cell !important;
+		min-width: 40px;
+		text-align: center;
+		text-decoration: none;
+		vertical-align: top;
+		padding-top: 2rem;
+	}
+	ol.stories.list li.story .mobile_comments span:before {
+		border-style: solid;
+		border-width: 0px 6px 3px 0px;
+		border-color: var(--color-mobile-story-comments-bubble-fill);
+		border-bottom-right-radius: 13px;
+		bottom: -10px;
+		content: "";
+		display: block;
+		height: 7px;
+		left: 4px;
+		position: absolute;
+		width: 5.4px;
+		z-index: 10;
+	}
+	ol.stories.list li.story .mobile_comments span:after {
+		border-bottom-right-radius: 10px;
+		border-color: var(--color-mobile-story-comments-bubble-fill);
+		border-style: solid;
+		border-width: 0px 3px 3px 0px;
+		bottom: -10px;
+		content: "";
+		display: block;
+		height: 7px;
+		left: 5px;
+		position: absolute;
+		width: 10px;
+		z-index: 10;
+	}
+	ol.stories.list li.story .mobile_comments span {
+		background-color: var(--color-mobile-story-comments-bubble-fill);
+		border: 1px solid var(--color-mobile-story-comments-bubble-fill);
+		border-radius: 5px;
+		color: var(--color-fg);
+		display: block;
+		margin: 0 0.5em;
+		padding: 2px;
+		position: relative;
+		text-align: center;
+	}
+	ol.stories.list li.story .mobile_comments:active span,
+	ol.stories.list li.story .mobile_comments:focus span {
+		outline: 0;
+	}
+	ol.stories.list li.story .mobile_comments.zero span {
+		background-color: var(--color-mobile-story-comments-bubble-fill-zero);
+		color: var(--color-fg-contrast-4-5);
+	}
+	ol.stories.list li.story .mobile_comments.zero span,
+	ol.stories.list li.story .mobile_comments.zero span:before,
+	ol.stories.list li.story .mobile_comments.zero span:after {
+		border-color: var(--color-mobile-story-comments-bubble-fill-zero);
+	}
+	ol.stories.list li.story .comments_label {
+		display: none;
+	}
+
+	li div.details {
+		margin: 0 0 0 36px;
+	}
+	div.story_content {
+		margin: 0 0 0 28px;
+	}
+	nav.morelink {
+		margin-left: 28px;
+		float: none;
+	}
+
+	div.box label,
+	div.boxline label {
+		display: block;
+		width: 100% !important;
+	}
+	div.box div.d,
+	div.box.wide div.d {
+		margin-left: 0;
+	}
+
+	div.boxline textarea,
+	div.boxline input[type="text"],
+	div.comment textarea {
+		max-width: 90%;
+	}
+
+	div#story_box input,
+	div#story_box button,
+	div#story_box textarea,
+	div#story_box .inline-row,
+	div.actions {
+		margin: 0 !important;
+	}
+
+	#story_holder .ts-wrapper {
+		max-width: 100%;
+		box-sizing: border-box;
+	}
+
+	div#gravatar {
+		float: none;
+	}
+
+	div#user_about {
+		margin-left: 0;
+	}
+
+	#story_holder .ts-wrapper .multi {
+		margin-left: 0rem;
+	}
+
+	footer nav {
+		text-align: right;
+	}
+	.indent {
+		margin-left: 2em;
+	}
+
+
+	.labelled_grid {
+		grid-template-columns: minmax(5rem, min-content) 1fr;
+	}
+
+	/* For the mobile view of the grid, we want most things to be full-width */
+	.labelled_grid > * {
+		grid-column: 1 / -1;
+	}
+
+	/*
+	   Checkbox controls, however, should appear inline. For these, we want to put
+	   the label in column 1, and the control (or its container) in column 2.
+	*/
+	.labelled_grid	label.for_checkbox {
+		grid-column: 1;
+	}
+
+	.labelled_grid > input[type="checkbox"],
+	.labelled_grid > *:has(input[type="checkbox"]) {
+		grid-column: 2;
+	}
+
+	/* Force hints onto the next line, with no indent */
+	.labelled_grid input[type="checkbox"]:has(+ .hint) {
+		display: block;
+	}
+	.labelled_grid input[type="checkbox"] + .hint {
+		margin-left: 0;
+	}
+
+	.radio-group-container legend {
+		float: none;
+		margin-bottom: 0.5rem;
+	}
+
+	.radio-group-container .radio-group {
+		gap: 1rem;
+	}
+
+	.radio-group-container .radio-group	label {
+		display: inline;
+	}
+
+	.controls {
+		flex-flow: column;
+	}
+
+	.controls .markdown_help[open] summary,
+	.controls details {
+		margin: 0;
+	}
+
+	.markdown_help summary {
+		text-align: left;
+	}
+}
+
+@media print {
+	.comment_folder,
+	.comment_form {
+		display: none;
+	}
+}
+</style>
+    <style>/* system color scheme (system contrast) */
+
+/* light color scheme */
+
+:root {
+	/* monochrome */
+	--base-bg: 254 254 254;
+	--base-fg: 51 51 51;
+
+	--opacity-fg: 100%; /* primary text */
+	--opacity-fg-contrast-13: 94%;
+	--opacity-fg-contrast-10: 84%;
+	--opacity-fg-contrast-7-5: 75%;
+	--opacity-fg-contrast-6: 67%;
+	--opacity-fg-contrast-5: 63%;
+	--opacity-fg-contrast-4-5: 59%;
+
+	--opacity-gradient-lit: 0%;
+	--opacity-gradient-shadowed: 13%;
+
+	--opacity-shadow-80: 80%;
+	--opacity-shadow-25: 25%;
+	--opacity-shadow-10: 10%;
+
+	--opacity-deleted: 0.6;
+
+	/* backgrounds and foregrounds */
+	--color-bg-accent: rgb(172 19 13);
+	--color-bg-target: rgb(255 252 215);
+
+	--color-fg-link: rgb(28 89 209);
+	--color-fg-link-visited: rgb(95 134 212);
+	--color-fg-accent: rgb(172 19 13); /* red as in lobste.rs */
+	--color-fg-negative: rgb(139 0 0); /* red as in warning */
+	--color-fg-affirmative: rgb(0 128 0);
+	--color-fg-author: rgb(96 129 189);
+	--color-fg-shape: rgb(187 187 187);
+
+	/* elements */
+	--color-box-bg: #fff;
+	--color-box-bg-shaded: #eee;
+	--color-box-border: #ccc;
+	--color-box-border-focus: #808080;
+
+	--color-button-bg: #fafafa;
+	--color-button-bg-shaded: #e6e6e6;
+
+	--color-table-header-bg: #eaeaea;
+	--color-table-header-border: #cacaca;
+	--color-table-row-bg-even: #f8f8f8;
+	--color-table-row-bg-odd: #f5f5f5;
+	--color-table-row-border: #eaeaea;
+
+	--color-tag-bg: #fffcd7;
+	--color-tag-border: #d5d458;
+	--color-tag-media-bg: #ddebf9;
+	--color-tag-media-border: #b2ccf0;
+	--color-tag-meta-bg: #e0e0e0;
+	--color-tag-meta-border: #c8c8c8;
+
+	--color-hat-crown-fill: #ddd;
+	--color-hat-crown-stroke: #eee;
+	--color-hat-brim-stroke: #bbb;
+
+	--color-flash-bg-error: #fdcfcc;
+	--color-flash-bg-success: #dff0d8;
+	--color-flash-bg-notice: #cce6ee;
+
+	--color-lobsters-fg-has-suggestions: #bd6060;
+
+	--color-lobsters-tag-special-bg: #f9ddde;
+	--color-lobsters-tag-special-border: #f0b2b8;
+
+	--color-lobsters-hat-sysop-crown-fill: #ddc7c7;
+	--color-lobsters-hat-sysop-brim-stroke: #bbb2b2;
+
+	/* mobile */
+	--color-mobile-story-comments-bubble-fill: #ccc;
+	--color-mobile-story-comments-bubble-fill-zero: #d8d8d8;
+}
+ /* default */
+@media (not (prefers-color-scheme: dark)) and (prefers-contrast: more){/* light color scheme (contrast) */
+
+:root {
+	/* monochrome */
+	--base-bg: 255 255 255;
+	--base-fg: 0 0 0;
+
+	--opacity-fg: 100%; /* primary text */
+	--opacity-fg-contrast-13: 100%;
+	--opacity-fg-contrast-10: 99%;
+	--opacity-fg-contrast-7-5: 98%;
+	--opacity-fg-contrast-6: 97%;
+	--opacity-fg-contrast-5: 96%;
+	--opacity-fg-contrast-4-5: 95%;
+
+	--opacity-gradient-lit: 0%;
+	--opacity-gradient-shadowed: 20%;
+
+	--opacity-shadow-80: 80%;
+	--opacity-shadow-25: 70%;
+	--opacity-shadow-10: 60%;
+
+	--opacity-deleted: 0.7;
+
+	/* backgrounds and foregrounds */
+	--color-bg-accent: rgb(190 0 0);
+	--color-bg-target: rgb(255 255 200);
+
+	--color-fg-link: rgb(0 0 238);
+	--color-fg-link-visited: rgb(85 26 139);
+	--color-fg-accent: rgb(190 0 0); /* red as in lobste.rs */
+	--color-fg-negative: rgb(170 0 0); /* red as in warning */
+	--color-fg-affirmative: rgb(0 100 0);
+	--color-fg-author: rgb(47 84 150);
+	--color-fg-shape: rgb(128 128 128);
+
+	/* elements */
+	--color-box-bg: #fff;
+	--color-box-bg-shaded: #ddd;
+	--color-box-border: #666;
+	--color-box-border-focus: #000;
+
+	--color-button-bg: #fff;
+	--color-button-bg-shaded: #ddd;
+
+	--color-table-header-bg: #d0d0d0;
+	--color-table-header-border: #999;
+	--color-table-row-bg-even: #fff;
+	--color-table-row-bg-odd: #f0f0f0;
+	--color-table-row-border: #999;
+
+	--color-tag-bg: #fff7b3;
+	--color-tag-border: #b3a000;
+	--color-tag-media-bg: #cbe5ff;
+	--color-tag-media-border: #0066cc;
+	--color-tag-meta-bg: #e0e0e0;
+	--color-tag-meta-border: #666;
+
+	--color-hat-crown-fill: #dadada;
+	--color-hat-crown-stroke: #999;
+	--color-hat-brim-stroke: #bbb;
+
+	--color-flash-bg-error: #ffb8b8;
+	--color-flash-bg-success: #b5eab5;
+	--color-flash-bg-notice: #cbe5ff;
+
+	--color-lobsters-fg-has-suggestions: #990000;
+
+	--color-lobsters-tag-special-bg: #ffcccc;
+	--color-lobsters-tag-special-border: #cc0000;
+
+	--color-lobsters-hat-sysop-crown-fill: #eea7a7;
+	--color-lobsters-hat-sysop-brim-stroke: #cc8080;
+
+	/* mobile */
+	--color-mobile-story-comments-bubble-fill: #ccc;
+	--color-mobile-story-comments-bubble-fill-zero: #999;
+}
+}
+@media (prefers-color-scheme: dark) and (not (prefers-contrast: more)){/* dark color scheme */
+
+:root {
+	/* monochrome */
+	--base-bg: 12 12 12;
+	--base-fg: 255 255 255;
+
+	--opacity-fg: 87%; /* primary text */
+	--opacity-fg-contrast-13: 87%;
+	--opacity-fg-contrast-10: 87%;
+	--opacity-fg-contrast-7-5: 77%;
+	--opacity-fg-contrast-6: 69%;
+	--opacity-fg-contrast-5: 64%;
+	--opacity-fg-contrast-4-5: 61%;
+
+	--opacity-gradient-lit: 13%;
+	--opacity-gradient-shadowed: 3%;
+
+	--opacity-shadow-80: 80%;
+	--opacity-shadow-25: 25%;
+	--opacity-shadow-10: 10%;
+
+	--opacity-deleted: 0.6;
+
+	/* backgrounds and foregrounds */
+	--color-bg-accent: rgb(253 78 72);
+	--color-bg-target: rgb(61 53 11);
+
+	--color-fg-link: rgb(138 177 255);
+	--color-fg-link-visited: rgb(79 138 255);
+	--color-fg-accent: rgb(207 54 49); /* red as in lobste.rs */
+	--color-fg-negative: rgb(190 45 45); /* red as in warning */
+	--color-fg-affirmative: rgb(42 180 42);
+	--color-fg-author: rgb(80 112 177);
+	--color-fg-shape: rgb(80 80 80);
+
+	/* elements */
+	--color-box-bg: #141414;
+	--color-box-bg-shaded: #202020;
+	--color-box-border: #303030;
+	--color-box-border-focus: #808080;
+
+	--color-button-bg: #181818;
+	--color-button-bg-shaded: #242424;
+
+	--color-table-header-bg: #262626;
+	--color-table-header-border: #404040;
+	--color-table-row-bg-even: #181818;
+	--color-table-row-bg-odd: #1b1b1b;
+	--color-table-row-border: #262626;
+
+	--color-tag-bg: #3b320d;
+	--color-tag-border: #665501;
+	--color-tag-media-bg: #15293d;
+	--color-tag-media-border: #214669;
+	--color-tag-meta-bg: #2c2c2c;
+	--color-tag-meta-border: #484848;
+
+	--color-hat-crown-fill: #3b3b3b;
+	--color-hat-crown-stroke: #202020;
+	--color-hat-brim-stroke: #2a2a2a;
+
+	--color-flash-bg-error: #451714;
+	--color-flash-bg-success: #273820;
+	--color-flash-bg-notice: #142e36;
+
+	--color-lobsters-fg-has-suggestions: #df7171;
+
+	--color-lobsters-tag-special-bg: #3b1719;
+	--color-lobsters-tag-special-border: #611a21;
+
+	--color-lobsters-hat-sysop-crown-fill: #3e2f2f;
+	--color-lobsters-hat-sysop-brim-stroke: #2c2222;
+
+	/* mobile */
+	--color-mobile-story-comments-bubble-fill: #282828;
+	--color-mobile-story-comments-bubble-fill-zero: #1c1c1c;
+}
+}
+@media (prefers-color-scheme: dark) and (prefers-contrast: more){/* dark color scheme (contrast) */
+
+:root {
+	/* monochrome */
+	--base-bg: 0 0 0;
+	--base-fg: 255 255 255;
+
+	--opacity-fg: 100%; /* primary text */
+	--opacity-fg-contrast-13: 100%;
+	--opacity-fg-contrast-10: 99%;
+	--opacity-fg-contrast-7-5: 98%;
+	--opacity-fg-contrast-6: 97%;
+	--opacity-fg-contrast-5: 96%;
+	--opacity-fg-contrast-4-5: 95%;
+
+	--opacity-gradient-lit: 20%;
+	--opacity-gradient-shadowed: 5%;
+
+	--opacity-shadow-80: 80%;
+	--opacity-shadow-25: 70%;
+	--opacity-shadow-10: 60%;
+
+	--opacity-deleted: 0.7;
+
+	/* backgrounds and foregrounds */
+	--color-bg-accent: rgb(255 50 50);
+	--color-bg-target: rgb(80 70 20);
+
+	--color-fg-link: rgb(150 190 255);
+	--color-fg-link-visited: rgb(130 160 255);
+	--color-fg-accent: rgb(255 70 70); /* red as in lobste.rs */
+	--color-fg-negative: rgb(255 60 60); /* red as in warning */
+	--color-fg-affirmative: rgb(60 200 60);
+	--color-fg-author: rgb(100 140 220);
+	--color-fg-shape: rgb(120 120 120);
+
+	/* elements */
+	--color-box-bg: #111;
+	--color-box-bg-shaded: #222;
+	--color-box-border: #444;
+	--color-box-border-focus: #999;
+
+	--color-button-bg: #222;
+	--color-button-bg-shaded: #333;
+
+	--color-table-header-bg: #333;
+	--color-table-header-border: #555;
+	--color-table-row-bg-even: #111;
+	--color-table-row-bg-odd: #222;
+	--color-table-row-border: #333;
+
+	--color-tag-bg: #4d4000;
+	--color-tag-border: #806600;
+	--color-tag-media-bg: #1a3d66;
+	--color-tag-media-border: #264d80;
+	--color-tag-meta-bg: #333;
+	--color-tag-meta-border: #555;
+
+	--color-hat-crown-fill: #595959;
+	--color-hat-crown-stroke: #333;
+	--color-hat-brim-stroke: #444;
+
+	--color-flash-bg-error: #660000;
+	--color-flash-bg-success: #006600;
+	--color-flash-bg-notice: #003366;
+
+	--color-lobsters-fg-has-suggestions: #ff8080;
+
+	--color-lobsters-tag-special-bg: #4d0000;
+	--color-lobsters-tag-special-border: #800000;
+
+	--color-lobsters-hat-sysop-crown-fill: #8a5252;
+	--color-lobsters-hat-sysop-brim-stroke: #6f4444;
+
+	/* mobile */
+	--color-mobile-story-comments-bubble-fill: #333;
+	--color-mobile-story-comments-bubble-fill-zero: #222;
+}
+}
+</style>
+    
+
+  <meta name="csrf-param" content="authenticity_token">
+<meta name="csrf-token" content="RKvTVbHq0fUJTEgJUuDIw4TwbLwBnhMkcksLVwA2qkVLh6G0jfRuOhr7OkpRQ8jNvUM85bP4-4PbJ7kHPPKQ_A">
+    <link rel="alternate" type="application/rss+xml"
+      title="RSS 2.0" href="https://lobste.rs/rss">
+    <link rel="alternate" type="application/rss+xml"
+      title="Comments - RSS 2.0"
+      href="https://lobste.rs/comments.rss">
+  <meta name="robots" content="noai, noimageai">
+    
+</head>
+<body data-username=''>
+  <header id="header">
+    <div id="header-top">
+      <h1 id="logo" class="">
+        <svg aria-hidden="true"><rect width="100%" height="100%" fill="#ac130d"/></svg>
+        <a href="/" title="Lobsters (Current traffic: 0%)">
+          <b class="sr-only" aria-hidden="true">Lobsters</b>
+        </a>
+      </h1>
+
+      <nav aria-label="Menu">
+        <ul>
+          <li><a href="/active">Active</a></li>
+          <li><a href="/recent">Recent</a></li>
+          <li><a href="/comments">Comments</a></li>
+
+
+          <li><a href="/search">Search</a></li>
+
+
+            <li class="push-right"><a href="/login">Login</a></li>
+        </ul>
+      </nav>
+    </div>
+
+
+  </header>
+
+  <main id="inside">
+
+
+    
+
+<ol class="stories list ">
+  
+
+<li id="story_ov9kqg" data-shortid="ov9kqg"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">93</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://ethanmarcotte.com/wrote/no-home/" rel="ugc noreferrer">No home</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag privacy" class="tag tag_privacy" title="Privacy" href="/t/privacy">privacy</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/ethanmarcotte.com">ethanmarcotte.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~FedericoSchonborn"><img srcset="/avatars/FedericoSchonborn-16.png 1x, /avatars/FedericoSchonborn-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/FedericoSchonborn-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~FedericoSchonborn">FedericoSchonborn</a> 
+
+      <time title="2026-12-14 07:24:54" datetime="2026-12-14 07:24:54" data-at-unix="1797254694">2026-12-14 07:24:54</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fethanmarcotte.com%2Fwrote%2Fno-home%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fethanmarcotte.com%2Fwrote%2Fno-home%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/ov9kqg/no_home">
+              18 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/ov9kqg/no_home" class="mobile_comments ">
+  <span>18</span>
+</a>
+</li>
+
+
+<li id="story_emrmni" data-shortid="emrmni"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">61</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://www.htmhell.dev/adventcalendar/2026/11/" rel="ugc noreferrer">Let&#39;s Code Like It&#39;s 1995</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag web" class="tag tag_web" title="Web development and news" href="/t/web">web</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/htmhell.dev">htmhell.dev</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~FedericoSchonborn"><img srcset="/avatars/FedericoSchonborn-16.png 1x, /avatars/FedericoSchonborn-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/FedericoSchonborn-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~FedericoSchonborn">FedericoSchonborn</a> 
+
+      <time title="2026-12-14 07:15:01" datetime="2026-12-14 07:15:01" data-at-unix="1797254101">2026-12-14 07:15:01</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwww.htmhell.dev%2Fadventcalendar%2F2026%2F11%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwww.htmhell.dev%2Fadventcalendar%2F2026%2F11%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/emrmni/let_s_code_like_it_s_1995">
+              23 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/emrmni/let_s_code_like_it_s_1995" class="mobile_comments ">
+  <span>23</span>
+</a>
+</li>
+
+
+<li id="story_5ma13f" data-shortid="5ma13f"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">14</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://www.haiku-os.org/blog/waddlesplash/2026-12-14-haiku_activity_contract_report_november_2026/" rel="ugc noreferrer">Haiku Activity &amp; Contract Report, November 2026</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag osdev" class="tag tag_osdev" title="Operating system design and development when no specific OS tag exists" href="/t/osdev">osdev</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/haiku-os.org">haiku-os.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~FedericoSchonborn"><img srcset="/avatars/FedericoSchonborn-16.png 1x, /avatars/FedericoSchonborn-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/FedericoSchonborn-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~FedericoSchonborn">FedericoSchonborn</a> 
+
+      <time title="2026-12-14 17:59:53" datetime="2026-12-14 17:59:53" data-at-unix="1797292793">2026-12-14 17:59:53</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwww.haiku-os.org%2Fblog%2Fwaddlesplash%2F2026-12-14-haiku_activity_contract_report_november_2026%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwww.haiku-os.org%2Fblog%2Fwaddlesplash%2F2026-12-14-haiku_activity_contract_report_november_2026%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/5ma13f/haiku_activity_contract_report_november">
+              2 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/5ma13f/haiku_activity_contract_report_november" class="mobile_comments ">
+  <span>2</span>
+</a>
+</li>
+
+
+<li id="story_eyhqyo" data-shortid="eyhqyo"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">23</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://rfd.shared.oxide.computer/rfd/0801" rel="ugc noreferrer">RFD 801 Technical Review at Oxide</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag practices" class="tag tag_practices" title="Development and team practices" href="/t/practices">practices</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/rfd.shared.oxide.computer">rfd.shared.oxide.computer</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~typesanitizer"><img srcset="/avatars/typesanitizer-16.png 1x, /avatars/typesanitizer-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/typesanitizer-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~typesanitizer">typesanitizer</a> 
+
+      <time title="2026-12-14 14:18:12" datetime="2026-12-14 14:18:12" data-at-unix="1797279492">2026-12-14 14:18:12</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Frfd.shared.oxide.computer%2Frfd%2F0801">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Frfd.shared.oxide.computer%2Frfd%2F0801">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/eyhqyo/rfd_801_technical_review_at_oxide">
+              1 comment
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/eyhqyo/rfd_801_technical_review_at_oxide" class="mobile_comments ">
+  <span>1</span>
+</a>
+</li>
+
+
+<li id="story_3dxee8" data-shortid="3dxee8"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">13</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://go.dev/blog/llm-era" rel="ugc noreferrer">Go Contributions in the LLM Era</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag go" class="tag tag_go" title="Golang programming" href="/t/go">go</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/go.dev">go.dev</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~op"><img srcset="/avatars/op-16.png 1x, /avatars/op-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/op-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~op">op</a> 
+
+      <time title="2026-12-14 20:56:49" datetime="2026-12-14 20:56:49" data-at-unix="1797303409">2026-12-14 20:56:49</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fgo.dev%2Fblog%2Fllm-era">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fgo.dev%2Fblog%2Fllm-era">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/3dxee8/go_contributions_llm_era">
+              2 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/3dxee8/go_contributions_llm_era" class="mobile_comments ">
+  <span>2</span>
+</a>
+</li>
+
+
+<li id="story_ur8sep" data-shortid="ur8sep"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">27</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://projectbullrun.org/statements/20261214-cuberoot.html" rel="ugc noreferrer">Cube-root attacks</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag cryptography" class="tag tag_cryptography" title="Cryptography" href="/t/cryptography">cryptography</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/projectbullrun.org">projectbullrun.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~rw-rw-rw-"><img srcset="/avatars/rw-rw-rw--16.png 1x, /avatars/rw-rw-rw--32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/rw-rw-rw--16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~rw-rw-rw-">rw-rw-rw-</a> 
+
+      <time title="2026-12-14 10:12:57" datetime="2026-12-14 10:12:57" data-at-unix="1797264777">2026-12-14 10:12:57</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fprojectbullrun.org%2Fstatements%2F20261214-cuberoot.html">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fprojectbullrun.org%2Fstatements%2F20261214-cuberoot.html">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/ur8sep/cube_root_attacks">
+              6 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/ur8sep/cube_root_attacks" class="mobile_comments ">
+  <span>6</span>
+</a>
+</li>
+
+
+<li id="story_byrvks" data-shortid="byrvks"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">54</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://lucumr.pocoo.org/2026/12/13/a-language-for-nobody/" rel="ugc noreferrer">A Language For Nobody</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag ai" class="tag tag_ai" title="Developing artificial intelligence, machine learning, LLMs." href="/t/ai">ai</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/lucumr.pocoo.org">lucumr.pocoo.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~arcatan"><img srcset="/avatars/arcatan-16.png 1x, /avatars/arcatan-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/arcatan-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~arcatan">arcatan</a> 
+
+      <time title="2026-12-14 00:21:04" datetime="2026-12-14 00:21:04" data-at-unix="1797229264">2026-12-14 00:21:04</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Flucumr.pocoo.org%2F2026%2F12%2F13%2Fa-language-for-nobody%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Flucumr.pocoo.org%2F2026%2F12%2F13%2Fa-language-for-nobody%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/byrvks/language_for_nobody">
+              19 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/byrvks/language_for_nobody" class="mobile_comments ">
+  <span>19</span>
+</a>
+</li>
+
+
+<li id="story_mksrel" data-shortid="mksrel"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">18</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="/s/mksrel/what_are_you_doing_this_week" rel="ugc noreferrer">What are you doing this week?</a>
+    </h2>
+      <a
+        aria-label="Description text for: What are you doing this week?"
+        class="description_present"
+        title="What are you doing this week? Feel free to share!
+
+Keep in mind it’s OK to do nothing at all, too."
+        href="/s/mksrel/what_are_you_doing_this_week">&#x2636;</a>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag ask" class="tag tag_ask tag_is_media" title="Ask Lobsters" href="/t/ask">ask</a></li>
+    <li><a aria-label="Tag programming" class="tag tag_programming" title="Use when every tag or no specific tag applies" href="/t/programming">programming</a></li>
+</ul>
+
+
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~caius"><img srcset="/avatars/caius-16.png 1x, /avatars/caius-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/caius-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~caius">caius</a> 
+
+      <time title="2026-12-14 09:53:06" datetime="2026-12-14 09:53:06" data-at-unix="1797263586">2026-12-14 09:53:06</time>
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/mksrel/what_are_you_doing_this_week">
+              21 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/mksrel/what_are_you_doing_this_week" class="mobile_comments ">
+  <span>21</span>
+</a>
+</li>
+
+
+<li id="story_bbxemn" data-shortid="bbxemn"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">41</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://dn42.burble.com/additional/horb/" rel="ugc noreferrer">horb of the mivvel</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag ai" class="tag tag_ai" title="Developing artificial intelligence, machine learning, LLMs." href="/t/ai">ai</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/dn42.burble.com">dn42.burble.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~henkjan"><img srcset="/avatars/henkjan-16.png 1x, /avatars/henkjan-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/henkjan-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~henkjan">henkjan</a> 
+
+      <time title="2026-12-14 03:48:46" datetime="2026-12-14 03:48:46" data-at-unix="1797241726">2026-12-14 03:48:46</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fdn42.burble.com%2Fadditional%2Fhorb%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fdn42.burble.com%2Fadditional%2Fhorb%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/bbxemn/horb_mivvel">
+              5 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/bbxemn/horb_mivvel" class="mobile_comments ">
+  <span>5</span>
+</a>
+</li>
+
+
+<li id="story_bbdwwj" data-shortid="bbdwwj"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">11</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://gendx.dev/blog/2026/12/14/ascii-validation.html" rel="ugc noreferrer">UTF-8 vs. ASCII validation in Rust</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag performance" class="tag tag_performance" title="Performance and optimization" href="/t/performance">performance</a></li>
+    <li><a aria-label="Tag rust" class="tag tag_rust" title="Rust programming" href="/t/rust">rust</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/gendx.dev">gendx.dev</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~gendx"><img srcset="/avatars/gendx-16.png 1x, /avatars/gendx-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/gendx-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~gendx">gendx</a> 
+
+      <time title="2026-12-14 12:37:49" datetime="2026-12-14 12:37:49" data-at-unix="1797273469">2026-12-14 12:37:49</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fgendx.dev%2Fblog%2F2026%2F12%2F14%2Fascii-validation.html">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fgendx.dev%2Fblog%2F2026%2F12%2F14%2Fascii-validation.html">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/bbdwwj/utf_8_vs_ascii_validation_rust">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/bbdwwj/utf_8_vs_ascii_validation_rust" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_fbk8hn" data-shortid="fbk8hn"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">13</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://emacsconf.org/2026/talks/canvas/" rel="ugc noreferrer">Canvas: A New Foundation for Graphics in Emacs (EmacsConf 2026)</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag emacs" class="tag tag_emacs" title="Emacs editor" href="/t/emacs">emacs</a></li>
+    <li><a aria-label="Tag graphics" class="tag tag_graphics" title="Graphics programming" href="/t/graphics">graphics</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/emacsconf.org">emacsconf.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~untrusem"><img srcset="/avatars/untrusem-16.png 1x, /avatars/untrusem-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/untrusem-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~untrusem">untrusem</a> 
+
+      <time title="2026-12-14 13:51:49" datetime="2026-12-14 13:51:49" data-at-unix="1797277909">2026-12-14 13:51:49</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Femacsconf.org%2F2026%2Ftalks%2Fcanvas%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Femacsconf.org%2F2026%2Ftalks%2Fcanvas%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/fbk8hn/canvas_new_foundation_for_graphics_emacs">
+              1 comment
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/fbk8hn/canvas_new_foundation_for_graphics_emacs" class="mobile_comments ">
+  <span>1</span>
+</a>
+</li>
+
+
+<li id="story_ylj6dt" data-shortid="ylj6dt"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">23</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://aspiz.uk/goboscript/docs/getting-started/basic-examples.html" rel="ugc noreferrer">goboscript is a text-based programming language that compiles to Scratch</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag compilers" class="tag tag_compilers" title="Compiler design" href="/t/compilers">compilers</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/aspiz.uk">aspiz.uk</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~aspizu"><img srcset="/avatars/aspizu-16.png 1x, /avatars/aspizu-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/aspizu-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~aspizu">aspizu</a> 
+
+      <time title="2026-12-14 00:23:34" datetime="2026-12-14 00:23:34" data-at-unix="1797229414">2026-12-14 00:23:34</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Faspiz.uk%2Fgoboscript%2Fdocs%2Fgetting-started%2Fbasic-examples.html">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Faspiz.uk%2Fgoboscript%2Fdocs%2Fgetting-started%2Fbasic-examples.html">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/ylj6dt/goboscript_is_text_based_programming">
+              9 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/ylj6dt/goboscript_is_text_based_programming" class="mobile_comments ">
+  <span>9</span>
+</a>
+</li>
+
+
+<li id="story_wmzyo6" data-shortid="wmzyo6"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">4</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://www.phoronix.com/news/Oracle-VirtualBox-Apparent-End" rel="ugc ">The Apparent End Of The Road For Oracle VirtualBox</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag virtualization" class="tag tag_virtualization" title="Virtualization" href="/t/virtualization">virtualization</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/phoronix.com">phoronix.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~muirrum"><img srcset="/avatars/muirrum-16.png 1x, /avatars/muirrum-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/muirrum-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~muirrum">muirrum</a> 
+
+      <time title="2026-12-14 22:13:52" datetime="2026-12-14 22:13:52" data-at-unix="1797308032">2026-12-14 22:13:52</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwww.phoronix.com%2Fnews%2FOracle-VirtualBox-Apparent-End">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwww.phoronix.com%2Fnews%2FOracle-VirtualBox-Apparent-End">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/wmzyo6/apparent_end_road_for_oracle_virtualbox">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/wmzyo6/apparent_end_road_for_oracle_virtualbox" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_o0mw1w" data-shortid="o0mw1w"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">2</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://wgx.gemlogger.com/spent-weekend-cloning-irc-to-gemini-protocol" rel="ugc noreferrer">I Spent the Weekend Cloning IRC to the Gemini Protocol</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag retrocomputing" class="tag tag_retrocomputing" title="Reproductions, emulators, and other revivals of historic technologies" href="/t/retrocomputing">retrocomputing</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/wgx.gemlogger.com">wgx.gemlogger.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~wgx"><img srcset="/avatars/wgx-16.png 1x, /avatars/wgx-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/wgx-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~wgx">wgx</a> 
+
+      <time title="2026-12-14 20:29:31" datetime="2026-12-14 20:29:31" data-at-unix="1797301771">2026-12-14 20:29:31</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwgx.gemlogger.com%2Fspent-weekend-cloning-irc-to-gemini-protocol">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwgx.gemlogger.com%2Fspent-weekend-cloning-irc-to-gemini-protocol">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/o0mw1w/i_spent_weekend_cloning_irc_gemini">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/o0mw1w/i_spent_weekend_cloning_irc_gemini" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_noud6m" data-shortid="noud6m"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">3</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://rustsec.org/advisories/RUSTSEC-2026-0675.html" rel="ugc noreferrer">RUSTSEC-2026-0675: ecdsa: P-521 prehash signing reuses the RFC 6979 nonce and discloses the private key</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag cryptography" class="tag tag_cryptography" title="Cryptography" href="/t/cryptography">cryptography</a></li>
+    <li><a aria-label="Tag rust" class="tag tag_rust" title="Rust programming" href="/t/rust">rust</a></li>
+    <li><a aria-label="Tag security" class="tag tag_security" title="Netsec, appsec, and infosec" href="/t/security">security</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/rustsec.org">rustsec.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~herabit"><img srcset="/avatars/herabit-16.png 1x, /avatars/herabit-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/herabit-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~herabit">herabit</a> 
+
+      <time title="2026-12-14 17:01:42" datetime="2026-12-14 17:01:42" data-at-unix="1797289302">2026-12-14 17:01:42</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Frustsec.org%2Fadvisories%2FRUSTSEC-2026-0675.html">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Frustsec.org%2Fadvisories%2FRUSTSEC-2026-0675.html">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/noud6m/rustsec_2026_0675_ecdsa_p_521_prehash">
+              2 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/noud6m/rustsec_2026_0675_ecdsa_p_521_prehash" class="mobile_comments ">
+  <span>2</span>
+</a>
+</li>
+
+
+<li id="story_4vfj8w" data-shortid="4vfj8w"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">12</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://dram.page/p/allkeysgenerator-weak/" rel="ugc noreferrer">The case of the linear key: allkeysgenerator</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag cryptography" class="tag tag_cryptography" title="Cryptography" href="/t/cryptography">cryptography</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/dram.page">dram.page</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~calvin"><img srcset="/avatars/calvin-16.png 1x, /avatars/calvin-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/calvin-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~calvin">calvin</a> 
+
+      <time title="2026-12-14 08:44:51" datetime="2026-12-14 08:44:51" data-at-unix="1797259491">2026-12-14 08:44:51</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fdram.page%2Fp%2Fallkeysgenerator-weak%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fdram.page%2Fp%2Fallkeysgenerator-weak%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/4vfj8w/case_linear_key_allkeysgenerator">
+              1 comment
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/4vfj8w/case_linear_key_allkeysgenerator" class="mobile_comments ">
+  <span>1</span>
+</a>
+</li>
+
+
+<li id="story_6rpqex" data-shortid="6rpqex"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">5</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://taggart-tech.com/edge/" rel="ugc noreferrer">Kill Your Darlings: Your Network Edge Needs to Go</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag networking" class="tag tag_networking" title="Networking" href="/t/networking">networking</a></li>
+    <li><a aria-label="Tag security" class="tag tag_security" title="Netsec, appsec, and infosec" href="/t/security">security</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/taggart-tech.com">taggart-tech.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~calvin"><img srcset="/avatars/calvin-16.png 1x, /avatars/calvin-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/calvin-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~calvin">calvin</a> 
+
+      <time title="2026-12-14 16:52:24" datetime="2026-12-14 16:52:24" data-at-unix="1797288744">2026-12-14 16:52:24</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Ftaggart-tech.com%2Fedge%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Ftaggart-tech.com%2Fedge%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/6rpqex/kill_your_darlings_your_network_edge">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/6rpqex/kill_your_darlings_your_network_edge" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_sqcdg0" data-shortid="sqcdg0"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">2</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://serifs.website/posts/making_of.cs" rel="ugc ">Website written in both server-side and client-side TorqueScript</a>
+    </h2>
+      <a
+        aria-label="Description text for: Website written in both server-side and client-side TorqueScript"
+        class="description_present"
+        title="Two-part blog series. Part one in URL covers server-side. Part two, client-side, here: https://serifs.website/posts/site_updates.cs"
+        href="/s/sqcdg0/website_written_both_server_side_client">&#x2636;</a>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag browsers" class="tag tag_browsers" title="Web browsers" href="/t/browsers">browsers</a></li>
+    <li><a aria-label="Tag retrocomputing" class="tag tag_retrocomputing" title="Reproductions, emulators, and other revivals of historic technologies" href="/t/retrocomputing">retrocomputing</a></li>
+    <li><a aria-label="Tag web" class="tag tag_web" title="Web development and news" href="/t/web">web</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/serifs.website">serifs.website</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~nocoffei"><img srcset="/avatars/nocoffei-16.png 1x, /avatars/nocoffei-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/nocoffei-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~nocoffei">nocoffei</a> 
+
+      <time title="2026-12-14 22:00:32" datetime="2026-12-14 22:00:32" data-at-unix="1797307232">2026-12-14 22:00:32</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fserifs.website%2Fposts%2Fmaking_of.cs">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fserifs.website%2Fposts%2Fmaking_of.cs">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/sqcdg0/website_written_both_server_side_client">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/sqcdg0/website_written_both_server_side_client" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_qnpm6s" data-shortid="qnpm6s"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">12</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="/s/qnpm6s/podcast_recommendations" rel="ugc noreferrer">Podcast Recommendations?</a>
+    </h2>
+      <a
+        aria-label="Description text for: Podcast Recommendations?"
+        class="description_present"
+        title="Hey everyone!
+
+Title says it all - I&#39;m looking for some new podcasts to listen to, and am curious as to what the community has to say! Old favourites, new finds, long running, or mini series. All fits!"
+        href="/s/qnpm6s/podcast_recommendations">&#x2636;</a>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag ask" class="tag tag_ask tag_is_media" title="Ask Lobsters" href="/t/ask">ask</a></li>
+    <li><a aria-label="Tag culture" class="tag tag_culture" title="Technical communities and culture" href="/t/culture">culture</a></li>
+</ul>
+
+
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~conor"><img srcset="/avatars/conor-16.png 1x, /avatars/conor-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/conor-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~conor">conor</a> 
+
+      <time title="2026-12-14 12:00:50" datetime="2026-12-14 12:00:50" data-at-unix="1797271250">2026-12-14 12:00:50</time>
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/qnpm6s/podcast_recommendations">
+              16 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/qnpm6s/podcast_recommendations" class="mobile_comments ">
+  <span>16</span>
+</a>
+</li>
+
+
+<li id="story_b8yhoi" data-shortid="b8yhoi"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">9</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://surfingcomplexity.blog/2026/12/13/buildkite-incident-nov-11-2026/" rel="ugc noreferrer">Analyzing the Buildkite incident on Nov 11, 2026</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag databases" class="tag tag_databases" title="Databases (SQL, NoSQL)" href="/t/databases">databases</a></li>
+    <li><a aria-label="Tag practices" class="tag tag_practices" title="Development and team practices" href="/t/practices">practices</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/surfingcomplexity.blog">surfingcomplexity.blog</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~typesanitizer"><img srcset="/avatars/typesanitizer-16.png 1x, /avatars/typesanitizer-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/typesanitizer-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~typesanitizer">typesanitizer</a> 
+
+      <time title="2026-12-14 02:23:27" datetime="2026-12-14 02:23:27" data-at-unix="1797236607">2026-12-14 02:23:27</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fsurfingcomplexity.blog%2F2026%2F12%2F13%2Fbuildkite-incident-nov-11-2026%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fsurfingcomplexity.blog%2F2026%2F12%2F13%2Fbuildkite-incident-nov-11-2026%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/b8yhoi/analyzing_buildkite_incident_on_nov_11">
+              6 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/b8yhoi/analyzing_buildkite_incident_on_nov_11" class="mobile_comments ">
+  <span>6</span>
+</a>
+</li>
+
+
+<li id="story_y2qd5m" data-shortid="y2qd5m"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">7</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://datafusion.apache.org/blog/2026/12/11/topk-per-partition/" rel="ugc noreferrer">Optimizing Top-K Per Group Queries in Apache DataFusion</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag databases" class="tag tag_databases" title="Databases (SQL, NoSQL)" href="/t/databases">databases</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/datafusion.apache.org">datafusion.apache.org</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~eatonphil"><img srcset="/avatars/eatonphil-16.png 1x, /avatars/eatonphil-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/eatonphil-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~eatonphil">eatonphil</a> 
+
+      <time title="2026-12-14 06:57:52" datetime="2026-12-14 06:57:52" data-at-unix="1797253072">2026-12-14 06:57:52</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fdatafusion.apache.org%2Fblog%2F2026%2F12%2F11%2Ftopk-per-partition%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fdatafusion.apache.org%2Fblog%2F2026%2F12%2F11%2Ftopk-per-partition%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/y2qd5m/optimizing_top_k_per_group_queries_apache">
+              no comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/y2qd5m/optimizing_top_k_per_group_queries_apache" class="mobile_comments zero">
+  <span>0</span>
+</a>
+</li>
+
+
+<li id="story_fo3c2p" data-shortid="fo3c2p"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">73</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://www.patreon.com/bcachefs/posts/and-now-we-are-178028089" rel="ugc noreferrer">And now we are Rust</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag release" class="tag tag_release" title="Software releases and announcements" href="/t/release">release</a></li>
+    <li><a aria-label="Tag rust" class="tag tag_rust" title="Rust programming" href="/t/rust">rust</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/patreon.com">patreon.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~diktomat"><img srcset="/avatars/diktomat-16.png 1x, /avatars/diktomat-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/diktomat-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~diktomat">diktomat</a> 
+
+      <time title="2026-12-13 02:37:00" datetime="2026-12-13 02:37:00" data-at-unix="1797151020">2026-12-13 02:37:00</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwww.patreon.com%2Fbcachefs%2Fposts%2Fand-now-we-are-178028089">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwww.patreon.com%2Fbcachefs%2Fposts%2Fand-now-we-are-178028089">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/fo3c2p/now_we_are_rust">
+              29 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/fo3c2p/now_we_are_rust" class="mobile_comments ">
+  <span>29</span>
+</a>
+</li>
+
+
+<li id="story_uw6jqr" data-shortid="uw6jqr"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">96</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://blog.cryptographyengineering.com/2026/12/11/stop-the-stop-csam-act/" rel="ugc noreferrer">Stop the STOP CSAM Act</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag law" class="tag tag_law" title="Law, patents, and licensing" href="/t/law">law</a></li>
+    <li><a aria-label="Tag privacy" class="tag tag_privacy" title="Privacy" href="/t/privacy">privacy</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/blog.cryptographyengineering.com">blog.cryptographyengineering.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~hijinks"><img srcset="/avatars/hijinks-16.png 1x, /avatars/hijinks-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/hijinks-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card new_user" aria-label="hijinks - New user" href="/~hijinks">hijinks</a> 
+
+      <time title="2026-12-12 23:20:19" datetime="2026-12-12 23:20:19" data-at-unix="1797139219">2026-12-12 23:20:19</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fblog.cryptographyengineering.com%2F2026%2F12%2F11%2Fstop-the-stop-csam-act%2F">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fblog.cryptographyengineering.com%2F2026%2F12%2F11%2Fstop-the-stop-csam-act%2F">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/uw6jqr/stop_stop_csam_act">
+              23 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/uw6jqr/stop_stop_csam_act" class="mobile_comments ">
+  <span>23</span>
+</a>
+</li>
+
+
+<li id="story_gt11rp" data-shortid="gt11rp"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">19</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://jnkr.tech/blog/unboxed-multiple-returns" rel="ugc noreferrer">Multiple Return Values, Without Boxing</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag javascript" class="tag tag_javascript" title="Javascript programming" href="/t/javascript">javascript</a></li>
+    <li><a aria-label="Tag performance" class="tag tag_performance" title="Performance and optimization" href="/t/performance">performance</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/jnkr.tech">jnkr.tech</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~josephjnk"><img srcset="/avatars/josephjnk-16.png 1x, /avatars/josephjnk-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/josephjnk-16.png" width="16" height="16"></a>
+        <span> authored by </span>
+      <a class="u-author h-card user_is_author" href="/~josephjnk">josephjnk</a> 
+
+      <time title="2026-12-13 07:51:44" datetime="2026-12-13 07:51:44" data-at-unix="1797169904">2026-12-13 07:51:44</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fjnkr.tech%2Fblog%2Funboxed-multiple-returns">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fjnkr.tech%2Fblog%2Funboxed-multiple-returns">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/gt11rp/multiple_return_values_without_boxing">
+              6 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/gt11rp/multiple_return_values_without_boxing" class="mobile_comments ">
+  <span>6</span>
+</a>
+</li>
+
+
+<li id="story_6enx6f" data-shortid="6enx6f"
+class="story 
+
+
+
+
+">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">6</a>
+  </div>
+  <div class="details">
+    <h2 class="link h-cite u-repost-of">
+        <a class="u-url" href="https://fzakaria.com/2026/12/12/poor-mans-dynamic-derivations" rel="ugc noreferrer">Poor man’s dynamic derivations</a>
+    </h2>
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag nix" class="tag tag_nix" title="package manager, distribution, and related systems like guix" href="/t/nix">nix</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/fzakaria.com">fzakaria.com</a>
+
+
+    <div class="byline">
+      <a tabindex="-1" aria-hidden="true" href="/~vbernat"><img srcset="/avatars/vbernat-16.png 1x, /avatars/vbernat-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/vbernat-16.png" width="16" height="16"></a>
+        <span> via </span>
+      <a class="u-author h-card" href="/~vbernat">vbernat</a> 
+
+      <time title="2026-12-14 01:37:04" datetime="2026-12-14 01:37:04" data-at-unix="1797233824">2026-12-14 01:37:04</time>
+
+        <span aria-hidden="true"> | </span>
+        
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Ffzakaria.com%2F2026%2F12%2F12%2Fpoor-mans-dynamic-derivations">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Ffzakaria.com%2F2026%2F12%2F12%2Fpoor-mans-dynamic-derivations">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+        <span class="comments_label">
+          <span aria-hidden="true"> | </span>
+          <a href="/s/6enx6f/poor_man_s_dynamic_derivations">
+              2 comments
+          </a>
+        </span>
+    </div>
+  </div>
+</div>
+<a href="/s/6enx6f/poor_man_s_dynamic_derivations" class="mobile_comments ">
+  <span>2</span>
+</a>
+</li>
+
+</ol>
+
+
+
+<nav class="morelink">
+
+    <a rel="next" href="/page/2">Page 2</a>
+</nav>
+
+  </main>
+
+  <footer>
+    <span id="office-hours-live">
+    </span>
+
+    <nav>
+      <a href="/about">About</a>
+      <a href="/tags">Tags</a>
+      <a href="/filters">Filter</a>
+      <a href="/moderations">Moderation Log</a>
+    </nav>
+  </footer>
+
+  <span id="iab-pcm-sdk"></span><span id="iab-autofill-sdk"></span>
+</body>
+</html>
