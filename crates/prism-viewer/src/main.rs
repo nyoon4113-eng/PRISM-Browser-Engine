@@ -12,10 +12,14 @@
 //! Three threads share the work: this one handles the window, the loader
 //! styles and lays pages out, and the compositor draws. A slow layout
 //! never holds up scrolling.
+//!
+//! `prism-viewer --headless page.html shot.rgba` draws the page with no
+//! window instead and times each stage (see [`headless`]).
 
 // Open as a window, with no console behind it.
 #![windows_subsystem = "windows"]
 
+mod headless;
 mod loader;
 
 use loader::Loader;
@@ -170,6 +174,10 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--headless") {
+        std::process::exit(headless::main(&args[2..]));
+    }
     let event_loop = match EventLoop::new() {
         Ok(l) => l,
         Err(e) => {

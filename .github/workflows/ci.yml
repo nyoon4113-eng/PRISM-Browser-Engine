@@ -182,6 +182,31 @@ jobs:
           cat scores.txt
           target/release/prism-ratchet bench/baseline.txt scores.txt
 
+  render:
+    # Ten saved real pages drawn by PRISM and by headless Chrome: how much
+    # of each page looks the same, and how long each takes to its first
+    # frame. It fails if a page's match drops or PRISM gets clearly slower
+    # than bench/render/baseline.json. Linux only: Chrome comes with it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the fonts the pages fall back to and a software GPU
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
+      - run: node --test bench/render/pictures.test.mjs
+      - run: cargo build --release -p prism-viewer
+      - name: Draw the saved pages in PRISM and Chrome and compare them
+        run: node bench/render/bench.mjs --runs 5
+      - name: Keep both browsers' pictures, side by side
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: render-compare
+          path: render-out
+
   stylo:
     # Side by side with Stylo, Firefox's style engine, on the same article.
     # Linux only: it is a measurement, not a gate.
