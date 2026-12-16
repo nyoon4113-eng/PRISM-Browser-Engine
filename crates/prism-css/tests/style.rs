@@ -798,6 +798,34 @@ fn restyle_touches_only_what_changed() {
 }
 
 #[test]
+fn restyle_reaches_children_through_custom_properties_and_flex() {
+    let html = r#"<style>
+        .theme { --gap: 7px }
+        p { margin-top: var(--gap, 1px) }
+        .row { display: flex }
+      </style>
+      <div id=a class=theme><p id=p>text</p></div>
+      <div id=r class=row><span id=s>item</span></div>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "s", "display"), "block");
+
+    // Only a custom property changes on the div, yet the p uses it.
+    dom.set_attr(by_id(&dom, "a"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "p", "margin-top"), "1px");
+
+    // A flex container's items are block-level; once it stops being
+    // one, the span is inline again.
+    dom.set_attr(by_id(&dom, "r"), "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "s", "display"), "inline");
+}
+
+#[test]
 fn class_edits_on_outer_elements_reach_only_matching_elements() {
     let html = r#"<style>
         .night em { color: white }
