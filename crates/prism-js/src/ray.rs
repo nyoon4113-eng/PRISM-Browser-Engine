@@ -18,8 +18,11 @@
 //! result is therefore exactly Glow's result.
 //!
 //! This first version knows moves, constants, `+ - * /`, `++`, `--`,
-//! jumps and number comparisons. It is only built for x86-64 Linux; on
-//! other systems Glow runs everything.
+//! jumps and number comparisons. It is built for x86-64 Linux and
+//! Windows; on other systems Glow runs everything. Ray code follows the
+//! System V calling convention on both: Rust calls it, and it calls Rust,
+//! through `extern "sysv64"` functions, so the same machine code serves
+//! Windows too.
 
 use crate::compiler::Func;
 use crate::engine::{Engine, layout as L};
@@ -128,7 +131,7 @@ impl Ray {
         // signature (System V: regs in rdi, fuel in rsi, pc in edx, vm in
         // rcx, the result in eax), and the caller vouches for the rest.
         unsafe {
-            let f: extern "C" fn(*mut Value, *mut u64, u32, *mut Engine) -> u32 =
+            let f: extern "sysv64" fn(*mut Value, *mut u64, u32, *mut Engine) -> u32 =
                 std::mem::transmute(self.code.ptr());
             f(regs, fuel, pc as u32, vm) as usize
         }
@@ -140,7 +143,7 @@ impl Ray {
 /// not supported. With `direct`, Ray code makes calls to Ray functions
 /// itself (off while a Light Trail records calls).
 pub fn compile(func: &Func, direct: bool, global: u32) -> Option<Ray> {
-    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+    if !cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows))) {
         return None;
     }
     let insts = decode(func);
@@ -1812,7 +1815,8 @@ impl Asm {
 }
 
 // The fast cases of property instructions, called from Ray code with
-// (engine, function, registers, operands). Each returns 0 when done, or 1
+// (engine, function, registers, operands), System V style on every
+// system. Each returns 0 when done, or 1
 // when Glow must run the instruction; then nothing has changed.
 //
 // SAFETY (all four): Ray code calls these only from `Ray::run`, whose
@@ -1822,7 +1826,7 @@ impl Asm {
 // below `func.regs` (proved by `check`) or a feedback slot it owns.
 
 /// `regs[dst] = regs[obj].name`, when the inline cache answers.
-extern "C" fn get_prop(
+extern "sysv64" fn get_prop(
     vm: *mut Engine,
     f: *const Func,
     regs: *mut Value,
@@ -1839,7 +1843,7 @@ extern "C" fn get_prop(
 }
 
 /// `regs[obj].name = regs[v]`, when the inline cache answers.
-extern "C" fn set_prop(
+extern "sysv64" fn set_prop(
     vm: *mut Engine,
     f: *const Func,
     regs: *mut Value,
@@ -1856,7 +1860,7 @@ extern "C" fn set_prop(
 }
 
 /// `regs[dst] = regs[arr][regs[key]]` for an array and a whole number.
-extern "C" fn get_elem(
+extern "sysv64" fn get_elem(
     vm: *mut Engine,
     _: *const Func,
     regs: *mut Value,
@@ -1872,7 +1876,7 @@ extern "C" fn get_elem(
 }
 
 /// `regs[dst] = name`, a global the function has already found.
-extern "C" fn get_global(
+extern "sysv64" fn get_global(
     vm: *mut Engine,
     f: *const Func,
     regs: *mut Value,
@@ -1890,7 +1894,7 @@ extern "C" fn get_global(
 /// `regs[dst] = regs[callee](...)` for a JavaScript function: see
 /// `Engine::ray_call`. `x` packs the callee, the argument count and the
 /// call site; `y` the first argument and the instruction's own offset.
-extern "C" fn call(
+extern "sysv64" fn call(
     vm: *mut Engine,
     f: *const Func,
     regs: *mut Value,
@@ -1911,7 +1915,7 @@ extern "C" fn call(
 
 /// Finishes a direct call whose callee's Ray code stopped early (`code`
 /// is where Glow continues it) or threw (`code` is `THROW`).
-extern "C" fn after_call(
+extern "sysv64" fn after_call(
     vm: *mut Engine,
     _: *const Func,
     regs: *mut Value,
@@ -1924,7 +1928,7 @@ extern "C" fn after_call(
 }
 
 /// `regs[dst] = regs[arr].length` for a real array.
-extern "C" fn get_length(
+extern "sysv64" fn get_length(
     vm: *mut Engine,
     _: *const Func,
     regs: *mut Value,
@@ -1992,8 +1996,65 @@ pub(crate) mod exec {
     }
 }
 
+/// Memory that can hold and run machine code, from Windows' own
+/// allocator in kernel32, which every Windows program links.
+#[cfg(all(target_arch = "x86_64", windows))]
+pub(crate) mod exec {
+    unsafe extern "system" {
+        fn VirtualAlloc(addr: *mut u8, len: usize, kind: u32, protect: u32) -> *mut u8;
+        fn VirtualProtect(addr: *mut u8, len: usize, protect: u32, old: *mut u32) -> i32;
+        fn VirtualFree(addr: *mut u8, len: usize, kind: u32) -> i32;
+    }
+
+    /// Releases a whole allocation (with a length of 0).
+    const RELEASE: u32 = 0x8000;
+
+    /// Code copied into its own pages, then made read-and-run only.
+    pub struct Code {
+        ptr: *mut u8,
+    }
+
+    impl Code {
+        pub fn new(bytes: &[u8]) -> Option<Code> {
+            const COMMIT_AND_RESERVE: u32 = 0x1000 | 0x2000;
+            const READ_WRITE: u32 = 0x04;
+            const READ_RUN: u32 = 0x20;
+            let len = bytes.len().max(1);
+            // SAFETY: fresh private pages; they are written while they are
+            // writable, then switched to read-and-run before any call. They
+            // are freed only in `drop`, once nothing can call them.
+            unsafe {
+                let ptr = VirtualAlloc(std::ptr::null_mut(), len, COMMIT_AND_RESERVE, READ_WRITE);
+                if ptr.is_null() {
+                    return None;
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                let mut old = 0;
+                if VirtualProtect(ptr, len, READ_RUN, &mut old) == 0 {
+                    VirtualFree(ptr, 0, RELEASE);
+                    return None;
+                }
+                Some(Code { ptr })
+            }
+        }
+
+        pub fn ptr(&self) -> *const u8 {
+            self.ptr
+        }
+    }
+
+    impl Drop for Code {
+        fn drop(&mut self) {
+            // SAFETY: `ptr` came from `VirtualAlloc` in `new`.
+            unsafe {
+                VirtualFree(self.ptr, 0, RELEASE);
+            }
+        }
+    }
+}
+
 /// Other systems: no Ray code yet, so Glow runs everything.
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+#[cfg(not(all(target_arch = "x86_64", any(target_os = "linux", windows))))]
 pub(crate) mod exec {
     pub struct Code;
 

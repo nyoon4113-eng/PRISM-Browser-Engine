@@ -4,6 +4,13 @@ Glow reads one instruction at a time. Each one costs a few dozen CPU
 instructions just to be read and dispatched. Ray blocks remove that cost
 for hot loops by turning their bytecode into real x86-64 machine code.
 
+Ray runs on x86-64 Windows and Linux. Both use the same machine code:
+Ray code always passes values the System V way (Linux's convention), and
+Rust calls into it and back out through `extern "sysv64"` functions, so
+on Windows the compiler saves the registers Windows expects to keep. Only
+getting runnable memory differs: `mmap` on Linux, `VirtualAlloc` on
+Windows. On other systems Glow runs everything.
+
 ## When Ray starts
 
 Every function first runs in Glow while Rainbow typing watches it. After
