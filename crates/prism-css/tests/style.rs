@@ -7,6 +7,7 @@
 
 use prism_css::{AFTER, BEFORE, COUNT, Declarations, Prop, Styler};
 use prism_dom::{Dom, NodeId, NodeKind};
+use std::sync::Arc;
 
 fn page(html: &str) -> (Dom, Styler) {
     let mut dom = Dom::from_html(html);
@@ -1060,6 +1061,31 @@ fn a_pseudo_element_needs_a_rule_that_sets_content() {
     assert_eq!(text, "v");
     assert_eq!(before.value("padding-left").as_deref(), Some("2px"));
     assert!(styler.pseudo(&dom, by_id(&dom, "b"), BEFORE).is_none());
+}
+
+#[test]
+fn look_alike_pseudo_elements_share_a_style_until_the_next_restyle() {
+    let html = r#"<style>
+          .n::after { content: "[" attr(title) "]"; color: red }
+        </style>
+        <p id=a class=n title=1>a</p><p id=b class=n title=2>b</p>"#;
+    let mut dom = Dom::from_html(html);
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    let (a, b) = (by_id(&dom, "a"), by_id(&dom, "b"));
+    let (sa, ta) = styler.pseudo(&dom, a, AFTER).unwrap();
+    let (sb, tb) = styler.pseudo(&dom, b, AFTER).unwrap();
+    assert!(Arc::ptr_eq(&sa, &sb), "one style for both");
+    assert_eq!((ta.as_str(), tb.as_str()), ("[1]", "[2]"));
+    // Asked again, as a second layout does: the same answer.
+    assert!(Arc::ptr_eq(&styler.pseudo(&dom, a, AFTER).unwrap().0, &sa));
+    assert!(styler.pseudo(&dom, a, BEFORE).is_none());
+    // A restyle forgets them, so new attributes and classes show.
+    dom.set_attr(a, "title", "x");
+    dom.set_attr(b, "class", "");
+    styler.restyle(&mut dom);
+    assert_eq!(styler.pseudo(&dom, a, AFTER).unwrap().1, "[x]");
+    assert!(styler.pseudo(&dom, b, AFTER).is_none());
 }
 
 #[test]
