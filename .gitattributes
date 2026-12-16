@@ -3,3 +3,6 @@
 # the repository's language bar.
 bench/**/*.html linguist-vendored
 crates/**/tests/**/*.html linguist-vendored
+
+# Saved copies of real sites, used only as test data.
+bench/top100/pages/** linguist-vendored
