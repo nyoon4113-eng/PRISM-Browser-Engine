@@ -260,10 +260,13 @@ impl Styler {
             None if shadows => Tree::Outer,
             None => Tree::Document,
         };
-        let sheets = texts
-            .iter()
-            .map(|(t, scope)| Sheet::parse_in(t, width, tree(scope)))
-            .collect();
+        let lanes = self.router.as_ref().map_or(1, |r| {
+            let cpu = |c: &&Core| c.class != CoreClass::Gpu;
+            r.lanes().iter().filter(cpu).count()
+        });
+        let sheets = read_sheets(&texts, lanes, |(t, scope)| {
+            Sheet::parse_in(t, width, tree(scope))
+        });
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -891,6 +894,41 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
 /// The text of the page's `<style>` sheets, in page order, each with the
 /// number of the shadow tree it is in, if any. Sheets for
 /// other media (like `media="print"`) and of other types are left out.
+/// How much CSS a page needs before its sheets are read on several
+/// threads: below this, starting the threads costs more than it saves.
+const SHEETS_APART: usize = 64 * 1024;
+
+/// Reads the page's sheets in order. With more than one `lanes`, a page
+/// with a lot of CSS has them read on that many threads at once, each
+/// given a run of sheets of about the same total size; the sheets come
+/// out in the same order either way.
+fn read_sheets<T: AsRef<str> + Sync, S: Send>(
+    texts: &[(T, Option<Box<str>>)],
+    lanes: usize,
+    read: impl Fn(&(T, Option<Box<str>>)) -> S + Sync,
+) -> Vec<S> {
+    let len = |t: &(T, Option<Box<str>>)| t.0.as_ref().len();
+    if lanes < 2 || texts.len() < 2 || texts.iter().map(len).sum::<usize>() < SHEETS_APART {
+        return texts.iter().map(&read).collect();
+    }
+    let sizes = texts
+        .iter()
+        .map(|t| u32::try_from(len(t)).unwrap_or(u32::MAX));
+    let read = &read;
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = balanced_groups(sizes, lanes)
+            .into_iter()
+            .map(|g| {
+                let run = &texts[g.start as usize..g.end as usize];
+                scope.spawn(move || run.iter().map(read).collect::<Vec<S>>())
+            })
+            .collect();
+        runs.into_iter()
+            .flat_map(|run| run.join().expect("reading a style sheet panicked"))
+            .collect()
+    })
+}
+
 fn sheet_texts(dom: &Dom, width: f32) -> Vec<(String, Option<Box<str>>)> {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
