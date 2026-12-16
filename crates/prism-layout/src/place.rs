@@ -29,7 +29,11 @@ pub fn place(cx: &Cx, v: &mut View) {
                 absolute(cx, v, b, &rel);
                 r = [0.0, 0.0];
             } else {
-                if matches!(d.style.position, Position::Relative | Position::Sticky) {
+                // A run of text shares its element's style, so only the
+                // element's own box moves; the text moves with it.
+                if d.kind != Kind::Text
+                    && matches!(d.style.position, Position::Relative | Position::Sticky)
+                {
                     let off = offset(cx, v, b);
                     r = [r[0] + off[0], r[1] + off[1]];
                 }

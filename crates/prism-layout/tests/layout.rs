@@ -151,6 +151,21 @@ fn absolute_and_relative() {
 }
 
 #[test]
+fn text_moves_once_with_its_relative_inline() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p style='margin:0'><a id=a style='position:relative;top:38px;left:4px'>Donate</a></p>"
+        ),
+        false,
+    );
+    let a = rect(&dom, &page, "#a");
+    assert_eq!([a[0], a[1]], [4.0, 38.0]);
+    let text = dom.first_child(select(&dom, "#a")[0]).unwrap();
+    let t = page.rect(text).expect("the text has a box");
+    assert_eq!([t[0], t[1]], [4.0, 38.0]);
+}
+
+#[test]
 fn beams_match_one_thread() {
     let mut html = String::from(BASE);
     for i in 0..300 {
