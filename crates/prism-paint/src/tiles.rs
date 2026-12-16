@@ -15,7 +15,6 @@
 //! columns of the items' rectangles, eight at a time, which compilers turn
 //! into SIMD instructions; that is the job's SIMD form.
 
-use crate::color::Rgba;
 use crate::list::{DisplayList, ItemKind};
 use crate::svg::Seg;
 use prism_core::{Beam, Kind, Policy, Priority, Router, Timings, Topology};
@@ -254,40 +253,6 @@ impl Tiles {
     pub fn items(&self, t: u32) -> &[u32] {
         let t = t as usize;
         &self.items[self.starts[t] as usize..self.starts[t + 1] as usize]
-    }
-
-    /// The one color tile `t` is, when its last item is an opaque fill
-    /// that covers it whole and is drawn as it is: in no see-through,
-    /// moved or fixed group, and inside its groups' clips. Nothing under
-    /// that fill shows, so the tile needs only filling, not drawing.
-    pub fn solid(&self, t: u32) -> Option<Rgba> {
-        let &last = self.items(t).last()?;
-        let w = read(&self.work);
-        let list = &*w.list;
-        let item = list.items.get(last as usize)?;
-        let ItemKind::Fill(color) = item.kind else {
-            return None;
-        };
-        let [x, y, width, height] = self.rect(t);
-        let covers = |r: [f32; 4]| {
-            r[0] <= x && r[1] <= y && r[0] + r[2] >= x + width && r[1] + r[3] >= y + height
-        };
-        if color[3] != 255 || !covers(item.rect) {
-            return None;
-        }
-        let mut g = item.group;
-        while let Some(group) = list.groups.get(g as usize) {
-            let plain = group.opacity >= 1.0
-                && group.transform.is_none()
-                && group.motion.is_none()
-                && !group.fixed
-                && group.clip.is_none_or(covers);
-            if !plain {
-                return None;
-            }
-            g = group.parent;
-        }
-        Some(color)
     }
 }
 
