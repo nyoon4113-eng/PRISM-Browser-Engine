@@ -1,0 +1,19 @@
+# Reads thousands of random, broken HTML pages with PRISM and with
+# html5ever, the reader Servo uses, and counts how often the two trees
+# agree. It is its own workspace, so PRISM never depends on html5ever.
+# CI runs it on Linux: see .github/workflows/ci.yml.
+[package]
+name = "html-check"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+prism-dom = { path = "../../crates/prism-dom" }
+prism-html5lib = { path = "../html5lib" }
+# Pinned so the numbers stay comparable.
+html5ever = "=0.40.1"
+markup5ever_rcdom = "=0.40.1"

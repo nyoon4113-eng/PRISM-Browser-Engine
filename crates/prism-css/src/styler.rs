@@ -22,6 +22,7 @@
 
 use crate::bloom::{self, Bloom};
 use crate::cascade::Cascade;
+use crate::hints;
 use crate::props::Prop;
 use crate::sheet::{Decl, Declarations, Sheet};
 use crate::style::{ComputedStyle, Env};
@@ -79,6 +80,8 @@ struct Shared {
 struct State {
     /// The page, moved in for the length of a pass.
     dom: Dom,
+    /// The page's atoms for presentational hints, found anew each pass.
+    hint_atoms: hints::Atoms,
     cascade: Cascade,
     /// The user-agent sheet, read once for the viewport width it was read
     /// at, since it never changes.
@@ -147,11 +150,12 @@ thread_local! {
 static PASSES: AtomicU64 = AtomicU64::new(1);
 
 struct Cached {
-    /// The parent style, matched rules and `style=""` text, to check that
-    /// a hit is real.
+    /// The parent style, matched rules, `style=""` text and hints, to
+    /// check that a hit is real.
     parent: Arc<ComputedStyle>,
     matched: Vec<u32>,
     inline: Box<str>,
+    hints: Box<str>,
     style: Arc<ComputedStyle>,
     hash: u64,
 }
@@ -203,6 +207,7 @@ impl Styler {
         let shared = Arc::new(Shared {
             state: RwLock::new(State {
                 dom: Dom::new(),
+                hint_atoms: hints::Atoms::default(),
                 cascade: Cascade::default(),
                 ua: None,
                 env,
@@ -342,6 +347,13 @@ impl Styler {
                 let parent_stale = dom.parent(n).is_some_and(|p| dom.dirty(p) & STYLE != 0);
                 let moved = dom.style(n).is_none() || parent_stale;
                 seeds.push((n, moved));
+                // A table's `cellpadding` and `border` are hints for its cells.
+                if dom.name(n) == "table" {
+                    let cells = dom
+                        .descendants(n)
+                        .filter(|&c| matches!(dom.name(c), "td" | "th"));
+                    seeds.extend(cells.map(|c| (c, false)));
+                }
                 let names = st.cascade.outer_names(n, dom);
                 let reached = st.cascade.reached(n, dom, &st.outer[n.index()], &names);
                 if names != st.outer[n.index()] {
@@ -402,6 +414,7 @@ impl Styler {
             let mut st = self.write();
             st.pass = PASSES.fetch_add(1, Ordering::Relaxed);
             std::mem::swap(&mut st.dom, dom);
+            st.hint_atoms = hints::Atoms::new(&st.dom);
         }
         // Subtrees to style whole, once all the levels above them are done.
         let mut subtrees = Vec::new();
@@ -551,24 +564,24 @@ impl Worker {
     ) {
         let filter = filter_of(ancestors, el, &st.dom);
         let outer = st.cascade.outer_names(el, &st.dom);
-        let (style, hash, shared) =
-            match self.recent.iter().find(|c| st.can_share(c, el, ancestors)) {
-                Some(c) => (c.style.clone(), c.hash, true),
-                None => {
-                    let (style, hash) =
-                        st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
-                    if self.recent.len() == SHARE_CANDIDATES {
-                        self.recent.remove(0);
-                    }
-                    self.recent.push(Candidate {
-                        node: el,
-                        style: style.clone(),
-                        hash,
-                        tested: self.tested.clone(),
-                    });
-                    (style, hash, false)
+        let share = |c: &&Candidate| st.can_share(c, el, ancestors);
+        let (style, hash, shared) = match self.recent.iter().find(share) {
+            Some(c) => (c.style.clone(), c.hash, true),
+            None => {
+                let (style, hash) =
+                    st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                if self.recent.len() == SHARE_CANDIDATES {
+                    self.recent.remove(0);
                 }
-            };
+                self.recent.push(Candidate {
+                    node: el,
+                    style: style.clone(),
+                    hash,
+                    tested: self.tested.clone(),
+                });
+                (style, hash, false)
+            }
+        };
         self.out.push(Styled {
             node: el,
             style,
@@ -645,10 +658,16 @@ impl State {
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
         let matched = self.cascade.matched(el, dom, ancestors, tested);
+        let hints = hints::of(dom, el, &self.hint_atoms);
+        let hint_decls = match hints.as_str() {
+            "" => Declarations(Vec::new()),
+            text => Declarations::parse(text),
+        };
         let compute = |matched: &[u32], inline: &[Decl]| {
-            let declared = self.cascade.values(matched, inline);
+            let (declared, customs) = self.cascade.values(matched, &hint_decls.0, inline);
             let style = Arc::new(ComputedStyle::compute(
                 &declared,
+                &customs,
                 parent_style,
                 root,
                 &self.env,
@@ -665,9 +684,12 @@ impl State {
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
         let text = dom.attr(el, "style").unwrap_or("");
-        let key = hash_of(&(parent_hash, &matched, text));
+        let key = hash_of(&(parent_hash, &matched, text, &hints));
         let hit = |c: &&Cached| {
-            equal(&c.parent, parent_style) && c.matched == matched && *c.inline == *text
+            equal(&c.parent, parent_style)
+                && c.matched == matched
+                && *c.inline == *text
+                && *c.hints == *hints
         };
         if let Some(c) = cache.hits.get(&key).filter(hit) {
             return (c.style.clone(), c.hash);
@@ -686,6 +708,7 @@ impl State {
             parent: parent_style.clone(),
             matched,
             inline: text.into(),
+            hints: hints.as_str().into(),
             style: style.clone(),
             hash,
         });

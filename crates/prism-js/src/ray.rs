@@ -327,15 +327,15 @@ fn rereads(insts: &[Inst], landings: &[usize]) -> Vec<usize> {
 }
 
 /// One decoded instruction.
-struct Inst {
-    pc: usize,
-    op: Op,
+pub(crate) struct Inst {
+    pub pc: usize,
+    pub op: Op,
     /// Operands, in table order, with jumps already turned into targets.
-    args: Vec<i64>,
-    target: Option<usize>,
+    pub args: Vec<i64>,
+    pub target: Option<usize>,
 }
 
-fn decode(func: &Func) -> Vec<Inst> {
+pub(crate) fn decode(func: &Func) -> Vec<Inst> {
     let end = func.code.len() - WINDOW;
     let mut out = Vec::new();
     let mut pc = 0;
@@ -431,6 +431,10 @@ struct Region {
     /// elements (r12) and length (r13, and as a number in xmm `3 +
     /// regs.len()`) are loaded once on the way in.
     array: Option<i64>,
+    /// Registers that only ever hold whole numbers (checked on the way
+    /// in, and written in the loop only by LoadInt or by adding or taking
+    /// away 1), so reading an element with one needs no fraction check.
+    whole: Vec<i64>,
     /// For each place a jump can land: the xmm registers read there
     /// before they are written (only those must hold numbers on the way in).
     live: Vec<(usize, Vec<i64>)>,
@@ -536,8 +540,18 @@ fn regions(func: &Func, insts: &[Inst], consts: &[(i64, u64)], landings: &[usize
         if !counted || regs.len() + array.is_some() as usize > REGION_REGS {
             continue;
         }
+        let whole = (regs.iter().filter(|x| x.1.is_none()).map(|x| x.0))
+            .filter(|&r| {
+                body.iter().zip(&all).all(|(i, u)| {
+                    u.val_out != Some(r)
+                        && (u.num_out != Some(r)
+                            || matches!(i.op, Op::LoadInt | Op::IncJmpLt)
+                            || matches!(i.op, Op::Inc | Op::Dec) && i.args[1] == r)
+                })
+            })
+            .collect();
         let live = live_in(&body, &all, &regs, landings);
-        out.push(Region { start, end, regs, array, live, stubs: Vec::new() });
+        out.push(Region { start, end, regs, array, whole, live, stubs: Vec::new() });
     }
     out
 }
@@ -645,6 +659,12 @@ struct Asm {
     /// In a register loop: the last value written to this object's slot
     /// (register, slot offset), kept in this spare xmm register.
     kept: Option<(i64, u32, u8)>,
+    /// In a register loop: registers that cannot hold a NaN in the
+    /// processor's form since the last landing. They were read from memory
+    /// (always one form), or made from such a number by adding or taking
+    /// away a finite constant, which turns no number into a new NaN and
+    /// passes a NaN through unchanged. Writing one needs no NaN fix.
+    plain: Vec<i64>,
 }
 
 impl Asm {
@@ -723,6 +743,19 @@ impl Asm {
     fn region_inst(&mut self, func: &Func, i: &Inst) {
         use Op::*;
         let (a, pc) = (&i.args, i.pc);
+        let plain = |r: i64| self.plain.contains(&r) || self.consts.iter().any(|c| c.0 == r);
+        let finite =
+            |r: i64| self.consts.iter().any(|c| c.0 == r && f64::from_bits(c.1).is_finite());
+        let (out, mut made_plain) = match i.op {
+            LoadInt | LoadNum | GetElem => (Some(a[0]), true),
+            GetProp => (Some(a[0]), true),
+            Mov => (Some(a[0]), plain(a[1])),
+            Inc | Dec => (Some(a[0]), plain(a[1])),
+            IncJmpLt => (Some(a[0]), plain(a[0])),
+            Add | Sub => (Some(a[0]), finite(a[1]) && plain(a[2]) || finite(a[2]) && plain(a[1])),
+            Mul | Div => (Some(a[0]), false),
+            _ => (None, false),
+        };
         let arith = |op: Op| match op {
             Add | Inc => 0x58,
             Sub | Dec => 0x5C,
@@ -787,17 +820,14 @@ impl Asm {
             IncJmpLt => {
                 let va = self.xmm(a[0]).expect("a number register");
                 let vb = self.num_in(a[1], 1, pc);
-                // The new a goes to xmm0 first: running out of fuel leaves
-                // to Glow with a unchanged, and Glow redoes the instruction.
+                // The old a stays in xmm0: running out of fuel puts it back
+                // and leaves to Glow, which redoes the whole instruction.
                 self.movapd(0, va);
-                self.sse(0x58, 0, 2);
-                self.ucomisd(vb, 0);
+                self.sse(0x58, va, 2);
+                self.ucomisd(vb, va);
                 let done = self.forward(Some(0x86)); // jbe: done
-                self.fuel(pc);
-                self.movapd(va, 0);
-                self.jmp(Target::Pc(i.target.expect("target")));
+                self.region_turn(pc, i.target.expect("target"), Some(va));
                 self.here(done);
-                self.movapd(va, 0);
             }
             GetProp if func.atoms[a[2] as usize] == crate::heap::A_LENGTH => {
                 let len = 3 + self.region.as_ref().map_or(0, |g| g.regs.len() as u8);
@@ -813,10 +843,12 @@ impl Asm {
             GetElem => {
                 let k = self.num_in(a[2], 0, pc);
                 self.bytes(&[0xF2, 0x48 | (k >> 3), 0x0F, 0x2C, 0xC0 | (k & 7)]); // cvttsd2si rax, xmmk
-                self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
-                self.ucomisd(1, k); // a whole number?
-                self.jcc(0x85, Target::Exit(pc));
-                self.jcc(0x8A, Target::Exit(pc)); // jp: NaN
+                if !self.region.as_ref().is_some_and(|g| g.whole.contains(&a[2])) {
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
+                    self.ucomisd(1, k); // a whole number?
+                    self.jcc(0x85, Target::Exit(pc));
+                    self.jcc(0x8A, Target::Exit(pc)); // jp: NaN
+                }
                 self.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13: below the length (and not negative)?
                 self.jcc(0x83, Target::Exit(pc));
                 self.bytes(&[0x49, 0x8B, 0x04, 0xC4]); // mov rax, [r12 + rax*8]
@@ -854,16 +886,30 @@ impl Asm {
                 if i.op == GetProp {
                     match (kept, self.xmm(a[0])) {
                         // The value just written is still in a spare register.
-                        (Some((o, k, x)), Some(d)) if o == obj && k == off => self.movapd(d, x),
+                        (Some((o, k, x)), Some(d)) if o == obj && k == off => {
+                            self.movapd(d, x);
+                            made_plain = false;
+                        }
+                        // A number field goes straight into its register,
+                        // checked in memory (no trip through rax).
+                        (_, Some(d)) => {
+                            self.cmp_mem(8, 10, 8 * off as i64); // cmp r8, the field
+                            self.jcc(0x86, Target::Exit(pc)); // jbe: not a number
+                            self.movsd_mem(false, d, 10, 8 * off as i64);
+                        }
                         _ => {
                             self.load(0, 10, 8 * off as i64);
                             self.value_out(a[0], pc);
                         }
                     }
                 } else if let Some(x) = self.xmm(a[2]) {
-                    self.movq_rax(x);
-                    self.canonical_nan(x, false);
-                    self.store(10, 8 * off as i64, 0);
+                    if self.plain.contains(&a[2]) {
+                        self.movsd_mem(true, x, 10, 8 * off as i64);
+                    } else {
+                        self.movq_rax(x);
+                        self.canonical_nan(x, false);
+                        self.store(10, 8 * off as i64, 0);
+                    }
                     let g = self.region.as_ref().expect("in a register loop");
                     let spare = 3 + g.regs.len() as u8 + g.array.is_some() as u8;
                     if self.rereads.contains(&pc) && spare <= 15 {
@@ -876,6 +922,12 @@ impl Asm {
                 }
             }
             _ => unreachable!("register loops hold only the instructions `uses` knows"),
+        }
+        if let Some(r) = out {
+            self.plain.retain(|&p| p != r);
+            if made_plain {
+                self.plain.push(r);
+            }
         }
     }
     /// Register `r` = the value in rax: kept as it is in memory, or in an
@@ -908,6 +960,13 @@ impl Asm {
             self.bytes(&[0x40 | (a >> 3) << 2 | (b >> 3)]);
         }
         self.bytes(&[0x0F, 0x2E, 0xC0 | (a & 7) << 3 | (b & 7)]);
+    }
+    /// movsd xmm`x`, [base + disp], or with `store` the other way round.
+    fn movsd_mem(&mut self, store: bool, x: u8, base: u8, disp: i64) {
+        self.bytes(&[0xF2]);
+        self.rex(false, x, base);
+        self.bytes(&[0x0F, if store { 0x11 } else { 0x10 }]);
+        self.mem(x, base, disp);
     }
     /// movapd xmm`d`, xmm`s`.
     fn movapd(&mut self, d: u8, s: u8) {
@@ -957,6 +1016,14 @@ impl Asm {
                     self.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
                     self.jcc(0x83, Target::Exit(*pc)); // jae: not a number
                 }
+                if live.contains(&r) && g.whole.contains(&r) {
+                    self.rax_to_xmm(1);
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC9]); // cvttsd2si rcx, xmm1
+                    self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC1]); // cvtsi2sd xmm0, rcx
+                    self.ucomisd(0, 1);
+                    self.jcc(0x85, Target::Exit(*pc)); // jne: not whole
+                    self.jcc(0x8A, Target::Exit(*pc)); // jp: NaN
+                }
                 self.rax_to_xmm(3 + k as u8);
             }
             if let Some(arr) = g.array {
@@ -989,6 +1056,7 @@ impl Asm {
     fn forget_regs(&mut self) {
         (self.mirror, self.rax_is, self.rax_next) = (None, None, None);
         (self.redo, self.redo_next, self.kept) = (None, None, None);
+        self.plain.clear();
     }
     /// Ends the register loop: falling out writes the registers back, and
     /// so does each stub that a jump out of the loop goes through.
@@ -1102,23 +1170,32 @@ impl Asm {
     /// A loop turn: spends one unit of fuel the way Glow's safepoint does,
     /// or leaves to Glow at `pc` when none is left (Glow then stops).
     fn fuel(&mut self, pc: usize) {
-        if self.region.is_some() {
-            // In a register loop the fuel is in r9 (written back on the way out).
-            self.bytes(&[0x4D, 0x85, 0xC9]); // test r9, r9
-            self.jcc(0x84, Target::Exit(pc)); // je
-            self.bytes(&[0x49, 0xFF, 0xC9]); // dec r9
-            return;
-        }
         self.bytes(&[0x48, 0x83, 0x3E, 0x00]); // cmp qword [rsi], 0
         self.jcc(0x84, Target::Exit(pc)); // je
         self.bytes(&[0x48, 0xFF, 0x0E]); // dec qword [rsi]
     }
     /// A jump to `t`; a backward one is a loop turn and spends fuel.
     fn jump_from(&mut self, pc: usize, t: usize) {
+        if t < pc && self.region.is_some() {
+            return self.region_turn(pc, t, None);
+        }
         if t < pc {
             self.fuel(pc);
         }
         self.jmp(Target::Pc(t));
+    }
+    /// A loop turn in a register loop, where the fuel is in r9 (written
+    /// back on the way out): spends one unit and jumps back to `t`. With
+    /// none left it puts xmm register `undo` back from xmm0 and leaves to
+    /// Glow at `pc`, which then stops.
+    fn region_turn(&mut self, pc: usize, t: usize, undo: Option<u8>) {
+        self.bytes(&[0x49, 0x83, 0xE9, 0x01]); // sub r9, 1
+        self.jcc(0x83, Target::Pc(t)); // jae: there was some
+        self.bytes(&[0x49, 0xFF, 0xC1]); // inc r9: back to 0
+        if let Some(v) = undo {
+            self.movapd(v, 0);
+        }
+        self.jmp(Target::Exit(pc));
     }
 
     /// Machine code for one instruction.
@@ -1863,7 +1940,7 @@ extern "C" fn get_length(
 
 /// Memory that can hold and run machine code.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-mod exec {
+pub(crate) mod exec {
     unsafe extern "C" {
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
         fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
@@ -1917,7 +1994,7 @@ mod exec {
 
 /// Other systems: no Ray code yet, so Glow runs everything.
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-mod exec {
+pub(crate) mod exec {
     pub struct Code;
 
     impl Code {

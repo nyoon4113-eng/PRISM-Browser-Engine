@@ -10,7 +10,7 @@ mod common;
 use prism_js::{BufferHost, Engine, Options, TrailFile, TrailLevel, Value, record, replay};
 
 /// Runs `src` and returns what it printed (and how it ended) and how many
-/// times Ray ran. `warm_up: 0` lets Ray compile every loop at once.
+/// times machine code ran (Ray blocks and Focus calls). `warm_up: 0` lets Ray compile every loop at once.
 fn run(src: &str, ray: bool, fuel: u64) -> (String, u64) {
     run_warm(src, ray, fuel, 0)
 }
@@ -25,7 +25,7 @@ fn run_warm(src: &str, ray: bool, fuel: u64, warm_up: u32) -> (String, u64) {
         Err(e) => format!("{e}\n"),
     };
     let out = host.out.borrow().clone() + &end;
-    (out, vm.ray_runs())
+    (out, vm.ray_runs() + vm.focus_runs())
 }
 
 /// Did Ray run? Ray makes machine code only on x86-64 Linux; elsewhere
@@ -102,6 +102,11 @@ fn ray_spends_fuel_exactly_like_glow() {
         let (ray, _) = run(src, true, fuel);
         assert_eq!(ray, glow, "fuel {fuel}");
     }
+    // Running out on every possible turn of a short loop, the last included.
+    let short = "let t = 0; for (let i = 0; i < 12; i++) t = t + i; console.log(t)";
+    for fuel in 0..30 {
+        assert_eq!(run(short, true, fuel).0, run(short, false, fuel).0, "fuel {fuel}");
+    }
 }
 
 #[test]
@@ -146,6 +151,12 @@ fn property_loops_match_glow() {
         // `length` on things that are not arrays.
         "const o = { length: 3 }; let n = 0; for (let i = 0; i < o.length; i++) n++; console.log(n)",
         "const s = 'abcd'; let n = 0; for (let i = 0; i < s.length; i++) n++; console.log(n)",
+        // Indexes that are not whole numbers, or not always.
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0.5; i < a.length; i++) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = -2; i < a.length; i++) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0; i < a.length; i += 1.5) s = s + a[i]; console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = 0; i < a.length; i++) { s = s + a[i]; if (s > 5) i = i - 0.5 } console.log(s)",
+        "const a = [1, 2, 3, 4]; let s = 0; for (let i = -0; i < a.length; i++) s = s + a[i]; console.log(s)",
     ];
     for src in cases {
         let (glow, _) = run(src, false, u64::MAX);
@@ -160,9 +171,36 @@ fn property_loops_match_glow() {
 }
 
 #[test]
+fn whole_number_indexes_stay_exact() {
+    // Rounds of whole indexes first, then the same loops get a fractional,
+    // negative or -0 start, a step that is not 1, or a change halfway.
+    let src = "const a = [1, 2, 3, 4, 5]; let out = '';
+               const starts = [0, 0, 0, 0, 0, 0, 0, 0, 0.5, -2, -0, 2, 0, 1.5];
+               for (let r = 0; r < starts.length; r++) {
+                 const st = starts[r], step = r < 12 ? 1 : 1.5, n = r === 13 ? 5 : 100;
+                 let s = 0; for (let i = st; i < a.length; i++) s = s + a[i];
+                 let s2 = 0; for (let i = 0; i < a.length; i = i + step) s2 = s2 + a[i];
+                 let s3 = 0; for (let i = 0; i < a.length; i++) { s3 = s3 + a[i]; if (s3 > n) i = i - 0.5 }
+                 out = out + s + ',' + s2 + ',' + s3 + ' ';
+               }
+               console.log(out)";
+    let (glow, _) = run(src, false, u64::MAX);
+    assert!(
+        glow.contains(" NaN,15,15 NaN,15,15 15,15,15 12,15,15 15,NaN,15 NaN,NaN,NaN"),
+        "{glow}"
+    );
+    for warm in [0, 5, 20] {
+        let (ray, runs) = run_warm(src, true, u64::MAX, warm);
+        assert_eq!(ray, glow, "warm_up {warm}");
+        assert!(ran(runs));
+    }
+}
+
+#[test]
 fn calls_from_ray_match_glow() {
     let cases = [
-        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(20))",
+        // Focus code takes plain fib; reading `k.v` keeps this one in Ray.
+        "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(20))",
         // A callee that leaves Ray halfway (a string appears).
         "function f(n, s) { return n < 3 ? n + s : f(n - 1, s) + 1 } console.log(f(8, 'x'))",
         // A throw deep inside Ray calls, caught by Glow code outside.
@@ -190,7 +228,7 @@ fn calls_from_ray_match_glow() {
 
 #[test]
 fn calls_spend_fuel_and_trail_like_glow() {
-    let src = "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(15))";
+    let src = "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(15))";
     for fuel in [0, 1, 5, 100, 999, 1500] {
         let (glow, _) = run(src, false, fuel);
         let (ray, _) = run(src, true, fuel);
@@ -316,7 +354,7 @@ fn ray_after_a_warm_up_matches_glow() {
         "const ps = []; for (let i = 0; i < 300; i++) ps.push(i < 150 ? { a: i } : { b: 1, a: i });
          function work(ps) { let s = 0; for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.a; p.a = p.a + 1 } return s }
          let t = 0; for (let r = 0; r < 10; r++) t = t + work(ps); console.log(t, ps[3].a, ps[200].a)",
-        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(18))",
+        "var k = { v: 0 }; function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) + k.v } console.log(fib(18))",
         "var g = 3; function h(n) { return n < 1 ? g : h(n - 1) + g } let s = 0;
          for (let i = 0; i < 400; i++) { if (i > 200) g = 5; s = s + h(3) } console.log(s)",
     ];
@@ -392,6 +430,9 @@ fn register_loops_over_properties_stay_exact() {
         // A field that stops holding a number, then a number element.
         "let s = 0; let t = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = 'q'; if (r == 36) ps[9] = 5;
            for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x; t = t + 1 } } console.log(s, t)",
+        // A field that becomes undefined (the first value that is no number).
+        "let s = 0; for (let r = 0; r < 40; r++) { if (r == 30) ps[7].x = undefined;
+           for (let i = 0; i < ps.length; i++) { const p = ps[i]; s = s + p.x } if (r == 30) console.log(s) }",
         // NaN, -0 and huge numbers written into fields from registers.
         "let z = 0; for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) { const p = ps[i]; p.hits = (i - i) / z; p.y = (0 - 1) * z * i; p.x = p.x * 1e300 }
          const k = {}; k[ps[3].hits] = 1; console.log(ps[3].hits, ps[3].hits !== ps[3].hits, k.NaN, 1 / ps[3].y, ps[3].x)",
@@ -476,6 +517,35 @@ fn trails_replay_property_loops_with_ray() {
     assert_eq!(with_ray, without);
     let saved = TrailFile::from_bytes(&with_ray.to_bytes()).expect("reads back");
     replay(src, &saved).expect("replays");
+}
+
+#[test]
+fn register_loops_store_one_nan_after_plain_math() {
+    // Adding a finite constant to a number read from memory cannot make a
+    // new NaN, so such a write skips the NaN fix. Each line here makes a
+    // NaN some other way, which must still be stored in the one form.
+    let lines = [
+        "p.v = p.n + 1e309",
+        "p.v = p.big - p.big",
+        "p.v = p.big * p.zero",
+        "w = (i - i) / z; let t = w; p.v = t",
+        "p.u = (i - i) / z; p.v = p.u + 1",
+        "if (i >= 150) w = (i - i) / z; else w = p.n; p.v = w",
+        "p.v = 1e309 - p.big",
+        "w = (i - i) / z; w++; p.v = w",
+    ];
+    for line in lines {
+        let src = format!(
+            "const ps = []; for (let i = 0; i < 300; i++) ps.push({{ v: 0, u: 0, n: -1e309, big: 1e309, zero: 0 }});
+             let z = 0; let w = 1;
+             for (let r = 0; r < 40; r++) for (let i = 0; i < ps.length; i++) {{ const p = ps[i]; {line} }}; ps[200].v"
+        );
+        let opts = Options { warm_up: 400, ..Options::default() };
+        let (mut vm, _) = common::engine(opts);
+        let v = vm.run(&src).expect("runs");
+        assert_eq!(v, Value::num(f64::NAN), "{line}");
+        assert!(ran(vm.ray_runs()), "{line}");
+    }
 }
 
 #[test]

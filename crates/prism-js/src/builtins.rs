@@ -137,11 +137,24 @@ natives! {
         let find = flat_string(vm, arg(a, 0))?;
         vm.spend(s.len() * find.len().max(1))?;
         let from = integer(vm.to_number(arg(a, 1))?).clamp(0.0, s.len() as f64) as usize;
-        // Look for the first unit with a plain scan, and compare the rest only
-        // where it matches: much cheaper than comparing at every position.
-        let hit = match find.split_first() {
-            None => Some(from),
-            Some((&c, rest)) => (from..s.len()).find(|&i| s[i] == c && s[i + 1..].starts_with(rest)),
+        let hit = match *find {
+            [] => Some(from),
+            [c] => (from..s.len()).find(|&i| s[i] == c),
+            [c, d, ..] => {
+                // Test 16 places at a time for the first two units (the
+                // compiler turns this into vector code), and compare the
+                // whole text only inside a block where they match.
+                let (mut i, mut hit) = (from, None);
+                while hit.is_none() && i + 1 < s.len() {
+                    let end = (i + 16).min(s.len() - 1);
+                    let pairs = s[i..end].iter().zip(&s[i + 1..=end]);
+                    if pairs.fold(false, |m, (&x, &y)| m | (x == c) & (y == d)) {
+                        hit = (i..end).find(|&k| s[k..].starts_with(&find));
+                    }
+                    i = end;
+                }
+                hit
+            }
         };
         Ok(Value::num(hit.map_or(-1.0, |i| i as f64)))
     };

@@ -78,9 +78,21 @@ fn cross_align(container: &BoxStyle, item: &BoxStyle) -> Align {
         Align::Normal | Align::Auto => Align::Stretch,
         Align::FlexStart | Align::Legacy | Align::Left => Align::Start,
         Align::FlexEnd | Align::Right => Align::End,
-        Align::LastBaseline => Align::End,
         a => a,
     }
+}
+
+/// Whether the item's cross alignment is one that follows the flex
+/// direction (`flex-start`, `stretch`, ...) rather than the text's.
+fn flex_relative(container: &BoxStyle, item: &BoxStyle) -> bool {
+    let a = match item.align_self {
+        Align::Auto => container.align_items,
+        a => a,
+    };
+    !matches!(
+        a,
+        Align::Start | Align::End | Align::Baseline | Align::LastBaseline | Align::Legacy
+    )
 }
 
 /// One item while its main size is worked out. Sizes are of the content
@@ -117,7 +129,17 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
     } else {
         o.margin[1] + o.margin[3]
     };
-    let content = if column { (o.h - bp).max(0.0) } else { o.max };
+    // A column item's content height, not counting a `height` it sets.
+    let natural = match o.natural_h.is_nan() || s.height == Size::Auto {
+        true => o.h - bp,
+        false => o.natural_h,
+    };
+    // An `aspect-ratio` carries the item's width over to its content height.
+    let natural = match crate::layout::box_ratio(cx, c) {
+        Some((r, [ox, oy])) if column => (o.content_w() + ox) / r - oy,
+        _ => natural,
+    };
+    let content = if column { natural.max(0.0) } else { o.max };
     let content_min = if column { content } else { o.min };
     let border_box = |x: f32| if s.border_box { (x - bp).max(0.0) } else { x };
     let (size, min_size, max_size) = if column {
@@ -146,7 +168,7 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
     .unwrap_or(content);
     let max = resolve(max_size).unwrap_or(f32::INFINITY);
     let min = match min_size {
-        Size::Auto if s.clips => 0.0,
+        Size::Auto if s.scrolls[column as usize] => 0.0,
         Size::Auto => {
             let auto = specified.map_or(content_min, |w| w.min(content_min));
             auto.min(max)
@@ -299,11 +321,13 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             && !wraps(s);
         let fit = if stretch { Fit::Fill } else { Fit::Shrink(cbw) };
         set_width(cx, v, c, cbw, cbh, fit);
+        // Flex items keep the margins they set: the flow's rule that the
+        // end margin takes what is left does not apply, and auto ones are
+        // worked out later.
+        let (margin, _, _) = crate::layout::sides(cx, c, cbw);
         let o = v.set(c);
-        for i in 0..4 {
-            if st.margin[i].is_none() {
-                o.margin[i] = 0.0;
-            }
+        for (i, m) in margin.into_iter().enumerate() {
+            o.margin[i] = if st.margin[i].is_none() { 0.0 } else { m };
         }
         if column {
             // Percentage heights look at the container's height.
@@ -432,28 +456,41 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     // Cross sizes of lines.
     let mut line_cross = Vec::with_capacity(d.lines.len());
     let mut line_base = Vec::with_capacity(d.lines.len());
+    // How far below the shared last baseline each line reaches.
+    let mut line_last = Vec::with_capacity(d.lines.len());
     for line in &d.lines {
         let (mut size, mut above, mut below) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut last_above, mut last_below) = (0.0f32, 0.0f32);
         for &c in &d.items[line.start as usize..line.end as usize] {
             let o = v.get(c);
             let st = cx.style(c);
-            if !column && cross_align(s, st) == Align::Baseline && !o.baseline.is_nan() {
+            let align = cross_align(s, st);
+            if !column && align == Align::Baseline && !o.baseline.is_nan() {
                 let a = o.margin[0] + o.baseline;
                 above = above.max(a);
                 below = below.max(o.outer_h() - a);
+            } else if !column && align == Align::LastBaseline && !o.last_baseline.is_nan() {
+                let a = o.margin[0] + o.last_baseline;
+                last_above = last_above.max(a);
+                last_below = last_below.max(o.outer_h() - a);
             } else if column {
                 size = size.max(o.outer_w());
             } else {
                 size = size.max(o.outer_h());
             }
         }
-        line_cross.push(size.max(above + below));
+        line_cross.push(size.max(above + below).max(last_above + last_below));
+        line_last.push(last_below);
         line_base.push(above);
     }
     let cross_avail = if column { cbw } else { cbh };
     let single = d.lines.len() == 1 && !wraps(s);
     if single && !cross_avail.is_nan() {
         line_cross[0] = cross_avail;
+    } else if single && !column {
+        // A single line keeps within the container's own height limits
+        // (CSS Flexbox 9.4, step 8).
+        line_cross[0] = clamp_height(cx, v, b, line_cross[0], line_cross[0]);
     }
     let total_cross: f32 =
         line_cross.iter().sum::<f32>() + cross_gap * d.lines.len().saturating_sub(1) as f32;
@@ -467,17 +504,37 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 for l in &mut line_cross {
                     *l += add;
                 }
-                Align::Start
+                Align::FlexStart
             }
             a => a,
+        };
+        // `start` and `end` keep their sides when `wrap-reverse` turns the
+        // lines over; only the flex values turn with them.
+        let ac = match (ac, s.flex_wrap == kw::flex_wrap::WRAP_REVERSE) {
+            (Align::Start, true) => Align::End,
+            (Align::End, true) => Align::Start,
+            (a, _) => a,
         };
         (cross_start, cross_between) = distribute(ac, free, d.lines.len());
     }
     let wrap_reverse = s.flex_wrap == kw::flex_wrap::WRAP_REVERSE;
     let main_size = if column { cbh } else { cbw };
     let reverse = s.main_reverse();
+    // Right-to-left text starts a row at the right and a column's cross
+    // axis at the right too.
+    let flip_main = if column { reverse } else { reverse ^ s.rtl };
+    let flip_cross = wrap_reverse ^ (column && s.rtl);
     let mut cross_pos = cross_start;
+    // The container's baselines: those its first (last) line's items share
+    // by baseline alignment, else the start-most (end-most) item's. The
+    // first line is the one that ends up first on the page.
     let (mut baseline, mut last_baseline) = (f32::NAN, f32::NAN);
+    let (mut shared_first, mut shared_last) = (f32::NAN, f32::NAN);
+    let n_lines = d.lines.len();
+    let (first_line, last_line) = match flip_cross {
+        true => (n_lines.saturating_sub(1), 0),
+        false => (0, n_lines.saturating_sub(1)),
+    };
     let order: Vec<usize> = (0..d.lines.len()).collect();
     for &li in &order {
         let line = d.lines[li].clone();
@@ -492,6 +549,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 st.margin[0].is_none() || st.margin[2].is_none()
             };
             let size = if column { st.width } else { st.height };
+            // A `stretch` height the container could not give before now
+            // fills the line instead.
+            let stretches = [st.height, st.min_height, st.max_height].contains(&Size::Stretch);
+            if !column && cbh.is_nan() && stretches {
+                v.set(c).avail_h = lc;
+                let o = v.get(c).clone();
+                let content = (o.h - o.bp()[1]).max(0.0);
+                relayout(cx, v, c, o.w, used_height(cx, v, c, content));
+                continue;
+            }
             if cross_align(s, st) != Align::Stretch || size != Size::Auto || auto_margins {
                 continue;
             }
@@ -541,10 +608,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let jc = match s.justify_content {
             Align::Normal | Align::Stretch => Align::FlexStart,
-            Align::Start | Align::Left if reverse => Align::FlexEnd,
-            Align::End | Align::Right if reverse => Align::FlexStart,
-            Align::Left if column => Align::FlexStart,
-            Align::Right if column => Align::FlexStart,
+            Align::Start if reverse => Align::FlexEnd,
+            Align::End if reverse => Align::FlexStart,
+            Align::Left | Align::Right if column => Align::FlexStart,
+            Align::Left if flip_main => Align::FlexEnd,
+            Align::Left => Align::FlexStart,
+            Align::Right if flip_main => Align::FlexStart,
+            Align::Right => Align::FlexEnd,
             a => a,
         };
         let (start, between) = distribute(jc, free, line_items.len());
@@ -552,7 +622,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         for &c in &line_items {
             let st = cx.style(c);
             let o = v.get(c).clone();
-            let (m_before, m_after) = if column { (0, 2) } else { (3, 1) };
+            // Reversed lines fill from the end, so the end margin leads.
+            let (m_before, m_after) = match (column, flip_main) {
+                (true, false) => (0, 2),
+                (true, true) => (2, 0),
+                (false, false) => (3, 1),
+                (false, true) => (1, 3),
+            };
             let before = if st.margin[m_before].is_none() {
                 auto_each
             } else {
@@ -566,29 +642,50 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             let size = if column { o.h } else { o.w };
             let lead = o.margin[m_before] + before;
             let mut main_at = pos + lead;
-            if reverse {
+            if flip_main {
                 main_at = main_size - main_at - size;
             }
             pos += outer(v, c) + before + after + main_gap + between;
             // Cross axis.
-            let (c_before, c_after) = if column { (3, 1) } else { (0, 2) };
+            // Lines are placed from the cross start; when the cross axis
+            // is turned over, the margin on the end side leads.
+            let (c_before, c_after) = match (column, flip_cross) {
+                (true, false) => (3, 1),
+                (true, true) => (1, 3),
+                (false, false) => (0, 2),
+                (false, true) => (2, 0),
+            };
             let csize = if column { o.w } else { o.h };
             let cfree = lc - csize - o.margin[c_before] - o.margin[c_after];
-            let cross_at = match (st.margin[c_before].is_none(), st.margin[c_after].is_none()) {
+            let auto = (st.margin[c_before].is_none(), st.margin[c_after].is_none());
+            let at = match auto {
                 (true, true) => cfree.max(0.0) / 2.0,
                 (true, false) => cfree.max(0.0),
                 (false, true) => 0.0,
                 (false, false) => match cross_align(s, st) {
-                    Align::End => cfree,
+                    Align::LastBaseline if !column && !o.last_baseline.is_nan() => {
+                        lc - line_last[li] - o.margin[0] - o.last_baseline
+                    }
+                    Align::End | Align::LastBaseline => cfree,
                     Align::Center => cfree / 2.0,
                     Align::Baseline if !column && !o.baseline.is_nan() => {
                         line_base[li] - o.margin[0] - o.baseline
                     }
                     _ => 0.0,
                 },
-            } + o.margin[c_before];
+            };
+            // `wrap-reverse` turns the lines and the flex values over, but
+            // not `start`, `end` or the baselines. (Auto margins are already
+            // the physical ones, as the leading margin follows the flip.)
+            let fixed = auto == (false, false) && !flex_relative(s, st);
+            let at = if wrap_reverse && fixed {
+                cfree - at
+            } else {
+                at
+            };
+            let cross_at = at + o.margin[c_before];
             let mut cross_at = cross_pos + cross_at;
-            if wrap_reverse {
+            if flip_cross {
                 let total = if cross_avail.is_nan() {
                     total_cross
                 } else {
@@ -601,16 +698,29 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             } else {
                 (x0 + main_at, y0 + cross_at)
             };
-            let o2 = v.get(c).clone();
-            if baseline.is_nan() && li == 0 {
-                baseline = y + if o2.baseline.is_nan() {
-                    o2.h
-                } else {
-                    o2.baseline
-                };
+            let o2 = v.get(c);
+            let first = y + if o2.baseline.is_nan() {
+                o2.h
+            } else {
+                o2.baseline
+            };
+            let last = y + o2.last_baseline;
+            let align = cross_align(s, st);
+            if li == first_line {
+                if !column && align == Align::Baseline && !o2.baseline.is_nan() {
+                    shared_first = first;
+                }
+                if reverse || baseline.is_nan() {
+                    baseline = first;
+                }
             }
-            if !o2.last_baseline.is_nan() {
-                last_baseline = y + o2.last_baseline;
+            if li == last_line {
+                if !column && align == Align::LastBaseline && !o2.last_baseline.is_nan() {
+                    shared_last = last;
+                }
+                if !last.is_nan() && (!reverse || last_baseline.is_nan()) {
+                    last_baseline = last;
+                }
             }
             let w = v.set(c);
             w.x = x;
@@ -630,12 +740,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let h = used_height(cx, v, b, content.max(0.0));
     let o = v.set(b);
     o.h = h;
-    o.baseline = baseline;
-    o.last_baseline = if last_baseline.is_nan() {
-        baseline
-    } else {
-        last_baseline
-    };
+    let pick = |shared: f32, item: f32| if shared.is_nan() { item } else { shared };
+    o.baseline = pick(shared_first, baseline);
+    o.last_baseline = pick(shared_last, pick(last_baseline, o.baseline));
     o.mt = Collapse::of(o.margin[0]);
     o.mb = Collapse::of(o.margin[2]);
     o.through = false;

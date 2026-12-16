@@ -242,9 +242,9 @@ impl<'a> Reader<'a> {
         }
         loop {
             match self.next() {
-                Some(Tok::Hash { name, id: true }) => c.id = Some(name.clone()),
+                Some(Tok::Hash { name, id: true }) => c.id = Some(name.boxed()),
                 Some(Tok::Delim('.')) => match self.next()? {
-                    Tok::Ident(class) => c.classes.push(class.clone()),
+                    Tok::Ident(class) => c.classes.push(class.boxed()),
                     _ => return None,
                 },
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
@@ -365,7 +365,7 @@ fn attr_test(toks: &[Tok]) -> Option<AttrTest> {
         Some(_) => return None,
     };
     let value = match input.next()? {
-        Tok::Ident(v) | Tok::Str(v) => v.clone(),
+        Tok::Ident(v) | Tok::Str(v) => v.boxed(),
         _ => return None,
     };
     let ignore_case = match input.next() {
@@ -524,7 +524,10 @@ impl Pseudo {
             Pseudo::Root => dom
                 .parent(el)
                 .is_some_and(|p| dom.kind(p) == NodeKind::Document),
-            Pseudo::Empty => dom.first_child(el).is_none(),
+            // Comments don't count: `<p><!-- x --></p>` is empty.
+            Pseudo::Empty => !dom
+                .children(el)
+                .any(|c| matches!(dom.kind(c), NodeKind::Element | NodeKind::Text)),
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Never => false,

@@ -156,9 +156,64 @@ pub enum Align {
     /// `flex-start` and `flex-end`: follow `flex-direction`.
     FlexStart,
     FlexEnd,
-    /// `self-start` and `self-end`: follow the item's own direction. Same
-    /// as start and end here, where everything is horizontal.
+    /// `legacy`, the starting `justify-items`. (`self-start` and `self-end`
+    /// read as start and end; a grid flips them for an item whose direction
+    /// differs, see [`SELF_JUSTIFY_SELF`].)
     Legacy,
+}
+
+/// `align-content` says `unsafe`.
+pub const UNSAFE_CONTENT: u16 = 1;
+/// `align-self` says `unsafe`.
+pub const UNSAFE_SELF: u16 = 2;
+/// `justify-self` says `unsafe`.
+pub const UNSAFE_JUSTIFY: u16 = 4;
+/// `align-content` says `safe`.
+pub const SAFE_CONTENT: u16 = 8;
+/// `justify-content` says `safe`.
+pub const SAFE_JUSTIFY_CONTENT: u16 = 16;
+/// `justify-items` says `self-start` or `self-end`, which follow each
+/// item's own direction rather than the container's.
+pub const SELF_JUSTIFY_ITEMS: u16 = 32;
+/// `justify-self` says `self-start` or `self-end`.
+pub const SELF_JUSTIFY_SELF: u16 = 64;
+/// `align-items` says `safe`: an item too big for its area keeps to the
+/// start instead of spilling over both edges.
+pub const SAFE_ITEMS: u16 = 128;
+/// `align-self` says `safe`.
+pub const SAFE_SELF: u16 = 256;
+/// `justify-items` says `safe`.
+pub const SAFE_JUSTIFY_ITEMS: u16 = 512;
+/// `justify-self` says `safe`.
+pub const SAFE_JUSTIFY_SELF: u16 = 1024;
+
+/// `bit` if the alignment value `v` is `self-start` or `self-end` by the
+/// property's keyword names `words`, else 0.
+fn self_bit(v: &Value, words: &[&str], bit: u16) -> u16 {
+    match v {
+        Value::Keyword(k)
+            if matches!(
+                words.get((*k & 63) as usize),
+                Some(&("self-start" | "self-end"))
+            ) =>
+        {
+            bit
+        }
+        _ => 0,
+    }
+}
+
+/// `bit` if the alignment value `v` says `unsafe`, else 0.
+fn unsafe_bit(v: &Value, bit: u16) -> u16 {
+    flag_bit(v, prism_css::UNSAFE, bit)
+}
+
+/// `bit` if the alignment value `v` has the keyword flag `flag`, else 0.
+fn flag_bit(v: &Value, flag: u8, bit: u16) -> u16 {
+    match v {
+        Value::Keyword(k) if k & flag != 0 => bit,
+        _ => 0,
+    }
 }
 
 /// Turns an `align-*` / `justify-*` keyword (without the `safe` and
@@ -173,10 +228,11 @@ fn align(v: &Value, words: &[&str]) -> Align {
         "baseline" => Align::Baseline,
         "last baseline" => Align::LastBaseline,
         "center" | "legacy center" => Align::Center,
-        "start" | "self-start" | "flow-start" => Align::Start,
-        "end" | "self-end" | "flow-end" => Align::End,
-        "flex-start" => Align::FlexStart,
-        "flex-end" => Align::FlexEnd,
+        "start" | "self-start" => Align::Start,
+        "end" | "self-end" => Align::End,
+        // `flex-start` is the old name of `flow-start`, and reads as it.
+        "flow-start" => Align::FlexStart,
+        "flow-end" => Align::FlexEnd,
         "left" | "legacy left" => Align::Left,
         "right" | "legacy right" => Align::Right,
         "space-between" => Align::SpaceBetween,
@@ -188,7 +244,7 @@ fn align(v: &Value, words: &[&str]) -> Align {
 }
 
 // The keyword lists of the alignment properties, as in properties.txt.
-const ITEMS: [&str; 13] = [
+const ITEMS: [&str; 11] = [
     "normal",
     "stretch",
     "baseline",
@@ -198,12 +254,10 @@ const ITEMS: [&str; 13] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
 ];
-const SELF: [&str; 14] = [
+const SELF: [&str; 12] = [
     "auto",
     "normal",
     "stretch",
@@ -214,12 +268,10 @@ const SELF: [&str; 14] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
 ];
-const JUSTIFY_ITEMS: [&str; 19] = [
+const JUSTIFY_ITEMS: [&str; 17] = [
     "normal",
     "stretch",
     "baseline",
@@ -229,8 +281,6 @@ const JUSTIFY_ITEMS: [&str; 19] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
     "left",
@@ -240,7 +290,7 @@ const JUSTIFY_ITEMS: [&str; 19] = [
     "legacy right",
     "legacy center",
 ];
-const JUSTIFY_SELF: [&str; 16] = [
+const JUSTIFY_SELF: [&str; 14] = [
     "auto",
     "normal",
     "stretch",
@@ -251,8 +301,6 @@ const JUSTIFY_SELF: [&str; 16] = [
     "end",
     "self-start",
     "self-end",
-    "flex-start",
-    "flex-end",
     "flow-start",
     "flow-end",
     "left",
@@ -269,8 +317,8 @@ const CONTENT: [&str; 12] = [
     "center",
     "start",
     "end",
-    "flex-start",
-    "flex-end",
+    "flow-start",
+    "flow-end",
 ];
 const JUSTIFY_CONTENT: [&str; 12] = [
     "normal",
@@ -281,8 +329,8 @@ const JUSTIFY_CONTENT: [&str; 12] = [
     "center",
     "start",
     "end",
-    "flex-start",
-    "flex-end",
+    "flow-start",
+    "flow-end",
     "left",
     "right",
 ];
@@ -333,6 +381,9 @@ pub struct BoxStyle {
     pub inline: bool,
     pub list_item: bool,
     pub position: Position,
+    /// Has a `transform`, which makes the box the containing block of the
+    /// absolute and fixed boxes inside it, as a positioned box is.
+    pub holds_fixed: bool,
     /// [`LEFT`], [`RIGHT`] or 0.
     pub float: u8,
     /// [`LEFT`] | [`RIGHT`], or 0.
@@ -355,6 +406,9 @@ pub struct BoxStyle {
     pub border_box: bool,
     /// `overflow` is not `visible` (on either axis).
     pub clips: bool,
+    /// The box scrolls (`overflow` is `hidden`, `scroll` or `auto`) along
+    /// x and along y; `clip` cuts off the content without scrolling.
+    pub scrolls: [bool; 2],
     pub font: Font,
     pub line_height: LineHeight,
     pub text_align: u8,
@@ -383,6 +437,9 @@ pub struct BoxStyle {
     pub order: i32,
     pub justify_content: Align,
     pub align_content: Align,
+    /// Which alignments say `unsafe`, so content may move past the start
+    /// edge: [`UNSAFE_CONTENT`], [`UNSAFE_SELF`] and [`UNSAFE_JUSTIFY`].
+    pub unsafe_align: u16,
     pub align_items: Align,
     pub align_self: Align,
     pub justify_items: Align,
@@ -396,6 +453,8 @@ pub struct BoxStyle {
     pub grid_auto_columns: Option<Arc<Grid>>,
     pub grid_auto_rows: Option<Arc<Grid>>,
     pub grid_auto_flow: u8,
+    /// `grid-template-areas`, if any.
+    pub grid_areas: Option<Arc<Grid>>,
     /// Row start, row end, column start, column end. `None` is `auto`.
     pub grid_lines: [Option<Arc<Grid>>; 4],
     // Tables
@@ -508,6 +567,7 @@ impl BoxStyle {
             display: disp,
             inline,
             list_item,
+            holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
                 kw::position::ABSOLUTE => Position::Absolute,
@@ -567,6 +627,16 @@ impl BoxStyle {
             border_box: kw(c.box_sizing()) == kw::box_sizing::BORDER_BOX,
             clips: kw(c.overflow_x()) != kw::overflow_x::VISIBLE
                 || kw(c.overflow_y()) != kw::overflow_y::VISIBLE,
+            scrolls: [
+                !matches!(
+                    kw(c.overflow_x()),
+                    kw::overflow_x::VISIBLE | kw::overflow_x::CLIP
+                ),
+                !matches!(
+                    kw(c.overflow_y()),
+                    kw::overflow_y::VISIBLE | kw::overflow_y::CLIP
+                ),
+            ],
             font: Font {
                 families,
                 size: size_px,
@@ -614,6 +684,17 @@ impl BoxStyle {
             order: number(c.order(), 0.0) as i32,
             justify_content: align(c.justify_content(), &JUSTIFY_CONTENT),
             align_content: align(c.align_content(), &CONTENT),
+            unsafe_align: unsafe_bit(c.align_content(), UNSAFE_CONTENT)
+                | unsafe_bit(c.align_self(), UNSAFE_SELF)
+                | unsafe_bit(c.justify_self(), UNSAFE_JUSTIFY)
+                | flag_bit(c.align_content(), prism_css::SAFE, SAFE_CONTENT)
+                | flag_bit(c.justify_content(), prism_css::SAFE, SAFE_JUSTIFY_CONTENT)
+                | self_bit(c.justify_items(), &JUSTIFY_ITEMS, SELF_JUSTIFY_ITEMS)
+                | self_bit(c.justify_self(), &JUSTIFY_SELF, SELF_JUSTIFY_SELF)
+                | flag_bit(c.align_items(), prism_css::SAFE, SAFE_ITEMS)
+                | flag_bit(c.align_self(), prism_css::SAFE, SAFE_SELF)
+                | flag_bit(c.justify_items(), prism_css::SAFE, SAFE_JUSTIFY_ITEMS)
+                | flag_bit(c.justify_self(), prism_css::SAFE, SAFE_JUSTIFY_SELF),
             align_items: align(c.align_items(), &ITEMS),
             align_self: align(c.align_self(), &SELF),
             justify_items: align(c.justify_items(), &JUSTIFY_ITEMS),
@@ -625,6 +706,7 @@ impl BoxStyle {
             grid_auto_columns: grid(c.grid_auto_columns()),
             grid_auto_rows: grid(c.grid_auto_rows()),
             grid_auto_flow: kw(c.grid_auto_flow()),
+            grid_areas: grid(c.grid_template_areas()),
             grid_lines: [
                 lines(c.grid_row_start()),
                 lines(c.grid_row_end()),
@@ -651,6 +733,7 @@ impl BoxStyle {
             display,
             inline: false,
             list_item: false,
+            holds_fixed: false,
             position: Position::Static,
             float: 0,
             clear: 0,
@@ -666,6 +749,7 @@ impl BoxStyle {
             inset: [None; 4],
             border_box: false,
             clips: false,
+            scrolls: [false; 2],
             font: parent.font.clone(),
             vertical_align: VAlign::Baseline,
             flex_direction: 0,
@@ -676,6 +760,7 @@ impl BoxStyle {
             order: 0,
             justify_content: Align::Normal,
             align_content: Align::Normal,
+            unsafe_align: 0,
             align_items: Align::Normal,
             align_self: Align::Auto,
             justify_items: Align::Legacy,
@@ -687,6 +772,7 @@ impl BoxStyle {
             grid_auto_columns: None,
             grid_auto_rows: None,
             grid_auto_flow: 0,
+            grid_areas: None,
             grid_lines: [None, None, None, None],
             fixed_table: false,
             caption_bottom: parent.caption_bottom,
