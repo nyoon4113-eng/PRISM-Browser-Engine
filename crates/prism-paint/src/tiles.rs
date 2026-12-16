@@ -26,6 +26,13 @@ use std::sync::{Arc, RwLock};
 /// How wide and tall a tile is, in pixels.
 pub const TILE: f32 = 256.0;
 
+/// The most tiles a page keeps, and the most side by side: 16,384 pixels
+/// wide, and over three million tall at 1280 wide. Real pages fit; one
+/// that sizes a box at 1e38 pixels would otherwise list more tiles than
+/// memory holds.
+const MOST_TILES: u32 = 1 << 16;
+const MOST_COLS: u32 = 64;
+
 /// The page's tiles, in rows from the top-left.
 pub struct Tiles {
     cols: u32,
@@ -113,8 +120,11 @@ impl Tiles {
     /// Takes a new display list for the page. Gives how many painted tiles
     /// changed and must be painted again when they are next seen.
     pub fn update(&mut self, list: &Arc<DisplayList>) -> usize {
-        let cols = (list.size[0] / TILE).ceil().max(1.0) as u32;
-        let rows = (list.size[1] / TILE).ceil().max(1.0) as u32;
+        // A page too big to keep is cut down to its top-left: its tiles
+        // number at most MOST_TILES, and a NaN size counts as one tile.
+        let side = |a: f32, most: u32| (a / TILE).ceil().max(1.0).min(most as f32) as u32;
+        let cols = side(list.size[0], MOST_COLS);
+        let rows = side(list.size[1], MOST_TILES / cols);
         let n = list.items.len();
         {
             let mut w = self.work.write().expect("a tile worker panicked");
@@ -333,7 +343,8 @@ fn spans_wide(a: &[f32], len: &[f32], n: u32) -> ([u32; WIDE], [u32; WIDE]) {
         first[k] = ((av[k] * (1.0 / TILE)) as i32).max(0) as u32;
         let q = (av[k] + lv[k]) * (1.0 / TILE);
         let t = q as i32;
-        end[k] = (t + i32::from((t as f32) < q)).clamp(0, n) as u32;
+        // Saturating: a huge q truncates to i32::MAX already.
+        end[k] = t.saturating_add(i32::from((t as f32) < q)).clamp(0, n) as u32;
     }
     (first, end)
 }

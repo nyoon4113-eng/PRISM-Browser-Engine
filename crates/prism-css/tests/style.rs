@@ -701,6 +701,13 @@ fn beams_give_the_same_styles_as_one_thread() {
 }
 
 #[test]
+fn lengths_stay_within_what_layout_can_hold() {
+    let (dom, styler) = page("<p id=a style='width:1e38px;margin-top:-1e30px'>a</p>");
+    assert_eq!(get(&dom, &styler, "a", "width"), "33554428px");
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "-33554428px");
+}
+
+#[test]
 fn cached_styles_never_carry_over_to_a_new_pass() {
     // Both pages match the same rules under the same parents, so only the
     // sheets differ. The second must not reuse the first one's styles.

@@ -868,6 +868,8 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
         }
         Size::MinContent => out.min,
         Size::MaxContent => out.max,
+        // A box with a height and an `aspect-ratio`, like an empty icon,
+        // has the ratio's width in its content sizes already.
         _ if max => out.max,
         _ => out.min,
     };
