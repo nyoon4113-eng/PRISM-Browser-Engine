@@ -160,6 +160,14 @@ name = "prism-core"
 version = "0.0.1"
 
 [[package]]
+name = "prism-css"
+version = "0.0.1"
+dependencies = [
+ "prism-core",
+ "prism-dom",
+]
+
+[[package]]
 name = "prism-dom"
 version = "0.0.1"
 
@@ -168,6 +176,7 @@ name = "prism-turbo"
 version = "0.0.1"
 dependencies = [
  "prism-core",
+ "prism-css",
  "prism-dom",
 ]
 

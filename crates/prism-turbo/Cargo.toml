@@ -8,4 +8,5 @@ authors.workspace = true
 
 [dependencies]
 prism-core = { path = "../prism-core" }
+prism-css = { path = "../prism-css" }
 prism-dom = { path = "../prism-dom" }

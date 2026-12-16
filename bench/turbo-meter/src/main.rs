@@ -21,6 +21,9 @@
 //! 4. **Find what changed after one edit:** PRISM keeps a list of changed
 //!    nodes; html5ever has none, so a host has to walk the whole tree.
 //!
+//! Then the style pack, against Stylo, the style engine of Firefox, Servo
+//! and Blitz (see `style.rs`).
+//!
 //! Each time is the median of `rounds` runs (15 by default), after two
 //! warm-up runs. Both readers run with scripts off. The meter also counts
 //! the elements, text nodes and comments in both trees and says whether
@@ -38,6 +41,9 @@ use html5ever::{ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 use prism_turbo::html::{self, Batch, Counts};
 use prism_turbo::{Dom, Mode};
+
+mod style;
+mod stylo;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -181,6 +187,9 @@ fn main() {
         walk_all / change_list
     );
 
+    out.push('\n');
+    style::section(&pages, rounds, &mut out);
+
     print!("{out}");
     if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
         let _ = std::fs::OpenOptions::new()
@@ -191,7 +200,7 @@ fn main() {
 }
 
 /// Every `.html` file in the folder, by name, with its text.
-fn load(folder: &Path) -> Vec<(String, String)> {
+pub(crate) fn load(folder: &Path) -> Vec<(String, String)> {
     let mut pages: Vec<(String, String)> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -208,7 +217,7 @@ fn load(folder: &Path) -> Vec<(String, String)> {
 }
 
 /// The median time of `rounds` runs, in milliseconds, after two warm-ups.
-fn median(rounds: usize, mut run: impl FnMut()) -> f64 {
+pub(crate) fn median(rounds: usize, mut run: impl FnMut()) -> f64 {
     run();
     run();
     let mut times: Vec<f64> = (0..rounds.max(1))

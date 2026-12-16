@@ -44,6 +44,10 @@ const UA_SHEET: &str = include_str!("ua.css");
 /// How many recent elements each beam remembers for style sharing.
 const SHARE_CANDIDATES: usize = 8;
 
+/// How much sheet text the styler keeps read sheets for, across pages.
+/// Past this, it forgets them all and starts again.
+const SHEET_CACHE_BYTES: usize = 16 << 20;
+
 /// The router's two kinds of job: one level's elements, and whole
 /// subtrees.
 const LEVEL: u16 = 0;
@@ -116,6 +120,12 @@ struct State {
     pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
+    /// Author sheets already read, by a hash of their text and the window
+    /// width, so the next page of a site with the same CSS skips reading
+    /// it. Each keeps its text, to check that a hit is real.
+    parsed: Map<u64, (Box<str>, Sheet)>,
+    /// The bytes of text in `parsed`.
+    parsed_bytes: usize,
 }
 
 /// A recently styled element whose style a look-alike sibling may reuse.
@@ -222,6 +232,8 @@ impl Styler {
                 groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
+                parsed: Map::default(),
+                parsed_bytes: 0,
             }),
             out: Mutex::default(),
         });
@@ -254,11 +266,13 @@ impl Styler {
         self.router.as_mut()
     }
 
-    /// Reads the page's `<style>` elements and styles every element.
+    /// Reads the page's `<style>` elements and styles every element. A
+    /// sheet this styler read before, on this page or an earlier one, at
+    /// the same window width, is not read again.
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let width = self.read().env.viewport.0;
         let texts = sheet_texts(dom, width);
-        let sheets = texts.iter().map(|t| Sheet::parse(t, width)).collect();
+        let sheets = self.write().read_sheets(&texts, width);
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -616,6 +630,33 @@ impl Worker {
 }
 
 impl State {
+    /// Each sheet in `texts`, read at `width`: from the ones kept from
+    /// earlier pages when the text is the same, otherwise read now and kept.
+    fn read_sheets(&mut self, texts: &[String], width: f32) -> Vec<Sheet> {
+        let mut sheets = Vec::with_capacity(texts.len());
+        for text in texts {
+            let key = hash_of(&(text, width.to_bits()));
+            if let Some((kept, sheet)) = self.parsed.get(&key)
+                && **kept == **text
+            {
+                sheets.push(sheet.clone());
+                continue;
+            }
+            let sheet = Sheet::parse(text, width);
+            if self.parsed_bytes + text.len() > SHEET_CACHE_BYTES {
+                self.parsed.clear();
+                self.parsed_bytes = 0;
+            }
+            if text.len() <= SHEET_CACHE_BYTES {
+                self.parsed_bytes += text.len();
+                self.parsed
+                    .insert(key, (text.as_str().into(), sheet.clone()));
+            }
+            sheets.push(sheet);
+        }
+        sheets
+    }
+
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
         self.outer.resize(nodes, Box::default());
