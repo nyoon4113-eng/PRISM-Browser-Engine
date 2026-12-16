@@ -26,8 +26,20 @@ jobs:
           node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji mesa-vulkan-drivers
       - run: cargo build --release -p prism-viewer
-      - name: Compare with Chrome at 1280x800
-        run: node bench/render/bench.mjs --print-pictures
+      - name: Build the base for an A/B run
+        run: |
+          git worktree add /tmp/base ${BASE:-origin/render-speed}
+          cd /tmp/base && git checkout origin/render-bench -- bench crates/prism-viewer
+          cargo build --release -p prism-viewer
+      - name: A/B against Chrome at 1280x800, base then new, twice
+        run: |
+          for i in 1 2; do
+            for side in base new; do
+              v=target/release/prism-viewer; [ $side = base ] && v=/tmp/base/target/release/prism-viewer
+              echo "=== $side run $i"
+              node bench/render/bench.mjs --viewer $v --out out-$side-$i --baseline /nonexistent | grep -vE '^PIC' || true
+            done
+          done
 
   profile:
     runs-on: ubuntu-latest
