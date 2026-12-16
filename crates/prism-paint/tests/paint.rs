@@ -346,6 +346,29 @@ fn lifted_boxes_land_on_screen_as_the_painter_moves_them() {
 }
 
 #[test]
+fn tiles_under_one_opaque_fill_are_solid() {
+    // A teal band over the first row of tiles and half the second, a
+    // see-through one under it, and words in the third tile of the first
+    // row.
+    let p = Painted::new(&format!(
+        "{BASE}<div style='height:{h}px;background:teal'>\
+         <span style='margin-left:{x}px'>Hi</span></div>\
+         <div style='height:{TILE}px;background:green;opacity:0.5'></div>",
+        h = TILE * 1.5,
+        x = TILE * 2.0 + 10.0,
+    ));
+    let mut tiles = Tiles::new(false);
+    tiles.update(&p.list);
+    let cols = (VIEW[0] / TILE).ceil() as u32;
+    assert_eq!(tiles.solid(0), Some(TEAL));
+    assert_eq!(tiles.solid(1), Some(TEAL));
+    // The words are drawn over the fill.
+    assert_eq!(tiles.solid(2), None);
+    // Half teal, half see-through green.
+    assert_eq!(tiles.solid(cols), None);
+}
+
+#[test]
 fn hidden_boxes_paint_nothing_but_visible_children_do() {
     let p = Painted::new(&format!(
         "{BASE}<div style='visibility:hidden;background:red;height:20px'>\

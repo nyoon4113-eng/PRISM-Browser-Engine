@@ -20,34 +20,9 @@ jobs:
       - run: cargo build --release -p prism-viewer
       - name: Build the base
         run: |
-          git worktree add /tmp/base ${BASE:-origin/render-github-speed}
+          git worktree add /tmp/base ${BASE:-2d40f8c}
           cd /tmp/base && cargo build --release -p prism-viewer
-      - name: Frozen-time pixels, base against new
-        run: |
-          for t in . /tmp/base; do sed -i 's/renderer.draw(gpu, &target.create_view(&Default::default()), 0.0);/renderer.draw_at(gpu, \&target.create_view(\&Default::default()), 0.0, 0.0);/' $t/crates/prism-viewer/src/headless.rs; grep -c draw_at $t/crates/prism-viewer/src/headless.rs; done
-          cargo build --release -p prism-viewer
-          (cd /tmp/base && cargo build --release -p prism-viewer)
-          for size in 1280x6000 1280x800 390x844; do
-            for p in bench/pages/*.html; do n=$(basename $p .html)
-              /tmp/base/target/release/prism-viewer --headless $p /tmp/fb.rgba --size $size --runs 1 >/dev/null
-              target/release/prism-viewer --headless $p /tmp/fn.rgba --size $size --runs 1 >/dev/null
-              target/release/prism-viewer --headless $p /tmp/fn2.rgba --size $size --runs 1 >/dev/null
-              python3 - $size $n <<'PY'
-          import sys
-          W=int(sys.argv[1].split('x')[0])
-          a=open('/tmp/fb.rgba','rb').read(); b=open('/tmp/fn.rgba','rb').read(); c=open('/tmp/fn2.rgba','rb').read()
-          def d(a,b):
-              xs=[];ys=[];m=0
-              for i in range(0,min(len(a),len(b)),4):
-                  if a[i:i+4]!=b[i:i+4]:
-                      p=i//4; xs.append(p%W); ys.append(p//W); m=max(m,max(abs(a[i+k]-b[i+k]) for k in range(4)))
-              return f"{len(xs)} px max {m}" + (f" box x{min(xs)}-{max(xs)} y{min(ys)}-{max(ys)}" if xs else "")
-          print("PIX", sys.argv[1], sys.argv[2], "base/new:", d(a,b), "| new/new:", d(b,c))
-          PY
-            done
-          done
       - name: Stage times, base then new, three sizes
-        if: false
         run: |
           nproc
           for size in 1280x6000 1280x800 390x844; do
@@ -68,7 +43,6 @@ jobs:
           done
 
   gpucheck:
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

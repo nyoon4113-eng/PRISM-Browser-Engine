@@ -312,6 +312,10 @@ impl Renderer {
         for t in blank {
             self.atlas.release(t);
         }
+        // A tile that is one color is filled in its slot, with no drawing.
+        let (solid, tiles): (Vec<u32>, Vec<u32>) =
+            tiles.iter().partition(|&&t| self.tiles.solid(t).is_some());
+        self.fill_solid(gpu, &solid);
         let s = self.scale();
         // How many rows of each tile show above the bottom edge.
         let rows_shown = |t: u32| match bottom {
@@ -344,6 +348,44 @@ impl Renderer {
         }
         for t in cut {
             self.tiles.forget(t);
+        }
+    }
+
+    /// Fills the atlas slot of each tile of `solid` with its one color.
+    fn fill_solid(&mut self, gpu: &Gpu, solid: &[u32]) {
+        let tile = self.atlas.tile;
+        let mut pixels = Vec::new();
+        for &t in solid {
+            let Some(color) = self.tiles.solid(t) else {
+                continue;
+            };
+            let (slot, old) = self.atlas.place(t, self.frame);
+            if let Some(old) = old {
+                self.tiles.forget(old);
+            }
+            if pixels.get(..4) != Some(&color[..]) {
+                pixels = color.repeat((tile * tile) as usize);
+            }
+            let [x, y, z] = self.atlas.origin(slot);
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(tile * 4),
+                    rows_per_image: Some(tile),
+                },
+                wgpu::Extent3d {
+                    width: tile,
+                    height: tile,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
     }
 

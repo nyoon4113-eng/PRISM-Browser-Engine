@@ -286,6 +286,39 @@ fn a_tile_left_empty_shows_the_page_background() {
 }
 
 #[test]
+fn a_tile_of_one_color_is_filled_whole_and_changes_with_the_page() {
+    let _turn = turn();
+    // The first tile lies wholly under the red box; the second sticks
+    // out past it, so it is drawn.
+    let red = format!("{RESET}<div style='height:300px;background:red'></div>");
+    let mut s = Screen::new(&red);
+    s.draw(0.0);
+    let p = s.pixels();
+    assert_pixel(&p, 0, 0, RED);
+    assert_pixel(&p, 255, 199, RED);
+    assert_pixel(&p, 290, 100, RED);
+    // A box over the fill: the tile is drawn in the same slot.
+    s.renderer.show(list(
+        &format!(
+            "{RESET}<div style='height:300px;background:red'>\
+             <div style='width:20px;height:20px;background:blue'></div></div>"
+        ),
+        false,
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 5, BLUE);
+    assert_pixel(&p, 100, 100, RED);
+    // And filled again, in a new color.
+    s.renderer.show(list(
+        &format!("{RESET}<div style='height:300px;background:green'></div>"),
+        false,
+    ));
+    s.draw(0.0);
+    assert_pixel(&s.pixels(), 5, 5, GREEN);
+}
+
+#[test]
 fn the_first_frame_draws_tiles_only_down_to_the_screens_edge() {
     let _turn = turn();
     // Blue to 280 pixels down, red below: the second row of tiles, 256
