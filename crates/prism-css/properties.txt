@@ -39,6 +39,8 @@
 #   names                     none, or a @keyframes rule's name
 #   count                     a number, or infinite
 #   ratio                     auto, a ratio like 16 / 9, or both
+#   content                   normal, none, or the text of a ::before or
+#                             ::after: strings, attr() and quote marks
 #   color, font-family, font-size, font-style, font-weight, line-height
 #
 # In keywords and align, a+b+c and b+a+c are the same value. In any list of
@@ -104,6 +106,7 @@ overflow-wrap       | yes | normal       | keywords normal break-word anywhere
 word-break          | yes | normal       | keywords normal break-all keep-all break-word
 list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
 list-style-position | yes | outside      | keywords outside inside
+content             | no  | normal       | content
 text-decoration-line | no | none         | flags none underline overline line-through blink
 text-decoration-thickness | no | auto    | length percent auto from-font
 text-decoration-style | no | solid       | keywords solid double dotted dashed wavy

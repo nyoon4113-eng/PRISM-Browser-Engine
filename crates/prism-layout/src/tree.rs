@@ -8,7 +8,7 @@
 //! anonymous boxes where CSS needs them: blocks around text next to
 //! blocks, rows and cells around stray table parts, list markers.
 
-use crate::style::{Align, BoxStyle, Display, Position};
+use crate::style::{Align, BoxStyle, Display, Position, Size};
 use prism_css::{Styler, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 use std::ops::Range;
@@ -204,7 +204,13 @@ impl Boxes {
             styles: Vec::new(),
             frame: 0,
             turned: Vec::new(),
+            generated: prism_core::Map::default(),
         };
+        // Most nodes make one box, and some make more (`::before`, the
+        // boxes tables add), so this is room enough on most pages.
+        let room = dom.node_count() * 3 / 2;
+        b.boxes.list.reserve(room);
+        b.boxes.ends.reserve(room);
         let icb = b.add(
             Kind::Block,
             None,
@@ -221,6 +227,10 @@ impl Boxes {
         b.boxes.ends[icb as usize] = b.boxes.list.len() as u32;
         let mut boxes = b.boxes;
         boxes.finish();
+        // The boxes stay as long as the page, so spare room goes back.
+        boxes.list.shrink_to_fit();
+        boxes.ends.shrink_to_fit();
+        boxes.text.shrink_to_fit();
         boxes
     }
 
@@ -264,6 +274,11 @@ struct Builder<'a> {
     frame: u8,
     /// Turned box styles for inside vertical elements, by style record.
     turned: Vec<Option<Arc<BoxStyle>>>,
+    /// Box styles of `::before` and `::after` boxes, by where their
+    /// computed style is in memory: pages give many elements the same
+    /// one, which the styler hands out as one object. Each box style
+    /// holds its computed style, so no address is reused while here.
+    generated: prism_core::Map<*const prism_css::ComputedStyle, Arc<BoxStyle>>,
 }
 
 impl Builder<'_> {
@@ -397,6 +412,14 @@ impl Builder<'_> {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
+        // An `<embed>` with no `src` or `type` makes no box, as in Chrome.
+        if name == "embed" && ["src", "type"].iter().all(|a| dom.attr(node, a).is_none()) {
+            return;
+        }
+        if name == "img" && !self.images.contains_key(&node) {
+            self.unloaded_image(node, style, parent);
+            return;
+        }
         if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             self.boxes.list[b as usize].natural = natural;
@@ -438,8 +461,136 @@ impl Builder<'_> {
         if list_item {
             self.marker(b, node);
         }
+        let pseudos = self.styler.pseudos_of(node);
+        if let Some(p) = &pseudos {
+            self.generated(node, p[0].clone(), b);
+        }
+        // A closed `<details>` shows only its summary.
+        let closed = name == "details" && dom.attr(node, "open").is_none();
+        let mut summary = false;
         for child in dom.children(node) {
+            if closed {
+                if summary || dom.kind(child) != NodeKind::Element || dom.name(child) != "summary" {
+                    continue;
+                }
+                summary = true;
+            }
             self.node(child, b);
+        }
+        if let Some(p) = &pseudos {
+            self.generated(node, p[1].clone(), b);
+        }
+        self.fix(b);
+        self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Makes the box of a `::before` or `::after` pseudo-element of
+    /// `node`, with style `css`, as the next child of `parent`. Its text
+    /// is its `content`, with each `attr()` read from `node`. Pictures
+    /// and counters in `content` show as nothing for now.
+    fn generated(&mut self, node: NodeId, css: Option<Arc<prism_css::ComputedStyle>>, parent: u32) {
+        let Some(css) = css else {
+            return;
+        };
+        let prism_css::Value::List(parts) = css.content() else {
+            return;
+        };
+        let mut text = String::new();
+        for part in parts.iter() {
+            match part {
+                prism_css::Value::Str(s) => text.push_str(s),
+                prism_css::Value::Ident(name) => {
+                    text.push_str(self.dom.attr(node, name).unwrap_or(""));
+                }
+                // Quote words; the alternative text after `/` (4) is
+                // never shown.
+                prism_css::Value::Keyword(0) => text.push('\u{201c}'),
+                prism_css::Value::Keyword(1) => text.push('\u{201d}'),
+                prism_css::Value::Keyword(4) => break,
+                _ => {}
+            }
+        }
+        let mut style = self
+            .generated
+            .entry(Arc::as_ptr(&css))
+            .or_insert_with(|| Arc::new(BoxStyle::new(css)))
+            .clone();
+        if style.display == Display::None {
+            return;
+        }
+        let parent_kind = self.boxes.list[parent as usize].kind;
+        if matches!(parent_kind, Kind::Flex | Kind::Grid) && style.display == Display::Inline {
+            let s = Arc::make_mut(&mut style);
+            s.inline = false;
+            s.display = Display::Block;
+        }
+        if self.frame != 0 {
+            style = Arc::new(crate::vertical::turned(&style, self.frame));
+        }
+        let kind = match style.display {
+            Display::Inline => Kind::Inline,
+            Display::Flex => Kind::Flex,
+            Display::Grid => Kind::Grid,
+            Display::Table => Kind::Table,
+            _ => Kind::Block,
+        };
+        let g = self.add(kind, None, style.clone(), parent);
+        self.flag_out_of_flow(g);
+        if !text.is_empty() {
+            let range = self.text(&text);
+            let t = self.add(Kind::Text, None, style, g);
+            self.boxes.list[t as usize].text = range;
+            self.boxes.ends[t as usize] = t + 1;
+        }
+        self.fix(g);
+        self.boxes.ends[g as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// An image that has not loaded, as Chrome shows one (HTML section
+    /// 15.4.2). With both sizes set (or one and a ratio) and no alt text,
+    /// it is a box of that size. Otherwise it is a block, `inline-block`
+    /// in a line, of its alt text after a 16px icon, or empty when it
+    /// represents nothing (an empty `alt`, or no picture at all); in a
+    /// line its own sizes no longer apply.
+    fn unloaded_image(&mut self, node: NodeId, style: Arc<BoxStyle>, parent: u32) {
+        let dom = self.dom;
+        let alt = dom
+            .attr(node, "alt")
+            .or_else(|| dom.attr(node, "title"))
+            .unwrap_or("");
+        let set = |s: Size| s != Size::Auto;
+        let sized = set(style.width) && set(style.height)
+            || style.ratio.is_some() && (set(style.width) || set(style.height));
+        if sized && alt.is_empty() {
+            let b = self.add(Kind::Replaced, Some(node), style, parent);
+            self.flag_out_of_flow(b);
+            return;
+        }
+        let picture = ["src", "srcset"]
+            .iter()
+            .any(|a| dom.attr(node, a).is_some_and(|v| !v.trim().is_empty()));
+        let nothing = alt.is_empty() && (dom.attr(node, "alt").is_some() || !picture);
+        let mut s = (*style).clone();
+        if s.display == Display::Inline {
+            s.display = Display::Block;
+            s.inline = true;
+            s.width = Size::Auto;
+            s.height = Size::Auto;
+            s.ratio = None;
+        }
+        let s = Arc::new(s);
+        let b = self.add(Kind::Block, Some(node), s.clone(), parent);
+        self.flag_out_of_flow(b);
+        self.boxes.list[b as usize].flags |= BFC;
+        if !nothing {
+            let mut icon = BoxStyle::anonymous(&s, Display::Block);
+            icon.float = crate::style::LEFT;
+            let i = self.add(Kind::Replaced, None, Arc::new(icon), b);
+            self.boxes.list[i as usize].natural = [16.0; 2];
+            self.flag_out_of_flow(i);
+            let range = self.text(alt);
+            let t = self.add(Kind::Text, None, s, b);
+            self.boxes.list[t as usize].text = range;
         }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
@@ -738,62 +889,36 @@ impl Builder<'_> {
     }
 }
 
-/// The natural size of a replaced element, if `name` is one.
-/// `width` and `height` attributes win over a known `image` size, and one
-/// of them alone keeps the image's ratio.
+/// The natural size of a replaced element, if `name` is one: a loaded
+/// `image`'s size, else the size it has with no picture. NaN is no
+/// natural size. Its `width` and `height` attributes are hints in its
+/// style, except on a `canvas`, where they size its picture.
 fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Option<[f32; 2]> {
-    let size = |attr: &str| {
+    if let Some(&[w, h]) = image
+        && w > 0.0
+        && h > 0.0
+    {
+        return Some([w, h]);
+    }
+    let size = |attr: &str, or: f32| {
         dom.attr(node, attr)
-            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(f32::NAN)
-    };
-    let (w, h) = (size("width"), size("height"));
-    let (w, h) = match image {
-        Some(&[iw, ih]) if iw > 0.0 && ih > 0.0 => match (w.is_nan(), h.is_nan()) {
-            (true, true) => (iw, ih),
-            (false, true) => (w, w * ih / iw),
-            (true, false) => (h * iw / ih, h),
-            (false, false) => (w, h),
-        },
-        _ => (w, h),
+            .unwrap_or(or)
     };
     Some(match name {
-        "img" | "video" | "canvas" | "embed" | "object" | "svg" => {
-            let default = if name == "img" { 0.0 } else { 150.0 };
-            let w = if w.is_nan() && name != "img" {
-                300.0
-            } else {
-                w
-            };
-            [w, if h.is_nan() { default } else { h }]
-        }
-        "iframe" => [
-            if w.is_nan() { 300.0 } else { w },
-            if h.is_nan() { 150.0 } else { h },
-        ],
+        "canvas" => [size("width", 300.0), size("height", 150.0)],
+        "img" => [0.0, 0.0],
+        "video" | "embed" | "object" | "iframe" => [300.0, 150.0],
+        "svg" => [f32::NAN; 2],
         // Check boxes and radio buttons are 13px squares, as in Chrome.
-        "input" if is_check(dom, node) => [
-            if w.is_nan() { 13.0 } else { w },
-            if h.is_nan() { 13.0 } else { h },
-        ],
-        // Other fields: 21px tall is Chrome's, a 15px line of its 13.33px
-        // field font with 1px padding and a 2px border above and below.
-        "input" | "select" | "textarea" if dom.attr(node, "type") != Some("hidden") => {
-            let w = if w.is_nan() {
-                if name == "textarea" { 180.0 } else { 150.0 }
-            } else {
-                w
-            };
-            [
-                w,
-                if h.is_nan() {
-                    if name == "textarea" { 36.0 } else { 21.0 }
-                } else {
-                    h
-                },
-            ]
-        }
+        "input" if is_check(dom, node) => [13.0, 13.0],
+        // Fields are 21px tall in Chrome: a 15px line of its 13.33px field
+        // font with 1px padding and a 2px border above and below; a list
+        // of choices has no padding, so 19px.
+        "input" if dom.attr(node, "type") != Some("hidden") => [150.0, 21.0],
+        "select" => [150.0, 19.0],
+        "textarea" => [180.0, 36.0],
         "input" => [0.0, 0.0],
         _ => return None,
     })

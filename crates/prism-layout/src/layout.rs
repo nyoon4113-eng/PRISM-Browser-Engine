@@ -774,7 +774,12 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
             let (w, h) = match (nw.is_nan(), nh.is_nan()) {
                 (false, _) => (nw, to_h(nw, r)),
                 (true, false) => (to_w(nh, r), nh),
-                (true, true) => (fallback_w, to_h(fallback_w, r)),
+                // With only a ratio (an svg's `viewBox`), it fills the
+                // width, as Chrome does.
+                (true, true) => {
+                    let w = fill_w.filter(|_| !natural_w).unwrap_or(fallback_w);
+                    (w, to_h(w, r))
+                }
             };
             // Fit the box the ratio is of, then go back to the content box.
             let [w, h] = fit_ratio(

@@ -128,10 +128,22 @@ pub(crate) struct Selector {
     pub specificity: u32,
     /// Hashes of names its ancestors must have, for the Bloom filter.
     pub ancestor_hashes: Vec<u32>,
-    /// Whether it can never match, like `p::before`, because PRISM does not
-    /// make boxes for pseudo-elements yet.
+    /// Whether it can never match, like `p::first-line`, because PRISM does
+    /// not make boxes for that pseudo-element.
     pub never: bool,
+    /// The box it styles: [`ELEMENT`] for the element itself, or
+    /// [`BEFORE`] or [`AFTER`] for `p::before` and `p::after`.
+    pub pseudo: u8,
 }
+
+/// A selector that styles the element itself.
+pub const ELEMENT: u8 = 0;
+/// A selector that styles the box made by `::before`.
+pub const BEFORE: u8 = 1;
+/// A selector that styles the box made by `::after`.
+pub const AFTER: u8 = 2;
+/// A pseudo-element PRISM makes no box for, or one in the wrong place.
+const OTHER: u8 = 255;
 
 /// Reads a comma-separated selector list. One bad selector spoils the
 /// whole list, as CSS says.
@@ -167,9 +179,13 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     p.skip_space();
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
-    let mut never = false;
+    let mut pseudo = ELEMENT;
     loop {
-        compounds.push(p.compound(&mut never)?);
+        // A pseudo-element must be in the last compound.
+        if pseudo != ELEMENT {
+            pseudo = OTHER;
+        }
+        compounds.push(p.compound(&mut pseudo)?);
         let spaced = p.skip_space();
         let combinator = match p.toks.get(p.pos) {
             None => break,
@@ -195,7 +211,8 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
         combinators,
         specificity,
         ancestor_hashes,
-        never,
+        never: pseudo == OTHER,
+        pseudo: if pseudo == OTHER { ELEMENT } else { pseudo },
     })
 }
 
@@ -246,7 +263,7 @@ impl<'a> Reader<'a> {
         &rest[..len]
     }
 
-    fn compound(&mut self, never: &mut bool) -> Option<Compound> {
+    fn compound(&mut self, pseudo: &mut u8) -> Option<Compound> {
         let mut c = Compound::default();
         let start = self.pos;
         match self.peek() {
@@ -267,15 +284,19 @@ impl<'a> Reader<'a> {
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
                 Some(Tok::Colon) => match self.next()? {
                     // `::before` and other pseudo-elements.
-                    Tok::Colon => {
-                        *never = true;
-                        match self.next()? {
-                            Tok::Ident(_) => {}
-                            Tok::Function(_) => _ = self.block(),
-                            _ => return None,
+                    Tok::Colon => match self.next()? {
+                        Tok::Ident(name) => pseudo_element(name, pseudo),
+                        Tok::Function(_) => {
+                            _ = self.block();
+                            *pseudo = OTHER;
                         }
-                    }
-                    Tok::Ident(name) => c.pseudos.push(plain_pseudo(name, never)?),
+                        _ => return None,
+                    },
+                    Tok::Ident(name) => match plain_pseudo(name, pseudo) {
+                        Some(p) => c.pseudos.push(p),
+                        None if *pseudo != ELEMENT => {}
+                        None => return None,
+                    },
                     Tok::Function(name) => c.pseudos.push(function_pseudo(name, self.block())?),
                     _ => return None,
                 },
@@ -292,12 +313,29 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn plain_pseudo(name: &str, never: &mut bool) -> Option<Pseudo> {
+/// Notes the pseudo-element `name` in `pseudo`. A second one, or one
+/// with anything after it, is [`OTHER`].
+fn pseudo_element(name: &str, pseudo: &mut u8) {
+    *pseudo = match (*pseudo, name.to_ascii_lowercase().as_str()) {
+        (ELEMENT, "before") => BEFORE,
+        (ELEMENT, "after") => AFTER,
+        _ => OTHER,
+    };
+}
+
+/// A pseudo-class, or `None` for one PRISM does not know. Old one-colon
+/// spellings of pseudo-elements go to [`pseudo_element`]; a pseudo-class
+/// after a pseudo-element (like `::before:hover`) is none PRISM can
+/// match, so it is noted as [`OTHER`].
+fn plain_pseudo(name: &str, pseudo: &mut u8) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
-    // Old one-colon spellings of pseudo-elements.
     if ["before", "after", "first-line", "first-letter"].contains(&name.as_str()) {
-        *never = true;
-        return Some(Pseudo::Never);
+        pseudo_element(&name, pseudo);
+        return None;
+    }
+    if *pseudo != ELEMENT {
+        *pseudo = OTHER;
+        return None;
     }
     named_pseudo(&name)
 }
@@ -306,6 +344,9 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
     if name == "not" {
         let list = parse_list(args)?;
+        if list.iter().any(|s| s.never || s.pseudo != ELEMENT) {
+            return None;
+        }
         return Some(Pseudo::Not(list));
     }
     if matches!(name.as_str(), "is" | "where" | "matches" | "-webkit-any") {
@@ -340,7 +381,7 @@ fn forgiving(toks: &[Tok]) -> Vec<Selector> {
     let mut rest = toks;
     loop {
         let end = top_level(rest, |t| t == &Tok::Comma);
-        list.extend(parse(&rest[..end]).filter(|s| !s.never));
+        list.extend(parse(&rest[..end]).filter(|s| !s.never && s.pseudo == ELEMENT));
         match rest.get(end + 1..) {
             Some(more) => rest = more,
             None => return list,
@@ -492,7 +533,17 @@ impl Compound {
     }
 
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        self.names_match(el, dom) && self.pseudos.iter().all(|p| p.matches(el, dom))
+        self.names_match(el, dom) && self.pseudos_match(el, dom)
+    }
+
+    fn pseudos_match(&self, el: NodeId, dom: &Dom) -> bool {
+        self.pseudos.iter().all(|p| p.matches(el, dom))
+    }
+
+    /// Whether it needs at most one name of an element.
+    pub fn one_name(&self) -> bool {
+        let names = usize::from(self.tag.is_some()) + usize::from(self.id.is_some());
+        names + self.classes.len() + self.attrs.len() <= 1 && self.attrs.is_empty()
     }
 
     /// Whether `el` has the tag, id, classes and attributes the compound
@@ -635,22 +686,31 @@ impl Selector {
         }
     }
 
-    /// Whether `el` matches, given the Bloom filter of its ancestors' names.
-    pub fn matches_with(&self, el: NodeId, dom: &Dom, ancestors: &Bloom) -> bool {
+    /// False means no element whose ancestors' names are in `ancestors`
+    /// can match.
+    pub fn may_match_below(&self, ancestors: &Bloom) -> bool {
         self.ancestor_hashes
             .iter()
             .all(|&h| ancestors.may_contain(h))
-            && self.matches(el, dom)
     }
 
     pub fn matches(&self, el: NodeId, dom: &Dom) -> bool {
         !self.never && self.match_from(0, el, dom)
     }
 
+    /// [`Selector::matches`] for an `el` already known to have the names
+    /// the last compound needs.
+    pub fn matches_named(&self, el: NodeId, dom: &Dom) -> bool {
+        !self.never && self.compounds[0].pseudos_match(el, dom) && self.match_outer(0, el, dom)
+    }
+
     fn match_from(&self, i: usize, el: NodeId, dom: &Dom) -> bool {
-        if !self.compounds[i].matches(el, dom) {
-            return false;
-        }
+        self.compounds[i].matches(el, dom) && self.match_outer(i, el, dom)
+    }
+
+    /// Whether the compounds past `i` match around `el`, which matches
+    /// compound `i`.
+    fn match_outer(&self, i: usize, el: NodeId, dom: &Dom) -> bool {
         let Some(&combinator) = self.combinators.get(i) else {
             return true;
         };

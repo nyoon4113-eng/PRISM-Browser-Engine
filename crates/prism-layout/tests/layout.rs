@@ -14,7 +14,15 @@ fn lay_out(html: &str, beams: bool) -> (Dom, Page) {
     let mut styler = Styler::new(false);
     styler.set_viewport(800.0, 600.0);
     styler.style_page(&mut dom);
-    let (page, _) = Layout::new(beams).layout(&dom, &styler, [800.0, 600.0]);
+    // An `<img data-w data-h>` stands for a loaded picture of that size.
+    let mut images = prism_layout::Images::new();
+    for img in select(&dom, "img[data-w]") {
+        let size = |a: &str| dom.attr(img, a).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        images.insert(img, [size("data-w"), size("data-h")]);
+    }
+    let mut layout = Layout::new(beams);
+    layout.set_images(images);
+    let (page, _) = layout.layout(&dom, &styler, [800.0, 600.0]);
     (dom, page)
 }
 
@@ -57,6 +65,18 @@ fn text_wraps() {
     );
     // Each word is 30px; two words with a space are 70px, so one a line.
     assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 50.0, 30.0]);
+}
+
+#[test]
+fn spaces_join_across_boxes() {
+    // Every run of spaces and newlines is one space, even when it goes on
+    // in the next box; none is left at the line's start.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div> \r\n\t<i id=a>ab \n </i> \x0c<i id=b> cd</i>\n<i id=c>e</i></div>"),
+        false,
+    );
+    let at = |sel| rect(&dom, &page, sel);
+    assert_eq!([at("#a")[0], at("#b")[0], at("#c")[0]], [0.0, 30.0, 60.0]);
 }
 
 #[test]
@@ -318,7 +338,7 @@ fn empty_boxes_and_reversed_flex_margins() {
 fn grid_auto_margins_merged_columns_and_keyword_limits() {
     let (dom, page) = lay_out(
         &format!(
-            "{BASE}<div style='display:grid;grid-template-columns:100px'><div id=a style='height:10px;margin:0 auto'><div style='width:30px'></div></div></div><table id=b style='border-spacing:9px'><tr><td colspan=2 style='padding:0'></td></tr></table><canvas id=c width=100 height=100 style='width:0px;min-width:min-content'></canvas><div style='float:left'><div id=d style='width:0px;min-width:max-content'>xx</div></div>"
+            "{BASE}<div style='display:grid;grid-template-columns:100px'><div id=a style='height:10px;margin:0 auto'><div style='width:30px'></div></div></div><table id=b style='border-spacing:9px'><tr><td colspan=2 style='padding:0'></td></tr></table><img id=c data-w=100 data-h=100 style='width:0px;min-width:min-content'><div style='float:left'><div id=d style='width:0px;min-width:max-content'>xx</div></div>"
         ),
         false,
     );
@@ -560,7 +580,7 @@ fn keyword_sizes_follow_chrome() {
              <div id=stretch style='width:10px;height:stretch;margin:5px'></div></div>\
              <div style='width:50px'><div style='display:inline-block'>\
              <div id=img style='display:inline-block;width:100%'>\
-             <canvas width=200 height=10 style='display:block;max-width:100%'></canvas></div>\
+             <img data-w=200 data-h=10 style='display:block;max-width:100%'></div>\
              <div style='width:30px;height:1px'></div></div></div>"
         ),
         false,
@@ -579,18 +599,18 @@ fn keyword_sizes_follow_chrome() {
 
 #[test]
 fn replaced_boxes_take_stretch_and_keyword_sizes() {
-    // Each canvas is 20 by 10 and sits in a block 200px wide and 100px
+    // Each picture is 20 by 10 and sits in a block 200px wide and 100px
     // high, with 5px margins.
-    let canvas = |id: &str, style: &str| {
+    let picture = |id: &str, style: &str| {
         format!(
-            "<div style='width:200px;height:100px'><canvas id={id} width=20 height=10 \
-             style='display:block;margin:5px;{style}'></canvas></div>"
+            "<div style='width:200px;height:100px'><img id={id} data-w=20 data-h=10 \
+             style='display:block;margin:5px;{style}'></div>"
         )
     };
     let html = [
-        canvas("height", "height:stretch"),
-        canvas("min", "height:0;min-height:stretch"),
-        canvas("keyword", "width:max-content;height:100%"),
+        picture("height", "height:stretch"),
+        picture("min", "height:0;min-height:stretch"),
+        picture("keyword", "width:max-content;height:100%"),
     ]
     .concat();
     let (dom, page) = lay_out(&format!("{BASE}{html}"), false);
@@ -1086,4 +1106,87 @@ fn a_page_without_vertical_text_skips_turning() {
         false,
     );
     assert!(!page.boxes.vertical);
+}
+
+#[test]
+fn width_and_height_attributes_size_images_and_svg() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<img id=a data-w=100 data-h=50 width=200 height=30>\
+             <div><img id=b src=x.png width=40 height=20 alt=''></div>\
+             <svg id=c width=40 height=2em></svg>\
+             <div style='width:300px'><svg id=d viewBox='0 0 100 50'></svg></div>\
+             <iframe id=e></iframe>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [200.0, 30.0]);
+    // A picture that never loaded keeps the size its attributes give.
+    assert_eq!(rect(&dom, &page, "#b")[2..], [40.0, 20.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [40.0, 20.0]);
+    // A viewBox alone gives a ratio, so the svg fills the width.
+    assert_eq!(rect(&dom, &page, "#d")[2..], [300.0, 150.0]);
+    // 300 by 150, plus a 2px border on each side.
+    assert_eq!(rect(&dom, &page, "#e")[2..], [304.0, 154.0]);
+}
+
+#[test]
+fn pictures_that_never_load_show_their_alt_text() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div><img id=a src=x.png alt=hello></div>\
+             <div id=wrap><img id=b src=x.png alt=''></div>"
+        ),
+        false,
+    );
+    // An inline block holding a 16px icon and the five letters beside it.
+    assert_eq!(rect(&dom, &page, "#a")[2..], [66.0, 16.0]);
+    // An empty alt means the picture stands for nothing at all.
+    assert_eq!(rect(&dom, &page, "#b")[2..], [0.0, 0.0]);
+}
+
+#[test]
+fn line_breaks_closed_details_and_closed_dialogs() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p style='margin:0'>a<br id=br>b</p>\
+             <details id=d><summary>s</summary><div style='height:50px'></div></details>\
+             <details id=o open><summary>s</summary><div style='height:50px'></div></details>\
+             <dialog id=g>hi</dialog>"
+        ),
+        false,
+    );
+    // A line break takes the height text has on its line.
+    assert_eq!(rect(&dom, &page, "#br")[3], 10.0);
+    // A closed details shows only its summary.
+    assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#o")[3], 60.0);
+    assert!(page.rect(select(&dom, "#g")[0]).is_none());
+}
+
+#[test]
+fn before_and_after_make_boxes() {
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>\
+             .cf::after {{ content: ''; display: table; clear: both }}\
+             #s::before {{ content: attr(data-x) '-' }}\
+             #s::after {{ content: none }}\
+             #t::before {{ color: red }}\
+             #b::before {{ content: 'q'; display: block }}\
+             </style>\
+             <div id=c class=cf><div style='float:left;width:10px;height:30px'></div></div>\
+             <p style='margin:0'><span id=s data-x=ab>x</span><span id=t>x</span></p>\
+             <div id=b>x</div>"
+        ),
+        false,
+    );
+    // A clearfix `::after` holds the floats in.
+    assert_eq!(rect(&dom, &page, "#c")[3], 30.0);
+    // Its text, with `attr()` read from the element, goes before.
+    assert_eq!(rect(&dom, &page, "#s")[2], 40.0);
+    // A rule with no `content` makes no box.
+    assert_eq!(rect(&dom, &page, "#t")[2], 10.0);
+    // A block `::before` takes a line of its own.
+    assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
 }

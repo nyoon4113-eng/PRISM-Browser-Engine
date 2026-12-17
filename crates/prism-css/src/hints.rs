@@ -28,10 +28,16 @@ enum Kind {
     Body,
     Font,
     Block,
+    /// `img` and `video`: their sizes, and the ratio of the two.
+    Media,
+    /// `iframe`, `embed` and `object`: their sizes.
+    Frame,
+    /// `svg`: its sizes as CSS lengths, and its `viewBox`'s ratio.
+    Svg,
 }
 
 /// The tags that take hints, and their kinds.
-const TAGS: [(&str, Kind); 19] = [
+const TAGS: [(&str, Kind); 25] = [
     ("table", Kind::Table),
     ("td", Kind::Cell),
     ("th", Kind::Cell),
@@ -51,11 +57,17 @@ const TAGS: [(&str, Kind); 19] = [
     ("h4", Kind::Block),
     ("h5", Kind::Block),
     ("h6", Kind::Block),
+    ("img", Kind::Media),
+    ("video", Kind::Media),
+    ("iframe", Kind::Frame),
+    ("embed", Kind::Frame),
+    ("object", Kind::Frame),
+    ("svg", Kind::Svg),
 ];
 
 /// The attributes that can give hints. The cascade counts them among the
 /// attributes rules test, so style sharing compares them too.
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 13] = [
     "width",
     "height",
     "cellspacing",
@@ -68,6 +80,7 @@ pub const NAMES: [&str; 12] = [
     "text",
     "color",
     "face",
+    "viewBox",
 ];
 
 /// The tags and attribute names above as the page's atoms, looked up once
@@ -139,6 +152,11 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
             }
         }
     }
+    match kind {
+        Kind::Media | Kind::Frame => return embedded(attrs(el), kind == Kind::Media),
+        Kind::Svg => return svg(attrs(el)),
+        _ => {}
+    }
     let row = matches!(kind, Kind::Cell | Kind::Row | Kind::Group);
     for (name, value) in attrs(el) {
         match (kind, name) {
@@ -186,6 +204,77 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
     out
 }
 
+/// The hints of an image, video or frame: `width` and `height` map to
+/// those properties as dimension values, and for an image or video
+/// (`ratio`) two pixel sizes above zero also give `aspect-ratio: auto`
+/// with their ratio, which the picture's own ratio overrides once it has
+/// loaded.
+fn embedded<'a>(attrs: impl Iterator<Item = (&'a str, &'a str)>, ratio: bool) -> String {
+    let mut out = String::new();
+    let mut px = [0.0f32; 2];
+    for (name, value) in attrs {
+        let at = match name {
+            "width" => 0,
+            "height" => 1,
+            _ => continue,
+        };
+        if let Some((n, percent)) = dimension_value(value) {
+            let unit = if percent { "%" } else { "px" };
+            let _ = write!(out, "{name}:{n}{unit};");
+            if !percent {
+                px[at] = n;
+            }
+        }
+    }
+    if ratio && px[0] > 0.0 && px[1] > 0.0 {
+        let _ = write!(out, "aspect-ratio:auto {}/{};", px[0], px[1]);
+    }
+    out
+}
+
+/// The hints of an `svg`: its `width` and `height` are CSS lengths, a
+/// plain number being pixels, and its `viewBox` gives the ratio it keeps
+/// when only one of its sizes is set.
+fn svg<'a>(attrs: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = String::new();
+    for (name, value) in attrs {
+        match name {
+            "width" | "height" => {
+                let v = value.trim();
+                let digits = v
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                    .unwrap_or(v.len());
+                let unit = &v[digits..];
+                let known = [
+                    "", "px", "em", "rem", "%", "pt", "pc", "cm", "mm", "in", "ex", "ch",
+                ];
+                if digits > 0
+                    && v[..digits].parse::<f32>().is_ok()
+                    && known.iter().any(|k| unit.eq_ignore_ascii_case(k))
+                {
+                    let px = if unit.is_empty() { "px" } else { "" };
+                    let _ = write!(out, "{name}:{v}{px};");
+                }
+            }
+            "viewBox" => {
+                let mut n = value
+                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter(|t| !t.is_empty())
+                    .map(|t| t.parse::<f32>().ok());
+                if let (Some(_), Some(_), Some(Some(w)), Some(Some(h)), None) =
+                    (n.next(), n.next(), n.next(), n.next(), n.next())
+                    && w > 0.0
+                    && h > 0.0
+                {
+                    let _ = write!(out, "aspect-ratio:auto {w}/{h};");
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A keyword attribute: writes `prop:keyword;` when the value is one of
 /// `keywords`, in any case.
 fn keyword(out: &mut String, prop: &str, value: &str, keywords: &[&str]) {
@@ -222,11 +311,21 @@ fn integer(text: &str) -> Option<u32> {
 /// percentage when a `%` follows. Writes `prop:value;` when it parses,
 /// and when it is zero only if `zero` allows it.
 fn dimension(out: &mut String, prop: &str, value: &str, zero: bool) {
+    if let Some((n, percent)) = dimension_value(value)
+        && (n != 0.0 || zero)
+    {
+        let unit = if percent { "%" } else { "px" };
+        let _ = write!(out, "{prop}:{n}{unit};");
+    }
+}
+
+/// A dimension value's number, and whether it is a percentage.
+fn dimension_value(value: &str) -> Option<(f32, bool)> {
     let t = value.trim_start();
     let t = t.strip_prefix('+').unwrap_or(t);
     let whole = t.bytes().take_while(u8::is_ascii_digit).count();
     if whole == 0 {
-        return;
+        return None;
     }
     let mut end = whole;
     if t[end..].starts_with('.') {
@@ -235,14 +334,8 @@ fn dimension(out: &mut String, prop: &str, value: &str, zero: bool) {
             end += 1 + frac;
         }
     }
-    let Ok(n) = t[..end].parse::<f32>() else {
-        return;
-    };
-    if n == 0.0 && !zero {
-        return;
-    }
-    let unit = if t[end..].starts_with('%') { "%" } else { "px" };
-    let _ = write!(out, "{prop}:{n}{unit};");
+    let n = t[..end].parse::<f32>().ok()?;
+    Some((n, t[end..].starts_with('%')))
 }
 
 /// A color attribute. Old pages often leave the `#` off hex colors, so
