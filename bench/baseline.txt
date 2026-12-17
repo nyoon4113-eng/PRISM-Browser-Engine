@@ -4,7 +4,7 @@
 
 # Correctness: tests passed. Must not drop.
 score chrome.pages.match 7
-score css.wpt.pass 2981
+score css.wpt.pass 3007
 score layout.CSS2/normal-flow.pass 14
 score layout.css-align.pass 91
 score layout.css-flexbox.pass 1439
@@ -27,7 +27,7 @@ score layoutcheck.table.agree 1689
 score layoutcheck.position.agree 1591
 # The 100 most visited sites' saved home pages (bench/top100): pages where
 # 90% of elements sit within 2 px of Chrome's top and height.
-score top100.match 4
+score top100.match 17
 # Random styled pages whose computed styles match Chrome's (bench/css-check).
 score csscheck.agree 9966
 score csscheck.props.agree 3830997

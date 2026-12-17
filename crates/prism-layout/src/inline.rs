@@ -204,6 +204,7 @@ impl Collect<'_> {
     fn text(&mut self, b: u32) {
         let s = self.cx.style(b);
         let raw = self.cx.boxes.text_of(b);
+        self.text.reserve(raw.len());
         let start = self.text.len();
         let transform = s.text_transform;
         let mut word_start = self.text.is_empty() || self.space;
@@ -216,7 +217,24 @@ impl Collect<'_> {
                 _ => out.push(ch),
             }
         };
-        let mut chars = raw.chars().peekable();
+        // Most text: spaces collapse and letters stay as they are, so whole
+        // words are copied at once.
+        let plain = s.space.collapse && s.space.join_lines && transform == kw::text_transform::NONE;
+        let is_space = |b: &u8| matches!(b, b' ' | b'\n' | b'\t' | b'\x0c' | b'\r');
+        let mut rest = if plain { raw } else { "" };
+        while let Some(first) = rest.as_bytes().first() {
+            let spaces = is_space(first);
+            let same = |b: &u8| is_space(b) == spaces;
+            let end = rest.bytes().position(|b| !same(&b)).unwrap_or(rest.len());
+            if !spaces {
+                self.text.push_str(&rest[..end]);
+            } else if !self.space {
+                self.text.push(' ');
+            }
+            self.space = spaces;
+            rest = &rest[end..];
+        }
+        let mut chars = if plain { "" } else { raw }.chars().peekable();
         while let Some(ch) = chars.next() {
             let ch = if ch == '\r' {
                 if chars.peek() == Some(&'\n') {
@@ -472,8 +490,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             .iter()
             .any(|&f| cx.shaper.face_metrics(f, 1.0).is_some()),
         used: Vec::new(),
+        scratch: Scratch::default(),
     };
-    let mut items: Vec<Item> = Vec::new();
+    // About one fragment for each piece of text and each box.
+    lb.lines.frags.reserve(p.segs.len());
+    let mut items: Vec<Item> = Vec::with_capacity(p.segs.len().min(64));
     let mut i = 0;
     let segs = &p.segs;
     // The room on the current line: its left edge and width.
@@ -598,9 +619,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             match last_break(cx, p, &items, s.space.wrap) {
                 Some(at) => {
                     // Break at the last chance; the rest starts the next line.
-                    let rest = items.split_off(at);
-                    lb.line(v, &items, left, avail, false, &mut floats, indent);
-                    items = rest;
+                    lb.line(v, &items[..at], left, avail, false, &mut floats, indent);
+                    items.drain(..at);
                     line_w = items.iter().map(|it| it.w).sum();
                     (left, avail) = room(lb.y, &floats);
                     continue;
@@ -861,6 +881,24 @@ struct LineBuilder<'a> {
     face_metrics: bool,
     /// Each line's (font, inline box) pairs, kept to save allocations.
     used: Vec<(u16, u32)>,
+    scratch: Scratch,
+}
+
+/// Lists each line fills anew, kept from line to line so they are not
+/// allocated again.
+#[derive(Default)]
+struct Scratch {
+    /// The inline box that holds each item, or `NONE`.
+    parent_of: Vec<u32>,
+    /// The inline boxes on the line.
+    on_line: Vec<u32>,
+    /// Each inline box's baseline from the root's (down is +), and how far
+    /// it reaches above and below it.
+    shift: Vec<(u32, f32, f32, f32)>,
+    /// Each inline box's font metrics.
+    known: Vec<(u32, BoxMetrics)>,
+    /// Where each item starts.
+    xs: Vec<f32>,
 }
 
 impl LineBuilder<'_> {
@@ -893,9 +931,19 @@ impl LineBuilder<'_> {
         let out = v.get(self.b).clone();
         let y0 = out.content_y();
         // Which inline box holds each item, and the boxes on this line.
-        let mut stack = self.open.clone();
-        let mut parent_of = Vec::with_capacity(items.len());
-        let mut on_line: Vec<u32> = stack.clone();
+        let mut stack = std::mem::take(&mut self.open);
+        let Scratch {
+            mut parent_of,
+            mut on_line,
+            mut shift,
+            mut known,
+            mut xs,
+        } = std::mem::take(&mut self.scratch);
+        parent_of.clear();
+        on_line.clear();
+        on_line.extend_from_slice(&stack);
+        shift.clear();
+        known.clear();
         let mut content = false;
         for it in items {
             match it.seg {
@@ -956,8 +1004,6 @@ impl LineBuilder<'_> {
             return;
         }
         self.first = false;
-        // Vertical: each inline box's baseline, from the root's (down is +).
-        let mut shift: Vec<(u32, f32, f32, f32)> = Vec::new(); // box, shift, above, below
         let find = |shift: &Vec<(u32, f32, f32, f32)>, c: u32| -> f32 {
             shift.iter().find(|e| e.0 == c).map_or(0.0, |e| e.1)
         };
@@ -980,13 +1026,20 @@ impl LineBuilder<'_> {
             -(self.root.a + self.root.lead_above),
             self.root.d + self.root.lead_below,
         );
+        // A box's children and text need not work its metrics out again.
+        let known_or = |known: &[(u32, BoxMetrics)], c: u32| match known.iter().find(|k| k.0 == c) {
+            Some(k) => k.1,
+            None => metrics(c),
+        };
         for &c in &on_line {
+            let up = parent_box(c);
             let m = metrics(c);
-            let pm = metrics(parent_box(c));
+            let pm = known_or(&known, up);
+            known.push((c, m));
             let above = m.a + m.lead_above;
             let below = m.d + m.lead_below;
             let rel = valign(cx.style(c).vertical_align, &m, &pm, above, below);
-            let base = find(&shift, parent_box(c));
+            let base = find(&shift, up);
             match rel {
                 None => {
                     top_aligned.push((
@@ -1169,7 +1222,8 @@ impl LineBuilder<'_> {
         }
         // Visual order: right-to-left runs reversed.
         let order = visual_order(items);
-        let mut xs = vec![0.0f32; items.len()];
+        xs.clear();
+        xs.resize(items.len(), 0.0);
         let n = items.len();
         for &j in &order {
             xs[j] = x;
@@ -1188,7 +1242,7 @@ impl LineBuilder<'_> {
         // to where they close (or the line end).
         let base_y = line_y + baseline;
         for &(c, sh, _, _) in &shift {
-            let m = metrics(c);
+            let m = known_or(&known, c);
             let o = v.get(c).clone();
             let open_at = items.iter().position(|it| it.seg == Seg::Open(c));
             let close_at = items.iter().position(|it| it.seg == Seg::Close(c));
@@ -1238,7 +1292,7 @@ impl LineBuilder<'_> {
                     let piece = &self.p.shaped.pieces[k as usize];
                     let tb = self.p.run_box[piece.run as usize];
                     let sh = find(&shift, parent_of[j]);
-                    let m = metrics(parent_of[j]);
+                    let m = known_or(&known, parent_of[j]);
                     let fy = base_y + sh - m.a;
                     self.lines.frags.push(Frag {
                         kind: FragKind::Text {
@@ -1268,7 +1322,7 @@ impl LineBuilder<'_> {
                 // A line break is as tall as its font, where text would
                 // sit, as browsers report it.
                 Seg::Break(c) => {
-                    let m = metrics(parent_of[j]);
+                    let m = known_or(&known, parent_of[j]);
                     let y = base_y + find(&shift, parent_of[j]) - m.a;
                     grow(v, c, self.b, bx + xs[j], y, 0.0, m.a + m.d, true);
                 }
@@ -1294,6 +1348,13 @@ impl LineBuilder<'_> {
             frags: frag_start..self.lines.frags.len() as u32,
         });
         self.y += height;
+        self.scratch = Scratch {
+            parent_of,
+            on_line,
+            shift,
+            known,
+            xs,
+        };
         self.open = stack;
     }
 

@@ -28,13 +28,16 @@ use crate::sheet::{Decl, Decls, Sheet, UNLAYERED};
 use crate::values::Value;
 use crate::vars::Custom;
 use prism_core::{Map, Set};
-use prism_dom::{Dom, NodeId, NodeKind};
+use prism_dom::{Atom, Dom, NodeId, NodeKind};
 use std::sync::Arc;
 
 struct Entry {
     selector: Arc<Selector>,
     decls: Arc<Decls>,
     author: bool,
+    /// Whether its last compound needs only the name it is sorted under,
+    /// which every element that finds it there has.
+    one_name: bool,
     /// Whether the selector looks at siblings or children.
     structural: bool,
     /// The rank of its `@layer`, with 255 for rules in no layer, then
@@ -42,6 +45,21 @@ struct Entry {
     /// cascade order.
     key: u64,
 }
+
+/// What the rules make of one name on the page (see [`Cascade::name`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Name {
+    /// Its hash, as [`bloom::hash`] gives it.
+    pub hash: u32,
+    /// Whether some rule tests it on an ancestor or an earlier sibling.
+    pub outer: bool,
+    /// For attributes: [`Cascade::tests_attr`].
+    pub tested: bool,
+}
+
+/// The names looked at so far in one pass, by atom and kind. A page uses
+/// the same few names on thousands of elements.
+pub(crate) type Names = Map<u64, Name>;
 
 /// The rank of rules outside every layer: above all layers.
 const TOP: u8 = 255;
@@ -146,12 +164,14 @@ impl Cascade {
                 self.tested_names.insert(h);
             });
         }
+        let one_name = subject.one_name();
         let structural = selector.structural();
         self.structural |= structural;
         self.entries.push(Entry {
             selector,
             decls,
             author,
+            one_name,
             structural,
             key,
         });
@@ -162,7 +182,7 @@ impl Cascade {
     /// `pseudos`, in no order.
     ///
     /// `tested` gets the result of every selector tried that looks at
-    /// siblings or children. A look-alike sibling can share `el`'s style
+    /// siblings or children, but for those `ancestors` rules out. A look-alike sibling can share `el`'s style
     /// only if those selectors give it the same results (see [`retest`]).
     ///
     /// [`retest`]: Cascade::retest
@@ -179,7 +199,15 @@ impl Cascade {
         let mut look = |list: Option<&Vec<u32>>| {
             for &n in list.into_iter().flatten() {
                 let e = &self.entries[n as usize];
-                let hit = e.selector.matches_with(el, dom, ancestors);
+                // A sibling has the same ancestors, so a rule they turn down
+                // needs no noting in `tested`.
+                if !e.selector.may_match_below(ancestors) {
+                    continue;
+                }
+                let hit = match e.one_name {
+                    true => e.selector.matches_named(el, dom),
+                    false => e.selector.matches(el, dom),
+                };
                 if e.structural {
                     tested.push((n, hit));
                 }
@@ -272,18 +300,15 @@ impl Cascade {
     }
 
     /// Whether the selectors in `tested` give `el` the same results.
-    pub fn retest(&self, tested: &[(u32, bool)], el: NodeId, dom: &Dom, ancestors: &Bloom) -> bool {
-        tested.iter().all(|&(n, hit)| {
-            self.entries[n as usize]
-                .selector
-                .matches_with(el, dom, ancestors)
-                == hit
-        })
+    pub fn retest(&self, tested: &[(u32, bool)], el: NodeId, dom: &Dom) -> bool {
+        tested
+            .iter()
+            .all(|&(n, hit)| self.entries[n as usize].selector.matches(el, dom) == hit)
     }
 
     /// Whether some rule tests the attribute `name`. Elements that differ
     /// only in attributes no rule tests always get the same style.
-    pub fn tests_attr(&self, name: &str) -> bool {
+    fn tests_attr(&self, name: &str) -> bool {
         matches!(name, "id" | "class" | "style")
             || self.tested_names.contains(&bloom::hash(bloom::ATTR, name))
     }
@@ -293,27 +318,44 @@ impl Cascade {
     /// two of these to find what an edit can change.
     ///
     /// [`reached`]: Cascade::reached
-    pub fn outer_names(&self, el: NodeId, dom: &Dom) -> Box<[u64]> {
+    pub fn outer_names(&self, el: NodeId, dom: &Dom, names: &mut Names) -> Box<[u64]> {
+        let words = dom.words();
         let mut prints = Vec::new();
-        let mut add = |h: u32, value: &str| {
-            if self.outer.may_contain(h)
-                && (self.below_rules.contains_key(&h) || self.after_rules.contains_key(&h))
-            {
-                prints.push(u64::from(h) << 32 | u64::from(bloom::hash(bloom::ATTR, value)));
+        let mut add = |name: Name, value: &str| {
+            if name.outer {
+                let value = bloom::hash(bloom::ATTR, value);
+                prints.push(u64::from(name.hash) << 32 | u64::from(value));
             }
         };
-        for (name, value) in dom.attrs(el) {
-            add(bloom::hash(bloom::ATTR, name), value);
+        for &(name, value) in dom.attr_atoms(el) {
+            add(self.name(bloom::ATTR, name, dom, names), words.get(value));
         }
-        if let Some(id) = dom.id(el) {
-            add(bloom::hash(bloom::ID, id), "");
+        if let Some(id) = dom.id_atom(el) {
+            add(self.name(bloom::ID, id, dom, names), "");
         }
-        for class in dom.classes(el) {
-            add(bloom::hash(bloom::CLASS, class), "");
+        for &class in dom.class_atoms(el) {
+            add(self.name(bloom::CLASS, class, dom, names), "");
         }
         prints.sort_unstable();
         prints.dedup();
         prints.into()
+    }
+
+    /// What the rules make of the page's word `atom` as a name of `kind`,
+    /// worked out once and kept in `names`.
+    pub fn name(&self, kind: u8, atom: Atom, dom: &Dom, names: &mut Names) -> Name {
+        let key = u64::from(atom.number()) << 2 | u64::from(kind);
+        *names.entry(key).or_insert_with(|| {
+            let word = dom.words().get(atom);
+            let hash = bloom::hash(kind, word);
+            Name {
+                hash,
+                outer: self.outer.may_contain(hash)
+                    && (self.below_rules.contains_key(&hash)
+                        || self.after_rules.contains_key(&hash)),
+                tested: kind == bloom::ATTR && self.tests_attr(word),
+            }
+        })
     }
 
     /// The elements that may match differently after `el`'s outer names

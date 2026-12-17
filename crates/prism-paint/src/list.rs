@@ -118,6 +118,13 @@ impl DisplayList {
         b.canvas(dom);
         let right = page.out.iter().map(|o| o.page[0] + o.w).fold(0.0, f32::max);
         b.list.size = [page.viewport[0].max(right), page.height()];
+        // Room for every glyph at once: growing a list this long bit by
+        // bit copies it over and over.
+        let glyphs = page.out.iter().map(|o| match o.extra.as_deref() {
+            Some(Extra::Lines(para, Some(_))) => para.shaped.glyphs.len(),
+            _ => 0,
+        });
+        b.list.glyphs.reserve_exact(glyphs.sum());
         let mut layer = Layer::default();
         b.root(0, &mut layer, 0);
         b.list.items = layer.flatten();
@@ -428,7 +435,10 @@ impl Builder<'_> {
             self.lines(b, para, lines, group, &mut layer.inlines);
         }
         for c in page.boxes.children(b) {
-            self.child(c, layer, group);
+            // Text is drawn with its paragraph's lines.
+            if !matches!(page.boxes.get(c).kind, Kind::Text | Kind::Break) {
+                self.child(c, layer, group);
+            }
         }
     }
 

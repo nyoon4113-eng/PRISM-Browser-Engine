@@ -21,7 +21,7 @@
 //! ever write the same thing.
 
 use crate::bloom::{self, Bloom};
-use crate::cascade::Cascade;
+use crate::cascade::{Cascade, Names};
 use crate::hints;
 use crate::props::Prop;
 use crate::selector::{AFTER, BEFORE};
@@ -32,7 +32,7 @@ use prism_core::{
     Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
 };
 use prism_core::{Fx, Map};
-use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
+use prism_dom::{Atom, Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -102,8 +102,9 @@ struct State {
     /// Per node: the Bloom filter of names on it and its ancestors, which
     /// its children match against.
     filters: Vec<Bloom>,
-    /// Per node: its [`Cascade::outer_names`] when it was last styled.
-    outer: Vec<Box<[u64]>>,
+    /// By node number: its [`Cascade::outer_names`] when it was last
+    /// styled, for the nodes that have some.
+    outer: Map<u32, Box<[u64]>>,
     /// Per node: a fingerprint of its element children, to see whether
     /// they changed since it was last styled.
     kids: Vec<u64>,
@@ -152,6 +153,7 @@ struct Cache {
     /// Each distinct pair of `::before` and `::after` styles, by where
     /// the two styles are, so elements with the same pair share one.
     pseudos: Map<[usize; 2], Arc<Pseudos>>,
+    names: Names,
 }
 
 thread_local! {
@@ -229,7 +231,7 @@ impl Styler {
                 numbers: Map::default(),
                 seen: Map::default(),
                 filters: Vec::new(),
-                outer: Vec::new(),
+                outer: Map::default(),
                 kids: Vec::new(),
                 pseudos: Map::default(),
                 level: Vec::new(),
@@ -372,9 +374,12 @@ impl Styler {
                         .filter(|&c| matches!(dom.name(c), "td" | "th"));
                     seeds.extend(cells.map(|c| (c, false)));
                 }
-                let names = st.cascade.outer_names(n, dom);
-                let reached = st.cascade.reached(n, dom, &st.outer[n.index()], &names);
-                if names != st.outer[n.index()] {
+                let names = st.cascade.outer_names(n, dom, &mut Names::default());
+                let old = st.outer.get(&(n.index() as u32));
+                let old = old.map_or(&[][..], |names| names);
+                let changed = *names != *old;
+                let reached = st.cascade.reached(n, dom, old, &names);
+                if changed {
                     st.refresh_filters(n, dom);
                 }
                 seeds.extend(reached.into_iter().map(|el| (el, false)));
@@ -501,8 +506,13 @@ impl Styler {
                 st.apply(done, &mut report);
             }
         }
+        // This pass's cache is no good to the next one, so it is given
+        // back now rather than kept with the page. (Other lanes drop theirs
+        // at their next pass.)
+        LANE_CACHE.take();
         let mut st = self.write();
-        st.seen.clear();
+        st.seen = Map::default();
+        (st.level, st.subtrees, st.groups) = Default::default();
         std::mem::swap(&mut st.dom, dom);
         report.records = st.records.len();
         report
@@ -586,9 +596,10 @@ impl Worker {
         parent: (&Arc<ComputedStyle>, u64),
         ancestors: &Bloom,
     ) {
-        let filter = filter_of(ancestors, el, &st.dom);
-        let outer = st.cascade.outer_names(el, &st.dom);
-        let share = |c: &&Candidate| st.can_share(c, el, ancestors);
+        let names = &mut self.cache.names;
+        let filter = filter_of(ancestors, el, &st.dom, &st.cascade, names);
+        let outer = st.cascade.outer_names(el, &st.dom, names);
+        let share = |c: &&Candidate| st.can_share(c, el, names);
         let (style, hash, shared, pseudos) = match self.recent.iter().find(share) {
             Some(c) => (c.style.clone(), c.hash, true, c.pseudos.clone()),
             None => {
@@ -652,7 +663,6 @@ impl Worker {
 impl State {
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
-        self.outer.resize(nodes, Box::default());
         self.kids.resize(nodes, 0);
     }
 
@@ -733,17 +743,28 @@ impl State {
     /// attribute selectors). Then every rule matches both the same way,
     /// except rules that look at siblings or children, so those few are
     /// tried again on `el`.
-    fn can_share(&self, c: &Candidate, el: NodeId, ancestors: &Bloom) -> bool {
+    fn can_share(&self, c: &Candidate, el: NodeId, names: &mut Names) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
-        let tested = |n: NodeId| {
-            dom.attrs(n)
-                .filter(|(name, _)| self.cascade.tests_attr(name))
+        if dom.parent(c.node) != Some(parent) || dom.name_atom(c.node) != dom.name_atom(el) {
+            return false;
+        }
+        // The next attribute in `attrs` that some rule tests.
+        let mut next = |attrs: &mut std::slice::Iter<(Atom, Atom)>| {
+            attrs
+                .find(|a| self.cascade.name(bloom::ATTR, a.0, dom, names).tested)
+                .map(|a| (a.0, dom.words().get(a.1)))
         };
-        dom.parent(c.node) == Some(parent)
-            && dom.name(c.node) == dom.name(el)
-            && tested(c.node).eq(tested(el))
-            && self.cascade.retest(&c.tested, el, dom, ancestors)
+        let mut a = dom.attr_atoms(c.node).iter();
+        let mut b = dom.attr_atoms(el).iter();
+        let same = loop {
+            match (next(&mut a), next(&mut b)) {
+                (None, None) => break true,
+                (x, y) if x != y => break false,
+                _ => {}
+            }
+        };
+        same && self.cascade.retest(&c.tested, el, dom)
     }
 
     /// Matches and computes one element's style, and gives its hash.
@@ -826,9 +847,10 @@ impl State {
     /// filters below it up to date, so restyled elements down there see
     /// the new names.
     fn refresh_filters(&mut self, el: NodeId, dom: &Dom) {
-        let refreshed = |filters: &[Bloom], n: NodeId| {
+        let mut names = Names::default();
+        let mut refreshed = |filters: &[Bloom], n: NodeId| {
             let parent = dom.parent(n).expect("styled elements are in the page");
-            filter_of(&filters[parent.index()], n, dom)
+            filter_of(&filters[parent.index()], n, dom, &self.cascade, &mut names)
         };
         if refreshed(&self.filters, el) == self.filters[el.index()] {
             return;
@@ -883,7 +905,11 @@ impl State {
             None => {}
         }
         self.filters[el.index()] = done.filter;
-        self.outer[el.index()] = done.outer;
+        if !done.outer.is_empty() {
+            self.outer.insert(key, done.outer);
+        } else if old.is_some() {
+            self.outer.remove(&key);
+        }
         self.kids[el.index()] = kids;
         report.styled += 1;
         report.shared += usize::from(done.shared);
@@ -917,14 +943,15 @@ impl State {
 }
 
 /// The Bloom filter of `el` and its ancestors' names, from its parent's.
-fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom) -> Bloom {
+fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom, cascade: &Cascade, names: &mut Names) -> Bloom {
     let mut filter = *parent;
-    filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
-    if let Some(id) = dom.id(el) {
-        filter.insert(bloom::hash(bloom::ID, id));
+    let mut add = |kind, atom| filter.insert(cascade.name(kind, atom, dom, names).hash);
+    add(bloom::TAG, dom.name_atom(el));
+    if let Some(id) = dom.id_atom(el) {
+        add(bloom::ID, id);
     }
-    for class in dom.classes(el) {
-        filter.insert(bloom::hash(bloom::CLASS, class));
+    for &class in dom.class_atoms(el) {
+        add(bloom::CLASS, class);
     }
     filter
 }

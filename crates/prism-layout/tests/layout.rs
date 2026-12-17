@@ -68,6 +68,18 @@ fn text_wraps() {
 }
 
 #[test]
+fn spaces_join_across_boxes() {
+    // Every run of spaces and newlines is one space, even when it goes on
+    // in the next box; none is left at the line's start.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div> \r\n\t<i id=a>ab \n </i> \x0c<i id=b> cd</i>\n<i id=c>e</i></div>"),
+        false,
+    );
+    let at = |sel| rect(&dom, &page, sel);
+    assert_eq!([at("#a")[0], at("#b")[0], at("#c")[0]], [0.0, 30.0, 60.0]);
+}
+
+#[test]
 fn long_words_break_anywhere() {
     // 12 letters of 10px in 50px: five, five and two letters a line. This
     // used to panic when the word was the last thing on its line.

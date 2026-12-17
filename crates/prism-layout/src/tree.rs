@@ -204,8 +204,13 @@ impl Boxes {
             styles: Vec::new(),
             frame: 0,
             turned: Vec::new(),
-            generated: std::collections::HashMap::new(),
+            generated: prism_core::Map::default(),
         };
+        // Most nodes make one box, and some make more (`::before`, the
+        // boxes tables add), so this is room enough on most pages.
+        let room = dom.node_count() * 3 / 2;
+        b.boxes.list.reserve(room);
+        b.boxes.ends.reserve(room);
         let icb = b.add(
             Kind::Block,
             None,
@@ -222,6 +227,10 @@ impl Boxes {
         b.boxes.ends[icb as usize] = b.boxes.list.len() as u32;
         let mut boxes = b.boxes;
         boxes.finish();
+        // The boxes stay as long as the page, so spare room goes back.
+        boxes.list.shrink_to_fit();
+        boxes.ends.shrink_to_fit();
+        boxes.text.shrink_to_fit();
         boxes
     }
 
@@ -269,7 +278,7 @@ struct Builder<'a> {
     /// computed style is in memory: pages give many elements the same
     /// one, which the styler hands out as one object. Each box style
     /// holds its computed style, so no address is reused while here.
-    generated: std::collections::HashMap<*const prism_css::ComputedStyle, Arc<BoxStyle>>,
+    generated: prism_core::Map<*const prism_css::ComputedStyle, Arc<BoxStyle>>,
 }
 
 impl Builder<'_> {

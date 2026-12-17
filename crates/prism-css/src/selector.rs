@@ -533,7 +533,17 @@ impl Compound {
     }
 
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        self.names_match(el, dom) && self.pseudos.iter().all(|p| p.matches(el, dom))
+        self.names_match(el, dom) && self.pseudos_match(el, dom)
+    }
+
+    fn pseudos_match(&self, el: NodeId, dom: &Dom) -> bool {
+        self.pseudos.iter().all(|p| p.matches(el, dom))
+    }
+
+    /// Whether it needs at most one name of an element.
+    pub fn one_name(&self) -> bool {
+        let names = usize::from(self.tag.is_some()) + usize::from(self.id.is_some());
+        names + self.classes.len() + self.attrs.len() <= 1 && self.attrs.is_empty()
     }
 
     /// Whether `el` has the tag, id, classes and attributes the compound
@@ -676,22 +686,31 @@ impl Selector {
         }
     }
 
-    /// Whether `el` matches, given the Bloom filter of its ancestors' names.
-    pub fn matches_with(&self, el: NodeId, dom: &Dom, ancestors: &Bloom) -> bool {
+    /// False means no element whose ancestors' names are in `ancestors`
+    /// can match.
+    pub fn may_match_below(&self, ancestors: &Bloom) -> bool {
         self.ancestor_hashes
             .iter()
             .all(|&h| ancestors.may_contain(h))
-            && self.matches(el, dom)
     }
 
     pub fn matches(&self, el: NodeId, dom: &Dom) -> bool {
         !self.never && self.match_from(0, el, dom)
     }
 
+    /// [`Selector::matches`] for an `el` already known to have the names
+    /// the last compound needs.
+    pub fn matches_named(&self, el: NodeId, dom: &Dom) -> bool {
+        !self.never && self.compounds[0].pseudos_match(el, dom) && self.match_outer(0, el, dom)
+    }
+
     fn match_from(&self, i: usize, el: NodeId, dom: &Dom) -> bool {
-        if !self.compounds[i].matches(el, dom) {
-            return false;
-        }
+        self.compounds[i].matches(el, dom) && self.match_outer(i, el, dom)
+    }
+
+    /// Whether the compounds past `i` match around `el`, which matches
+    /// compound `i`.
+    fn match_outer(&self, i: usize, el: NodeId, dom: &Dom) -> bool {
         let Some(&combinator) = self.combinators.get(i) else {
             return true;
         };
