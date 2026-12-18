@@ -16,7 +16,7 @@ vello = "0.5"
 # vello leaves wgpu's DirectX 12 backend to its users; turn it on, since
 # PRISM draws with it on Windows.
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "24", default-features = false, features = ["dx12"] }
+wgpu = { version = "31", default-features = false, features = ["dx12"] }
 
 [dev-dependencies]
 prism-dom = { path = "../prism-dom" }
