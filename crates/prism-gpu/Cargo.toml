@@ -11,7 +11,7 @@ pollster = "0.4"
 prism-css = { path = "../prism-css" }
 prism-paint = { path = "../prism-paint" }
 prism-text = { path = "../prism-text" }
-vello = "0.5"
+vello = "0.12"
 
 # vello leaves wgpu's DirectX 12 backend to its users; turn it on, since
 # PRISM draws with it on Windows.
