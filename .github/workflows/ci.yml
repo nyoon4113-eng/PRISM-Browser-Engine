@@ -124,7 +124,7 @@ jobs:
       - name: Install callgrind and the fonts the text stage uses
         run: sudo apt-get update -q && sudo apt-get install -yq valgrind fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
       - name: Get the scores the check job measured
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: scores
       - name: Fetch the html5lib tree-construction tests
