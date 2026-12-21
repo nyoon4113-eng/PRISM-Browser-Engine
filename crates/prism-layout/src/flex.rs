@@ -139,10 +139,12 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
         Some((r, [ox, oy])) if column => (o.content_w() + ox) / r - oy,
         _ => natural,
     };
-    // A replaced item's width was worked out with the container's height,
-    // which its aspect ratio may carry over (a `height: 100%` icon), so it
-    // is its content size along a row.
-    let replaced = !column && cx.kind(c) == Kind::Replaced;
+    // A replaced item with a percentage height had its width worked out
+    // with the container's height, which its aspect ratio carries over (a
+    // `height: 100%` icon), so that is its content size along a row. Other
+    // replaced items keep their natural width, before `max-width`.
+    let replaced =
+        !column && cx.kind(c) == Kind::Replaced && matches!(s.height, Size::Lp(lp) if lp.has_pct());
     let content = match (column, replaced) {
         (true, _) => natural.max(0.0),
         (false, true) => o.content_w(),
