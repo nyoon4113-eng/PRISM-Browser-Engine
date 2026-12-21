@@ -333,8 +333,8 @@ impl Ctx<'_> {
             "polyline" | "polygon" => {
                 let pts = numbers(dom.attr(node, "points").unwrap_or(""));
                 let mut out = None;
-                for p in pts.chunks_exact(2) {
-                    grow(&mut out, [p[0], p[1]]);
+                for &[x, y] in pts.as_chunks::<2>().0 {
+                    grow(&mut out, [x, y]);
                 }
                 boxed(out, half)
             }
@@ -578,9 +578,7 @@ fn path_bounds(d: &str) -> Option<Bounds> {
     loop {
         if let Some(c) = r.command() {
             cmd = c;
-        } else if r.done() {
-            break;
-        } else if cmd == 0 || cmd.eq_ignore_ascii_case(&b'z') {
+        } else if r.done() || cmd == 0 || cmd.eq_ignore_ascii_case(&b'z') {
             break;
         } else if cmd == b'M' {
             cmd = b'L';
@@ -619,7 +617,7 @@ fn path_bounds(d: &str) -> Option<Bounds> {
                 ctrl = None;
             }
             b'C' | b'S' => {
-                let c1 = if cmd.to_ascii_uppercase() == b'C' {
+                let c1 = if cmd.eq_ignore_ascii_case(&b'C') {
                     let Some(p) = pt(&mut r) else { break };
                     p
                 } else {
@@ -636,7 +634,7 @@ fn path_bounds(d: &str) -> Option<Bounds> {
                 [x, y] = p;
             }
             b'Q' | b'T' => {
-                let c = if cmd.to_ascii_uppercase() == b'Q' {
+                let c = if cmd.eq_ignore_ascii_case(&b'Q') {
                     let Some(p) = pt(&mut r) else { break };
                     p
                 } else {
@@ -677,7 +675,7 @@ fn path_bounds(d: &str) -> Option<Bounds> {
         last = cmd;
         // A command letter with no numbers after it, other than Z, ends
         // the path; so does a reader that did not move.
-        if r.i == before && cmd.to_ascii_uppercase() != b'Z' {
+        if r.i == before && !cmd.eq_ignore_ascii_case(&b'Z') {
             break;
         }
     }
