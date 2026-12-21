@@ -49,15 +49,18 @@ impl Lp {
         n.min(self.hi).max(self.lo)
     }
 
+    /// Whether it has a percentage, `0%` included (a negative zero).
     pub fn has_pct(self) -> bool {
-        self.pct != 0.0
+        self.pct != 0.0 || self.pct.is_sign_negative()
     }
 
     pub(crate) fn value(v: &Value) -> Option<Lp> {
         Some(match v {
             Value::Px(px) => Lp::px(*px),
+            // `0%` keeps a (negative) zero, so it still reads as a
+            // percentage: of a size that is not known, it is no size.
             Value::Percent(p) => Lp {
-                pct: p / 100.0,
+                pct: if *p == 0.0 { -0.0 } else { p / 100.0 },
                 ..Lp::ZERO
             },
             Value::PxPercent(px, p) => Lp {

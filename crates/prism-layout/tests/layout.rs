@@ -1407,3 +1407,18 @@ fn a_list_in_columns_balances_its_items() {
     assert_eq!(rect(&dom, &page, "#d")[..3], [100.0, 0.0, 100.0]);
     assert_eq!(rect(&dom, &page, "#g")[..2], [200.0, 0.0]);
 }
+
+#[test]
+fn a_zero_percent_flex_basis_in_an_unsized_column_is_the_content() {
+    // `flex: 1` is a basis of 0%: of a column with no set height, that is
+    // no size, so the item is as tall as what is in it.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=c style='display:flex;flex-direction:column'>\
+             <div id=i style='flex:1;min-height:0'><div style='height:44px'></div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#i")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#c")[3], 44.0);
+}
