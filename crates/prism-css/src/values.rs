@@ -67,8 +67,27 @@ impl Unit {
     }
 
     fn from_name(name: &str) -> Option<Unit> {
-        let row = UNITS[1..].iter().find(|u| u.1.eq_ignore_ascii_case(name))?;
-        Some(row.0)
+        if let Some(row) = UNITS[1..].iter().find(|u| u.1.eq_ignore_ascii_case(name)) {
+            return Some(row.0);
+        }
+        // The small, large and dynamic viewport units are the plain ones
+        // in a window whose bars never come and go; container units with
+        // no container are the small viewport's (PRISM has no container
+        // queries yet).
+        let name = name.to_ascii_lowercase();
+        let base = match name.strip_prefix("cq") {
+            Some(rest) => rest,
+            None => ["s", "l", "d"]
+                .iter()
+                .find_map(|p| name.strip_prefix(p)?.strip_prefix('v'))?,
+        };
+        Some(match base {
+            "w" | "i" => Unit::Vw,
+            "h" | "b" => Unit::Vh,
+            "min" => Unit::Vmin,
+            "max" => Unit::Vmax,
+            _ => return None,
+        })
     }
 }
 

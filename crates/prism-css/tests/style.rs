@@ -868,3 +868,23 @@ fn content_reads_and_writes_back_like_the_css_tests() {
         assert_eq!(declared(&format!("content: {css}"), "content"), "", "{css}");
     }
 }
+
+#[test]
+fn small_large_dynamic_and_container_units_are_viewport_units() {
+    let mut dom = Dom::from_html(
+        "<style>#a { height: 10dvh; width: 10svw; min-height: 10lvh; max-width: 10cqw }
+         #b { height: calc(100dvh - 72px); width: 10dvmin; margin-top: 2lh }</style>
+         <div id=a></div><div id=b></div>",
+    );
+    let mut styler = Styler::new(false);
+    styler.set_viewport(1000.0, 500.0);
+    styler.style_page(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "height"), "50px");
+    assert_eq!(get(&dom, &styler, "a", "width"), "100px");
+    assert_eq!(get(&dom, &styler, "a", "min-height"), "50px");
+    assert_eq!(get(&dom, &styler, "a", "max-width"), "100px");
+    assert_eq!(get(&dom, &styler, "b", "height"), "428px");
+    assert_eq!(get(&dom, &styler, "b", "width"), "50px");
+    // `lh` is a line height, not a viewport unit; PRISM does not read it.
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "0px");
+}
