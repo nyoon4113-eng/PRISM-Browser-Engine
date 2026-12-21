@@ -9,14 +9,14 @@
 //! everything.
 
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, layout_tree,
-    relayout, set_width, used_height,
+    Collapse, Cx, Extra, Fit, View, clamp_height, clamp_width, contribution, definite_height,
+    layout_tree, relayout, set_width, used_height,
 };
 use crate::style::{
     Align, BoxStyle, Lp, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY_CONTENT, SAFE_JUSTIFY_ITEMS,
     SAFE_JUSTIFY_SELF, SAFE_SELF, SELF_JUSTIFY_ITEMS, SELF_JUSTIFY_SELF, Size,
 };
-use crate::tree::{ABS, Kind};
+use crate::tree::{ABS, Kind, TEXT_SIZED};
 use prism_css::{Areas, Breadth, Grid, Line, Repeat, Track, kw};
 use std::sync::Arc;
 
@@ -1117,6 +1117,13 @@ fn stretches(a: Align) -> bool {
     matches!(a, Align::Normal | Align::Stretch)
 }
 
+/// Whether `b` is a text field (an `<input>`, `<select>` or `<textarea>`),
+/// which Chrome stretches in a grid area though it lays it out as a
+/// replaced box.
+fn text_field(cx: &Cx, b: u32) -> bool {
+    cx.kind(b) == Kind::Replaced && cx.has(b, TEXT_SIZED)
+}
+
 /// Whether an item stretches to fill its area: `normal` acts as `start`
 /// for one with an `aspect-ratio`, which keeps its own proportions.
 fn fills(cx: &Cx, item: u32, a: Align) -> bool {
@@ -1238,7 +1245,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         let js = self_align(s.justify_items, st.justify_self);
         // Auto margins take the free room, so the item keeps its own width.
         let auto_h = st.margin[1].is_none() || st.margin[3].is_none();
-        let fill = stretches(js) && !auto_h && cx.kind(a.item) != Kind::Replaced;
+        let field = text_field(cx, a.item);
+        let fill = stretches(js) && !auto_h && (cx.kind(a.item) != Kind::Replaced || field);
         set_width(
             cx,
             v,
@@ -1247,6 +1255,18 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             f32::NAN,
             if fill { Fit::Fill } else { Fit::Shrink(w) },
         );
+        // A text field stretches across its area as a block would.
+        // Filling put the room it left into its end margin, which goes
+        // back to the one it sets.
+        if fill && field && st.width == Size::Auto {
+            let margin = crate::layout::sides(cx, a.item, w).0;
+            let bp = v.get(a.item).bp()[0];
+            let content = (w - margin[1] - margin[3] - bp).max(0.0);
+            let content = clamp_width(cx, v, a.item, content, w, bp);
+            let o = v.set(a.item);
+            o.w = content + bp;
+            o.margin = margin;
+        }
         v.set(a.item).fixed_h = f32::NAN;
     }
     let data = GridData {
@@ -1389,7 +1409,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let o = v.get(c).clone();
         let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
-        if fills(cx, c, al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
+        let stretchy = cx.kind(c) != Kind::Replaced || text_field(cx, c);
+        if fills(cx, c, al) && st.height == Size::Auto && !auto_v && stretchy {
             let h = (area_h - o.margin[0] - o.margin[2] - o.bp()[1]).max(0.0);
             let h = clamp_height(cx, v, c, h, (o.h - o.bp()[1]).max(0.0)) + o.bp()[1];
             if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {

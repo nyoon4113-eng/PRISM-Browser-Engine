@@ -1358,6 +1358,24 @@ fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
 }
 
 #[test]
+fn a_text_field_stretches_across_its_grid_area() {
+    // Gandi's search box: a grid 72px tall, the input spanning both of its
+    // columns, fills the area as Chrome does; a check box and an image keep
+    // their own size.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:200px 100px;height:72px'>\
+             <input id=a style='grid-column:1/span 2;padding:0;border:0'></div>\
+             <div style='display:grid;height:72px'><input id=b type=checkbox></div>"
+        ),
+        false,
+    );
+    let a = rect(&dom, &page, "#a");
+    assert_eq!((a[2], a[3]), (300.0, 72.0));
+    assert!(rect(&dom, &page, "#b")[3] < 20.0);
+}
+
+#[test]
 fn an_svg_takes_its_aspect_ratio_from_its_view_box() {
     // 40 by 20 in its viewBox, so 10px tall makes it 20px wide; in a row
     // 19px tall, `height: 100%` makes it 38px wide, also when the row is
