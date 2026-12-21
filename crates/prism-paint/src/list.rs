@@ -378,18 +378,7 @@ impl Builder<'_> {
         }
         let o = &self.page.out[b as usize];
         let rect = [o.page[0], o.page[1], o.w, o.h];
-        let origin = match css.transform_origin() {
-            Value::List(xy) if xy.len() >= 2 => {
-                let at = |v: &Value, whole: f32| match v {
-                    Value::Px(n) => *n,
-                    Value::Percent(p) => p * whole / 100.0,
-                    Value::PxPercent(n, p) => n + p * whole / 100.0,
-                    _ => whole / 2.0,
-                };
-                [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
-            }
-            _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
-        };
+        let origin = origin(css, rect);
         let animations = css.animations();
         if animations.is_empty() {
             return (Some(motion::transform_matrix(funcs, rect, origin)), None);
@@ -731,6 +720,56 @@ fn keyword(v: &Value) -> u8 {
 }
 
 /// Whether an element names a `@keyframes` rule that exists.
+/// Where a box at `rect` on the page turns and stretches around: its
+/// `transform-origin`.
+fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
+    match css.transform_origin() {
+        Value::List(xy) if xy.len() >= 2 => {
+            let at = |v: &Value, whole: f32| match v {
+                Value::Px(n) => *n,
+                Value::Percent(p) => p * whole / 100.0,
+                Value::PxPercent(n, p) => n + p * whole / 100.0,
+                _ => whole / 2.0,
+            };
+            [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
+        }
+        _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
+    }
+}
+
+/// The border box of `node` as `getBoundingClientRect` gives it in a
+/// browser (plus the scroll): its box on the page, moved by its own
+/// `transform` and those of the boxes around it, as they stand when the
+/// page's animations start. `None` if it has no box.
+pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f32; 4]> {
+    let rect = page.rect(node)?;
+    let mut m = motion::IDENTITY;
+    let mut at = Some(node);
+    while let Some(n) = at {
+        if let Some(b) = page.boxes.of(n) {
+            let d = page.boxes.get(b);
+            let css = &d.style.css;
+            let funcs = css.transform_funcs();
+            if d.kind != Kind::Inline && (!funcs.is_empty() || animated(css)) {
+                let o = &page.out[b as usize];
+                let r = [o.page[0], o.page[1], o.w, o.h];
+                let own = Motion {
+                    rect: r,
+                    origin: origin(css, r),
+                    opacity: 1.0,
+                    transform: funcs.to_vec(),
+                    animations: css.animations(),
+                }
+                .at(0.0)
+                .1;
+                m = motion::multiply(own, m);
+            }
+        }
+        at = dom.parent(n);
+    }
+    Some(motion::bounds(m, rect))
+}
+
 fn animated(css: &prism_css::ComputedStyle) -> bool {
     match css.animation_name() {
         Value::List(names) => names.iter().any(|n| matches!(n, Value::Frames(_))),

@@ -107,12 +107,13 @@ fn stage_tiles(list: &Arc<DisplayList>) -> usize {
 }
 
 /// One `tag top height` line per element, in page order; an element
-/// with no box (display: none) gets `tag 0 0`, as in Chrome.
+/// with no box (display: none) gets `tag 0 0`, as in Chrome. Boxes are
+/// moved by their transforms, as `getBoundingClientRect` moves them.
 fn boxes(dom: &Dom, page: &Page) -> String {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element)
         .map(|n| {
-            let [_, y, _, h] = page.rect(n).unwrap_or_default();
+            let [_, y, _, h] = prism_paint::client_rect(dom, page, n).unwrap_or_default();
             format!("{} {:.0} {:.0}\n", dom.name(n), y, h)
         })
         .collect()

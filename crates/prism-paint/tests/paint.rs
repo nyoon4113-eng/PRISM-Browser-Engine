@@ -9,7 +9,7 @@ use prism_core::Mode;
 use prism_css::{Styler, select};
 use prism_dom::Dom;
 use prism_layout::Layout;
-use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles};
+use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles, client_rect};
 use std::sync::Arc;
 
 const VIEW: [f32; 2] = [800.0, 600.0];
@@ -433,4 +433,26 @@ fn transform_lists_of_other_kinds_mix_as_matrices() {
         m.at(0.5).1
     );
     assert!(near(m.at(0.999_99).1, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]));
+}
+
+#[test]
+fn client_rects_follow_transforms_like_get_bounding_client_rect() {
+    // A box moved up by its own height, a box scaled to half around its
+    // centre, and a box inside a parent moved down 10px.
+    let html = format!(
+        "{BASE}<div id=a style='height:40px;transform:translateY(-100%)'></div>\
+         <div id=b style='height:40px;transform:scale(0.5)'></div>\
+         <div style='transform:translate(0,10px)'><div id=c style='height:20px'></div></div>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    assert_eq!(rect("#a")[1], -40.0);
+    assert_eq!(rect("#a")[3], 40.0);
+    assert_eq!(rect("#b")[1], 50.0);
+    assert_eq!(rect("#b")[3], 20.0);
+    assert_eq!(rect("#c")[1], 90.0);
 }
