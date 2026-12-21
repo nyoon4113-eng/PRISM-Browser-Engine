@@ -106,6 +106,24 @@ pub struct Sheet {
     /// each where it is first named, so in the order the cascade ranks
     /// them by (CSS Cascade 5, section 6.4).
     pub(crate) layers: Vec<Box<str>>,
+    /// Whether the text has container units (`cqw` and the rest), whose
+    /// lengths need the sizes layout gives containers.
+    pub(crate) container_units: bool,
+}
+
+/// Whether `css` has a number with a container unit, like `100cqw`.
+fn has_container_units(css: &str) -> bool {
+    let bytes = css.as_bytes();
+    let mut from = 0;
+    while let Some(at) = css[from..].find("cq").map(|i| from + i) {
+        from = at + 2;
+        let after = bytes.get(at + 2).copied().unwrap_or(b' ');
+        let unit = matches!(after.to_ascii_lowercase(), b'w' | b'h' | b'i' | b'b' | b'm');
+        if unit && at > 0 && (bytes[at - 1].is_ascii_digit() || bytes[at - 1] == b'.') {
+            return true;
+        }
+    }
+    false
 }
 
 impl Sheet {
@@ -151,6 +169,7 @@ impl Sheet {
             keyframes: reader.keyframes,
             properties: reader.properties,
             layers: reader.layers,
+            container_units: has_container_units(css),
         }
     }
 

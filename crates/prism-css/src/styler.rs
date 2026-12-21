@@ -194,6 +194,8 @@ struct Cached {
     matched: Vec<u32>,
     inline: Box<str>,
     hints: Box<str>,
+    /// The bits of the nearest container's sides, for container units.
+    container: [u32; 2],
     style: Arc<ComputedStyle>,
     hash: u64,
 }
@@ -752,6 +754,22 @@ impl State {
         true
     }
 
+    /// The content box of the nearest size container above `el`, as
+    /// layout measured it, for container units; NaN where none is known.
+    fn container_above(&self, el: NodeId) -> (f32, f32) {
+        let mut n = self.dom.parent(el);
+        while let Some(c) = n {
+            if self.dom.kind(c) != NodeKind::Element {
+                break;
+            }
+            if let Some(box_) = self.containers.get(&(c.index() as u32)) {
+                return (box_.size[0], box_.size[1]);
+            }
+            n = self.dom.parent(c);
+        }
+        (f32::NAN, f32::NAN)
+    }
+
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
         self.kids.resize(nodes, 0);
@@ -790,7 +808,10 @@ impl State {
                 Some(c) => c.style.clone(),
                 None => {
                     let (declared, customs) = self.cascade.values(&matched, &[], &[]);
-                    let s = ComputedStyle::compute(&declared, &customs, style, false, &self.env);
+                    let nowhere = (f32::NAN, f32::NAN);
+                    let s = ComputedStyle::compute(
+                        &declared, &customs, style, false, &self.env, nowhere,
+                    );
                     // Elements that differ only in what children don't
                     // inherit give equal pseudo-element styles: keep one.
                     let h = hash_of(&s);
@@ -804,6 +825,7 @@ impl State {
                         matched,
                         inline: "".into(),
                         hints: "".into(),
+                        container: [f32::NAN.to_bits(); 2],
                         style: s.clone(),
                         hash: 0,
                     });
@@ -893,6 +915,11 @@ impl State {
             "" => Declarations(Vec::new()),
             text => Declarations::parse(text),
         };
+        // The nearest size container above, for container units.
+        let container = match self.cascade.has_container {
+            true => self.container_above(el),
+            false => (f32::NAN, f32::NAN),
+        };
         let compute = |matched: &[u32], inline: &[Decl]| {
             let (declared, customs) = self.cascade.values(matched, &hint_decls.0, inline);
             let style = Arc::new(ComputedStyle::compute(
@@ -901,6 +928,7 @@ impl State {
                 parent_style,
                 root,
                 &self.env,
+                container,
             ));
             let hash = hash_of(&style);
             (style, hash)
@@ -914,9 +942,11 @@ impl State {
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
         let text = dom.attr(el, "style").unwrap_or("");
-        let key = hash_of(&(parent_hash, &matched, text, &hints));
+        let sides = [container.0.to_bits(), container.1.to_bits()];
+        let key = hash_of(&(parent_hash, &matched, text, &hints, sides));
         let hit = |c: &&Cached| {
             equal(&c.parent, parent_style)
+                && c.container == sides
                 && c.matched == matched
                 && *c.inline == *text
                 && *c.hints == *hints
@@ -939,6 +969,7 @@ impl State {
             matched,
             inline: text.into(),
             hints: hints.as_str().into(),
+            container: sides,
             style: style.clone(),
             hash,
         });

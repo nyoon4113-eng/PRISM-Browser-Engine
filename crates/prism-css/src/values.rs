@@ -38,11 +38,17 @@ pub enum Unit {
     Vh,
     Vmin,
     Vmax,
+    Cqw,
+    Cqh,
+    Cqi,
+    Cqb,
+    Cqmin,
+    Cqmax,
 }
 
 /// Every unit in the order of [`Unit`], with its name and how many pixels
 /// one of it is. Units that depend on the page (em, vw...) have 0 here.
-const UNITS: [(Unit, &str, f32); 16] = [
+const UNITS: [(Unit, &str, f32); 22] = [
     (Unit::Percent, "%", 0.0),
     (Unit::Px, "px", 1.0),
     (Unit::Cm, "cm", 96.0 / 2.54),
@@ -59,6 +65,12 @@ const UNITS: [(Unit, &str, f32); 16] = [
     (Unit::Vh, "vh", 0.0),
     (Unit::Vmin, "vmin", 0.0),
     (Unit::Vmax, "vmax", 0.0),
+    (Unit::Cqw, "cqw", 0.0),
+    (Unit::Cqh, "cqh", 0.0),
+    (Unit::Cqi, "cqi", 0.0),
+    (Unit::Cqb, "cqb", 0.0),
+    (Unit::Cqmin, "cqmin", 0.0),
+    (Unit::Cqmax, "cqmax", 0.0),
 ];
 
 impl Unit {
@@ -71,16 +83,11 @@ impl Unit {
             return Some(row.0);
         }
         // The small, large and dynamic viewport units are the plain ones
-        // in a window whose bars never come and go; container units with
-        // no container are the small viewport's (PRISM has no container
-        // queries yet).
+        // in a window whose bars never come and go.
         let name = name.to_ascii_lowercase();
-        let base = match name.strip_prefix("cq") {
-            Some(rest) => rest,
-            None => ["s", "l", "d"]
-                .iter()
-                .find_map(|p| name.strip_prefix(p)?.strip_prefix('v'))?,
-        };
+        let base = ["s", "l", "d"]
+            .iter()
+            .find_map(|p| name.strip_prefix(p)?.strip_prefix('v'))?;
         Some(match base {
             "w" | "i" => Unit::Vw,
             "h" | "b" => Unit::Vh,
@@ -133,12 +140,12 @@ pub const GENERIC_FAMILIES: [&str; 7] = [
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sum {
     /// Amounts in the order of [`Unit`]; the last slot is plain numbers.
-    pub amounts: [f32; 17],
+    pub amounts: [f32; 23],
     /// Which slots were written, one bit each.
     pub used: u32,
 }
 
-const NUMBER: usize = 16;
+const NUMBER: usize = 22;
 
 /// One CSS value, specified or computed.
 #[derive(Debug, Clone, PartialEq)]
@@ -1033,6 +1040,10 @@ pub(crate) struct Cx<'a> {
     pub root_font_size: f32,
     /// The size of the window, for `vw` and `vh`.
     pub viewport: (f32, f32),
+    /// The content box of the nearest size container above the element,
+    /// for `cqw` and the other container units; a side layout has not
+    /// measured (or no container) is NaN, and the window's is used.
+    pub container: (f32, f32),
     /// The color `currentcolor` means.
     pub color: Color,
     /// The page's `@keyframes` rules, by name.
@@ -1058,10 +1069,24 @@ impl Cx<'_> {
             Unit::Vh => h / 100.0,
             Unit::Vmin => w.min(h) / 100.0,
             Unit::Vmax => w.max(h) / 100.0,
+            Unit::Cqw | Unit::Cqi => self.container_side(0) / 100.0,
+            Unit::Cqh | Unit::Cqb => self.container_side(1) / 100.0,
+            Unit::Cqmin => self.container_side(0).min(self.container_side(1)) / 100.0,
+            Unit::Cqmax => self.container_side(0).max(self.container_side(1)) / 100.0,
             // Percentages of a font size are percentages of the parent's.
             Unit::Percent => self.parent_font_size / 100.0,
             _ => UNITS[unit as usize].2,
         }
+    }
+
+    /// The container's width (`side` 0) or height (1), or the window's
+    /// where there is no container to measure.
+    fn container_side(&self, side: usize) -> f32 {
+        let (c, v) = match side {
+            0 => (self.container.0, self.viewport.0),
+            _ => (self.container.1, self.viewport.1),
+        };
+        if c.is_nan() { v } else { c }
     }
 
     /// A length or `calc()` in pixels. Percentages count only in font sizes.

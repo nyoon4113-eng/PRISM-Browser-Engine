@@ -102,7 +102,8 @@ pub(crate) struct Cascade {
     pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
     /// The custom properties `@property` rules register.
     pub registered: crate::vars::Registered,
-    /// Whether some rule is under `@container`.
+    /// Whether some rule is under `@container`, or some sheet uses
+    /// container units: either way styles need the sizes of containers.
     pub has_container: bool,
 }
 
@@ -123,6 +124,7 @@ impl Cascade {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
             }
+            c.has_container |= sheet.container_units;
             for (name, initial, inherits) in sheet.properties {
                 c.registered.insert(name, initial, inherits);
             }

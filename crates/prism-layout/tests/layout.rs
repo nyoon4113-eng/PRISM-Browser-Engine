@@ -1338,6 +1338,30 @@ fn container_rules_use_the_size_layout_gives_the_container() {
 }
 
 #[test]
+fn container_units_use_the_nearest_container() {
+    // Ubuntu's hero: `height: calc(768 * 100cqw / 1232)` in a container
+    // 1232px wide is 768px. Container units go by the nearest container
+    // above (the 200px one for #b, not #b's own), and by the window where
+    // there is none (#c: 10cqw of 800px).
+    let html = format!(
+        "{BASE}<style>.c {{ container-type: inline-size }} p {{ margin: 0 }}\
+         #a {{ height: calc(768 * 100cqw / 1232) }} #b {{ height: 50cqi; width: 50% }}\
+         #c {{ height: 10cqw }}</style>\
+         <div class=c style='width:1232px'><p id=a></p></div>\
+         <div class=c style='width:400px'><div class=c style='width:200px'>\
+         <p id=b class=c></p></div></div><p id=c></p>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout_styled(&mut dom, &mut styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[3], 768.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#c")[3], 80.0);
+}
+
+#[test]
 fn margins_of_blocks_in_a_link_collapse_as_in_a_block() {
     // #a's paragraph comes last in the link, so its bottom margin joins
     // #a's own, as in #b, where it sits in the block itself. In #c it

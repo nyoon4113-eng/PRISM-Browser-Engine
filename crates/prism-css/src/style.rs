@@ -127,6 +127,7 @@ impl ComputedStyle {
             font_size: 16.0,
             root_font_size: 16.0,
             viewport: env.viewport,
+            container: (f32::NAN, f32::NAN),
             color: Color::BLACK,
             keyframes: &env.keyframes,
         };
@@ -152,6 +153,7 @@ impl ComputedStyle {
         parent: &ComputedStyle,
         root: bool,
         env: &Env,
+        container: (f32, f32),
     ) -> ComputedStyle {
         let mut cx = Cx {
             parent,
@@ -159,6 +161,7 @@ impl ComputedStyle {
             font_size: parent.font_size_px(),
             root_font_size: env.root_font_size,
             viewport: env.viewport,
+            container,
             color: parent.color_value(),
             keyframes: &env.keyframes,
         };
