@@ -350,6 +350,20 @@ fn lines_go_into_columns() {
 }
 
 #[test]
+fn an_unloaded_image_with_empty_alt_and_no_known_height_is_20px() {
+    // Bitly's card pictures: `alt=""`, `width: 100%; height: 100%` in a
+    // box of unknown height. Chrome makes them 20px tall, not 150px.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:300px'><img id=a src=x.png alt='' \
+             style='display:block;width:100%;height:100%'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 300.0, 20.0]);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(

@@ -630,7 +630,11 @@ impl Builder<'_> {
         let sized = set(style.width) && set(style.height)
             || style.ratio.is_some() && (set(style.width) || set(style.height));
         if sized && alt.is_empty() {
+            // A side that stays `auto` (a percentage of a height that is
+            // not known) is Chrome's 20px, with no ratio between the two.
             let b = self.add(Kind::Replaced, Some(node), style, parent);
+            self.boxes.list[b as usize].natural = [20.0; 2];
+            self.boxes.list[b as usize].flags |= NO_RATIO;
             self.flag_out_of_flow(b);
             return;
         }
