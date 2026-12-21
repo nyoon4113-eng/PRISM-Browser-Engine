@@ -151,6 +151,22 @@ fn values_are_read_and_written_back() {
         ("width: max(10px, 2)", "width", ""),
         ("width: calc(2 * max(1px, 3px))", "width", "calc(6px)"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
+        (
+            "color: color-mix(in srgb, #181817 50%, transparent)",
+            "color",
+            "rgba(24, 24, 23, 0.5)",
+        ),
+        (
+            "color: color-mix(in oklab, red, blue)",
+            "color",
+            "rgb(128, 0, 128)",
+        ),
+        (
+            "border: 2px solid color-mix(in oklch longer hue, red 25%, white)",
+            "border-top-width",
+            "2px",
+        ),
+        ("color: color-mix(red, blue)", "color", ""),
         ("color: rgb(10%, 20, 30%)", "color", ""),
         (
             "color: color(display-p3 100% 0.5 none / 50%)",
