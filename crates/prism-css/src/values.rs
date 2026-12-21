@@ -1342,6 +1342,62 @@ pub(crate) fn degrees(tok: &Tok) -> Option<f32> {
     Some(value * row.1)
 }
 
+/// The inside of a `calc()` of angles, like `calc(14deg + 2deg)`, in
+/// degrees. A bare zero counts as an angle, as it does outside `calc()`.
+pub(crate) fn calc_degrees(input: &mut Input) -> Option<f32> {
+    let (deg, angle) = angle_sum(input)?;
+    (input.at_end() && angle && deg.is_finite()).then_some(deg)
+}
+
+/// A sum of angles or of numbers: its amount and whether it is an angle.
+fn angle_sum(input: &mut Input) -> Option<(f32, bool)> {
+    let (mut total, angle) = angle_product(input)?;
+    loop {
+        let sign = match input.peek() {
+            Some(Tok::Delim('+')) => 1.0,
+            Some(Tok::Delim('-')) => -1.0,
+            _ => return Some((total, angle)),
+        };
+        input.next();
+        let (n, a) = angle_product(input)?;
+        if a != angle {
+            return None;
+        }
+        total += sign * n;
+    }
+}
+
+fn angle_product(input: &mut Input) -> Option<(f32, bool)> {
+    let (mut total, mut angle) = angle_value(input)?;
+    loop {
+        let divide = match input.peek() {
+            Some(Tok::Delim('*')) => false,
+            Some(Tok::Delim('/')) => true,
+            _ => return Some((total, angle)),
+        };
+        input.next();
+        let (n, a) = angle_value(input)?;
+        match (angle, a, divide) {
+            (_, false, true) if n != 0.0 => total /= n,
+            (_, false, false) => total *= n,
+            (false, true, false) => {
+                total *= n;
+                angle = true;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn angle_value(input: &mut Input) -> Option<(f32, bool)> {
+    match input.next()? {
+        Tok::Number { value, .. } => Some((*value, false)),
+        Tok::Open('(') => angle_sum(&mut input.block()),
+        Tok::Function(name) if is_calc(name) => angle_sum(&mut input.block()),
+        tok => Some((degrees(tok)?, true)),
+    }
+}
+
 /// Reads a plain number, or a `calc()` of plain numbers.
 fn number(input: &mut Input) -> Option<Value> {
     input.attempt(|input| match input.next()? {
@@ -1530,19 +1586,22 @@ impl Math {
     }
 
     /// Multiplies by `k`: each term of a sum, or each argument of a
-    /// comparison, which turns `min` into `max` for a `k` below zero.
+    /// comparison. Below zero, `min` turns into `max` and the other way,
+    /// and `clamp(a, b, c)` into `clamp(kc, kb, ka)`.
     fn scaled(&self, k: f32) -> Option<Math> {
         let kind = match (self.kind, k < 0.0) {
             (MIN, true) => MAX,
             (MAX, true) => MIN,
-            (CLAMP, true) => return None,
             (kind, _) => kind,
         };
-        let args = self
+        let mut args = self
             .args
             .iter()
             .map(|a| a.scaled(k))
             .collect::<Option<Vec<_>>>()?;
+        if kind == CLAMP && k < 0.0 {
+            args.reverse();
+        }
         Some(Math { kind, args })
     }
 }

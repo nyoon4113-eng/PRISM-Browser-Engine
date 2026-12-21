@@ -323,6 +323,9 @@ fn func(input: &mut Input) -> Option<Func> {
                 },
                 Arg::Angle => match args.next()? {
                     Tok::Number { value, .. } if *value == 0.0 => Value::Number(0.0),
+                    Tok::Function(f) if f.eq_ignore_ascii_case("calc") => {
+                        Value::Number(crate::values::calc_degrees(&mut args.block())?)
+                    }
                     tok => Value::Number(degrees(tok)?),
                 },
             };

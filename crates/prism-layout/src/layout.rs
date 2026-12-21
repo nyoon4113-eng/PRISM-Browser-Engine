@@ -718,8 +718,17 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     let set = s.height.definite(out.avail_h);
     // A percentage of a height that is not known acts as `auto`.
     let auto = s.height == Size::Auto || (set.is_none() && matches!(s.height, Size::Lp(_)));
-    if let (true, Some((r, [ox, oy]))) = (auto, box_ratio(cx, b)) {
-        // An `aspect-ratio` carries the width over.
+    if let (true, Some((r, _))) = (auto, box_ratio(cx, b)) {
+        // An `aspect-ratio` carries the width over, of the border box with
+        // `box-sizing: border-box`: with the box's used padding, as a
+        // percentage of padding is known by now.
+        let [ox, oy] = match s.border_box {
+            true => [
+                out.padding[1] + out.padding[3] + out.border[1] + out.border[3],
+                out.padding[0] + out.padding[2] + out.border[0] + out.border[2],
+            ],
+            false => [0.0; 2],
+        };
         let h = ((out.content_w() + ox) / r - oy).max(0.0);
         return Some(clamp_height(cx, v, b, h, f32::NAN));
     }

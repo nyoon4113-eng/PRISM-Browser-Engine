@@ -143,6 +143,22 @@ fn values_are_read_and_written_back() {
         ),
         ("list-style: square", "list-style-type", "square"),
         ("list-style: none none none", "list-style-type", ""),
+        ("width: 10cqi", "width", "10cqi"),
+        (
+            "width: calc(100cqw - 2cqmin)",
+            "width",
+            "calc(-2cqmin + 100cqw)",
+        ),
+        (
+            "padding-left: calc(clamp(24px, 4vw, 96px) - 8px)",
+            "padding-left",
+            "calc(clamp(24px, 4vw, 96px) + -8px)",
+        ),
+        (
+            "transform: rotate(calc(2 * 45deg))",
+            "transform",
+            "rotate(90deg)",
+        ),
         (
             "contain-intrinsic-size: 10px 500px",
             "contain-intrinsic-size",

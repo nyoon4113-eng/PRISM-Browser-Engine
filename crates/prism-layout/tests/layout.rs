@@ -314,10 +314,18 @@ fn calc_takes_min_max_and_clamp_of_mixed_units() {
             "{BASE}<div style='width:400px'>\
              <div style='padding-left:calc(clamp(24px, 4vw, 96px) - 8px)'><p id=a></p></div>\
              <div id=b style='width:calc(min(100px, 50%) + 10px)'></div>\
-             <div id=c style='width:calc(100% - 2 * max(10px, 5%))'></div></div>"
+             <div id=c style='width:calc(100% - 2 * max(10px, 5%))'></div>\
+             <div id=m style='height:50px'></div>\
+             <div id=d style='margin-top:calc(clamp(10px, 5%, 30px) * -1)'>x</div>\
+             <div id=e style='box-sizing:border-box;width:200px;aspect-ratio:2;padding:5%;border:1px solid'></div></div>"
         ),
         false,
     );
+    // -1 times clamp(10px, 20px, 30px): #d starts 20px above #m's end.
+    let m = rect(&dom, &page, "#m");
+    assert_eq!(rect(&dom, &page, "#d")[1], m[1] + m[3] - 20.0);
+    // A border-box ratio counts the padding, 5% of the 400px block.
+    assert_eq!(rect(&dom, &page, "#e")[3], 100.0);
     assert_eq!(rect(&dom, &page, "#a")[0], 24.0);
     assert_eq!(rect(&dom, &page, "#b")[2], 110.0);
     assert_eq!(rect(&dom, &page, "#c")[2], 360.0);
