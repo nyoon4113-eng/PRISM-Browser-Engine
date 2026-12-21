@@ -1,0 +1,47 @@
+name: Top 100 quick check
+
+# A short loop while the top-100 fixes are under way: only the top-100
+# pages check and the Chrome layout checker, on each push to
+# top100-fixes, in a few minutes. The full CI (with the speed and memory
+# gates) still runs on the pull request. Remove this file before merging.
+on:
+  push:
+    branches: [top100-fixes]
+
+permissions:
+  contents: read
+
+jobs:
+  top100:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - name: Install the fonts the text stage uses
+        run: sudo apt-get update -q && sudo apt-get install -yq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+      - run: cargo build --release -p prism-tier1 -p prism-layout-check
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+        working-directory: bench/chrome
+      - name: Lay out 10,000 random pages of boxes with PRISM and Chrome and compare
+        run: |
+          target/release/prism-layout-check cases cases.txt
+          node bench/chrome/layout.mjs cases.txt chrome-rects.txt
+          target/release/prism-layout-check compare cases.txt chrome-rects.txt | tail -5
+      - name: Lay out the top 100 sites' saved home pages with PRISM and Chrome and compare
+        run: |
+          node --test bench/top100/compare.test.mjs bench/top100/causes.test.mjs
+          mkdir -p top100
+          for f in bench/top100/pages/*.html.gz; do
+            name=$(basename "$f" .html.gz)
+            gunzip -c "$f" > "top100/$name.html"
+            target/release/prism-tier1 "top100/$name.html" --boxes "top100/$name.prism.txt" \
+              || { echo "PRISM could not lay out $name"; : > "top100/$name.prism.txt"; }
+          done
+          (cd bench/chrome && TREE=1 node boxes.mjs ../../top100)
+          node bench/top100/compare.mjs top100
+          node bench/top100/causes.mjs top100 3 | head -60
+          echo "Both browsers' boxes for every page, as a gzipped tar in base64:"
+          tar -czf - top100/*.txt | base64 -w0; echo
