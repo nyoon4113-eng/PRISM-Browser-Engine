@@ -127,6 +127,15 @@ fn values_are_read_and_written_back() {
         ),
         ("container: card / inline-size", "container-name", "card"),
         ("container: card", "container-type", "normal"),
+        ("width: min(10px, 2em)", "width", "min(10px, 2em)"),
+        (
+            "width: clamp(1px, 50%, 3px)",
+            "width",
+            "clamp(1px, 50%, 3px)",
+        ),
+        ("width: clamp(1px, 50%)", "width", ""),
+        ("width: max(10px, 2)", "width", ""),
+        ("width: calc(2 * max(1px, 3px))", "width", "calc(6px)"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
         ("color: rgb(10%, 20, 30%)", "color", ""),
         (

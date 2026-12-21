@@ -15,23 +15,33 @@ pub struct Lp {
     pub px: f32,
     /// A fraction: 0.05 for 5%.
     pub pct: f32,
+    /// The least and greatest the length may be, from `min()`, `max()`
+    /// or `clamp()` (infinite when unbounded).
+    pub lo: f32,
+    pub hi: f32,
 }
 
 impl Lp {
-    pub const ZERO: Lp = Lp { px: 0.0, pct: 0.0 };
+    pub const ZERO: Lp = Lp::px(0.0);
 
-    pub fn px(px: f32) -> Lp {
-        Lp { px, pct: 0.0 }
+    pub const fn px(px: f32) -> Lp {
+        Lp {
+            px,
+            pct: 0.0,
+            lo: f32::NEG_INFINITY,
+            hi: f32::INFINITY,
+        }
     }
 
     /// The length, with percentages of `base`. A percentage of a size that
     /// is not known (NaN) counts as 0.
     pub fn of(self, base: f32) -> f32 {
-        if self.pct == 0.0 || base.is_nan() {
+        let n = if self.pct == 0.0 || base.is_nan() {
             self.px
         } else {
             self.px + self.pct * base
-        }
+        };
+        n.min(self.hi).max(self.lo)
     }
 
     pub fn has_pct(self) -> bool {
@@ -42,12 +52,19 @@ impl Lp {
         Some(match v {
             Value::Px(px) => Lp::px(*px),
             Value::Percent(p) => Lp {
-                px: 0.0,
                 pct: p / 100.0,
+                ..Lp::ZERO
             },
             Value::PxPercent(px, p) => Lp {
                 px: *px,
                 pct: p / 100.0,
+                ..Lp::ZERO
+            },
+            Value::Clamped(px, p, lo, hi) => Lp {
+                px: *px,
+                pct: p / 100.0,
+                lo: *lo,
+                hi: *hi,
             },
             Value::Number(n) => Lp::px(*n),
             _ => return None,

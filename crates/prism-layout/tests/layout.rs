@@ -1323,3 +1323,25 @@ fn margins_of_blocks_in_a_link_collapse_as_in_a_block() {
     let c = rect(&dom, &page, "#c");
     assert_eq!((c[1], c[3]), (60.0, 10.0));
 }
+
+#[test]
+fn min_max_and_clamp_hold_a_percentage_between_lengths() {
+    // In a 400px box: 74% is 296px, held under 250px; 10% is 40px, held
+    // over 100px; clamp keeps 50% (200px) between 50px and 150px. Lengths
+    // alone are worked out at once: max(1em, 30px) is 30px at 10px text.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:400px'>\
+             <p id=a style='margin:0;width:min(74%, 250px)'></p>\
+             <p id=b style='margin:0;width:max(10%, 100px)'></p>\
+             <p id=c style='margin:0;width:clamp(50px, 50%, 150px)'></p>\
+             <p id=d style='margin:0;width:max(1em, 30px)'></p></div>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    assert_eq!(
+        [w("#a"), w("#b"), w("#c"), w("#d")],
+        [250.0, 100.0, 150.0, 30.0]
+    );
+}
