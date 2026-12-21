@@ -1225,3 +1225,18 @@ fn percentages_look_through_anonymous_blocks() {
     );
     assert_eq!(rect(&dom, &page, "#p")[3], 100.0);
 }
+
+#[test]
+fn text_that_may_not_wrap_ignores_break_all() {
+    // Twenty 10px letters in a 100px box: `white-space: pre` keeps them on
+    // one line even with `word-break: break-all` and `overflow-wrap`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:100px;white-space:pre;word-break:break-all'>aaaaaaaaaaaaaaaaaaaa</div>\
+             <div id=b style='width:100px;white-space:nowrap;overflow-wrap:anywhere'>aaaaaaaaaaaaaaaaaaaa</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 10.0);
+}

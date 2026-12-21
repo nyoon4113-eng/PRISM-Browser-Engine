@@ -675,8 +675,11 @@ impl BoxStyle {
             letter_spacing: auto(c.letter_spacing()).map_or(0.0, |l| l.of(size_px)),
             word_spacing: auto(c.word_spacing()).unwrap_or(Lp::ZERO),
             text_transform: kw(c.text_transform()),
-            break_anywhere: ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD,
-            break_all: wb == kw::word_break::BREAK_ALL,
+            // Text that may not wrap (`white-space: pre` or `nowrap`)
+            // breaks nowhere, whatever `word-break` and `overflow-wrap` say.
+            break_anywhere: space.wrap
+                && (ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD),
+            break_all: space.wrap && wb == kw::word_break::BREAK_ALL,
             keep_all: wb == kw::word_break::KEEP_ALL,
             list_style_type: kw(c.list_style_type()),
             list_inside: kw(c.list_style_position()) == kw::list_style_position::INSIDE,
