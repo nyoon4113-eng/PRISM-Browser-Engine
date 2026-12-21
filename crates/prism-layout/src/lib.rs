@@ -40,7 +40,7 @@ pub use svg::shape_rect;
 pub use table::{CellAt, TableData};
 pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
 use tree::BLOCK_IN_INLINE;
-pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
+pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE, SKIPPED};
 
 use layout::{Cx, View};
 use prism_core::{

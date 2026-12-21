@@ -1240,3 +1240,20 @@ fn text_that_may_not_wrap_ignores_break_all() {
     assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
     assert_eq!(rect(&dom, &page, "#b")[3], 10.0);
 }
+
+#[test]
+fn a_closed_details_lays_out_its_contents_with_no_height() {
+    // The details is only as tall as its summary, and its contents are
+    // laid out below the summary, as Chrome lays them out out of sight.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<details id=d><p id=p style=margin:0>xx</p><summary id=s>yy</summary></details><div id=after>zz</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#s")[1], 0.0);
+    assert_eq!(rect(&dom, &page, "#p")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#p")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#after")[1], 10.0);
+}

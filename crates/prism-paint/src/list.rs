@@ -424,8 +424,10 @@ impl Builder<'_> {
             self.lines(b, para, lines, group, &mut layer.inlines);
         }
         for c in page.boxes.children(b) {
-            // Text is drawn with its paragraph's lines.
-            if !matches!(page.boxes.get(c).kind, Kind::Text | Kind::Break) {
+            // Text is drawn with its paragraph's lines; a closed details'
+            // contents are not drawn.
+            let cd = page.boxes.get(c);
+            if !matches!(cd.kind, Kind::Text | Kind::Break) && !cd.has(prism_layout::SKIPPED) {
                 self.child(c, layer, group);
             }
         }

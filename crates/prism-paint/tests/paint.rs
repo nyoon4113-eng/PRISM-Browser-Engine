@@ -477,3 +477,15 @@ fn shapes_inside_an_svg_have_their_outlines_rects() {
     assert_eq!(rect("#p"), [2.0, 38.0, 44.0, 4.0]);
     assert_eq!(rect("#hid")[3], 0.0);
 }
+
+#[test]
+fn a_closed_details_does_not_draw_its_contents() {
+    let open = Painted::new(&format!(
+        "{BASE}<details open><summary>s</summary><div style='height:10px;background:red'></div></details>"
+    ));
+    assert!(!open.fills(RED).is_empty());
+    let closed = Painted::new(&format!(
+        "{BASE}<details><summary>s</summary><div style='height:10px;background:red'></div></details>"
+    ));
+    assert!(closed.fills(RED).is_empty());
+}

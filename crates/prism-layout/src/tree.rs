@@ -69,6 +69,9 @@ pub const CHECK: u16 = 256;
 /// lines tall it is: letters of its text when negative (a button field),
 /// and -1 lines for a list of choices.
 pub const TEXT_SIZED: u16 = 512;
+/// Laid out but not drawn: the box that holds a closed `<details>`'s
+/// contents, which Chrome lays out with `content-visibility: hidden`.
+pub const SKIPPED: u16 = 1024;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -473,17 +476,35 @@ impl Builder<'_> {
         if let Some(p) = &pseudos {
             self.generated(node, p[0].clone(), b);
         }
-        // A closed `<details>` shows only its summary.
+        // A closed `<details>` shows only its summary. As in Chrome, the
+        // rest is still laid out, in a box of no height after the summary
+        // that holds its absolute boxes and is not drawn (Chrome's
+        // `::details-content` with `content-visibility: hidden`).
         let closed = name == "details" && dom.attr(node, "open").is_none();
-        let mut summary = false;
-        for child in dom.children(node) {
-            if closed {
-                if summary || dom.kind(child) != NodeKind::Element || dom.name(child) != "summary" {
-                    continue;
-                }
-                summary = true;
+        if closed {
+            let summary = dom
+                .children(node)
+                .find(|&c| dom.kind(c) == NodeKind::Element && dom.name(c) == "summary");
+            if let Some(s) = summary {
+                self.node(s, b);
             }
-            self.node(child, b);
+            let mut content =
+                BoxStyle::anonymous(&self.boxes.list[b as usize].style, Display::Block);
+            content.height = Size::Lp(crate::style::Lp::ZERO);
+            content.position = Position::Relative;
+            content.holds_fixed = true;
+            let hidden = self.add(Kind::Block, None, Arc::new(content), b);
+            self.boxes.list[hidden as usize].flags |= BFC | SKIPPED;
+            for child in dom.children(node) {
+                if Some(child) != summary {
+                    self.node(child, hidden);
+                }
+            }
+            self.fix(hidden);
+        } else {
+            for child in dom.children(node) {
+                self.node(child, b);
+            }
         }
         if let Some(p) = &pseudos {
             self.generated(node, p[1].clone(), b);
