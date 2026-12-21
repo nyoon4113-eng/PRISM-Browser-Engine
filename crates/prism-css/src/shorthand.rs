@@ -35,6 +35,7 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             pick.iter().map(|&i| got[i].clone()).collect()
         }
         Split::Side | Split::Any => any_order(sh.longhands, input)?,
+        Split::ListStyle => list_style(sh, input)?,
         Split::Border => {
             // The longhands go widths, styles, colors; read one of each.
             let parts = [sh.longhands[0], sh.longhands[4], sh.longhands[8]];
@@ -113,6 +114,55 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
 
 /// Reads one value for each of `parts`, in any order, each at most once.
 /// Parts left out go back to their initial values.
+/// `list-style`: its type and position. An image (`none` or an image
+/// function) is read and let go, as PRISM draws no image markers.
+fn list_style(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let (kind, place) = (sh.longhands[0], sh.longhands[1]);
+    let (mut ty, mut pos, mut image, mut nones) = (None, None, false, 0);
+    while !input.at_end() {
+        if input.try_keyword(&["none"]).is_some() {
+            nones += 1;
+            continue;
+        }
+        if pos.is_none()
+            && let Some(v) = place.info().ty.parse(input)
+        {
+            pos = Some(v);
+            continue;
+        }
+        let picture = matches!(input.peek(), Some(Tok::Url(_)))
+            || matches!(input.peek(), Some(Tok::Function(f)) if f.eq_ignore_ascii_case("url") || f.to_ascii_lowercase().ends_with("gradient"));
+        if !image && picture {
+            if let Some(Tok::Function(_)) = input.next() {
+                input.block();
+            }
+            image = true;
+            continue;
+        }
+        if ty.is_none()
+            && let Some(v) = kind.info().ty.parse(input)
+        {
+            ty = Some(v);
+            continue;
+        }
+        return None;
+    }
+    // Each `none` is the type's or the image's, whichever is missing.
+    let missing = usize::from(ty.is_none()) + usize::from(!image);
+    if nones > missing || (ty.is_none() && pos.is_none() && !image && nones == 0) {
+        return None;
+    }
+    let ty = match ty {
+        Some(v) => v,
+        None if nones > 0 => kind
+            .info()
+            .ty
+            .parse(&mut Input::new(&[Tok::Ident("none".into())]))?,
+        None => kind.initial().clone(),
+    };
+    Some(vec![ty, pos.unwrap_or_else(|| place.initial().clone())])
+}
+
 fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Value>> {
     let mut got: Vec<Option<Value>> = vec![None; parts.len()];
     'read: while !input.at_end() {
@@ -359,7 +409,7 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         Split::Pair if same(0, 1) => text(0),
         Split::Pair => format!("{} {}", text(0), text(1)),
         Split::Side => side_text(sh, values, 1, computed),
-        Split::Any => {
+        Split::Any | Split::ListStyle => {
             let parts: Vec<String> = (0..values.len())
                 .filter(|&i| values[i] != sh.longhands[i].initial())
                 .map(text)

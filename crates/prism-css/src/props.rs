@@ -40,6 +40,9 @@ pub(crate) enum Split {
     Slash,
     /// `container`: a name, then maybe `/` and a type.
     Container,
+    /// `list-style`: a position, a marker type and an image, in any order;
+    /// a `none` is the type's or the image's, whichever is not given.
+    ListStyle,
     /// `font`: a style and a weight in either order, a size, maybe `/` and
     /// a line height, then the family.
     Font,

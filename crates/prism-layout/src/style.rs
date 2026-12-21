@@ -619,7 +619,8 @@ impl BoxStyle {
             Space {
                 collapse: matches!(ws, w::NORMAL | w::NOWRAP | w::PRE_LINE),
                 join_lines: matches!(ws, w::NORMAL | w::NOWRAP),
-                wrap: !matches!(ws, w::NOWRAP | w::PRE),
+                wrap: !matches!(ws, w::NOWRAP | w::PRE)
+                    && kw(c.text_wrap_mode()) != kw::text_wrap_mode::NOWRAP,
             }
         };
         let families = match c.font_family() {
