@@ -1303,3 +1303,23 @@ fn container_rules_use_the_size_layout_gives_the_container() {
     assert_eq!(rect(&dom, &page, "#a")[3], 50.0);
     assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
 }
+
+#[test]
+fn margins_of_blocks_in_a_link_collapse_as_in_a_block() {
+    // #a's paragraph comes last in the link, so its bottom margin joins
+    // #a's own, as in #b, where it sits in the block itself. In #c it
+    // comes first too, so its top margin joins #c's as well.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>p{{margin:5px 0}}</style>\
+             <div id=a><a><span>t</span><p>d</p></a></div>\
+             <div id=b><span>t</span><p>d</p></div>\
+             <div id=c><a><p>d</p></a></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 25.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 30.0);
+    let c = rect(&dom, &page, "#c");
+    assert_eq!((c[1], c[3]), (60.0, 10.0));
+}

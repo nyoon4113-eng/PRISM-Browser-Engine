@@ -483,6 +483,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         y: 0.0,
         open: Vec::new(),
         first: true,
+        trail: None,
+        lead: None,
+        top_collapses: !cx.has(b, BFC) && out.padding[0] + out.border[0] == 0.0,
         root,
         face_metrics: p
             .shaped
@@ -678,7 +681,14 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
-    let mut content = content;
+    // A last block's bottom margin joins the paragraph's when it may.
+    let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
+    let bottom_collapses = !cx.has(b, BFC) && out.padding[2] + out.border[2] == 0.0 && auto_height;
+    let (trail, lead) = (lb.trail, lb.lead);
+    let mut content = match trail {
+        Some(t) if !bottom_collapses => content + t.value(),
+        _ => content,
+    };
     if cx.has(b, BFC) {
         if let Some((fl, _, by)) = floats.as_ref()
             && cx.has(b, crate::tree::FLOATS)
@@ -722,8 +732,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     o.h = h;
     o.baseline = if empty { f32::NAN } else { baseline };
     o.last_baseline = if empty { f32::NAN } else { last_baseline };
-    o.mt = Collapse::of(o.margin[0]);
+    o.mt = Collapse::of(o.margin[0]).join(lead.unwrap_or_default());
     o.mb = Collapse::of(o.margin[2]);
+    if bottom_collapses && let Some(t) = trail {
+        o.mb = o.mb.join(t);
+    }
     o.through = through;
     if through {
         o.mb = o.mt.join(o.mb);
@@ -875,6 +888,15 @@ struct LineBuilder<'a> {
     /// Inline boxes still open from earlier lines.
     open: Vec<u32>,
     first: bool,
+    /// The bottom margin of a block in the lines, not yet added to `y`:
+    /// it collapses with the next block's top margin, or with the
+    /// paragraph's bottom one if nothing with height comes after.
+    trail: Option<Collapse>,
+    /// The top margin of a block that comes before anything with height,
+    /// which joins the paragraph's own when it may.
+    lead: Option<Collapse>,
+    /// Whether the paragraph's top margin joins its first block's.
+    top_collapses: bool,
     root: BoxMetrics,
     /// Whether the shaper knows the metrics of the fonts the glyphs use,
     /// so lines may grow to fit them.
@@ -906,11 +928,30 @@ impl LineBuilder<'_> {
     fn block(&mut self, v: &mut View, c: u32) {
         let out = v.get(self.b).clone();
         let co = v.get(c).clone();
+        // Its margins collapse with those of a block just before it, and
+        // with the paragraph's when nothing with height is in between, as
+        // they would between blocks in a block.
+        let before = self.y == 0.0 && self.lines.lines.iter().all(|l| l.h == 0.0);
+        let mt = match self.trail.take() {
+            Some(t) => t.join(co.mt),
+            None => co.mt,
+        };
+        let gap = if before && self.top_collapses {
+            self.lead = Some(self.lead.unwrap_or_default().join(mt));
+            0.0
+        } else {
+            mt.value()
+        };
         let o = v.set(c);
         o.x = out.content_x() + co.margin[3];
-        o.y = out.content_y() + self.y + co.margin[0];
+        o.y = out.content_y() + self.y + gap;
         o.lp = self.b;
-        self.y += co.outer_h();
+        if co.through {
+            self.trail = Some(mt.join(co.mb));
+        } else {
+            self.y += gap + co.h;
+            self.trail = Some(co.mb);
+        }
         self.first = false;
     }
 
@@ -1157,6 +1198,11 @@ impl LineBuilder<'_> {
         }
         let height = bottom - top;
         let baseline = -top;
+        if height > 0.0
+            && let Some(t) = self.trail.take()
+        {
+            self.y += t.value();
+        }
         let line_y = y0 + self.y;
         // Horizontal: widths, then alignment.
         let total: f32 = items.iter().map(|it| it.w).sum::<f32>()
