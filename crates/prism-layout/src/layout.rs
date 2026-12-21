@@ -647,6 +647,20 @@ fn stretch_height(out: &Out, bp: f32) -> Option<f32> {
 }
 
 /// `b`'s content height, if it is known before its content is laid out.
+/// The height that percentage heights of `b`'s children resolve against,
+/// NaN if it is not definite. An anonymous block is looked through to its
+/// parent, as in Chrome.
+pub fn percent_base(cx: &Cx, v: &View, mut b: u32) -> f32 {
+    loop {
+        let d = cx.boxes.get(b);
+        if d.node.is_some() || d.kind != Kind::Block || d.parent == NONE {
+            break;
+        }
+        b = d.parent;
+    }
+    definite_height(cx, v, b).unwrap_or(f32::NAN)
+}
+
 pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     let s = cx.style(b);
     let out = v.get(b);

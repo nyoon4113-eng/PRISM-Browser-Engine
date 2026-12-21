@@ -13,8 +13,8 @@
 
 use crate::block::Floats;
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, set_width, sides,
-    used_height,
+    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, set_width,
+    sides, used_height,
 };
 use crate::style::{BoxStyle, LEFT, LineHeight, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
@@ -394,7 +394,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let p = para_of(&e);
     let out = v.get(b);
     let cbw = out.content_w();
-    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let cbh = percent_base(cx, v, b);
     for &s in &p.segs {
         match s {
             Seg::Open(c) => {

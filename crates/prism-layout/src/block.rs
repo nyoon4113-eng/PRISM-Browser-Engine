@@ -14,7 +14,8 @@
 
 use crate::inline;
 use crate::layout::{
-    Collapse, Cx, Fit, Out, View, contribution, definite_height, relayout, set_width, used_height,
+    Collapse, Cx, Fit, Out, View, contribution, definite_height, percent_base, relayout, set_width,
+    used_height,
 };
 use crate::style::{Align, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
@@ -151,7 +152,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
 pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
-    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let cbh = percent_base(cx, v, b);
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
     for c in kids {

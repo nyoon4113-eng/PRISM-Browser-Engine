@@ -1212,3 +1212,16 @@ fn before_and_after_make_boxes() {
     // A block `::before` takes a line of its own.
     assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
 }
+
+#[test]
+fn percentages_look_through_anonymous_blocks() {
+    // The inline span sits in an anonymous block after the first div;
+    // the div inside it takes half of the outer div's height, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:200px'><div>x</div><span><div id=p style='height:50%'></div></span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#p")[3], 100.0);
+}
