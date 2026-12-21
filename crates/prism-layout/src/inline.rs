@@ -393,7 +393,9 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let e = para(cx, v, b);
     let p = para_of(&e);
     let out = v.get(b);
+    // In columns, lines are as wide as a column.
     let cbw = out.content_w();
+    let cbw = crate::block::columns(cx, b, cbw).map_or(cbw, |(_, w, _)| w);
     let cbh = percent_base(cx, v, b);
     for &s in &p.segs {
         match s {
@@ -471,7 +473,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let s = cx.style(b);
     let out = v.get(b).clone();
     let (x0, y0) = (out.content_x(), out.content_y());
-    let width = out.content_w();
+    let columns = crate::block::columns(cx, b, out.content_w());
+    let width = columns.map_or(out.content_w(), |(_, w, _)| w);
     let root = metrics_of(cx, s);
     let strut = root.line_height;
     let mut lb = LineBuilder {
@@ -690,6 +693,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
+    let content = match columns {
+        Some((n, w, gap)) if lines.lines.len() > 1 => {
+            balance_lines(cx, v, b, &mut lines, n, w + gap, y0)
+        }
+        _ => content,
+    };
     // `-webkit-line-clamp`: the box ends with its last line that counts.
     let content = match s.line_clamp {
         0 => content,
@@ -780,6 +789,76 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         shift_placed(cx, v, b, b, dy);
     }
     content
+}
+
+/// Moves `b`'s lines into `n` columns `step` apart, so the tallest is as
+/// short as it can be, with what is on them. Gives the content height.
+fn balance_lines(
+    cx: &Cx,
+    v: &mut View,
+    b: u32,
+    lines: &mut Lines,
+    n: usize,
+    step: f32,
+    y0: f32,
+) -> f32 {
+    let spans: Vec<(f32, f32)> = lines
+        .lines
+        .iter()
+        .map(|l| (l.y - y0, l.y - y0 + l.h))
+        .collect();
+    let starts = crate::block::column_starts(&spans, n);
+    // Each line's column and how far it rises.
+    let mut moves = vec![(0.0f32, 0.0f32); spans.len()];
+    let mut tallest = 0.0f32;
+    for (col, &first) in starts.iter().enumerate() {
+        let end = starts.get(col + 1).copied().unwrap_or(spans.len());
+        let lift = spans[first].0 - spans[0].0;
+        for m in &mut moves[first..end] {
+            *m = (col as f32 * step, lift);
+        }
+        tallest = tallest.max(spans[end - 1].1 - spans[first].0);
+    }
+    for (line, &(dx, lift)) in lines.lines.iter_mut().zip(&moves) {
+        line.y -= lift;
+        for f in &mut lines.frags[line.frags.start as usize..line.frags.end as usize] {
+            f.x += dx;
+            f.y -= lift;
+            f.baseline -= lift;
+        }
+    }
+    // Boxes placed in the lines go with the line they start on.
+    let tops: Vec<f32> = spans.iter().map(|s| s.0 + y0).collect();
+    let line_of = |y: f32| tops.iter().rposition(|&t| t <= y + 0.01).unwrap_or(0);
+    move_placed(cx, v, b, b, &|y| moves[line_of(y)]);
+    spans[0].0.max(0.0) + tallest
+}
+
+/// Moves every box in `under` that `b`'s lines placed by what `by` gives
+/// for its top: across, and up.
+fn move_placed(cx: &Cx, v: &mut View, b: u32, under: u32, by: &dyn Fn(f32) -> (f32, f32)) {
+    let kids: Vec<u32> = cx.boxes.children(under).collect();
+    for c in kids {
+        if cx.kind(c) == Kind::Marker {
+            continue;
+        }
+        if v.get(c).lp == b {
+            let abs = cx.has(c, ABS);
+            let o = v.set(c);
+            let y = if abs { o.static_pos[1] } else { o.y };
+            let (dx, lift) = by(y);
+            if abs {
+                o.static_pos[0] += dx;
+                o.static_pos[1] -= lift;
+            } else {
+                o.x += dx;
+                o.y -= lift;
+            }
+        }
+        if cx.kind(c) == Kind::Inline {
+            move_placed(cx, v, b, c, by);
+        }
+    }
 }
 
 /// Moves down by `dy` every box in `under` that `b`'s lines placed, which

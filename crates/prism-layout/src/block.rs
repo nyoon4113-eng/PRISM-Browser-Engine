@@ -170,12 +170,11 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
 
 /// How a block with `column-count` or `column-width` splits its content
 /// box `width` wide: how many columns, how wide each is, and the gap
-/// between them (CSS Multi-column 3). `None` for one column, and for a
-/// box of lines, whose lines are not split among columns yet.
-fn columns(cx: &Cx, b: u32, width: f32) -> Option<(usize, f32, f32)> {
+/// between them (CSS Multi-column 3). `None` for one column.
+pub(crate) fn columns(cx: &Cx, b: u32, width: f32) -> Option<(usize, f32, f32)> {
     let s = cx.style(b);
     let (count, col_w) = s.columns;
-    if (count <= 1 && col_w.is_nan()) || cx.has(b, IFC) || cx.kind(b) != Kind::Block {
+    if (count <= 1 && col_w.is_nan()) || cx.kind(b) != Kind::Block {
         return None;
     }
     let gap = s.column_gap.map_or(s.font_size, |g| g.of(width));
@@ -208,29 +207,7 @@ fn balance(cx: &Cx, v: &mut View, b: u32, n: usize, step: f32) -> f32 {
     if spans.is_empty() {
         return 0.0;
     }
-    // How many columns the children take with columns at most `h` tall.
-    let starts = |h: f32| {
-        let mut starts = vec![0];
-        for i in 1..spans.len() {
-            let s = *starts.last().expect("one at least");
-            if spans[i].1 - spans[s].0 > h + 0.01 {
-                starts.push(i);
-            }
-        }
-        starts
-    };
-    let spans_ref = &spans;
-    let mut tries: Vec<f32> = (0..spans.len())
-        .flat_map(|s| spans_ref[s..].iter().map(move |e| e.1 - spans_ref[s].0))
-        .filter(|h| *h >= 0.0)
-        .collect();
-    tries.sort_by(f32::total_cmp);
-    let h = tries
-        .iter()
-        .copied()
-        .find(|&h| starts(h).len() <= n)
-        .unwrap_or(spans[spans.len() - 1].1 - spans[0].0);
-    let starts = starts(h);
+    let starts = column_starts(&spans, n);
     let mut tallest = 0.0f32;
     for (col, &s) in starts.iter().enumerate() {
         let end = starts.get(col + 1).copied().unwrap_or(spans.len());
@@ -243,6 +220,34 @@ fn balance(cx: &Cx, v: &mut View, b: u32, n: usize, step: f32) -> f32 {
         tallest = tallest.max(spans[end - 1].1 - spans[s].0);
     }
     spans[0].0.max(0.0) + tallest
+}
+
+/// Where each of at most `n` columns starts among `spans` (tops and
+/// bottoms, in order), so that the tallest column is as short as it can
+/// be when breaking only between spans.
+pub(crate) fn column_starts(spans: &[(f32, f32)], n: usize) -> Vec<usize> {
+    // How many columns the spans take with columns at most `h` tall.
+    let starts = |h: f32| {
+        let mut starts = vec![0];
+        for i in 1..spans.len() {
+            let s = *starts.last().expect("one at least");
+            if spans[i].1 - spans[s].0 > h + 0.01 {
+                starts.push(i);
+            }
+        }
+        starts
+    };
+    let mut tries: Vec<f32> = (0..spans.len())
+        .flat_map(|s| spans[s..].iter().map(move |e| e.1 - spans[s].0))
+        .filter(|h| *h >= 0.0)
+        .collect();
+    tries.sort_by(f32::total_cmp);
+    let h = tries
+        .iter()
+        .copied()
+        .find(|&h| starts(h).len() <= n)
+        .unwrap_or(spans[spans.len() - 1].1 - spans[0].0);
+    starts(h)
 }
 
 /// Step 3: stacks the children and works out the height. The root of a
@@ -258,14 +263,15 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f
         }
         None => stack(cx, v, b, None),
     };
+    // A box of lines put its lines in columns already.
     let content = match columns(cx, b, v.get(b).content_w()) {
-        Some((n, w, gap)) => {
+        Some((n, w, gap)) if !cx.has(b, IFC) => {
             let content = balance(cx, v, b, n, w + gap);
             let h = crate::layout::used_height(cx, v, b, content);
             v.set(b).h = h;
             content
         }
-        None => content,
+        _ => content,
     };
     v.set(b).natural_h = content;
     let out = v.get(b);

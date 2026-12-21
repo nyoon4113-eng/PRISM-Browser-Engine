@@ -332,6 +332,24 @@ fn calc_takes_min_max_and_clamp_of_mixed_units() {
 }
 
 #[test]
+fn lines_go_into_columns() {
+    // Wikipedia's language list: inline blocks in a list with
+    // `column-width`. Four one-item lines make two columns of two.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>li {{ display: inline-block; width: 90px }}</style>\
+             <ul id=u style='column-count:2;column-gap:0;width:200px;margin:0;padding:0'>\
+             <li id=a>a</li><li>b</li><li id=c>c</li><li id=d>d</li></ul>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#u")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#a")[..2], [0.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#c")[..2], [100.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#d")[..2], [100.0, 10.0]);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(
