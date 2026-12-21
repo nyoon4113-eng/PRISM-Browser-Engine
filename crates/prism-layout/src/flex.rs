@@ -14,7 +14,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, View, clamp_height, definite_height, relayout, set_width, used_height,
 };
 use crate::style::{Align, BoxStyle, Lp, Size};
-use crate::tree::ABS;
+use crate::tree::{ABS, Kind};
 use prism_css::kw;
 use std::ops::Range;
 use std::sync::Arc;
@@ -139,8 +139,19 @@ fn item(cx: &Cx, v: &View, c: u32, column: bool, main: f32) -> Item {
         Some((r, [ox, oy])) if column => (o.content_w() + ox) / r - oy,
         _ => natural,
     };
-    let content = if column { natural.max(0.0) } else { o.max };
-    let content_min = if column { content } else { o.min };
+    // A replaced item's width was worked out with the container's height,
+    // which its aspect ratio may carry over (a `height: 100%` icon), so it
+    // is its content size along a row.
+    let replaced = !column && cx.kind(c) == Kind::Replaced;
+    let content = match (column, replaced) {
+        (true, _) => natural.max(0.0),
+        (false, true) => o.content_w(),
+        (false, false) => o.max,
+    };
+    let content_min = match (column, replaced) {
+        (false, false) => o.min,
+        _ => content,
+    };
     let border_box = |x: f32| if s.border_box { (x - bp).max(0.0) } else { x };
     let (size, min_size, max_size) = if column {
         (s.height, s.min_height, s.max_height)

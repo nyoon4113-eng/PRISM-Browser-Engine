@@ -76,6 +76,10 @@ pub const SKIPPED: u16 = 1024;
 /// default, but with no aspect ratio, so a set width leaves it 150 tall,
 /// as in Chrome.
 pub const NO_RATIO: u16 = 2048;
+/// An `<svg>` with an aspect ratio but no natural size (a `viewBox` and
+/// no `width` or `height`): [`BoxData::natural`] holds the ratio, width
+/// over height, then NaN.
+pub const RATIO_ONLY: u16 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -447,6 +451,11 @@ impl Builder<'_> {
                 && matches!(name, "video" | "embed" | "object" | "iframe")
             {
                 *flags |= NO_RATIO;
+            } else if name == "svg"
+                && let Some(r) = svg_ratio(dom, node)
+            {
+                *flags |= RATIO_ONLY;
+                self.boxes.list[b as usize].natural = [r, f32::NAN];
             }
             self.flag_out_of_flow(b);
             return;
@@ -923,6 +932,36 @@ impl Builder<'_> {
         // and anything else in anonymous rows inside that.
         let part = |k: Kind| matches!(k, Kind::RowGroup | Kind::Caption);
         self.wrap_runs(b, |d| !part(d.kind), Kind::RowGroup);
+    }
+}
+
+/// The aspect ratio of an `<svg>`: its `viewBox`'s, else that of its
+/// `width` and `height` attributes when both are plain numbers.
+fn svg_ratio(dom: &Dom, node: NodeId) -> Option<f32> {
+    let nums = |v: &str| -> Vec<f32> {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| t.parse().ok())
+            .collect()
+    };
+    if let Some(vb) = dom.attr(node, "viewBox").map(nums)
+        && let [_, _, w, h] = vb[..]
+        && w > 0.0
+        && h > 0.0
+    {
+        return Some(w / h);
+    }
+    let size = |a: &str| {
+        dom.attr(node, a)?
+            .trim()
+            .strip_suffix("px")
+            .unwrap_or(dom.attr(node, a)?.trim())
+            .parse::<f32>()
+            .ok()
+    };
+    match (size("width"), size("height")) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => None,
     }
 }
 

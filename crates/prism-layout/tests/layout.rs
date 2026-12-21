@@ -1356,3 +1356,20 @@ fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
     );
     assert_eq!(rect(&dom, &page, "#v")[3], 150.0);
 }
+
+#[test]
+fn an_svg_takes_its_aspect_ratio_from_its_view_box() {
+    // 40 by 20 in its viewBox, so 10px tall makes it 20px wide; in a row
+    // 19px tall, `height: 100%` makes it 38px wide, also when the row is
+    // measured for its parent's width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<svg id=a viewBox='0 0 40 20' style='height:10px;display:block'></svg>\
+             <div style='display:flex'><div style='display:flex;height:19px'>\
+             <svg id=b viewBox='0 0 40 20' style='height:100%'></svg></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 20.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 38.0);
+}
