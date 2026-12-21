@@ -238,8 +238,30 @@ fn font(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     };
     let mut values: Vec<Value> = sh.longhands.iter().map(|p| p.initial().clone()).collect();
     let mut set = [false; 2];
-    for _ in 0..2 {
+    // Up to four of a style, a variant, a weight and a stretch, any of
+    // them `normal`. PRISM has no longhands for the variant and the
+    // stretch yet, so their words are read and let go.
+    const STRETCH: [&str; 8] = [
+        "ultra-condensed",
+        "extra-condensed",
+        "condensed",
+        "semi-condensed",
+        "semi-expanded",
+        "expanded",
+        "extra-expanded",
+        "ultra-expanded",
+    ];
+    let (mut variant, mut stretch) = (false, false);
+    for _ in 0..4 {
         if input.try_keyword(&["normal"]).is_some() {
+            continue;
+        }
+        if !variant && input.try_keyword(&["small-caps"]).is_some() {
+            variant = true;
+            continue;
+        }
+        if !stretch && input.try_keyword(&STRETCH).is_some() {
+            stretch = true;
             continue;
         }
         let read = [style, weight].iter().enumerate().find_map(|(i, prop)| {

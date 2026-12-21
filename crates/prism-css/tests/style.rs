@@ -185,6 +185,16 @@ fn shorthands_split_and_join() {
         "italic bold 12px serif"
     );
     assert_eq!(declared("font: 12px", "font"), "");
+    // A variant and a stretch may come with the style and the weight,
+    // and any of the four may be `normal`.
+    let font = "font: normal normal 400 1rem/1.5rem arial";
+    assert_eq!(declared(font, "line-height"), "1.5rem");
+    let font = "font: italic small-caps bold condensed 12px/2 serif";
+    assert_eq!(declared(font, "font-weight"), "bold");
+    assert_eq!(
+        declared("font: small-caps small-caps 12px serif", "font"),
+        ""
+    );
     // Only the color of `background` is kept so far.
     let bg = "background: url(a.png) no-repeat 0 0 / 10px #f8f9fa";
     assert_eq!(declared(bg, "background-color"), "rgb(248, 249, 250)");
