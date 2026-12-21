@@ -306,6 +306,24 @@ fn a_box_holding_text_takes_no_aspect_ratio() {
 }
 
 #[test]
+fn calc_takes_min_max_and_clamp_of_mixed_units() {
+    // Triplink's `calc(var(--gutter) - var(--frame-inset))`, the gutter
+    // being `clamp(24px, 4vw, 96px)`: 4vw of 800px is 32px, less 8px.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:400px'>\
+             <div style='padding-left:calc(clamp(24px, 4vw, 96px) - 8px)'><p id=a></p></div>\
+             <div id=b style='width:calc(min(100px, 50%) + 10px)'></div>\
+             <div id=c style='width:calc(100% - 2 * max(10px, 5%))'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[0], 24.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 110.0);
+    assert_eq!(rect(&dom, &page, "#c")[2], 360.0);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(

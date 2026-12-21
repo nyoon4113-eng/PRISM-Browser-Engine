@@ -1165,7 +1165,11 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
             Tok::Percent(n) if percent => Value::Length(*n, Unit::Percent),
             Tok::Number { value, .. } if *value == 0.0 => Value::Length(0.0, Unit::Px),
             Tok::Function(name) if is_calc(name) => {
-                let sum = calc(&mut input.block())?;
+                let block = input.block();
+                let Some(sum) = calc(&mut Input::new(block.rest())) else {
+                    let math = calc_with_math(&mut Input::new(block.rest()), percent)?;
+                    return Some(Value::Math(Arc::new(math)));
+                };
                 let percent_ok = percent || sum.used & 1 == 0;
                 let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
                 return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
@@ -1359,6 +1363,9 @@ const MATH: [&str; 3] = ["min", "max", "clamp"];
 const MIN: u8 = 0;
 const MAX: u8 = 1;
 const CLAMP: u8 = 2;
+/// Not a function of its own: a `calc()` that adds one of the others to
+/// lengths in another unit, like `calc(clamp(24px, 4vw, 96px) - 8px)`.
+const SUM: u8 = 3;
 
 fn math_kind(name: &str) -> Option<u8> {
     MATH.iter()
@@ -1370,7 +1377,7 @@ fn math_kind(name: &str) -> Option<u8> {
 /// another of these functions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Math {
-    /// [`MIN`], [`MAX`] or [`CLAMP`].
+    /// [`MIN`], [`MAX`], [`CLAMP`] or [`SUM`].
     pub kind: u8,
     pub args: Vec<Arg>,
 }
@@ -1422,12 +1429,16 @@ impl Math {
     /// As CSS writes it.
     fn css(&self) -> String {
         let args: Vec<String> = self.args.iter().map(Arg::css).collect();
-        format!("{}({})", MATH[self.kind as usize], args.join(", "))
+        match self.kind {
+            SUM => format!("calc({})", args.join(" + ")),
+            k => format!("{}({})", MATH[k as usize], args.join(", ")),
+        }
     }
 
     /// The function of plain numbers.
     fn fold(&self, mut n: impl Iterator<Item = f32>) -> f32 {
         match self.kind {
+            SUM => n.sum(),
             MIN => n.fold(f32::INFINITY, f32::min),
             MAX => n.fold(f32::NEG_INFINITY, f32::max),
             _ => {
@@ -1447,6 +1458,9 @@ impl Math {
     /// `min(74%, 600px)`; a second argument with a percentage counts only
     /// its pixels.
     fn compute(&self, cx: &Cx, min0: bool) -> Value {
+        if self.kind == SUM {
+            return self.compute_sum(cx, min0);
+        }
         let parts: Vec<(f32, f32)> = self.args.iter().map(|a| a.parts(cx)).collect();
         let floor = if min0 { 0.0 } else { f32::NEG_INFINITY };
         let Some(i) = parts.iter().position(|p| p.1 != 0.0) else {
@@ -1472,6 +1486,189 @@ impl Math {
     }
 }
 
+impl Math {
+    /// A [`SUM`]: pixels when nothing has a percentage; else the pixels
+    /// and percentage of all the terms, held between the bounds of the
+    /// one function among them that has bounds, moved by the pixels of
+    /// the rest when they have no percentage of their own.
+    fn compute_sum(&self, cx: &Cx, min0: bool) -> Value {
+        let (inf, neg) = (f32::INFINITY, f32::NEG_INFINITY);
+        let terms: Vec<(f32, f32, f32, f32)> = self
+            .args
+            .iter()
+            .map(|a| match a {
+                Arg::Sum(s) => {
+                    let pct = if s.used & 1 != 0 { s.amounts[0] } else { 0.0 };
+                    (cx.px_with_percent(s, 0.0), pct, neg, inf)
+                }
+                Arg::Math(m) => match m.compute(cx, false) {
+                    Value::Px(n) => (n, 0.0, neg, inf),
+                    Value::Clamped(px, pct, lo, hi) => (px, pct, lo, hi),
+                    _ => (0.0, 0.0, neg, inf),
+                },
+            })
+            .collect();
+        let px: f32 = terms.iter().map(|t| t.0).sum();
+        let pct: f32 = terms.iter().map(|t| t.1).sum();
+        let floor = if min0 { 0.0 } else { neg };
+        if pct == 0.0 {
+            return Value::Px(px.max(floor));
+        }
+        let bounded: Vec<usize> = (0..terms.len())
+            .filter(|&i| terms[i].2.is_finite() || terms[i].3.is_finite())
+            .collect();
+        // Bounds in pixels move with the pixels of the other terms, but
+        // not with a percentage: then they are let go.
+        let (lo, hi) = match bounded[..] {
+            [i] if pct == terms[i].1 => {
+                let rest = px - terms[i].0;
+                (terms[i].2 + rest, terms[i].3 + rest)
+            }
+            _ => (neg, inf),
+        };
+        Value::Clamped(px, pct, lo.max(floor), hi)
+    }
+
+    /// Multiplies by `k`: each term of a sum, or each argument of a
+    /// comparison, which turns `min` into `max` for a `k` below zero.
+    fn scaled(&self, k: f32) -> Option<Math> {
+        let kind = match (self.kind, k < 0.0) {
+            (MIN, true) => MAX,
+            (MAX, true) => MIN,
+            (CLAMP, true) => return None,
+            (kind, _) => kind,
+        };
+        let args = self
+            .args
+            .iter()
+            .map(|a| a.scaled(k))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Math { kind, args })
+    }
+}
+
+impl Arg {
+    fn scaled(&self, k: f32) -> Option<Arg> {
+        Some(match self {
+            Arg::Sum(s) => Arg::Sum(s.clone().scaled(k)),
+            Arg::Math(m) => Arg::Math(Arc::new(m.scaled(k)?)),
+        })
+    }
+}
+
+/// Reads the inside of a `calc()` that has a `min()`, `max()` or
+/// `clamp()` whose arguments are in more than one unit, as a [`SUM`] of
+/// lengths and those functions. `None` if it has none of them (a plain
+/// sum, which [`calc`] reads) or is not a length.
+fn calc_with_math(input: &mut Input, percent: bool) -> Option<Math> {
+    let args = calc_terms(input, percent)?;
+    if !input.at_end() || !args.iter().any(|a| matches!(a, Arg::Math(_))) {
+        return None;
+    }
+    // The plain terms make one sum.
+    let mut sum = Sum::default();
+    let mut out = Vec::new();
+    for a in args {
+        match a {
+            Arg::Sum(s) => sum.add(&s, 1.0),
+            m => out.push(m),
+        }
+    }
+    if sum.used != 0 {
+        out.push(Arg::Sum(sum));
+    }
+    let ok = |a: &Arg| match a {
+        Arg::Sum(s) => {
+            (percent || s.used & 1 == 0)
+                && s.used & 1 << NUMBER == 0
+                && s.amounts.iter().all(|a| a.is_finite())
+        }
+        Arg::Math(_) => true,
+    };
+    out.iter().all(ok).then_some(Math {
+        kind: SUM,
+        args: out,
+    })
+}
+
+/// The terms of a sum, each a plain sum or a function, signs applied.
+fn calc_terms(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
+    let mut terms = calc_term(input, percent)?;
+    loop {
+        let sign = match input.peek() {
+            Some(Tok::Delim('+')) => 1.0,
+            Some(Tok::Delim('-')) => -1.0,
+            _ => return Some(terms),
+        };
+        input.next();
+        for t in calc_term(input, percent)? {
+            terms.push(if sign < 0.0 { t.scaled(-1.0)? } else { t });
+        }
+    }
+}
+
+/// One product: a value times or over plain numbers, or a number times a
+/// value. A product of a sum with terms of its own spreads over them.
+fn calc_term(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
+    let mut value = calc_operand(input, percent)?;
+    loop {
+        let divide = match input.peek() {
+            Some(Tok::Delim('*')) => false,
+            Some(Tok::Delim('/')) => true,
+            _ => return Some(value),
+        };
+        input.next();
+        let other = calc_operand(input, percent)?;
+        let number = |v: &[Arg]| match v {
+            [Arg::Sum(s)] if s.is_number() => Some(s.amounts[NUMBER]),
+            _ => None,
+        };
+        let k = match (number(&value), number(&other), divide) {
+            (_, Some(n), true) if n != 0.0 => 1.0 / n,
+            (_, Some(n), false) => n,
+            (Some(n), None, false) => {
+                value = other;
+                n
+            }
+            _ => return None,
+        };
+        value = value
+            .iter()
+            .map(|a| a.scaled(k))
+            .collect::<Option<Vec<_>>>()?;
+    }
+}
+
+fn calc_operand(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
+    let mut sum = Sum::default();
+    match input.next()? {
+        Tok::Number { value, .. } => sum.add_term(NUMBER, *value),
+        Tok::Percent(n) => sum.add_term(Unit::Percent as usize, *n),
+        Tok::Dimension { value, unit } => sum.add_term(Unit::from_name(unit)? as usize, *value),
+        Tok::Open('(') => return inner_terms(&mut input.block(), percent),
+        Tok::Function(name) if is_calc(name) => return inner_terms(&mut input.block(), percent),
+        Tok::Function(name) if math_kind(name).is_some() => {
+            let kind = math_kind(name)?;
+            let mut block = input.block();
+            // One unit throughout folds to a plain sum, as in `calc()`.
+            if let Some(s) = block.attempt(|b| {
+                let s = math_in_calc(kind, b)?;
+                b.at_end().then_some(s)
+            }) {
+                return Some(vec![Arg::Sum(s)]);
+            }
+            return Some(vec![Arg::Math(Arc::new(math(kind, &mut block, percent)?))]);
+        }
+        _ => return None,
+    }
+    Some(vec![Arg::Sum(sum)])
+}
+
+fn inner_terms(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
+    let terms = calc_terms(input, percent)?;
+    input.at_end().then_some(terms)
+}
+
 /// Reads the arguments of a `min()`, `max()` or `clamp()` of lengths
 /// (and percentages, with `percent`): `calc()` sums, or functions like
 /// it whose arguments are in more than one unit.
@@ -1479,6 +1676,10 @@ fn math(kind: u8, inner: &mut Input, percent: bool) -> Option<Math> {
     let mut args = Vec::new();
     loop {
         let nested = inner.attempt(|i| match i.next()? {
+            Tok::Function(name) if is_calc(name) => {
+                let m = calc_with_math(&mut i.block(), percent)?;
+                matches!(i.peek(), None | Some(Tok::Comma)).then_some(m)
+            }
             Tok::Function(name) => {
                 let m = math(math_kind(name)?, &mut i.block(), percent)?;
                 matches!(i.peek(), None | Some(Tok::Comma)).then_some(m)
