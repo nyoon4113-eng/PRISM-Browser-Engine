@@ -1269,3 +1269,18 @@ fn an_inline_leaves_out_its_empty_piece_before_a_block() {
     let r = rect(&dom, &page, "#a");
     assert_eq!((r[1], r[3]), (10.0, 20.0));
 }
+
+#[test]
+fn a_percentage_height_that_cannot_resolve_leaves_room_for_the_ratio() {
+    // Neither parent has a set height, so `height: 100%` acts as `auto`
+    // and the aspect ratio gives the height: half of the 200px width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:200px'><div id=a style='aspect-ratio:2/1;height:100%'></div></div>\
+             <div style='display:grid;width:200px'><div id=b style='aspect-ratio:2/1;height:100%'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 100.0);
+}

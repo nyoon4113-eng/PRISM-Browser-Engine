@@ -674,12 +674,15 @@ pub fn definite_height(cx: &Cx, v: &View, b: u32) -> Option<f32> {
     if s.height == Size::Stretch {
         return stretch_height(out, bp).map(|h| clamp_height(cx, v, b, h, f32::NAN));
     }
-    if let (Size::Auto, Some((r, [ox, oy]))) = (s.height, box_ratio(cx, b)) {
+    let set = s.height.definite(out.avail_h);
+    // A percentage of a height that is not known acts as `auto`.
+    let auto = s.height == Size::Auto || (set.is_none() && matches!(s.height, Size::Lp(_)));
+    if let (true, Some((r, [ox, oy]))) = (auto, box_ratio(cx, b)) {
         // An `aspect-ratio` carries the width over.
         let h = ((out.content_w() + ox) / r - oy).max(0.0);
         return Some(clamp_height(cx, v, b, h, f32::NAN));
     }
-    let h = s.height.definite(out.avail_h)?;
+    let h = set?;
     let h = if s.border_box { h - bp } else { h };
     Some(clamp_height(cx, v, b, h, f32::NAN))
 }
