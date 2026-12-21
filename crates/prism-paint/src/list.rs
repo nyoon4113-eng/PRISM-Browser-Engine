@@ -740,9 +740,12 @@ fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
 /// The border box of `node` as `getBoundingClientRect` gives it in a
 /// browser (plus the scroll): its box on the page, moved by its own
 /// `transform` and those of the boxes around it, as they stand when the
-/// page's animations start. `None` if it has no box.
+/// page's animations start. A shape inside an svg has the rectangle of its
+/// outline. `None` if it has no box.
 pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f32; 4]> {
-    let rect = page.rect(node)?;
+    let rect = page
+        .rect(node)
+        .or_else(|| prism_layout::shape_rect(dom, page, node))?;
     let mut m = motion::IDENTITY;
     let mut at = Some(node);
     while let Some(n) = at {

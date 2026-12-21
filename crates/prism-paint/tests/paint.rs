@@ -456,3 +456,24 @@ fn client_rects_follow_transforms_like_get_bounding_client_rect() {
     assert_eq!(rect("#b")[3], 20.0);
     assert_eq!(rect("#c")[1], 90.0);
 }
+
+#[test]
+fn shapes_inside_an_svg_have_their_outlines_rects() {
+    // A 24-unit viewBox drawn 48px tall: every unit is 2px. A hidden
+    // shape in `<defs>` has no rectangle.
+    let html = format!(
+        "{BASE}<svg viewBox='0 0 24 24' width=48 height=48 style='display:block'>\
+         <defs><rect id=hid width=5 height=5 /></defs>\
+         <g transform='translate(2 0)'><circle id=c cx=10 cy=10 r=4 /></g>\
+         <path id=p d='M2 20h20' stroke=black stroke-width=2 /></svg>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    assert_eq!(rect("#c"), [16.0, 12.0, 16.0, 16.0]);
+    assert_eq!(rect("#p"), [2.0, 38.0, 44.0, 4.0]);
+    assert_eq!(rect("#hid")[3], 0.0);
+}
