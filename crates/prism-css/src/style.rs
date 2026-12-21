@@ -181,7 +181,8 @@ impl ComputedStyle {
                     style.values[i] = parent.values[i].clone();
                 }
                 // Inherited properties start as the parent's value already.
-                Some(Value::Wide(Wide::Inherit | Wide::Unset)) | None if info.inherited => {}
+                Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) | None
+                    if info.inherited => {}
                 Some(Value::Wide(_)) | None => {
                     style.values[i] = info.ty.compute(prop.initial(), &cx);
                 }
@@ -290,7 +291,7 @@ const MONO_SIZE_PX: [f32; 8] = [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0];
 fn font_word(declared: Option<&Value>, parent: Option<(u8, u32)>) -> Option<(u8, u32)> {
     let scaled = |by: f32| parent.map(|(w, s)| (w, (f32::from_bits(s) * by).to_bits()));
     match declared {
-        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => parent,
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) => parent,
         Some(Value::Wide(Wide::Initial)) => Some((MEDIUM, 1f32.to_bits())),
         Some(Value::Keyword(k)) if (*k as usize) < SIZE_PX.len() => Some((*k, 1f32.to_bits())),
         Some(Value::Keyword(8)) => scaled(1.2),
@@ -307,7 +308,7 @@ fn monospace(declared: Option<&Value>, parent: &ComputedStyle) -> bool {
     let only_mono =
         |v: &Value| matches!(v, Value::Families(f) if f.len() == 1 && f[0] == Family::Generic(2));
     match declared {
-        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => {
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) => {
             only_mono(parent.get(Prop::FontFamily))
         }
         Some(v) => only_mono(v),

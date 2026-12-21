@@ -115,7 +115,7 @@ fn wide_word(toks: &[Tok]) -> Option<&'static str> {
     let (Some(Tok::Ident(w)), None) = (words.next(), words.next()) else {
         return None;
     };
-    ["inherit", "initial", "unset"]
+    crate::values::Wide::WORDS
         .into_iter()
         .find(|k| w.eq_ignore_ascii_case(k))
 }
@@ -215,9 +215,7 @@ pub(crate) fn resolve(p: &Pending, prop: Prop, customs: Option<&Customs>) -> Opt
     let empty = Customs::default();
     let toks = substitute(&p.toks, customs.unwrap_or(&empty), 0)?;
     if let Some(word) = wide_word(&toks) {
-        let at = ["inherit", "initial", "unset"]
-            .iter()
-            .position(|w| *w == word)?;
+        let at = crate::values::Wide::WORDS.iter().position(|w| *w == word)?;
         return Some(Value::Wide(crate::values::Wide::ALL[at]));
     }
     let mut input = Input::new(&toks);

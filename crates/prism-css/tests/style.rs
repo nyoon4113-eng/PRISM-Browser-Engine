@@ -797,6 +797,22 @@ fn rules_in_layers_beat_hints_too() {
 }
 
 #[test]
+fn revert_takes_the_browser_sheets_value() {
+    // Weather.com's footer rule `height: revert` undoes a 1px height, and
+    // `revert` on a paragraph's margin brings back the browser's 1em.
+    let (dom, styler) = page(
+        "<style>p { margin: 0; display: flex; height: 1px; color: red }\
+         .r { margin: revert; display: revert; height: revert; color: revert }</style>\
+         <div style='color: blue'><p id=a class=r></p><p id=b></p></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "16px");
+    assert_eq!(get(&dom, &styler, "a", "display"), "block");
+    assert_eq!(get(&dom, &styler, "a", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "a", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "b", "height"), "1px");
+}
+
+#[test]
 fn container_rules_test_the_nearest_container_of_their_name() {
     use prism_css::Container;
     let (mut dom, mut styler) = page(

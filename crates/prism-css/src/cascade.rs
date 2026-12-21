@@ -25,7 +25,7 @@ use crate::bloom::{self, Bloom};
 use crate::props::{COUNT, Prop};
 use crate::selector::{ELEMENT, Selector};
 use crate::sheet::{Decl, Decls, Query, Sheet, UNLAYERED};
-use crate::values::Value;
+use crate::values::{Value, Wide};
 use crate::vars::Custom;
 use prism_core::{Map, Set};
 use prism_dom::{Atom, Dom, NodeId, NodeKind};
@@ -263,10 +263,15 @@ impl Cascade {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u16; COUNT];
         let mut customs = Vec::new();
+        let mut reverted = false;
         let mut put = |decl: &'a Decl, level: u16| {
-            if let Value::Custom(c) = &decl.value {
-                customs.push((level, &**c));
-                return;
+            match &decl.value {
+                Value::Custom(c) => {
+                    customs.push((level, &**c));
+                    return;
+                }
+                Value::Wide(Wide::Revert) => reverted = true,
+                _ => {}
             }
             let p = decl.prop as usize;
             if level >= levels[p] {
@@ -290,10 +295,32 @@ impl Cascade {
         for decl in inline {
             put(decl, level(true, true, decl.important, TOP));
         }
+        if reverted {
+            self.revert(matched, &mut values, &levels);
+        }
         // Weakest first, in order within a level, so the last one of a
         // name wins.
         customs.sort_by_key(|c| c.0);
         (values, customs.into_iter().map(|c| c.1).collect())
+    }
+
+    /// Puts the browser sheet's value where an author's `revert` won, or
+    /// none where that sheet sets nothing (CSS Cascade 4, section 7.3.3).
+    fn revert<'a>(&'a self, matched: &[u32], values: &mut [Option<&'a Value>], levels: &[u16]) {
+        for p in 0..values.len() {
+            // Levels 2 to 5 are the author's (see `level`).
+            if values[p] != Some(&Value::Wide(Wide::Revert)) || !(2..6).contains(&(levels[p] >> 8))
+            {
+                continue;
+            }
+            values[p] = matched
+                .iter()
+                .map(|&n| &self.entries[n as usize])
+                .filter(|e| !e.author)
+                .flat_map(|e| e.decls.get())
+                .rfind(|d| d.prop as usize == p && !d.important)
+                .map(|d| &d.value);
+        }
     }
 
     /// Which box rule `n` styles: [`ELEMENT`], or a pseudo-element's.

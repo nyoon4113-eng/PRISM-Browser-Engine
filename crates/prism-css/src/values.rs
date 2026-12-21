@@ -91,17 +91,23 @@ impl Unit {
     }
 }
 
-/// `inherit`, `initial` and `unset`: words every property takes.
+/// `inherit`, `initial`, `unset` and `revert`: words every property
+/// takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wide {
     Inherit,
     Initial,
     Unset,
+    /// The value the browser's own sheet gives. The cascade puts that in
+    /// place of an author's `revert`; elsewhere it acts as `unset`.
+    Revert,
 }
 
 impl Wide {
-    /// All three, in the order `inherit`, `initial`, `unset`.
-    pub const ALL: [Wide; 3] = [Wide::Inherit, Wide::Initial, Wide::Unset];
+    /// All four, in the order of [`Wide::WORDS`].
+    pub const ALL: [Wide; 4] = [Wide::Inherit, Wide::Initial, Wide::Unset, Wide::Revert];
+    /// How CSS writes each.
+    pub const WORDS: [&str; 4] = ["inherit", "initial", "unset", "revert"];
 }
 
 /// A font family: one of the generic ones, or a name.
@@ -704,7 +710,7 @@ impl Type {
             Value::Easing(e) => e.to_css(),
             Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
             Value::Frames(f) => f.name().to_owned(),
-            Value::Wide(w) => ["inherit", "initial", "unset"][*w as usize].to_owned(),
+            Value::Wide(w) => Wide::WORDS[*w as usize].to_owned(),
         }
     }
 }

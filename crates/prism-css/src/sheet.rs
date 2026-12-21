@@ -380,7 +380,7 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
     let mut value = Input::new(toks);
     let wide = value
         .attempt(|v| {
-            let w = v.try_keyword(&["inherit", "initial", "unset"])?;
+            let w = v.try_keyword(&Wide::WORDS)?;
             v.at_end().then_some(w)
         })
         .map(|w| Value::Wide(Wide::ALL[w as usize]));
