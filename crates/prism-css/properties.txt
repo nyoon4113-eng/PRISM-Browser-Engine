@@ -190,6 +190,12 @@ inset-block         | shorthand | pair   | top bottom
 border-block-width  | shorthand | pair   | border-top-width border-bottom-width
 border-block-style  | shorthand | pair   | border-top-style border-bottom-style
 border-block-color  | shorthand | pair   | border-top-color border-bottom-color
+margin-inline       | shorthand | pair   | margin-left margin-right
+padding-inline      | shorthand | pair   | padding-left padding-right
+inset-inline        | shorthand | pair   | left right
+border-inline-width | shorthand | pair   | border-left-width border-right-width
+border-inline-style | shorthand | pair   | border-left-style border-right-style
+border-inline-color | shorthand | pair   | border-left-color border-right-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 container           | shorthand | container | container-name container-type
 columns             | shorthand | any    | column-width column-count
@@ -240,9 +246,11 @@ word-wrap           | alias | overflow-wrap
 -webkit-animation-play-state | alias | animation-play-state
 
 # Flow-relative names. PRISM lays text out in horizontal lines only, so the
-# block axis is always top to bottom and inline sizes are widths. (Inline
-# sides depend on `direction`, so margin-inline-start and the like are not
-# here yet.)
+# block axis is always top to bottom and inline sizes are widths. Inline
+# sides depend on `direction`; they are read as left-to-right ones (start
+# is left), which is what nearly every page has, and right-to-left pages
+# get their inline sides the wrong way round for now. (The inline
+# shorthands are with the other shorthands above.)
 inline-size         | alias | width
 block-size          | alias | height
 min-inline-size     | alias | min-width
@@ -263,3 +271,17 @@ border-block-start-style | alias | border-top-style
 border-block-end-style | alias | border-bottom-style
 border-block-start-color | alias | border-top-color
 border-block-end-color | alias | border-bottom-color
+margin-inline-start | alias | margin-left
+margin-inline-end   | alias | margin-right
+padding-inline-start | alias | padding-left
+padding-inline-end  | alias | padding-right
+inset-inline-start  | alias | left
+inset-inline-end    | alias | right
+border-inline-start | alias | border-left
+border-inline-end   | alias | border-right
+border-inline-start-width | alias | border-left-width
+border-inline-end-width | alias | border-right-width
+border-inline-start-style | alias | border-left-style
+border-inline-end-style | alias | border-right-style
+border-inline-start-color | alias | border-left-color
+border-inline-end-color | alias | border-right-color
