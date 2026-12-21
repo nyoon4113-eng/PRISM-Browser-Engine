@@ -243,7 +243,13 @@ impl FontDb {
                     .get(usize::from(*g))
                     .map_or(&[][..], |n| *n)
                     .to_vec(),
-                Family::Named(name) => vec![&**name],
+                Family::Named(name) => {
+                    let alias = system::ALIASES
+                        .iter()
+                        .find(|a| a.0.eq_ignore_ascii_case(name))
+                        .map(|a| a.1);
+                    std::iter::once(&**name).chain(alias).collect()
+                }
             };
             let face = names
                 .iter()

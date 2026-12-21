@@ -35,13 +35,26 @@ const SANS: &[&str] = &["liberation sans", "noto sans", "dejavu sans"];
 pub(crate) const GENERIC: [&[&str]; 7] = [
     &["liberation serif", "noto serif", "dejavu serif"],
     SANS,
-    &["noto sans mono", "dejavu sans mono", "liberation mono"],
+    // Chrome on Ubuntu draws monospace in DejaVu Sans Mono.
+    &["dejavu sans mono", "liberation mono", "noto sans mono"],
     SANS,
     SANS,
     // `system-ui` is the desktop's own font: Noto Sans where it is
     // installed, as in Chrome on Ubuntu.
     &["noto sans", "dejavu sans", "liberation sans"],
     &["noto sans math", "dejavu sans"],
+];
+
+/// Families fontconfig stands in for others, as Chrome finds them: the
+/// Liberation fonts are made to the sizes of Arial, Helvetica, Times New
+/// Roman and Courier New.
+pub(crate) const ALIASES: &[(&str, &str)] = &[
+    ("arial", "liberation sans"),
+    ("helvetica", "liberation sans"),
+    ("times new roman", "liberation serif"),
+    ("times", "liberation serif"),
+    ("courier new", "liberation mono"),
+    ("courier", "liberation mono"),
 ];
 
 /// Families that draw emoji in color.
@@ -72,7 +85,7 @@ pub(crate) fn fallback(_ch: char) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::GENERIC;
+    use super::{ALIASES, GENERIC};
 
     #[test]
     fn serif_and_sans_try_the_fonts_chrome_uses_first() {
@@ -80,7 +93,11 @@ mod tests {
         // Roman and Arial, which on Linux are the Liberation fonts.
         assert_eq!(GENERIC[0][0], "liberation serif");
         assert_eq!(GENERIC[1][0], "liberation sans");
-        // `system-ui` is Noto Sans, as on Ubuntu.
+        // `system-ui` is Noto Sans and monospace DejaVu Sans Mono, as on
+        // Ubuntu.
         assert_eq!(GENERIC[5][0], "noto sans");
+        assert_eq!(GENERIC[2][0], "dejavu sans mono");
+        // Courier New is drawn in the Liberation font made to its sizes.
+        assert!(ALIASES.contains(&("courier new", "liberation mono")));
     }
 }

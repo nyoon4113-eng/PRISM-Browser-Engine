@@ -40,6 +40,9 @@ pub(crate) const GENERIC: [&[&str]; 7] = [
 /// Families that draw emoji in color.
 pub(crate) const EMOJI: &[&str] = &["segoe ui emoji"];
 
+/// Families to try in place of others; Windows has the real ones.
+pub(crate) const ALIASES: &[(&str, &str)] = &[];
+
 /// Families to try, in order, when DirectWrite has no pick.
 pub(crate) const FALLBACK: &[&str] = &[
     "segoe ui",
