@@ -100,6 +100,8 @@ pub(crate) struct Cascade {
     pub structural: bool,
     /// The `@keyframes` rules by name; a later rule of a name wins.
     pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
+    /// The custom properties `@property` rules register.
+    pub registered: crate::vars::Registered,
     /// Whether some rule is under `@container`.
     pub has_container: bool,
 }
@@ -120,6 +122,9 @@ impl Cascade {
         for ((sheet, author), ranks) in sheets.into_iter().zip(ranks) {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
+            }
+            for (name, initial, inherits) in sheet.properties {
+                c.registered.insert(name, initial, inherits);
             }
             for rule in sheet.rules {
                 let rank = match rule.layer {

@@ -242,6 +242,7 @@ impl Styler {
             root_font_size: 16.0,
             viewport: (1280.0, 800.0),
             keyframes: Arc::default(),
+            registered: Arc::default(),
         };
         let shared = Arc::new(Shared {
             state: RwLock::new(State {
@@ -324,6 +325,7 @@ impl Styler {
             };
             st.cascade = Cascade::new(ua, author);
             st.env.keyframes = Arc::new(std::mem::take(&mut st.cascade.keyframes));
+            st.env.registered = Arc::new(std::mem::take(&mut st.cascade.registered));
             st.env.root_font_size = 16.0;
             st.resize(dom.node_count());
             let initial = Arc::new(ComputedStyle::initial(&st.env));

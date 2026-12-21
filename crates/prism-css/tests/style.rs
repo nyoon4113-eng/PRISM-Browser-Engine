@@ -801,6 +801,42 @@ fn rules_in_layers_beat_hints_too() {
 }
 
 #[test]
+fn registered_custom_properties_have_initial_values() {
+    // Tailwind 4 writes `border-style: var(--tw-border-style)` and gives
+    // `--tw-border-style` its `solid` only in an `@property` rule, which
+    // does not inherit: a parent's `dashed` stays with the parent.
+    let (dom, styler) = page(
+        "<style>@property --tw-border-style { syntax: '*'; inherits: false; initial-value: solid }\
+         @property --gap { syntax: '<length>'; inherits: true; initial-value: 5px }\
+         @property --broken { initial-value: 1px }\
+         p { border-style: var(--tw-border-style); margin-top: var(--gap); margin-left: var(--broken, 3px) }\
+         #a { --tw-border-style: dashed; --gap: 7px }</style>\
+         <div id=a><p id=b></p></div><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "b", "border-top-style"), "solid");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "c", "border-top-style"), "solid");
+    assert_eq!(get(&dom, &styler, "c", "margin-top"), "5px");
+    assert_eq!(get(&dom, &styler, "c", "margin-left"), "3px");
+}
+
+#[test]
+fn env_gives_zero_insets_and_otherwise_its_fallback() {
+    // Intuit's hero is `calc(100svh + env(safe-area-inset-top, 0px) + ...)`
+    // tall; a desktop window has no insets, and names it does not know
+    // take the fallback.
+    let (dom, styler) = page(
+        "<style>#a { height: calc(100px + env(safe-area-inset-top, 9px)) }\
+         #b { width: env(titlebar-area-width, 30px); --gap: env(keyboard-inset-height); margin-top: var(--gap) }\
+         #c { width: env(nonsense) }</style><p id=a></p><p id=b></p><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "height"), "100px");
+    assert_eq!(get(&dom, &styler, "b", "width"), "30px");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "c", "width"), "auto");
+}
+
+#[test]
 fn revert_takes_the_browser_sheets_value() {
     // Weather.com's footer rule `height: revert` undoes a 1px height, and
     // `revert` on a paragraph's margin brings back the browser's 1em.

@@ -99,6 +99,9 @@ impl Decls {
 pub struct Sheet {
     pub(crate) rules: Vec<Rule>,
     pub(crate) keyframes: Vec<Arc<anim::Rule>>,
+    /// The custom properties its `@property` rules register: name,
+    /// initial value, whether inherited.
+    pub(crate) properties: Vec<Registration>,
     /// The full names of the sheet's layers (`a.b` for `b` inside `a`),
     /// each where it is first named, so in the order the cascade ranks
     /// them by (CSS Cascade 5, section 6.4).
@@ -120,6 +123,7 @@ impl Sheet {
             text: String::new(),
             found: Vec::new(),
             keyframes: Vec::new(),
+            properties: Vec::new(),
             layers: Vec::new(),
             layer: UNLAYERED,
             container: None,
@@ -144,6 +148,7 @@ impl Sheet {
         Sheet {
             rules: rules.collect(),
             keyframes: reader.keyframes,
+            properties: reader.properties,
             layers: reader.layers,
         }
     }
@@ -157,6 +162,46 @@ impl Sheet {
 /// the text, its layer and its `@container` condition.
 type Found = (Vec<Arc<Selector>>, Range<usize>, u32, Option<Arc<Query>>);
 
+/// A custom property an `@property` rule registers: its name, its
+/// initial value (if it gives one) and whether it is inherited.
+pub(crate) type Registration = (Box<str>, Option<Arc<[Tok]>>, bool);
+
+/// Reads `@property --name { syntax: ...; inherits: ...; initial-value:
+/// ... }`. Without `syntax` and `inherits` the rule is no rule, as in
+/// Chrome.
+fn registration(prelude: &[Tok], body: &[Tok]) -> Option<Registration> {
+    let mut names = prelude.iter().filter(|t| !matches!(t, Tok::Space));
+    let (Some(Tok::Ident(name)), None) = (names.next(), names.next()) else {
+        return None;
+    };
+    if !name.starts_with("--") {
+        return None;
+    }
+    let (mut syntax, mut inherits, mut initial) = (false, None, None);
+    let mut rest = body;
+    while !rest.is_empty() {
+        let end = top_level(rest, |t| matches!(t, Tok::Semicolon));
+        let mut input = Input::new(&rest[..end]);
+        if let (Some(Tok::Ident(what)), Some(Tok::Colon)) = (input.next(), input.next()) {
+            let value = trim(input.rest());
+            match &*what.to_ascii_lowercase() {
+                "syntax" => syntax = true,
+                "inherits" => {
+                    inherits = match value {
+                        [Tok::Ident(w)] if w.eq_ignore_ascii_case("true") => Some(true),
+                        [Tok::Ident(w)] if w.eq_ignore_ascii_case("false") => Some(false),
+                        _ => None,
+                    }
+                }
+                "initial-value" if !value.is_empty() => initial = Some(value.into()),
+                _ => {}
+            }
+        }
+        rest = rest.get(end + 1..).unwrap_or(&[]);
+    }
+    Some((name.boxed(), initial, inherits.filter(|_| syntax)?))
+}
+
 /// What reading a sheet gathers before its rules are made.
 struct Reader<'a> {
     css: &'a str,
@@ -167,6 +212,7 @@ struct Reader<'a> {
     /// layer and its `@container` condition.
     found: Vec<Found>,
     keyframes: Vec<Arc<anim::Rule>>,
+    properties: Vec<Registration>,
     layers: Vec<Box<str>>,
     /// The layer of the block being read.
     layer: u32,
@@ -249,6 +295,15 @@ impl Reader<'_> {
                     }
                     if let Some(rule) = anim::rule(&prelude[1..], &body) {
                         self.keyframes.push(Arc::new(rule));
+                    }
+                }
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("property") => {
+                    let mut body = Vec::new();
+                    if block {
+                        lexer.block(&mut body);
+                    }
+                    if let Some(found) = registration(&prelude[1..], &body) {
+                        self.properties.push(found);
                     }
                 }
                 _ if !block => {} // An at-rule with no block, or a selector with none.

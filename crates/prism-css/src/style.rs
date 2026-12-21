@@ -45,6 +45,8 @@ pub(crate) struct Env {
     pub viewport: (f32, f32),
     /// The page's `@keyframes` rules, by name.
     pub keyframes: Arc<Map<Box<str>, Arc<anim::Rule>>>,
+    /// The custom properties the page's `@property` rules register.
+    pub registered: Arc<vars::Registered>,
 }
 
 impl ComputedStyle {
@@ -145,7 +147,7 @@ impl ComputedStyle {
         };
         let mut style = parent.clone();
         style.borrows_parent = false;
-        style.customs = Customs::compute(parent.customs.as_ref(), customs);
+        style.customs = Customs::compute(parent.customs.as_ref(), customs, &env.registered);
         let unset = Value::Wide(Wide::Unset);
         for prop in Prop::ALL {
             let i = prop as usize;
@@ -155,7 +157,7 @@ impl ComputedStyle {
             let read;
             let declared = match declared_all[i] {
                 Some(Value::Pending(p)) => {
-                    read = vars::resolve(p, prop, style.customs.as_deref());
+                    read = vars::resolve(p, prop, style.customs.as_deref(), &env.registered);
                     Some(read.as_ref().unwrap_or(&unset))
                 }
                 other => other,
@@ -167,9 +169,12 @@ impl ComputedStyle {
                 _ if prop == Prop::FontSize && style.font_word.is_some() => {
                     let (word, scale) = style.font_word.unwrap_or_default();
                     let family = match declared_all[Prop::FontFamily as usize] {
-                        Some(Value::Pending(p)) => {
-                            vars::resolve(p, Prop::FontFamily, style.customs.as_deref())
-                        }
+                        Some(Value::Pending(p)) => vars::resolve(
+                            p,
+                            Prop::FontFamily,
+                            style.customs.as_deref(),
+                            &env.registered,
+                        ),
                         other => other.cloned(),
                     };
                     let mono = monospace(family.as_ref(), parent);
