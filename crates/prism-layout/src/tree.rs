@@ -427,6 +427,21 @@ impl Builder<'_> {
         {
             return;
         }
+        // The body's `overflow` goes to the window when the root's is
+        // `visible`, so the body itself neither clips nor starts a
+        // formatting context, and its margins collapse with its children's.
+        let style = if name == "body"
+            && style.clips
+            && self.boxes.list.get(parent as usize).is_some_and(|p| {
+                p.parent == 0 && p.node.is_some() && !p.style.clips
+            }) {
+            let mut s = (*style).clone();
+            s.clips = false;
+            s.scrolls = [false; 2];
+            Arc::new(s)
+        } else {
+            style
+        };
         if style.display == Display::Contents {
             for child in dom.children(node) {
                 self.node(child, parent);

@@ -1606,3 +1606,22 @@ fn a_zero_percent_flex_basis_in_an_unsized_column_is_the_content() {
     assert_eq!(rect(&dom, &page, "#i")[3], 44.0);
     assert_eq!(rect(&dom, &page, "#c")[3], 44.0);
 }
+
+#[test]
+fn the_body_overflow_goes_to_the_window() {
+    // Wikipedia's body is `overflow-x:hidden`. That goes to the window, so
+    // the body's top margin still collapses with its first child's.
+    let (dom, page) = lay_out(
+        "<style>body{margin:4px 0;overflow-x:hidden}</style><main><div id=a style='margin-top:40px;height:10px'></div></main>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "body")[1], 40.0);
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    // With the root's own `overflow` set, the body's stays its own.
+    let (dom, page) = lay_out(
+        "<style>html{overflow:hidden}body{margin:4px 0;overflow-x:hidden}</style><div id=a style='margin-top:40px;height:10px'></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "body")[1], 4.0);
+    assert_eq!(rect(&dom, &page, "#a")[1], 44.0);
+}
