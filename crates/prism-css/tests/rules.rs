@@ -271,3 +271,52 @@ fn before_and_after_get_styles_only_when_content_makes_a_box() {
     // A pseudo-class after the pseudo-element matches nothing yet.
     assert_eq!(page("p::before:hover { content: 'a' }"), (None, None));
 }
+
+/// The computed `margin-top` of `#x` on this page.
+fn margin_in(css: &str, body: &str) -> String {
+    let mut dom = Dom::from_html(&format!("<style>{css}</style>{body}"));
+    let mut styler = Styler::new(false);
+    styler.set_viewport(1280.0, 800.0);
+    styler.style_page(&mut dom);
+    let x = dom
+        .descendants(Dom::ROOT)
+        .find(|&n| dom.kind(n) == NodeKind::Element && dom.attr(n, "id") == Some("x"))
+        .expect("#x");
+    styler
+        .style_of(&dom, x)
+        .expect("styled")
+        .value("margin-top")
+        .expect("known")
+}
+
+#[test]
+fn has_looks_inside_and_after_the_element() {
+    let page = "<div id=x><p class=a><span class=b></span></p></div><div class=after></div>";
+    let cases = [
+        ("#x:has(.b) { margin-top: 1px }", "1px"),
+        ("#x:has(> .a) { margin-top: 1px }", "1px"),
+        ("#x:has(> .b) { margin-top: 1px }", "0px"),
+        ("#x:has(.a > .b) { margin-top: 1px }", "1px"),
+        ("#x:has(+ .after) { margin-top: 1px }", "1px"),
+        ("#x:has(~ .a) { margin-top: 1px }", "0px"),
+        ("#x:has(.c, .b) { margin-top: 1px }", "1px"),
+        // Vimeo pads its root unless it holds a blog.
+        ("#x:not(:has(.blog)) { margin-top: 1px }", "1px"),
+        // `:has()` counts as its most specific selector, matched or not.
+        (
+            "div:has(#nope, .a) { margin-top: 1px } #x { margin-top: 2px }",
+            "1px",
+        ),
+        (
+            "div:has(.a) { margin-top: 1px } #x { margin-top: 2px }",
+            "2px",
+        ),
+        (
+            "div:has(.a) { margin-top: 1px } div { margin-top: 2px }",
+            "1px",
+        ),
+    ];
+    for (css, want) in cases {
+        assert_eq!(margin_in(css, page), want, "{css}");
+    }
+}
