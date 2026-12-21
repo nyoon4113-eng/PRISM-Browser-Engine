@@ -17,7 +17,7 @@ use crate::props::{Name, Prop, lookup};
 use crate::selector::{Selector, parse_list, top_level};
 use crate::shorthand;
 use crate::tokens::{Tok, tokenize};
-use crate::values::{Input, Value, Wide};
+use crate::values::{Input, Value, Wide, block_len};
 use crate::vars;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
@@ -127,6 +127,7 @@ impl Sheet {
             layers: Vec::new(),
             layer: UNLAYERED,
             container: None,
+            parent: None,
         };
         reader.rules(&mut Lexer::new(css), false);
         // Only the style blocks are kept, not the selectors, comments,
@@ -202,6 +203,43 @@ fn registration(prelude: &[Tok], body: &[Tok]) -> Option<Registration> {
     Some((name.boxed(), initial, inherits.filter(|_| syntax)?))
 }
 
+/// The selectors of a rule nested in one with selectors `parent`: each
+/// `&` becomes `:is(parent)`, and a selector with none is relative to
+/// the parent, as if it began with `& ` (CSS Nesting, section 3).
+fn nest(parent: &[Tok], child: &[Tok]) -> Vec<Tok> {
+    let is = |out: &mut Vec<Tok>| {
+        out.push(Tok::Colon);
+        out.push(Tok::Function("is".into()));
+        out.extend_from_slice(parent);
+        out.push(Tok::Close);
+    };
+    let mut out = Vec::new();
+    let mut rest = child;
+    loop {
+        let end = top_level(rest, |t| t == &Tok::Comma);
+        let part = trim(&rest[..end]);
+        if !out.is_empty() {
+            out.push(Tok::Comma);
+        }
+        if part.contains(&Tok::Delim('&')) {
+            for t in part {
+                match t {
+                    Tok::Delim('&') => is(&mut out),
+                    t => out.push(t.clone()),
+                }
+            }
+        } else {
+            is(&mut out);
+            out.push(Tok::Space);
+            out.extend_from_slice(part);
+        }
+        if end == rest.len() {
+            return out;
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
 /// What reading a sheet gathers before its rules are made.
 struct Reader<'a> {
     css: &'a str,
@@ -218,9 +256,34 @@ struct Reader<'a> {
     layer: u32,
     /// The `@container` condition of the block being read.
     container: Option<Arc<Query>>,
+    /// The selectors of the style rule whose block is being read, with
+    /// the selectors of the rules it is nested in filled in.
+    parent: Option<Vec<Tok>>,
 }
 
 impl Reader<'_> {
+    /// Inside a style rule, an at-rule's block from `start` to just past
+    /// its `}` at `end` holds declarations for that rule as well as rules:
+    /// they become a rule of the parent's selectors.
+    fn bare_decls(&mut self, start: usize, end: usize) {
+        let Some(parent) = &self.parent else {
+            return;
+        };
+        let Some(selectors) = parse_list(parent) else {
+            return;
+        };
+        let at = self.text.len();
+        self.text
+            .push_str(&self.css[start..end.saturating_sub(1).max(start)]);
+        let selectors = selectors.into_iter().map(Arc::new).collect();
+        self.found.push((
+            selectors,
+            at..self.text.len(),
+            self.layer,
+            self.container.clone(),
+        ));
+    }
+
     /// Reads rules until the end of the text, or until the `}` of the
     /// block they are in when `nested`.
     fn rules(&mut self, lexer: &mut Lexer, nested: bool) {
@@ -240,7 +303,9 @@ impl Reader<'_> {
                     };
                     if !block {
                     } else if holds {
+                        let start = lexer.at();
                         self.rules(lexer, true);
+                        self.bare_decls(start, lexer.at());
                     } else {
                         lexer.pass_block();
                     }
@@ -262,7 +327,9 @@ impl Reader<'_> {
                     } else if let Some(name) = block_name {
                         let outer = self.layer;
                         self.layer = self.name_layer(&name);
+                        let start = lexer.at();
                         self.rules(lexer, true);
+                        self.bare_decls(start, lexer.at());
                         self.layer = outer;
                     } else {
                         lexer.pass_block();
@@ -277,7 +344,9 @@ impl Reader<'_> {
                         (false, _) => {}
                         (true, Some(q)) => {
                             let outer = self.container.replace(Arc::new(q));
+                            let start = lexer.at();
                             self.rules(lexer, true);
+                            self.bare_decls(start, lexer.at());
                             self.container = outer;
                         }
                         (true, None) => {
@@ -313,7 +382,11 @@ impl Reader<'_> {
                 _ => {
                     let start = lexer.at();
                     let block = &self.css[start..lexer.pass_block()];
-                    if let Some(selectors) = parse_list(&prelude) {
+                    // A rule nested in another has `&` for that rule's
+                    // selectors, or stands for its descendants.
+                    let nested_in = self.parent.as_ref().map(|p| nest(p, &prelude));
+                    let toks = nested_in.as_deref().unwrap_or(&prelude);
+                    if let Some(selectors) = parse_list(toks) {
                         let at = self.text.len();
                         self.text.push_str(block);
                         let selectors = selectors.into_iter().map(Arc::new).collect();
@@ -323,6 +396,13 @@ impl Reader<'_> {
                             self.layer,
                             self.container.clone(),
                         ));
+                        // Rules nested in this one (CSS Nesting).
+                        if block.contains('{') {
+                            let toks = nested_in.unwrap_or_else(|| prelude.clone());
+                            let outer = self.parent.replace(toks);
+                            self.rules(&mut Lexer::style_block(self.css, start), true);
+                            self.parent = outer;
+                        }
                     }
                 }
             }
@@ -382,7 +462,13 @@ pub(crate) fn declarations(toks: &[Tok]) -> Vec<Decl> {
     let mut out = Vec::new();
     let mut rest = toks;
     while !rest.is_empty() {
-        let end = top_level(rest, |t| matches!(t, Tok::Semicolon));
+        // A nested rule ends at its block's `}`, with no `;` after it.
+        let end = top_level(rest, |t| matches!(t, Tok::Semicolon | Tok::Open('{')));
+        if rest.get(end) == Some(&Tok::Open('{')) {
+            let close = end + 1 + block_len(&rest[end + 1..]);
+            rest = rest.get(close + 1..).unwrap_or(&[]);
+            continue;
+        }
         declaration(&rest[..end], &mut out);
         rest = rest.get(end + 1..).unwrap_or(&[]);
     }

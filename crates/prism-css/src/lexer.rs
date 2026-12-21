@@ -26,6 +26,9 @@ pub(crate) struct Lexer<'a> {
     s: &'a str,
     b: &'a [u8],
     at: usize,
+    /// Inside a style rule's block, where a `;` ends a declaration as
+    /// well as an at-rule, and the rest are nested rules.
+    decls: bool,
 }
 
 /// What ended a rule's prelude (see [`Lexer::prelude`]).
@@ -89,6 +92,18 @@ impl<'a> Lexer<'a> {
             s: css,
             b: css.as_bytes(),
             at: 0,
+            decls: false,
+        }
+    }
+
+    /// A lexer for the inside of the style rule's block that starts at
+    /// byte `at` of `css`: its preludes end at a `;` too, so that each
+    /// declaration is passed over and only nested rules are read.
+    pub(crate) fn style_block(css: &'a str, at: usize) -> Lexer<'a> {
+        Lexer {
+            at,
+            decls: true,
+            ..Lexer::new(css)
         }
     }
 
@@ -108,7 +123,7 @@ impl<'a> Lexer<'a> {
                     self.at += 1;
                     return End::Block;
                 }
-                b';' if matches!(out.first(), Some(Tok::AtKeyword(_))) => {
+                b';' if self.decls || matches!(out.first(), Some(Tok::AtKeyword(_))) => {
                     self.at += 1;
                     return End::Semicolon;
                 }

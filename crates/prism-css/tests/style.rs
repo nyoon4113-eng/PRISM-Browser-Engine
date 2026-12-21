@@ -801,6 +801,29 @@ fn rules_in_layers_beat_hints_too() {
 }
 
 #[test]
+fn nested_rules_apply_to_the_rule_they_are_in() {
+    // Fastly's sheets nest most rules (`._banner { ...; &[hidden] { display:
+    // none } }`); PRISM dropped every nested rule.
+    let (dom, styler) = page(
+        "<style>.a { color: red; &.b { width: 1px } .c { height: 2px } > p { order: 3 }\
+         @media (min-width: 1px) { margin-top: 4px; .d & { padding-top: 5px } } color: blue }\
+         .a { &[hidden] { display: none } }</style>\
+         <div class='a b' id=x><span class=c id=y></span><p id=z></p></div>\
+         <div class=d><div class=a id=w></div></div><div class=a id=h hidden></div><p id=q></p>",
+    );
+    assert_eq!(get(&dom, &styler, "x", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "y", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "z", "order"), "3");
+    assert_eq!(get(&dom, &styler, "q", "order"), "0");
+    assert_eq!(get(&dom, &styler, "x", "margin-top"), "4px");
+    assert_eq!(get(&dom, &styler, "w", "padding-top"), "5px");
+    assert_eq!(get(&dom, &styler, "x", "padding-top"), "0px");
+    assert_eq!(get(&dom, &styler, "x", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "h", "display"), "none");
+    assert_eq!(get(&dom, &styler, "w", "width"), "auto");
+}
+
+#[test]
 fn registered_custom_properties_have_initial_values() {
     // Tailwind 4 writes `border-style: var(--tw-border-style)` and gives
     // `--tw-border-style` its `solid` only in an `@property` rule, which
