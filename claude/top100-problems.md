@@ -66,6 +66,7 @@ moves everything after it.
 | Anonymous boxes copied their parent's `aspect-ratio` (10aq) | Android | `prism-layout/src/style.rs` (`BoxStyle::anonymous`) |
 | Percentage padding was read as its pixels alone when an `aspect-ratio` box worked out its height (10at) | Triplink | `layout.rs` (`used_height`) |
 | The body's `overflow` clipped the body and stopped its margins collapsing; browsers give it to the window (10ax) | Wikipedia | `prism-layout/src/tree.rs` |
+| A `<wbr>` was an empty box, not a place to break a line (10az) | T-Online, Ubuntu, hCaptcha | `tree.rs` |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

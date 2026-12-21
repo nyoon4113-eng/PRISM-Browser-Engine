@@ -1639,3 +1639,16 @@ fn calc_with_a_function_takes_a_bracketed_count() {
     );
     assert_eq!(rect(&dom, &page, "#a")[3], (800.0 - 144.0 - 96.0) / 5.0);
 }
+
+#[test]
+fn a_wbr_is_a_break_and_no_box() {
+    // T-Online's kickers: `Meinung|<wbr>Tagesanbruch`. A line may break at
+    // the `<wbr>`, which has no box of its own.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div style='width:0'><span id=s>aaaa<wbr>bbbb</span></div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s")[3], 20.0);
+    let node = select(&dom, "wbr")[0];
+    assert!(page.rect(node).is_none());
+}

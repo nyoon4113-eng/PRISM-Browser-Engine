@@ -469,6 +469,15 @@ impl Builder<'_> {
             self.add(Kind::Break, Some(node), style, parent);
             return;
         }
+        // A `<wbr>` is a place a line may break, and no box of its own: a
+        // zero-width space in its parent's text.
+        if name == "wbr" {
+            let style = self.boxes.list[parent as usize].style.clone();
+            let range = self.text("\u{200B}");
+            let b = self.add(Kind::Text, None, style, parent);
+            self.boxes.list[b as usize].text = range;
+            return;
+        }
         // An `<embed>` with no `src` or `type` makes no box, as in Chrome.
         if name == "embed" && ["src", "type"].iter().all(|a| dom.attr(node, a).is_none()) {
             return;
