@@ -235,8 +235,8 @@ fn balance(cx: &Cx, v: &mut View, b: u32, n: usize, step: f32) -> f32 {
     for (col, &s) in starts.iter().enumerate() {
         let end = starts.get(col + 1).copied().unwrap_or(spans.len());
         let lift = spans[s].0 - spans[0].0;
-        for i in s..end {
-            let o = v.set(kids[i]);
+        for &k in &kids[s..end] {
+            let o = v.set(k);
             o.x += col as f32 * step;
             o.y -= lift;
         }
