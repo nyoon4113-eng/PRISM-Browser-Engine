@@ -630,10 +630,19 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                 }
                 _ => {
                     // Floats beside an empty line leave too little room:
-                    // go below them.
+                    // go below them. A float or out-of-flow box placed in
+                    // this line takes none of it, but Chrome only goes
+                    // below such a float when it leaves no room at all,
+                    // and not when the words may break anywhere.
+                    let placed_here = items
+                        .iter()
+                        .any(|it| matches!(it.seg, Seg::Float(_) | Seg::Abs(_)));
                     if let Some((fl, _, by)) = floats.as_ref()
-                        && items.iter().all(|it| {
-                            matches!(it.seg, Seg::Piece(_) | Seg::Open(_) | Seg::Close(_))
+                        && (!placed_here || avail < 1.0)
+                        && items.iter().all(|it| match it.seg {
+                            Seg::Piece(_) | Seg::Open(_) | Seg::Close(_) => true,
+                            Seg::Float(_) | Seg::Abs(_) => !s.break_anywhere,
+                            _ => false,
                         })
                         && let Some(next) = fl.next_y(*by + y0 + lb.y)
                         && avail < width

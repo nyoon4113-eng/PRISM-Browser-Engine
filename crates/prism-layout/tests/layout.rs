@@ -273,6 +273,23 @@ fn floats_push_text() {
 }
 
 #[test]
+fn text_goes_below_a_float_that_leaves_no_room() {
+    // NIST's flag: an image 16px wide that did not load shows a 16px icon
+    // floated left and then its alt text, which has no room beside the
+    // icon and so starts below it, as in Chrome. With room beside the
+    // icon (b), a word too wide stays beside it.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:16px'><div style='float:left;width:16px;height:16px'></div>xx yy</div>\
+             <div id=b style='width:40px'><div style='float:left;width:16px;height:16px'></div>xxxxxxxxxx</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 36.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 10.0);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(
