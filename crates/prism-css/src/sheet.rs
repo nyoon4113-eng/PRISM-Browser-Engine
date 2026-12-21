@@ -153,6 +153,10 @@ impl Sheet {
     }
 }
 
+/// A style rule as reading finds it: its selectors, where its block is in
+/// the text, its layer and its `@container` condition.
+type Found = (Vec<Arc<Selector>>, Range<usize>, u32, Option<Arc<Query>>);
+
 /// What reading a sheet gathers before its rules are made.
 struct Reader<'a> {
     css: &'a str,
@@ -161,7 +165,7 @@ struct Reader<'a> {
     text: String,
     /// Each style rule's selectors, where its block is in `text`, its
     /// layer and its `@container` condition.
-    found: Vec<(Vec<Arc<Selector>>, Range<usize>, u32, Option<Arc<Query>>)>,
+    found: Vec<Found>,
     keyframes: Vec<Arc<anim::Rule>>,
     layers: Vec<Box<str>>,
     /// The layer of the block being read.
