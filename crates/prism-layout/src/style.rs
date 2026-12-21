@@ -411,6 +411,13 @@ pub struct BoxStyle {
     /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
     /// a block that sets either lays its children out in columns.
     pub columns: (u32, f32),
+    /// `content-visibility`: 0 for `visible`, 1 for `auto`, 2 for
+    /// `hidden`. Off screen (`auto`) or always (`hidden`), the box is as
+    /// big as [`BoxStyle::intrinsic_size`] says, whatever is inside it.
+    pub content_visibility: u8,
+    /// `contain-intrinsic-width` and `-height` in pixels, NaN for `none`
+    /// (an `auto` before a length is let go: PRISM remembers no sizes).
+    pub intrinsic_size: [f32; 2],
     /// The font size, for a column gap of `normal` (1em).
     pub font_size: f32,
     pub position: Position,
@@ -641,6 +648,20 @@ impl BoxStyle {
                     _ => f32::NAN,
                 },
             ),
+            content_visibility: match c.content_visibility() {
+                Value::Keyword(k) => *k,
+                _ => 0,
+            },
+            intrinsic_size: [c.contain_intrinsic_width(), c.contain_intrinsic_height()].map(|v| {
+                match v {
+                    Value::Px(n) => *n,
+                    Value::List(l) => match l.last() {
+                        Some(Value::Px(n)) => *n,
+                        _ => f32::NAN,
+                    },
+                    _ => f32::NAN,
+                }
+            }),
             font_size: number(c.font_size(), 16.0),
             holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {
@@ -814,6 +835,8 @@ impl BoxStyle {
             list_item: false,
             line_clamp: 0,
             columns: (0, f32::NAN),
+            content_visibility: 0,
+            intrinsic_size: [f32::NAN; 2],
             font_size: parent.font_size,
             holds_fixed: false,
             position: Position::Static,

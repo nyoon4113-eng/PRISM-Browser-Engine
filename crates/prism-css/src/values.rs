@@ -301,6 +301,9 @@ pub(crate) enum Type {
     Count,
     /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
     Ratio,
+    /// `contain-intrinsic-width` and `-height`: `none`, a length, or
+    /// `auto` before either, kept as a list of the keyword and the size.
+    Intrinsic,
     /// `content`: `normal`, `none`, or a list of parts, each a string
     /// (quote marks become strings too) or an `attr()` as an identifier,
     /// read against the element when its box is made.
@@ -367,6 +370,7 @@ impl Type {
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
+            Type::Intrinsic => &["none", "auto"],
             Type::Content => &["normal", "none"],
             Type::List(inner) => inner.words(),
             Type::Color
@@ -400,6 +404,9 @@ impl Type {
         if let Type::Ratio = self {
             return ratio(input);
         }
+        if let Type::Intrinsic = self {
+            return intrinsic(input);
+        }
         if let Type::Content = self {
             return content(input);
         }
@@ -425,6 +432,7 @@ impl Type {
             | Type::List(_)
             | Type::Origin
             | Type::Ratio
+            | Type::Intrinsic
             | Type::Content => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
@@ -506,6 +514,18 @@ impl Type {
                 let at = |v: &Value| match v {
                     Value::Keyword(_) => v.clone(),
                     _ => side.compute(v, cx),
+                };
+                Value::List(parts.iter().map(at).collect())
+            }
+            (Type::Intrinsic, Value::List(parts)) => {
+                let size = Type::Length {
+                    min0: true,
+                    percent: false,
+                    words: &[],
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(_) => v.clone(),
+                    _ => size.compute(v, cx),
                 };
                 Value::List(parts.iter().map(at).collect())
             }
@@ -796,6 +816,20 @@ pub(crate) fn integer(input: &mut Input) -> Option<Value> {
         }
         _ => number(input).filter(|n| matches!(n, Value::Calc(_))),
     }
+}
+
+/// `none`, a length that is not negative, or `auto` before either; `auto`
+/// alone is not one.
+fn intrinsic(input: &mut Input) -> Option<Value> {
+    let auto = input.try_keyword(&["auto"]).is_some();
+    let size = match input.try_keyword(&["none"]) {
+        Some(_) => Value::Keyword(0),
+        None => length(input, true, false)?,
+    };
+    Some(match auto {
+        true => Value::List([Value::Keyword(1), size].into()),
+        false => size,
+    })
 }
 
 /// Reads a number, or with `percent` a percentage as a fraction; or a

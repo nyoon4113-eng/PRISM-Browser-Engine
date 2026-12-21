@@ -26,6 +26,8 @@
 #                             a number; percent takes 50% as 0.5, and 0to1
 #                             keeps the computed value between 0 and 1
 #   spacing                   one or two lengths, like `border-spacing`
+#   intrinsic                 `none`, a length, or `auto` before either
+#                             (`contain-intrinsic-width`)
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
@@ -152,6 +154,9 @@ container-name      | no  | none         | names
 -webkit-line-clamp  | no  | none         | integer none
 column-count        | no  | auto         | integer auto
 column-width        | no  | auto         | length min0 auto
+content-visibility  | no  | visible      | keywords visible auto hidden
+contain-intrinsic-width | no | none     | intrinsic
+contain-intrinsic-height | no | none    | intrinsic
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
@@ -188,6 +193,7 @@ border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 container           | shorthand | container | container-name container-type
 columns             | shorthand | any    | column-width column-count
+contain-intrinsic-size | shorthand | pair | contain-intrinsic-width contain-intrinsic-height
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end

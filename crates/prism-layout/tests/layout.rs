@@ -1358,6 +1358,30 @@ fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
 }
 
 #[test]
+fn content_visibility_auto_sizes_boxes_off_screen_as_if_empty() {
+    // In a 600px window, boxes start within 900px of the top count as near
+    // it. Section a starts at 850px, so it is shown; b and c, below the
+    // 500px a would take if it were empty, keep their intrinsic sizes (200
+    // and none), though what is inside them is still laid out.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:850px'></div>\
+             <section id=a style='content-visibility:auto;contain-intrinsic-size:10px 500px'>\
+             <div style='height:100px'></div></section>\
+             <section id=b style='content-visibility:auto;contain-intrinsic-size:auto 200px'>\
+             <div style='height:100px'></div></section>\
+             <section id=c style='content-visibility:auto'><div id=in style='height:100px'></div></section>"
+        ),
+        false,
+    );
+    let [a, b, c, inside] = ["#a", "#b", "#c", "#in"].map(|s| rect(&dom, &page, s));
+    assert_eq!((a[1], a[3]), (850.0, 100.0));
+    assert_eq!((b[1], b[3]), (950.0, 200.0));
+    assert_eq!((c[1], c[3]), (1150.0, 0.0));
+    assert_eq!((inside[1], inside[3]), (1150.0, 100.0));
+}
+
+#[test]
 fn a_text_field_stretches_across_its_grid_area() {
     // Gandi's search box: a grid 72px tall, the input spanning both of its
     // columns, fills the area as Chrome does; a check box and an image keep

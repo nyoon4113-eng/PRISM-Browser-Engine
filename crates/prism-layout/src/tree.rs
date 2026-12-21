@@ -80,6 +80,11 @@ pub const NO_RATIO: u16 = 2048;
 /// no `width` or `height`): [`BoxData::natural`] holds the ratio, width
 /// over height, then NaN.
 pub const RATIO_ONLY: u16 = 4096;
+/// Sized as if empty: a box with `content-visibility: hidden`, or `auto`
+/// and off screen. Its width and height are its `contain-intrinsic-*`
+/// sizes (zero for `none`); what is inside is still laid out, as Chrome
+/// does when a page asks where it is.
+pub const CONTAINED: u16 = 8192;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -149,6 +154,23 @@ pub struct ColumnAt {
 }
 
 impl Boxes {
+    /// Marks the boxes that `content-visibility` sizes as if empty: all
+    /// with `hidden`, and those with `auto` whose element is not in
+    /// `shown`. Either way the box lays out its own content, apart from
+    /// what is around it.
+    pub fn contain(&mut self, shown: &prism_core::Set<NodeId>) {
+        for d in &mut self.list {
+            let cv = d.style.content_visibility;
+            if cv == 0 {
+                continue;
+            }
+            d.flags |= BFC;
+            if cv == 2 || d.node.is_none_or(|n| !shown.contains(&n)) {
+                d.flags |= CONTAINED;
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.list.len()
     }

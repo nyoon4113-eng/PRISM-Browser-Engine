@@ -22,7 +22,7 @@
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
 use crate::tree::{
-    ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, RATIO_ONLY, TEXT_SIZED,
+    ABS, Boxes, CHECK, CONTAINED, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, RATIO_ONLY, TEXT_SIZED,
 };
 use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
@@ -340,6 +340,16 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Some(w) if d.kind != Kind::Replaced => (min.max(w), min.max(w)),
         _ => (min, max),
     };
+    // A box sized as if empty asks for its `contain-intrinsic-width`.
+    let (min, max) = match d.has(CONTAINED) {
+        true => {
+            let w = Some(d.style.intrinsic_size[0])
+                .filter(|w| !w.is_nan())
+                .unwrap_or(0.0);
+            (w, w)
+        }
+        false => (min, max),
+    };
     let out = v.set(b);
     out.min = min;
     out.max = max.max(min);
@@ -626,6 +636,13 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
     if !out.fixed_h.is_nan() {
         return out.fixed_h;
     }
+    // A box sized as if empty is as tall as its `contain-intrinsic-height`.
+    let content = match cx.has(b, CONTAINED) {
+        true => Some(cx.style(b).intrinsic_size[1])
+            .filter(|h| !h.is_nan())
+            .unwrap_or(0.0),
+        false => content,
+    };
     let bp = out.bp()[1];
     let h = definite_height(cx, v, b).unwrap_or(content);
     let s = cx.style(b);

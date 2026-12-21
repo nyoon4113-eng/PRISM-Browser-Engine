@@ -144,6 +144,31 @@ fn containers(dom: &Dom, styler: &Styler, page: &Page) -> Vec<(NodeId, Container
     found
 }
 
+/// Adds to `shown` the elements with `content-visibility: auto` that
+/// `page` sized as if empty but put within half a window of the window,
+/// the margin Chrome looks at; says whether it added any.
+fn near_window(page: &Page, shown: &mut prism_core::Set<NodeId>) -> bool {
+    let [w, h] = page.viewport;
+    let mut added = false;
+    for b in 0..page.boxes.len() as u32 {
+        let d = page.boxes.get(b);
+        if d.style.content_visibility != 1 || !d.has(tree::CONTAINED) {
+            continue;
+        }
+        let Some(node) = d.node else {
+            continue;
+        };
+        let Some([x, y, bw, bh]) = page.rect(node) else {
+            continue;
+        };
+        let near = x < 1.5 * w && x + bw > -0.5 * w && y < 1.5 * h && y + bh > -0.5 * h;
+        if near && shown.insert(node) {
+            added = true;
+        }
+    }
+    added
+}
+
 /// The smallest rectangle (x, y, width, height) holding both.
 fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
@@ -326,8 +351,31 @@ impl Layout {
     }
 
     /// Lays out a styled page in a window `viewport` wide and high.
+    ///
+    /// As in Chrome, every box with `content-visibility: auto` starts off
+    /// screen, sized as if empty; those that this layout puts near the
+    /// window (within half its size of it) are shown, and the page is laid
+    /// out once more with them at their full size.
     pub fn layout(&mut self, dom: &Dom, styler: &Styler, viewport: [f32; 2]) -> (Page, Report) {
-        let boxes = Boxes::build(dom, styler, &self.images);
+        let mut shown = prism_core::Set::default();
+        let laid = self.pass(dom, styler, viewport, &shown);
+        if !near_window(&laid.0, &mut shown) {
+            return laid;
+        }
+        self.pass(dom, styler, viewport, &shown)
+    }
+
+    /// One layout of the page, with the `content-visibility: auto` boxes
+    /// of elements outside `shown` sized as if empty.
+    fn pass(
+        &mut self,
+        dom: &Dom,
+        styler: &Styler,
+        viewport: [f32; 2],
+        shown: &prism_core::Set<NodeId>,
+    ) -> (Page, Report) {
+        let mut boxes = Boxes::build(dom, styler, &self.images);
+        boxes.contain(shown);
         let n = boxes.len();
         let mut out = vec![Out::default(); n];
         out[0].w = viewport[0];
