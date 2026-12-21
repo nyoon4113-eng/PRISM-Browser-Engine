@@ -290,6 +290,22 @@ fn text_goes_below_a_float_that_leaves_no_room() {
 }
 
 #[test]
+fn a_box_holding_text_takes_no_aspect_ratio() {
+    // Android's hero: a 3:1 box holds an absolute picture, spaces, and a
+    // block. The spaces go in a box of their own, which must not be 3:1
+    // too and push the block down.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:300px;aspect-ratio:3/1;position:relative'> \
+             <div style='position:absolute;inset:0'></div> <div id=b style='height:100%'></div> </div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#b"), [0.0, 0.0, 300.0, 100.0]);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(

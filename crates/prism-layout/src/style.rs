@@ -881,6 +881,9 @@ impl BoxStyle {
             grid_lines: [None, None, None, None],
             fixed_table: false,
             caption_bottom: parent.caption_bottom,
+            // `aspect-ratio` is not inherited: a box made to hold its
+            // parent's text keeps no ratio of its own.
+            ratio: None,
             ..parent.clone()
         }
     }
