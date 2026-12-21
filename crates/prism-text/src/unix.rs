@@ -38,7 +38,9 @@ pub(crate) const GENERIC: [&[&str]; 7] = [
     &["noto sans mono", "dejavu sans mono", "liberation mono"],
     SANS,
     SANS,
-    SANS,
+    // `system-ui` is the desktop's own font: Noto Sans where it is
+    // installed, as in Chrome on Ubuntu.
+    &["noto sans", "dejavu sans", "liberation sans"],
     &["noto sans math", "dejavu sans"],
 ];
 
@@ -78,5 +80,7 @@ mod tests {
         // Roman and Arial, which on Linux are the Liberation fonts.
         assert_eq!(GENERIC[0][0], "liberation serif");
         assert_eq!(GENERIC[1][0], "liberation sans");
+        // `system-ui` is Noto Sans, as on Ubuntu.
+        assert_eq!(GENERIC[5][0], "noto sans");
     }
 }
