@@ -45,3 +45,17 @@ jobs:
           node bench/top100/causes.mjs top100 3 | head -60
           echo "Both browsers' boxes for every page, as a gzipped tar in base64:"
           tar -czf - top100/*.txt | base64 -w0; echo
+      - name: Lay out the probe pages in Chrome and PRISM, element by element
+        run: |
+          mkdir -p probe
+          for f in bench/top100/probe/*.html; do
+            name=$(basename "$f" .html)
+            cp "$f" "probe/$name.html"
+            target/release/prism-tier1 "probe/$name.html" --boxes "probe/$name.prism.txt" || :
+          done
+          (cd bench/chrome && TREE=1 node boxes.mjs ../../probe)
+          for f in probe/*.chrome.txt; do
+            name=$(basename "$f" .chrome.txt)
+            echo "== $name (line: tag, Chrome top height, PRISM top height)"
+            paste -d' ' "$f" "probe/$name.prism.txt" | awk '{print NR-1": "$1, $2, $3, "|", $5, $6}'
+          done
