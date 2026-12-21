@@ -682,9 +682,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
     // A last block's bottom margin joins the paragraph's when it may.
-    let auto_height = out.fixed_h.is_nan() && definite_height(cx, v, b).is_none();
-    let bottom_collapses = !cx.has(b, BFC) && out.padding[2] + out.border[2] == 0.0 && auto_height;
     let (trail, lead) = (lb.trail, lb.lead);
+    let bottom_collapses = trail.is_some()
+        && !cx.has(b, BFC)
+        && out.padding[2] + out.border[2] == 0.0
+        && out.fixed_h.is_nan()
+        && definite_height(cx, v, b).is_none();
     let mut content = match trail {
         Some(t) if !bottom_collapses => content + t.value(),
         _ => content,

@@ -336,7 +336,7 @@ impl Builder<'_> {
         let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
         if opacity(css.opacity()) < 1.0
             || position == Position::Fixed
-            || (d.kind != Kind::Inline && (!css.all_transform_funcs().is_empty() || animated(css)))
+            || (d.kind != Kind::Inline && (css.has_transform() || animated(css)))
             || (z.is_some() && (position != Position::Static || item))
         {
             Role::Context(z.unwrap_or(0))

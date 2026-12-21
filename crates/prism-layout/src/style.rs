@@ -41,6 +41,11 @@ impl Lp {
         } else {
             self.px + self.pct * base
         };
+        // Only `min()`, `max()` and `clamp()` with a percentage have
+        // bounds, and those have a percentage too.
+        if self.pct == 0.0 || (self.lo == f32::NEG_INFINITY && self.hi == f32::INFINITY) {
+            return n;
+        }
         n.min(self.hi).max(self.lo)
     }
 

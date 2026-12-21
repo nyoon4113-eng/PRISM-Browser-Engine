@@ -705,6 +705,15 @@ impl ComputedStyle {
 
     /// Every move the box makes, in the order CSS does them: `translate`,
     /// `rotate`, `scale`, then `transform`.
+    /// Whether the box is moved at all: [`Self::all_transform_funcs`] is
+    /// not empty. Cheaper than gathering the functions.
+    pub fn has_transform(&self) -> bool {
+        !self.transform_funcs().is_empty()
+            || [self.translate(), self.rotate(), self.scale()]
+                .iter()
+                .any(|v| matches!(v, Value::Transform(_)))
+    }
+
     pub fn all_transform_funcs(&self) -> std::borrow::Cow<'_, [Func]> {
         let parts = [self.translate(), self.rotate(), self.scale()];
         if parts.iter().all(|v| !matches!(v, Value::Transform(_))) {
