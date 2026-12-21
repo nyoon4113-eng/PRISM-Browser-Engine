@@ -1345,3 +1345,14 @@ fn min_max_and_clamp_hold_a_percentage_between_lengths() {
         [250.0, 100.0, 150.0, 30.0]
     );
 }
+
+#[test]
+fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
+    // 300 by 150 with nothing loaded, but no aspect ratio: wider, it stays
+    // 150 tall, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<video id=v style='width:600px;display:block'></video>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#v")[3], 150.0);
+}

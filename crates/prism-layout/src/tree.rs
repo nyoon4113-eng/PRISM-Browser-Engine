@@ -72,6 +72,10 @@ pub const TEXT_SIZED: u16 = 512;
 /// Laid out but not drawn: the box that holds a closed `<details>`'s
 /// contents, which Chrome lays out with `content-visibility: hidden`.
 pub const SKIPPED: u16 = 1024;
+/// A video, frame or plugin with nothing loaded: 300 by 150 pixels by
+/// default, but with no aspect ratio, so a set width leaves it 150 tall,
+/// as in Chrome.
+pub const NO_RATIO: u16 = 2048;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -439,6 +443,10 @@ impl Builder<'_> {
                 *flags |= FIELD | TEXT_SIZED;
             } else if name == "textarea" {
                 *flags |= TEXT_SIZED;
+            } else if !self.images.contains_key(&node)
+                && matches!(name, "video" | "embed" | "object" | "iframe")
+            {
+                *flags |= NO_RATIO;
             }
             self.flag_out_of_flow(b);
             return;

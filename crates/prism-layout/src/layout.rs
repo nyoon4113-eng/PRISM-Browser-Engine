@@ -21,7 +21,7 @@
 
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
-use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE, TEXT_SIZED};
+use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, TEXT_SIZED};
 use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
 use std::sync::Arc;
@@ -719,7 +719,7 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
         d.natural
     };
     // Form controls have a natural size but no natural ratio.
-    let natural = (nw > 0.0 && nh > 0.0 && !text_sized).then(|| nw / nh);
+    let natural = (nw > 0.0 && nh > 0.0 && !text_sized && !d.has(NO_RATIO)).then(|| nw / nh);
     let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
     // The ratio, and what to add to the content box to get the box it is
