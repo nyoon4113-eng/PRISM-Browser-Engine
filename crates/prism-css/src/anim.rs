@@ -251,7 +251,7 @@ impl Hash for Func {
 
 /// The 2D functions of `transform`, with how many arguments each takes at
 /// least and at most, and what kind.
-const FUNCS: [(&str, u8, u8, Arg); 12] = [
+const FUNCS: [(&str, u8, u8, Arg); 22] = [
     ("translate", 1, 2, Arg::Length),
     ("translatex", 1, 1, Arg::Length),
     ("translatey", 1, 1, Arg::Length),
@@ -263,6 +263,19 @@ const FUNCS: [(&str, u8, u8, Arg); 12] = [
     ("skewx", 1, 1, Arg::Angle),
     ("skewy", 1, 1, Arg::Angle),
     ("matrix", 6, 6, Arg::Number),
+    // 3D functions, flattened onto the page as Chrome draws them with no
+    // `perspective`: depth is dropped and a turn about x or y squeezes.
+    ("translate3d", 3, 3, Arg::Length),
+    ("translatez", 1, 1, Arg::Length),
+    ("scale3d", 3, 3, Arg::Number),
+    ("scalez", 1, 1, Arg::Number),
+    ("rotatez", 1, 1, Arg::Angle),
+    ("rotatex", 1, 1, Arg::Angle),
+    ("rotatey", 1, 1, Arg::Angle),
+    // Three numbers, then an angle.
+    ("rotate3d", 4, 4, Arg::Number),
+    ("matrix3d", 16, 16, Arg::Number),
+    ("perspective", 1, 1, Arg::Length),
     // `none` is handled before functions are read.
     ("", 0, 0, Arg::Number),
 ];
@@ -297,6 +310,10 @@ fn func(input: &mut Input) -> Option<Func> {
         let mut args = input.block();
         let mut got: Vec<Value> = Vec::new();
         loop {
+            let kind = match name.as_str() {
+                "rotate3d" if got.len() == 3 => Arg::Angle,
+                _ => kind,
+            };
             let arg = match kind {
                 Arg::Length => length(&mut args, false, true)?,
                 Arg::Number => match args.next()? {
@@ -337,9 +354,41 @@ fn func(input: &mut Input) -> Option<Func> {
             "skew" => Func::Skew(n(0), n(1)),
             "skewx" => Func::Skew(n(0), 0.0),
             "skewy" => Func::Skew(0.0, n(0)),
+            "translate3d" => Func::Translate(got[0].clone(), got[1].clone()),
+            "translatez" | "perspective" => Func::Translate(zero(), zero()),
+            "scale3d" => Func::Scale(n(0), n(1)),
+            "scalez" => Func::Scale(1.0, 1.0),
+            "rotatez" => Func::Rotate(n(0)),
+            "rotatex" => Func::Scale(1.0, n(0).to_radians().cos()),
+            "rotatey" => Func::Scale(n(0).to_radians().cos(), 1.0),
+            "rotate3d" => flat_turn([n(0), n(1), n(2)], n(3)),
+            "matrix3d" => Func::Matrix([n(0), n(1), n(4), n(5), n(12), n(13)]),
             _ => Func::Matrix(std::array::from_fn(n)),
         })
     })
+}
+
+/// A turn of `degrees` about the axis `[x, y, z]`, seen flat on the page.
+fn flat_turn([x, y, z]: [f32; 3], degrees: f32) -> Func {
+    let len = (x * x + y * y + z * z).sqrt();
+    if len == 0.0 {
+        return Func::Rotate(0.0);
+    }
+    let [x, y, z] = [x / len, y / len, z / len];
+    if x == 0.0 && y == 0.0 {
+        return Func::Rotate(degrees * z.signum());
+    }
+    let (s, c) = degrees.to_radians().sin_cos();
+    let t = 1.0 - c;
+    // The top left of the 3D rotation matrix, by columns.
+    Func::Matrix([
+        t * x * x + c,
+        t * x * y + s * z,
+        t * x * y - s * z,
+        t * y * y + c,
+        0.0,
+        0.0,
+    ])
 }
 
 /// The computed `transform`: translations in pixels or percentages.

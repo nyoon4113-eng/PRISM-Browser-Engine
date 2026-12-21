@@ -53,9 +53,38 @@ fn transforms_read_and_compute() {
             Func::Matrix([1.0, 0.0, 0.0, 1.0, 3.0, 4.0]),
         ]
     );
-    // An angle needs a unit, and 3D functions are not read.
+    // An angle needs a unit. 3D functions are read flat, as Chrome draws
+    // them with no perspective: depth goes, a turn about y squeezes.
     assert!(style_of(&dom, &styler, "d").transform_funcs().is_empty());
-    assert!(style_of(&dom, &styler, "e").transform_funcs().is_empty());
+    assert_eq!(
+        style_of(&dom, &styler, "e").transform_funcs(),
+        [Func::Translate(Value::Px(1.0), Value::Px(2.0))]
+    );
+}
+
+#[test]
+fn three_d_transforms_are_read_flat() {
+    let (dom, styler) = styled(
+        "<style>#a { transform: translateZ(9px) scale3d(2, 3, 4) rotateZ(90deg) }
+         #b { transform: rotateY(60deg) } #c { transform: matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,7,1) }</style>
+         <div id=a></div><div id=b></div><div id=c></div>",
+    );
+    assert_eq!(
+        style_of(&dom, &styler, "a").transform_funcs(),
+        [
+            Func::Translate(Value::Px(0.0), Value::Px(0.0)),
+            Func::Scale(2.0, 3.0),
+            Func::Rotate(90.0),
+        ]
+    );
+    let Func::Scale(x, y) = style_of(&dom, &styler, "b").transform_funcs()[0] else {
+        panic!("a squeeze");
+    };
+    assert!((x - 0.5).abs() < 1e-6 && y == 1.0);
+    assert_eq!(
+        style_of(&dom, &styler, "c").transform_funcs(),
+        [Func::Matrix([1.0, 0.0, 0.0, 1.0, 5.0, 6.0])]
+    );
 }
 
 #[test]
