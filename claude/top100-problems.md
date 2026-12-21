@@ -1,0 +1,124 @@
+# What the top-100 check found wrong in PRISM
+
+Every problem the top-100 rebuild (branch `top100-fixes`, PR #47) found and fixed, so that other
+pages do not hit the same ones, and the problems still open. Each entry says what PRISM did wrong,
+which pages showed it, where the fix is, and what to watch for. The step numbers (10c, 10d, ...)
+point to the longer rows in `prism-correctness-log.md`. Add an entry here with every new fix.
+
+The check: Chrome (headless, 1280 by 800, JavaScript off, on CI's Ubuntu fonts) and PRISM lay out
+the same saved page; an element agrees when its top and height are within 2px, and a page matches
+when 90% of its elements agree.
+
+## CSS that PRISM did not read
+
+When PRISM cannot read a value it drops the whole declaration, and an earlier rule's value wins.
+This was the biggest single cause. **Watch for:** any function, keyword or property name a page
+uses that `properties.txt` or `values.rs` does not know. A dropped `padding`, `width` or `display`
+moves everything after it.
+
+| Problem | Pages | Fix |
+|---|---|---|
+| `:has()` selectors were thrown away (10g) | Vimeo, Gravatar, MTS | `prism-css/src/selector.rs` |
+| 3D transform functions (`translate3d`, `rotateX`, `matrix3d`...) dropped the whole `transform` (10h) | Blogspot | read flat, `prism-css/src/anim.rs` |
+| `translate`, `rotate`, `scale` properties were unknown (10j) | Google, googlesyndication | `properties.txt`, `anim.rs`, `prism-paint/src/list.rs` |
+| `dvh`, `svh`, `lvh` and their forms were unknown (10l) | Snapchat | `prism-css/src/values.rs` |
+| `-webkit-flex`, `-webkit-inline-flex` and the `-webkit-` flex names (10p) | Opera | `properties.txt`, `values.rs` |
+| `font` shorthand with a variant or stretch (`normal normal 400 1rem/1.5`) (10t) | Europa | `prism-css/src/shorthand.rs` |
+| `min()`, `max()`, `clamp()` in lengths (10v), inside each other (10aj), inside `calc()` with mixed units (10as) | 63 of 100 pages; Netflix, Snapchat, Baidu, Triplink, Amazon Video | `values.rs` (`Math`, `compute_sum`), `prism-layout/src/style.rs` |
+| `-webkit-box` and `-webkit-line-clamp` (10y, 10ad) | 52 pages; Telekom, bit.ly | `properties.txt`, `prism-layout/src/inline.rs` |
+| `column-count`, `column-width`, `columns` (10z), and lines in columns (10au) | Europa, MTS, Wikipedia | `prism-layout/src/block.rs`, `inline.rs` |
+| `revert` (10ab) | Weather.com | `prism-css/src/cascade.rs` |
+| `content-visibility: auto` and `contain-intrinsic-size` (10af) | Gandi (36 pages use it) | `prism-layout/src/layout.rs`, `lib.rs` |
+| `env()` (10ag) | Twitter, X, Intuit (27 pages) | `prism-css/src/vars.rs` |
+| `@property` initial values, so Tailwind 4 borders had no style (10ah) | Twitter, X, Cloudflare, Shopify, workers.dev | `sheet.rs`, `cascade.rs` |
+| Nested rules (CSS Nesting, `&`) (10ai) | Fastly, Dropbox, Sentry, bit.ly, Forter | `prism-css/src/sheet.rs`, `lexer.rs` |
+| `color-mix()`, which dropped whole `border` declarations (10al) | bit.ly, every Tailwind 4 page | `prism-css/src/color.rs` |
+| `margin-inline`, `padding-inline`, `inset-inline` and the rest (10am) | Azure, OpenAI, Office 365, F5, Nginx, Windows, BBC (67 pages) | `properties.txt` |
+| `list-style` shorthand (10an) | 88 pages | `shorthand.rs` |
+| Container queries `@container` (10s) and container units `cqw`, `cqi`... (10ar) | YouTube (35 pages use `@container`), Ubuntu, Centinel | `cascade.rs`, `media.rs`, `styler.rs`, `prism-layout/src/lib.rs` |
+| `calc()` angles in transforms, a negative times `clamp()` (10at) | Triplink | `anim.rs`, `values.rs` |
+| `all: unset` (10aw) | Roku (16 pages use `all:`) | `prism-css/src/sheet.rs` |
+
+## Cascade
+
+| Problem | Pages | Fix |
+|---|---|---|
+| Size attributes (`width=`, `height=`) beat rules inside `@layer`, so Tailwind 4 utilities lost (10q) | F5, Windows, publicnode | `prism-css/src/cascade.rs` |
+
+**Watch for:** any framework that puts its rules in `@layer` (Tailwind 4 does).
+
+## Layout
+
+| Problem | Pages | Fix |
+|---|---|---|
+| Percentage heights inside anonymous blocks resolved to 0 (10d) | Apple | `prism-layout/src/block.rs`, `layout.rs` |
+| `word-break` and `overflow-wrap` broke `nowrap` and `pre` text (10k) | ipify, Office | `prism-layout/src/style.rs` |
+| A closed `<details>`' contents got no boxes; Chrome lays them out with no height (10m) | BBC, Cloudflare, Creative Commons, Gravatar | `prism-layout/src/tree.rs` |
+| An inline's empty first piece made its rectangle start a line too high (10o) | Samsung, Microsoft, pki.goog | `inline.rs` |
+| `aspect-ratio` was ignored when a percentage height could not resolve (10r) | Dropbox, Discord, Windows | `layout.rs` |
+| Margins of blocks inside inline boxes did not collapse (10u) | doubleclick, google-analytics, Samsung, amazonaws | `inline.rs` |
+| `0%` became plain 0 and stopped acting as a percentage (10aa) | bit.ly (`flex: 1` in a column) | `prism-layout/src/style.rs` |
+| A replaced flex item's base size took its `max-width` (10ac) | two WPT flexbox files | `prism-layout/src/flex.rs` |
+| Text fields did not stretch in grid areas (10ae) | Gandi | `prism-layout/src/grid.rs` |
+| `position: sticky` was placed where the flow put it, not against the window at the top (10ak) | Baidu, Tumblr | `prism-layout/src/place.rs` |
+| A line holding a float that left no room kept text beside it at zero width (10ap) | NIST | `inline.rs` |
+| Anonymous boxes copied their parent's `aspect-ratio` (10aq) | Android | `prism-layout/src/style.rs` (`BoxStyle::anonymous`) |
+| Percentage padding was read as its pixels alone when an `aspect-ratio` box worked out its height (10at) | Triplink | `layout.rs` (`used_height`) |
+| The body's `overflow` clipped the body and stopped its margins collapsing; browsers give it to the window (10ax) | Wikipedia | `prism-layout/src/tree.rs` |
+
+**Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
+they should not; margins that should collapse through a box that PRISM treats as a new formatting
+context; percentages of sizes that are not known.
+
+## Images, form fields and other replaced elements
+
+| Problem | Pages | Fix |
+|---|---|---|
+| Form fields were pictures with a fixed size, so `width: 100%` made them tall (10c) | Google, Bing, Yandex, flickr, doi.org | `prism-css/src/ua.css`, `prism-layout/src/tree.rs` |
+| A video or frame with nothing loaded kept a 2:1 ratio; Chrome gives it none (10w) | Zoom | `tree.rs`, `layout.rs` |
+| An `<svg>` with a `viewBox` and no size had no ratio (10x) | Intuit | `tree.rs`, `flex.rs` |
+| An unloaded image with `alt=""` and an `auto` side took 150px; Chrome makes it 20px (10av) | bit.ly, Intuit, SharePoint | `tree.rs` (`unloaded_image`) |
+
+**Watch for:** Chrome loaded few images in the saved pages, so an image's size usually comes from
+CSS or the unloaded-image rules, not its file.
+
+## Fonts (CI's Ubuntu)
+
+| Problem | Fix |
+|---|---|
+| `system-ui` is Noto Sans in Chrome on Ubuntu (10i) | `prism-text/src/unix.rs` |
+| Monospace is DejaVu Sans Mono, and Arial, Helvetica, Times, Courier fall back to Liberation (10n) | `prism-text/src/fonts.rs` |
+
+This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 to 74 on CI). Count on CI.
+
+## How Chrome measures, which the check had to copy
+
+| Problem | Fix |
+|---|---|
+| Chrome's rectangles move with `transform`; PRISM gave layout boxes (10e) | `prism-paint/src/lib.rs` (`client_rect`) |
+| Shapes inside an `<svg>` have rectangles in Chrome; PRISM gave none (10f) | `prism-layout/src/svg.rs` (`shape_rect`) |
+
+## Limits to keep in mind
+
+- **Style memory:** every new CSS longhand costs about 0.33% style memory (one 24-byte value in
+  each of about 205 style records). The branch is at +4.94% of the 5% limit, so a new property
+  needs an old one folded in (10ao folded `contain-intrinsic-width` and `-height` into one and
+  dropped `text-wrap`).
+- **Tried and dropped** (each lost more pages than it gained): sizing unloaded images from their
+  `width` and `height` attributes; putting alt text below the broken-image icon whenever its first
+  word does not fit; clipping alt boxes; making `pointer` and `hover` media queries say `none`
+  (helps Tumblr and Opera, but contradicts the test `media_queries_test_the_window`; Nathan's call).
+
+## Still wrong
+
+| Problem | Pages | Note |
+|---|---|---|
+| Images Chrome loaded and PRISM did not | duckdns, wordpress.org, Apple | not a layout fault |
+| A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
+| `grid-row` spans with `:nth-child` placement | SharePoint | open |
+| `subgrid` | workers.dev | not read |
+| `text-box-trim` | Sentry | needs a longhand, and memory is near the limit |
+| `pointer: fine` media queries | Tumblr | see above |
+| Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
+| `text-wrap: balance` and `pretty` | | read, lines not balanced |
+| Right-to-left pages get inline sides the wrong way round | | inline sides are read as left and right |
