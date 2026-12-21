@@ -27,10 +27,16 @@ pub struct ComputedStyle {
     /// Custom properties (`--name: value`), if any are set.
     pub(crate) customs: Option<Arc<Customs>>,
     /// If the font size comes from a size word (`medium`, `small`...),
-    /// maybe scaled by `em`s or `larger`: the word's number and the
-    /// scale's bits. Browsers make those sizes smaller for monospace.
-    pub(crate) font_word: Option<(u8, u32)>,
+    /// maybe scaled by `em`s or `larger`: the word's number ([`NO_WORD`]
+    /// if not) and the scale's bits. Browsers make those sizes smaller for
+    /// monospace. Two plain fields beside `borrows_parent`, not an
+    /// `Option`, so the three share eight bytes in every record.
+    word: u8,
+    word_scale: u32,
 }
+
+/// [`ComputedStyle`]'s word when its font size comes from no size word.
+const NO_WORD: u8 = u8::MAX;
 
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -50,6 +56,15 @@ pub(crate) struct Env {
 }
 
 impl ComputedStyle {
+    /// The size word the font size comes from and its scale's bits.
+    fn font_word(&self) -> Option<(u8, u32)> {
+        (self.word != NO_WORD).then_some((self.word, self.word_scale))
+    }
+
+    fn set_font_word(&mut self, word: Option<(u8, u32)>) {
+        (self.word, self.word_scale) = word.unwrap_or((NO_WORD, 0));
+    }
+
     pub fn get(&self, prop: Prop) -> &Value {
         &self.values[prop as usize]
     }
@@ -103,7 +118,8 @@ impl ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
             borrows_parent: false,
             customs: None,
-            font_word: None,
+            word: NO_WORD,
+            word_scale: 0,
         };
         let cx = Cx {
             parent: &specified,
@@ -121,7 +137,8 @@ impl ComputedStyle {
             }),
             borrows_parent: false,
             customs: None,
-            font_word: Some((MEDIUM, 1f32.to_bits())),
+            word: MEDIUM,
+            word_scale: 1f32.to_bits(),
         };
         style.fix_up(false, false);
         style
@@ -163,11 +180,11 @@ impl ComputedStyle {
                 other => other,
             };
             if prop == Prop::FontSize {
-                style.font_word = font_word(declared, parent.font_word);
+                style.set_font_word(font_word(declared, parent.font_word()));
             }
             match declared {
-                _ if prop == Prop::FontSize && style.font_word.is_some() => {
-                    let (word, scale) = style.font_word.unwrap_or_default();
+                _ if prop == Prop::FontSize && style.font_word().is_some() => {
+                    let (word, scale) = style.font_word().unwrap_or_default();
                     let family = match declared_all[Prop::FontFamily as usize] {
                         Some(Value::Pending(p)) => vars::resolve(
                             p,

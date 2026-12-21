@@ -26,8 +26,9 @@
 #                             a number; percent takes 50% as 0.5, and 0to1
 #                             keeps the computed value between 0 and 1
 #   spacing                   one or two lengths, like `border-spacing`
-#   intrinsic                 `none`, a length, or `auto` before either
-#                             (`contain-intrinsic-width`)
+#   intrinsic                 a width and maybe a height, each `none`, a
+#                             length, or `auto` before either
+#                             (`contain-intrinsic-size`)
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
@@ -89,8 +90,6 @@ font-style          | yes | normal       | font-style
 line-height         | yes | normal       | line-height
 text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
 white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
-text-wrap-mode      | yes | wrap         | keywords wrap nowrap
-text-wrap-style     | yes | auto         | keywords auto balance stable pretty
 visibility          | yes | visible      | keywords visible hidden collapse
 overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
 overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
@@ -157,8 +156,7 @@ container-name      | no  | none         | names
 column-count        | no  | auto         | integer auto
 column-width        | no  | auto         | length min0 auto
 content-visibility  | no  | visible      | keywords visible auto hidden
-contain-intrinsic-width | no | none     | intrinsic
-contain-intrinsic-height | no | none    | intrinsic
+contain-intrinsic-size | no | none     | intrinsic
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
@@ -202,8 +200,6 @@ flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 container           | shorthand | container | container-name container-type
 columns             | shorthand | any    | column-width column-count
 list-style          | shorthand | list-style | list-style-type list-style-position
-text-wrap           | shorthand | any    | text-wrap-mode text-wrap-style
-contain-intrinsic-size | shorthand | pair | contain-intrinsic-width contain-intrinsic-height
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end

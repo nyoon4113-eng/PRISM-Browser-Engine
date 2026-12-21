@@ -415,7 +415,7 @@ pub struct BoxStyle {
     /// `hidden`. Off screen (`auto`) or always (`hidden`), the box is as
     /// big as [`BoxStyle::intrinsic_size`] says, whatever is inside it.
     pub content_visibility: u8,
-    /// `contain-intrinsic-width` and `-height` in pixels, NaN for `none`
+    /// `contain-intrinsic-size`'s width and height in pixels, NaN for `none`
     /// (an `auto` before a length is let go: PRISM remembers no sizes).
     pub intrinsic_size: [f32; 2],
     /// The font size, for a column gap of `normal` (1em).
@@ -619,8 +619,7 @@ impl BoxStyle {
             Space {
                 collapse: matches!(ws, w::NORMAL | w::NOWRAP | w::PRE_LINE),
                 join_lines: matches!(ws, w::NORMAL | w::NOWRAP),
-                wrap: !matches!(ws, w::NOWRAP | w::PRE)
-                    && kw(c.text_wrap_mode()) != kw::text_wrap_mode::NOWRAP,
+                wrap: !matches!(ws, w::NOWRAP | w::PRE),
             }
         };
         let families = match c.font_family() {
@@ -653,16 +652,16 @@ impl BoxStyle {
                 Value::Keyword(k) => *k,
                 _ => 0,
             },
-            intrinsic_size: [c.contain_intrinsic_width(), c.contain_intrinsic_height()].map(|v| {
-                match v {
+            intrinsic_size: prism_css::intrinsic_sides(c.contain_intrinsic_size()).map(
+                |v| match v {
                     Value::Px(n) => *n,
                     Value::List(l) => match l.last() {
                         Some(Value::Px(n)) => *n,
                         _ => f32::NAN,
                     },
                     _ => f32::NAN,
-                }
-            }),
+                },
+            ),
             font_size: number(c.font_size(), 16.0),
             holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {

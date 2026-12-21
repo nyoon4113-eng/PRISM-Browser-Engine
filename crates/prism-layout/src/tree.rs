@@ -81,7 +81,7 @@ pub const NO_RATIO: u16 = 2048;
 /// over height, then NaN.
 pub const RATIO_ONLY: u16 = 4096;
 /// Sized as if empty: a box with `content-visibility: hidden`, or `auto`
-/// and off screen. Its width and height are its `contain-intrinsic-*`
+/// and off screen. Its width and height are its `contain-intrinsic-size`
 /// sizes (zero for `none`); what is inside is still laid out, as Chrome
 /// does when a page asks where it is.
 pub const CONTAINED: u16 = 8192;

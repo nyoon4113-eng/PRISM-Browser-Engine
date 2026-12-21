@@ -340,7 +340,7 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Some(w) if d.kind != Kind::Replaced => (min.max(w), min.max(w)),
         _ => (min, max),
     };
-    // A box sized as if empty asks for its `contain-intrinsic-width`.
+    // A box sized as if empty asks for the width of its `contain-intrinsic-size`.
     let (min, max) = match d.has(CONTAINED) {
         true => {
             let w = Some(d.style.intrinsic_size[0])
@@ -636,7 +636,7 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
     if !out.fixed_h.is_nan() {
         return out.fixed_h;
     }
-    // A box sized as if empty is as tall as its `contain-intrinsic-height`.
+    // A box sized as if empty is as tall as its `contain-intrinsic-size` says.
     let content = match cx.has(b, CONTAINED) {
         true => Some(cx.style(b).intrinsic_size[1])
             .filter(|h| !h.is_nan())

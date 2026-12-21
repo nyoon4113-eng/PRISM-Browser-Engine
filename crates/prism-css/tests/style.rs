@@ -143,8 +143,26 @@ fn values_are_read_and_written_back() {
         ),
         ("list-style: square", "list-style-type", "square"),
         ("list-style: none none none", "list-style-type", ""),
-        ("text-wrap: nowrap", "text-wrap-mode", "nowrap"),
-        ("text-wrap: balance", "text-wrap-style", "balance"),
+        (
+            "contain-intrinsic-size: 10px 500px",
+            "contain-intrinsic-size",
+            "10px 500px",
+        ),
+        (
+            "contain-intrinsic-size: auto 1px",
+            "contain-intrinsic-size",
+            "auto 1px",
+        ),
+        (
+            "contain-intrinsic-size: 2px 2px",
+            "contain-intrinsic-size",
+            "2px",
+        ),
+        (
+            "contain-intrinsic-size: none auto 1em",
+            "contain-intrinsic-size",
+            "none auto 1em",
+        ),
         ("margin-inline: 1px 2px", "margin-left", "1px"),
         ("margin-inline: 1px 2px", "margin-right", "2px"),
         ("padding-inline-end: 3px", "padding-right", "3px"),

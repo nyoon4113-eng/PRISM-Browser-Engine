@@ -299,8 +299,10 @@ pub(crate) enum Type {
     Count,
     /// `aspect-ratio`: `auto`, a width and height like `16 / 9`, or both.
     Ratio,
-    /// `contain-intrinsic-width` and `-height`: `none`, a length, or
-    /// `auto` before either, kept as a list of the keyword and the size.
+    /// `contain-intrinsic-size`: a width and maybe a height, each `none`,
+    /// a length, or `auto` before either (kept as a list of the keyword
+    /// and the size). Two sides that differ are kept as a list of both;
+    /// see [`intrinsic_sides`].
     Intrinsic,
     /// `content`: `normal`, `none`, or a list of parts, each a string
     /// (quote marks become strings too) or an `attr()` as an identifier,
@@ -523,6 +525,7 @@ impl Type {
                 };
                 let at = |v: &Value| match v {
                     Value::Keyword(_) => v.clone(),
+                    Value::List(_) => self.compute(v, cx),
                     _ => size.compute(v, cx),
                 };
                 Value::List(parts.iter().map(at).collect())
@@ -660,6 +663,10 @@ impl Type {
                     v => self.to_css(v),
                 };
                 return parts.iter().map(part).collect::<Vec<_>>().join(" ");
+            }
+            (Type::Intrinsic, Value::List(_)) if intrinsic_sides(value)[0] != value => {
+                let [w, h] = intrinsic_sides(value).map(|v| self.to_css(v));
+                return format!("{w} {h}");
             }
             (Type::Ratio, Value::List(parts)) => {
                 let n = parts.len();
@@ -816,15 +823,33 @@ pub(crate) fn integer(input: &mut Input) -> Option<Value> {
 /// `none`, a length that is not negative, or `auto` before either; `auto`
 /// alone is not one.
 fn intrinsic(input: &mut Input) -> Option<Value> {
-    let auto = input.try_keyword(&["auto"]).is_some();
-    let size = match input.try_keyword(&["none"]) {
-        Some(_) => Value::Keyword(0),
-        None => length(input, true, false)?,
+    let side = |input: &mut Input| {
+        let auto = input.try_keyword(&["auto"]).is_some();
+        let size = match input.try_keyword(&["none"]) {
+            Some(_) => Value::Keyword(0),
+            None => length(input, true, false)?,
+        };
+        Some(match auto {
+            true => Value::List([Value::Keyword(1), size].into()),
+            false => size,
+        })
     };
-    Some(match auto {
-        true => Value::List([Value::Keyword(1), size].into()),
-        false => size,
+    let w = side(input)?;
+    Some(match input.attempt(side) {
+        Some(h) if h != w => Value::List([w, h].into()),
+        _ => w,
     })
+}
+
+/// The width and height sides of a `contain-intrinsic-size` value.
+pub fn intrinsic_sides(value: &Value) -> [&Value; 2] {
+    match value {
+        // A side with `auto` starts with that keyword; two sides never do.
+        Value::List(sides) if sides.len() == 2 && !matches!(sides[0], Value::Keyword(1)) => {
+            [&sides[0], &sides[1]]
+        }
+        _ => [value, value],
+    }
 }
 
 /// Reads a number, or with `percent` a percentage as a fraction; or a
