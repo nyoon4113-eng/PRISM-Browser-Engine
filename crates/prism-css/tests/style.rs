@@ -143,6 +143,11 @@ fn values_are_read_and_written_back() {
             "clamp(1px, 50%, 3px)",
         ),
         ("width: clamp(1px, 50%)", "width", ""),
+        (
+            "width: min(151px, max(calc(27vh - 123px), 78px))",
+            "width",
+            "min(151px, max(-123px + 27vh, 78px))",
+        ),
         ("width: max(10px, 2)", "width", ""),
         ("width: calc(2 * max(1px, 3px))", "width", "calc(6px)"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),

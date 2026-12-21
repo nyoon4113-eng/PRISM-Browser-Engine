@@ -207,9 +207,7 @@ impl Hash for Value {
             Value::PxPercent(a, b) => (a.to_bits(), b.to_bits()).hash(h),
             Value::Math(m) => {
                 m.kind.hash(h);
-                m.args
-                    .iter()
-                    .for_each(|s| s.amounts.map(f32::to_bits).hash(h));
+                m.args.iter().for_each(|a| a.hash(h));
             }
             Value::Clamped(a, b, c, d) => [a, b, c, d].map(|n| n.to_bits()).hash(h),
             Value::Angle(n, unit) => (n.to_bits(), unit).hash(h),
@@ -684,10 +682,7 @@ impl Type {
                 sum.add_term(Unit::Px as usize, *px);
                 sum.to_css()
             }
-            Value::Math(m) => {
-                let args: Vec<String> = m.args.iter().map(Sum::inner_css).collect();
-                format!("{}({})", MATH[m.kind as usize], args.join(", "))
-            }
+            Value::Math(m) => m.css(),
             Value::Clamped(px, pct, lo, hi) => {
                 let mut sum = Sum::default();
                 sum.add_term(Unit::Percent as usize, *pct);
@@ -1053,17 +1048,25 @@ impl Cx<'_> {
                 .map(|u| sum.amounts[u] * self.unit_px(UNITS[u].0, for_font))
                 .sum(),
             Value::Px(n) => *n,
-            Value::Math(m) => m.fold(m.args.iter().map(|s| {
-                (0..NUMBER)
-                    .filter(|&u| s.used & 1 << u != 0)
-                    .map(|u| s.amounts[u] * self.unit_px(UNITS[u].0, for_font))
-                    .sum()
-            })),
+            Value::Math(m) => self.math_px(m, for_font),
             _ => 0.0,
         }
     }
 
     /// The pixel part of a sum, with its percentage taken of `whole`.
+    /// A `min()`, `max()` or `clamp()` with no percentage, in pixels.
+    fn math_px(&self, m: &Math, for_font: bool) -> f32 {
+        m.fold(m.args.iter().map(|a| {
+            match a {
+                Arg::Sum(s) => (0..NUMBER)
+                    .filter(|&u| s.used & 1 << u != 0)
+                    .map(|u| s.amounts[u] * self.unit_px(UNITS[u].0, for_font))
+                    .sum(),
+                Arg::Math(inner) => self.math_px(inner, for_font),
+            }
+        }))
+    }
+
     fn px_with_percent(&self, sum: &Sum, whole: f32) -> f32 {
         let pct = Value::Calc(Box::new(Sum {
             used: sum.used & !1,
@@ -1118,29 +1121,8 @@ pub(crate) fn length(input: &mut Input, min0: bool, percent: bool) -> Option<Val
                 return (percent_ok && lengths_only).then(|| Value::Calc(Box::new(sum)));
             }
             Tok::Function(name) if math_kind(name).is_some() => {
-                let kind = math_kind(name)?;
-                let mut inner = input.block();
-                let mut args = Vec::new();
-                loop {
-                    let sum = calc_sum(&mut inner)?;
-                    let percent_ok = percent || sum.used & 1 == 0;
-                    let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
-                    if !(percent_ok && lengths_only) || !sum.amounts.iter().all(|a| a.is_finite()) {
-                        return None;
-                    }
-                    args.push(sum);
-                    if inner.at_end() {
-                        break;
-                    }
-                    if inner.next() != Some(&Tok::Comma) {
-                        return None;
-                    }
-                }
-                let count_ok = match kind {
-                    CLAMP => args.len() == 3,
-                    _ => !args.is_empty(),
-                };
-                return count_ok.then(|| Value::Math(Arc::new(Math { kind, args })));
+                let math = math(math_kind(name)?, &mut input.block(), percent)?;
+                return Some(Value::Math(Arc::new(math)));
             }
             _ => return None,
         };
@@ -1334,15 +1316,65 @@ fn math_kind(name: &str) -> Option<u8> {
         .map(|k| k as u8)
 }
 
-/// A `min()`, `max()` or `clamp()` of lengths, each a `calc()` sum.
+/// A `min()`, `max()` or `clamp()` of lengths, each a `calc()` sum or
+/// another of these functions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Math {
     /// [`MIN`], [`MAX`] or [`CLAMP`].
     pub kind: u8,
-    pub args: Vec<Sum>,
+    pub args: Vec<Arg>,
+}
+
+/// One argument of a [`Math`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Arg {
+    Sum(Sum),
+    /// A `min()`, `max()` or `clamp()` inside, like Baidu's `min(151px,
+    /// max(calc(27vh - 123px), 78px))`.
+    Math(Arc<Math>),
+}
+
+impl Arg {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match self {
+            Arg::Sum(s) => s.amounts.map(f32::to_bits).hash(h),
+            Arg::Math(m) => {
+                m.kind.hash(h);
+                m.args.iter().for_each(|a| a.hash(h));
+            }
+        }
+    }
+
+    fn css(&self) -> String {
+        match self {
+            Arg::Sum(s) => s.inner_css(),
+            Arg::Math(m) => m.css(),
+        }
+    }
+
+    /// Its pixels with percentages of 0, and its percentage.
+    fn parts(&self, cx: &Cx) -> (f32, f32) {
+        match self {
+            Arg::Sum(s) => (
+                cx.px_with_percent(s, 0.0),
+                if s.used & 1 != 0 { s.amounts[0] } else { 0.0 },
+            ),
+            Arg::Math(m) => match m.compute(cx, false) {
+                Value::Px(n) => (n, 0.0),
+                Value::Clamped(px, pct, ..) => (px, pct),
+                _ => (0.0, 0.0),
+            },
+        }
+    }
 }
 
 impl Math {
+    /// As CSS writes it.
+    fn css(&self) -> String {
+        let args: Vec<String> = self.args.iter().map(Arg::css).collect();
+        format!("{}({})", MATH[self.kind as usize], args.join(", "))
+    }
+
     /// The function of plain numbers.
     fn fold(&self, mut n: impl Iterator<Item = f32>) -> f32 {
         match self.kind {
@@ -1365,16 +1397,7 @@ impl Math {
     /// `min(74%, 600px)`; a second argument with a percentage counts only
     /// its pixels.
     fn compute(&self, cx: &Cx, min0: bool) -> Value {
-        let parts: Vec<(f32, f32)> = self
-            .args
-            .iter()
-            .map(|s| {
-                (
-                    cx.px_with_percent(s, 0.0),
-                    if s.used & 1 != 0 { s.amounts[0] } else { 0.0 },
-                )
-            })
-            .collect();
+        let parts: Vec<(f32, f32)> = self.args.iter().map(|a| a.parts(cx)).collect();
         let floor = if min0 { 0.0 } else { f32::NEG_INFINITY };
         let Some(i) = parts.iter().position(|p| p.1 != 0.0) else {
             return Value::Px(self.fold(parts.iter().map(|p| p.0)).max(floor));
@@ -1397,6 +1420,45 @@ impl Math {
         };
         Value::Clamped(parts[i].0, parts[i].1, lo.max(floor), hi)
     }
+}
+
+/// Reads the arguments of a `min()`, `max()` or `clamp()` of lengths
+/// (and percentages, with `percent`): `calc()` sums, or functions like
+/// it whose arguments are in more than one unit.
+fn math(kind: u8, inner: &mut Input, percent: bool) -> Option<Math> {
+    let mut args = Vec::new();
+    loop {
+        let nested = inner.attempt(|i| match i.next()? {
+            Tok::Function(name) => {
+                let m = math(math_kind(name)?, &mut i.block(), percent)?;
+                matches!(i.peek(), None | Some(Tok::Comma)).then_some(m)
+            }
+            _ => None,
+        });
+        match nested {
+            Some(m) => args.push(Arg::Math(Arc::new(m))),
+            None => {
+                let sum = calc_sum(inner)?;
+                let percent_ok = percent || sum.used & 1 == 0;
+                let lengths_only = sum.used & 1 << NUMBER == 0 && sum.used != 0;
+                if !(percent_ok && lengths_only) || !sum.amounts.iter().all(|a| a.is_finite()) {
+                    return None;
+                }
+                args.push(Arg::Sum(sum));
+            }
+        }
+        if inner.at_end() {
+            break;
+        }
+        if inner.next() != Some(&Tok::Comma) {
+            return None;
+        }
+    }
+    let count_ok = match kind {
+        CLAMP => args.len() == 3,
+        _ => !args.is_empty(),
+    };
+    count_ok.then_some(Math { kind, args })
 }
 
 /// Reads the inside of `calc()`: sums and products of numbers and lengths.

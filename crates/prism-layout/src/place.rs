@@ -37,10 +37,15 @@ pub fn place(cx: &Cx, v: &mut View) {
                 let lp = if o.lp == NONE { p } else { o.lp };
                 let base = v.get(lp);
                 let lr = rel[lp as usize];
-                let page = [
+                let mut page = [
                     base.page[0] - lr[0] + o.x + r[0],
                     base.page[1] - lr[1] + o.y + base.shift + r[1],
                 ];
+                if d.style.position == Position::Sticky {
+                    let dy = sticky(cx, v, b, page[1]);
+                    page[1] += dy;
+                    r[1] += dy;
+                }
                 v.set(b).page = page;
             }
             rel[b as usize] = r;
@@ -343,6 +348,41 @@ fn flex_edge(a: Align, horizontal: bool, flex_flip: bool, text_flip: bool) -> f3
         Align::Start | Align::Baseline | Align::Legacy => edge(Align::Start, horizontal, text_flip),
         Align::End | Align::LastBaseline => edge(Align::End, horizontal, text_flip),
         a => edge(a, horizontal, flex_flip),
+    }
+}
+
+/// How far `position: sticky` moves box `b` down (or up) from `y`, where
+/// it would be on the page, with the page scrolled to the top: a `top`
+/// keeps it at least that far below the window's top, a `bottom` that
+/// far above its bottom, never past the edges of its parent's content
+/// box. A box inside a scrolling box sticks to that box, which PRISM does
+/// not do yet, so it stays put.
+fn sticky(cx: &Cx, v: &View, b: u32, y: f32) -> f32 {
+    let s = cx.style(b);
+    let d = cx.boxes.get(b);
+    let scrolls = |a: u32| cx.style(a).scrolls.iter().any(|&on| on);
+    let root = |a: u32| cx.boxes.get(a).parent == 0;
+    let mut a = d.parent;
+    while a != 0 {
+        // The root's `overflow`, or the body's when the root's is
+        // `visible`, is the window's: the window scrolls, not them.
+        let p = cx.boxes.get(a).parent;
+        let window = root(a) || (root(p) && !scrolls(p));
+        if scrolls(a) && !window {
+            return 0.0;
+        }
+        a = p;
+    }
+    let vh = cx.viewport[1];
+    let o = v.get(b);
+    let p = v.get(d.parent);
+    let top = p.page[1] + p.content_y();
+    let bottom = top + p.content_h();
+    let (start, end) = (y - o.margin[0], y + o.h + o.margin[2]);
+    match (inset(s.inset[0], vh), inset(s.inset[2], vh)) {
+        (Some(t), _) if y < t => (t - y).min(bottom - end).max(0.0),
+        (None, Some(bt)) if y + o.h > vh - bt => (vh - bt - y - o.h).max(top - start).min(0.0),
+        _ => 0.0,
     }
 }
 

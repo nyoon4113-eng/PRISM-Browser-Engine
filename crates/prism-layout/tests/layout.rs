@@ -1335,14 +1335,17 @@ fn min_max_and_clamp_hold_a_percentage_between_lengths() {
              <p id=a style='margin:0;width:min(74%, 250px)'></p>\
              <p id=b style='margin:0;width:max(10%, 100px)'></p>\
              <p id=c style='margin:0;width:clamp(50px, 50%, 150px)'></p>\
-             <p id=d style='margin:0;width:max(1em, 30px)'></p></div>"
+             <p id=d style='margin:0;width:max(1em, 30px)'></p>\
+             <p id=e style='margin:0;width:min(151px, max(calc(50vh - 200px), 78px))'></p></div>"
         ),
         false,
     );
     let w = |id: &str| rect(&dom, &page, id)[2];
+    // One inside another, as Baidu writes: in a 600px window, 50vh - 200px
+    // is 100px, over 78px and under 151px.
     assert_eq!(
-        [w("#a"), w("#b"), w("#c"), w("#d")],
-        [250.0, 100.0, 150.0, 30.0]
+        [w("#a"), w("#b"), w("#c"), w("#d"), w("#e")],
+        [250.0, 100.0, 150.0, 30.0, 100.0]
     );
 }
 
@@ -1355,6 +1358,30 @@ fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
         false,
     );
     assert_eq!(rect(&dom, &page, "#v")[3], 150.0);
+}
+
+#[test]
+fn sticky_boxes_stick_with_the_page_at_the_top() {
+    // A 600px window. Baidu's bar is `top: 100%` in a parent as tall as
+    // the window, so it sits at the parent's bottom; a `bottom: 0` box
+    // below the window moves up to its bottom edge, but not above its
+    // parent's top; a `top: 0` box already in view stays.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:600px'><div style='height:100px'></div>\
+             <div id=a style='position:sticky;top:100%;height:40px'></div></div>\
+             <div style='height:300px'><div style='height:250px'></div>\
+             <div id=b style='position:sticky;bottom:0;height:20px'></div></div>\
+             <div style='height:30px;margin-top:200px'><div id=c style='position:sticky;bottom:0;height:10px'></div></div>\
+             <div id=d style='position:sticky;top:0;height:10px'></div>"
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1];
+    assert_eq!(
+        [y("#a"), y("#b"), y("#c"), y("#d")],
+        [560.0, 600.0, 1100.0, 1130.0]
+    );
 }
 
 #[test]
