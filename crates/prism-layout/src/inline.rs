@@ -681,6 +681,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
+    // `-webkit-line-clamp`: the box ends with its last line that counts.
+    let content = match s.line_clamp {
+        0 => content,
+        n => lines
+            .lines
+            .iter()
+            .filter(|l| l.h > 0.0)
+            .nth(n as usize - 1)
+            .map_or(content, |l| l.y + l.h - y0),
+    };
     // A last block's bottom margin joins the paragraph's when it may.
     let (trail, lead) = (lb.trail, lb.lead);
     let bottom_collapses = trail.is_some()

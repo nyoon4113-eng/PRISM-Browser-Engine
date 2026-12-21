@@ -402,6 +402,9 @@ pub struct BoxStyle {
     /// rather than on its own.
     pub inline: bool,
     pub list_item: bool,
+    /// `-webkit-line-clamp` on a vertical `-webkit-box`: how many lines
+    /// the box is as tall as (0 for no limit).
+    pub line_clamp: u32,
     pub position: Position,
     /// Has a `transform`, which makes the box the containing block of the
     /// absolute and fixed boxes inside it, as a positioned box is.
@@ -491,6 +494,17 @@ pub struct BoxStyle {
     pub vertical: u8,
 }
 
+/// Whether a style is a `-webkit-box` laid out top to bottom.
+fn vertical_box(c: &ComputedStyle) -> bool {
+    matches!(
+        kw(c.display()),
+        kw::display::_WEBKIT_BOX | kw::display::_WEBKIT_INLINE_BOX
+    ) && matches!(
+        kw(c.box_orient()),
+        kw::box_orient::VERTICAL | kw::box_orient::BLOCK_AXIS
+    )
+}
+
 fn kw(v: &Value) -> u8 {
     match v {
         Value::Keyword(k) => *k,
@@ -555,7 +569,23 @@ fn display(k: u8) -> (Display, bool, bool) {
 impl BoxStyle {
     pub fn new(css: Arc<ComputedStyle>) -> BoxStyle {
         let c = &*css;
-        let (disp, inline, list_item) = display(kw(c.display()));
+        let (disp, inline, list_item) = match kw(c.display()) {
+            // The old flexible box: a row of items, or with a vertical
+            // orient, a block whose lines `-webkit-line-clamp` may cut,
+            // as Chrome lays it out now.
+            k @ (kw::display::_WEBKIT_BOX | kw::display::_WEBKIT_INLINE_BOX) => {
+                let inline = k == kw::display::_WEBKIT_INLINE_BOX;
+                match vertical_box(c) {
+                    true => (Display::Block, inline, false),
+                    false => (Display::Flex, inline, false),
+                }
+            }
+            k => display(k),
+        };
+        let line_clamp = match (c.line_clamp(), vertical_box(c)) {
+            (Value::Number(n), true) if *n >= 1.0 => *n as u32,
+            _ => 0,
+        };
         let border = |style: &Value, width: &Value| match kw(style) {
             // none, hidden
             0 | 1 => 0.0,
@@ -592,6 +622,7 @@ impl BoxStyle {
             display: disp,
             inline,
             list_item,
+            line_clamp,
             holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
@@ -762,6 +793,7 @@ impl BoxStyle {
             display,
             inline: false,
             list_item: false,
+            line_clamp: 0,
             holds_fixed: false,
             position: Position::Static,
             float: 0,

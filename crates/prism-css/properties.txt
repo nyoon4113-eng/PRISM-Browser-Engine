@@ -50,7 +50,7 @@
 
 font-size           | yes | medium       | font-size
 color               | yes | black        | color
-display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none
+display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none -webkit-box -webkit-inline-box
 position            | no  | static       | keywords static relative absolute fixed sticky
 width               | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
 height              | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
@@ -148,6 +148,8 @@ rotate              | no  | none         | rotate
 scale               | no  | none         | scale
 container-type      | no  | normal       | keywords normal size inline-size
 container-name      | no  | none         | names
+box-orient          | no  | horizontal   | keywords horizontal vertical inline-axis block-axis
+line-clamp          | no  | none         | integer none
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
@@ -219,6 +221,8 @@ word-wrap           | alias | overflow-wrap
 -webkit-justify-content | alias | justify-content
 -webkit-order       | alias | order
 -webkit-box-sizing  | alias | box-sizing
+-webkit-box-orient  | alias | box-orient
+-webkit-line-clamp  | alias | line-clamp
 -webkit-animation-name | alias | animation-name
 -webkit-animation-duration | alias | animation-duration
 -webkit-animation-delay | alias | animation-delay

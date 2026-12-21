@@ -127,6 +127,9 @@ fn values_are_read_and_written_back() {
         ),
         ("container: card / inline-size", "container-name", "card"),
         ("container: card", "container-type", "normal"),
+        ("display: -webkit-box", "display", "-webkit-box"),
+        ("-webkit-line-clamp: 3", "line-clamp", "3"),
+        ("-webkit-box-orient: vertical", "box-orient", "vertical"),
         ("width: min(10px, 2em)", "width", "min(10px, 2em)"),
         (
             "width: clamp(1px, 50%, 3px)",

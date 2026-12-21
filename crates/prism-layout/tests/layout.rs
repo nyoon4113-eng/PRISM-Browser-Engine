@@ -1373,3 +1373,20 @@ fn an_svg_takes_its_aspect_ratio_from_its_view_box() {
     assert_eq!(rect(&dom, &page, "#a")[2], 20.0);
     assert_eq!(rect(&dom, &page, "#b")[2], 38.0);
 }
+
+#[test]
+fn a_clamped_box_is_as_tall_as_its_first_lines() {
+    // Six 10px lines of 40px-wide words in a 45px box: clamped to two, the
+    // box is 20px tall; with a row orient, nothing is cut.
+    let words = "aaaa aaaa aaaa aaaa aaaa aaaa";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p id=a style='margin:0;width:45px;display:-webkit-box;-webkit-box-orient:vertical;\
+             -webkit-line-clamp:2;overflow:hidden'>{words}</p>\
+             <p id=b style='margin:0;width:45px;-webkit-line-clamp:2'>{words}</p>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 60.0);
+}
