@@ -260,8 +260,9 @@ impl Cascade {
                 values[p] = Some(&decl.value);
             }
         };
+        // Hints come before every author rule, those in layers too.
         for decl in hints {
-            put(decl, level(true, false, false, TOP));
+            put(decl, level(true, false, false, 0));
         }
         for &n in matched {
             let e = &self.entries[n as usize];

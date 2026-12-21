@@ -754,6 +754,18 @@ fn old_html_attributes_give_hints_that_rules_beat() {
 }
 
 #[test]
+fn rules_in_layers_beat_hints_too() {
+    // Hints come before every author rule, those in `@layer` blocks too,
+    // so Tailwind's layered `h-auto` undoes an image's height attribute.
+    let (dom, styler) = page(
+        "<style>@layer utilities { .h-auto { height: auto } }</style>\
+         <img id=a class=h-auto width=200 height=100>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "a", "width"), "200px");
+}
+
+#[test]
 fn custom_properties_feed_var() {
     let (dom, styler) = page(
         "<style>body { --gap: 7px; --fam: monospace } p { margin-top: var(--gap); \
