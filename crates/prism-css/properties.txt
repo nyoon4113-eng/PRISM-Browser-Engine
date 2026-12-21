@@ -148,8 +148,8 @@ rotate              | no  | none         | rotate
 scale               | no  | none         | scale
 container-type      | no  | normal       | keywords normal size inline-size
 container-name      | no  | none         | names
-box-orient          | no  | horizontal   | keywords horizontal vertical inline-axis block-axis
-line-clamp          | no  | none         | integer none
+-webkit-box-orient  | no  | horizontal   | keywords horizontal vertical inline-axis block-axis
+-webkit-line-clamp  | no  | none         | integer none
 column-count        | no  | auto         | integer auto
 column-width        | no  | auto         | length min0 auto
 transform-origin    | no  | 50% 50%      | origin
@@ -224,8 +224,6 @@ word-wrap           | alias | overflow-wrap
 -webkit-justify-content | alias | justify-content
 -webkit-order       | alias | order
 -webkit-box-sizing  | alias | box-sizing
--webkit-box-orient  | alias | box-orient
--webkit-line-clamp  | alias | line-clamp
 -webkit-animation-name | alias | animation-name
 -webkit-animation-duration | alias | animation-duration
 -webkit-animation-delay | alias | animation-delay

@@ -508,8 +508,8 @@ fn vertical_box(c: &ComputedStyle) -> bool {
         kw(c.display()),
         kw::display::_WEBKIT_BOX | kw::display::_WEBKIT_INLINE_BOX
     ) && matches!(
-        kw(c.box_orient()),
-        kw::box_orient::VERTICAL | kw::box_orient::BLOCK_AXIS
+        kw(c.webkit_box_orient()),
+        kw::webkit_box_orient::VERTICAL | kw::webkit_box_orient::BLOCK_AXIS
     )
 }
 
@@ -590,7 +590,7 @@ impl BoxStyle {
             }
             k => display(k),
         };
-        let line_clamp = match (c.line_clamp(), vertical_box(c)) {
+        let line_clamp = match (c.webkit_line_clamp(), vertical_box(c)) {
             (Value::Number(n), true) if *n >= 1.0 => *n as u32,
             _ => 0,
         };
