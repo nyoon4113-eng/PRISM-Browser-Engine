@@ -37,6 +37,7 @@ moves everything after it.
 | `list-style` shorthand (10an) | 88 pages | `shorthand.rs` |
 | Container queries `@container` (10s) and container units `cqw`, `cqi`... (10ar) | YouTube (35 pages use `@container`), Ubuntu, Centinel | `cascade.rs`, `media.rs`, `styler.rs`, `prism-layout/src/lib.rs` |
 | `calc()` angles in transforms, a negative times `clamp()` (10at) | Triplink | `anim.rs`, `values.rs` |
+| A bracketed count such as `(5 - 1) * 24px` in a `calc()` that also holds `max()` (10ay) | Amazon Video, Amazon | `values.rs` (`inner_terms`) |
 | `all: unset` (10aw) | Roku (16 pages use `all:`) | `prism-css/src/sheet.rs` |
 
 ## Cascade

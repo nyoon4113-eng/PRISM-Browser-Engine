@@ -1625,3 +1625,17 @@ fn the_body_overflow_goes_to_the_window() {
     assert_eq!(rect(&dom, &page, "body")[1], 4.0);
     assert_eq!(rect(&dom, &page, "#a")[1], 44.0);
 }
+
+#[test]
+fn calc_with_a_function_takes_a_bracketed_count() {
+    // Amazon Video's card width: `calc((Max(100vw, 0px) - 72px * 2 -
+    // (5 - 1) * 24px) / 5)`, where `(5 - 1)` is a number. The window is
+    // 800px wide.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='height:calc((Max(100vw, 0px) - 72px * 2 - (5 - 1) * 24px) / 5)'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], (800.0 - 144.0 - 96.0) / 5.0);
+}

@@ -1723,9 +1723,25 @@ fn calc_operand(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
     Some(vec![Arg::Sum(sum)])
 }
 
+/// The terms inside parentheses or a nested `calc()`, their plain terms
+/// added into one sum, so that `(5 - 1) * 24px` is a number times a length.
 fn inner_terms(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
     let terms = calc_terms(input, percent)?;
-    input.at_end().then_some(terms)
+    if !input.at_end() {
+        return None;
+    }
+    let mut sum = Sum::default();
+    let mut out = Vec::new();
+    for t in terms {
+        match t {
+            Arg::Sum(s) => sum.add(&s, 1.0),
+            m => out.push(m),
+        }
+    }
+    if sum.used != 0 || out.is_empty() {
+        out.insert(0, Arg::Sum(sum));
+    }
+    Some(out)
 }
 
 /// Reads the arguments of a `min()`, `max()` or `clamp()` of lengths
