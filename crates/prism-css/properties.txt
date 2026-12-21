@@ -150,6 +150,8 @@ container-type      | no  | normal       | keywords normal size inline-size
 container-name      | no  | none         | names
 box-orient          | no  | horizontal   | keywords horizontal vertical inline-axis block-axis
 line-clamp          | no  | none         | integer none
+column-count        | no  | auto         | integer auto
+column-width        | no  | auto         | length min0 auto
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
@@ -185,6 +187,7 @@ border-block-style  | shorthand | pair   | border-top-style border-bottom-style
 border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 container           | shorthand | container | container-name container-type
+columns             | shorthand | any    | column-width column-count
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end

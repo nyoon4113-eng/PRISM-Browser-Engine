@@ -152,6 +152,8 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
 pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
+    // In columns, the children are as wide as a column.
+    let cbw = columns(cx, b, cbw).map_or(cbw, |(_, w, _)| w);
     let cbh = percent_base(cx, v, b);
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
@@ -166,6 +168,83 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     }
 }
 
+/// How a block with `column-count` or `column-width` splits its content
+/// box `width` wide: how many columns, how wide each is, and the gap
+/// between them (CSS Multi-column 3). `None` for one column, and for a
+/// box of lines, whose lines are not split among columns yet.
+fn columns(cx: &Cx, b: u32, width: f32) -> Option<(usize, f32, f32)> {
+    let s = cx.style(b);
+    let (count, col_w) = s.columns;
+    if (count <= 1 && col_w.is_nan()) || cx.has(b, IFC) || cx.kind(b) != Kind::Block {
+        return None;
+    }
+    let gap = s.column_gap.map_or(s.font_size, |g| g.of(width));
+    let n = match (count, col_w.is_nan()) {
+        (c, true) => c as f32,
+        (0, false) => ((width + gap) / (col_w + gap)).floor().max(1.0),
+        (c, false) => ((width + gap) / (col_w + gap)).floor().clamp(1.0, c as f32),
+    };
+    let w = ((width - (n - 1.0) * gap) / n).max(0.0);
+    (n > 1.0).then_some((n as usize, w, gap))
+}
+
+/// Moves `b`'s stacked children into `n` columns `step` apart, breaking
+/// only between children, so the tallest column is as short as it can
+/// be. Gives the content height: the tallest column.
+fn balance(cx: &Cx, v: &mut View, b: u32, n: usize, step: f32) -> f32 {
+    let top0 = v.get(b).content_y();
+    let kids: Vec<u32> = cx
+        .boxes
+        .children(b)
+        .filter(|&c| !cx.has(c, ABS | FLOAT) && !matches!(cx.kind(c), Kind::Text | Kind::Marker))
+        .collect();
+    let spans: Vec<(f32, f32)> = kids
+        .iter()
+        .map(|&c| {
+            let o = v.get(c);
+            (o.y - top0, o.y - top0 + o.h)
+        })
+        .collect();
+    if spans.is_empty() {
+        return 0.0;
+    }
+    // How many columns the children take with columns at most `h` tall.
+    let starts = |h: f32| {
+        let mut starts = vec![0];
+        for i in 1..spans.len() {
+            let s = *starts.last().expect("one at least");
+            if spans[i].1 - spans[s].0 > h + 0.01 {
+                starts.push(i);
+            }
+        }
+        starts
+    };
+    let spans_ref = &spans;
+    let mut tries: Vec<f32> = (0..spans.len())
+        .flat_map(|s| spans_ref[s..].iter().map(move |e| e.1 - spans_ref[s].0))
+        .filter(|h| *h >= 0.0)
+        .collect();
+    tries.sort_by(f32::total_cmp);
+    let h = tries
+        .iter()
+        .copied()
+        .find(|&h| starts(h).len() <= n)
+        .unwrap_or(spans[spans.len() - 1].1 - spans[0].0);
+    let starts = starts(h);
+    let mut tallest = 0.0f32;
+    for (col, &s) in starts.iter().enumerate() {
+        let end = starts.get(col + 1).copied().unwrap_or(spans.len());
+        let lift = spans[s].0 - spans[0].0;
+        for i in s..end {
+            let o = v.set(kids[i]);
+            o.x += col as f32 * step;
+            o.y -= lift;
+        }
+        tallest = tallest.max(spans[end - 1].1 - spans[s].0);
+    }
+    spans[0].0.max(0.0) + tallest
+}
+
 /// Step 3: stacks the children and works out the height. The root of a
 /// formatting context with floats lays its flow out again with them.
 pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f32)>) {
@@ -178,6 +257,15 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f
             stack(cx, v, b, Some((&mut fl, x, y)))
         }
         None => stack(cx, v, b, None),
+    };
+    let content = match columns(cx, b, v.get(b).content_w()) {
+        Some((n, w, gap)) => {
+            let content = balance(cx, v, b, n, w + gap);
+            let h = crate::layout::used_height(cx, v, b, content);
+            v.set(b).h = h;
+            content
+        }
+        None => content,
     };
     v.set(b).natural_h = content;
     let out = v.get(b);

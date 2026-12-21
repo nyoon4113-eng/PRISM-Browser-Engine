@@ -1390,3 +1390,20 @@ fn a_clamped_box_is_as_tall_as_its_first_lines() {
     assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
     assert_eq!(rect(&dom, &page, "#b")[3], 60.0);
 }
+
+#[test]
+fn a_list_in_columns_balances_its_items() {
+    // Seven 20px items in three 100px columns: three, three and one, so
+    // the list is 60px tall and the fourth item tops the second column.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>li{{height:20px}}</style>\
+             <ul id=u style='margin:0;padding:0;list-style:none;width:300px;column-count:3;column-gap:0'>\
+             <li>a<li>b<li>c<li id=d>d<li>e<li>f<li id=g>g</ul>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#u")[3], 60.0);
+    assert_eq!(rect(&dom, &page, "#d")[..3], [100.0, 0.0, 100.0]);
+    assert_eq!(rect(&dom, &page, "#g")[..2], [200.0, 0.0]);
+}

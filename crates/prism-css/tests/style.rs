@@ -130,6 +130,8 @@ fn values_are_read_and_written_back() {
         ("display: -webkit-box", "display", "-webkit-box"),
         ("-webkit-line-clamp: 3", "line-clamp", "3"),
         ("-webkit-box-orient: vertical", "box-orient", "vertical"),
+        ("columns: 3 120px", "column-count", "3"),
+        ("columns: 3 120px", "column-width", "120px"),
         ("width: min(10px, 2em)", "width", "min(10px, 2em)"),
         (
             "width: clamp(1px, 50%, 3px)",

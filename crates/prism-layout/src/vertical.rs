@@ -108,6 +108,7 @@ pub fn inner(s: &BoxStyle) -> BoxStyle {
         inline: false,
         list_item: false,
         line_clamp: 0,
+        columns: (0, f32::NAN),
         float: 0,
         clear: 0,
         clips: false,

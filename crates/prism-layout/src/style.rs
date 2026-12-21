@@ -405,6 +405,11 @@ pub struct BoxStyle {
     /// `-webkit-line-clamp` on a vertical `-webkit-box`: how many lines
     /// the box is as tall as (0 for no limit).
     pub line_clamp: u32,
+    /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
+    /// a block that sets either lays its children out in columns.
+    pub columns: (u32, f32),
+    /// The font size, for a column gap of `normal` (1em).
+    pub font_size: f32,
     pub position: Position,
     /// Has a `transform`, which makes the box the containing block of the
     /// absolute and fixed boxes inside it, as a positioned box is.
@@ -623,6 +628,17 @@ impl BoxStyle {
             inline,
             list_item,
             line_clamp,
+            columns: (
+                match c.column_count() {
+                    Value::Number(n) if *n >= 1.0 => *n as u32,
+                    _ => 0,
+                },
+                match c.column_width() {
+                    Value::Px(n) => *n,
+                    _ => f32::NAN,
+                },
+            ),
+            font_size: number(c.font_size(), 16.0),
             holds_fixed: matches!(c.transform(), Value::Transform(_)),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
@@ -794,6 +810,8 @@ impl BoxStyle {
             inline: false,
             list_item: false,
             line_clamp: 0,
+            columns: (0, f32::NAN),
+            font_size: parent.font_size,
             holds_fixed: false,
             position: Position::Static,
             float: 0,
