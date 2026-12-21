@@ -947,6 +947,22 @@ fn revert_takes_the_browser_sheets_value() {
 }
 
 #[test]
+fn all_sets_every_property_but_direction() {
+    // Roku's accordion headings: `all: unset` takes away an h3's margins
+    // and block display; `direction` keeps its value.
+    let (dom, styler) = page(
+        "<style>h3 { all: unset } p { all: initial }</style>\
+         <div style='color: blue; direction: rtl'><h3 id=a></h3><p id=b></p></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "a", "display"), "inline");
+    assert_eq!(get(&dom, &styler, "a", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "a", "direction"), "rtl");
+    assert_eq!(get(&dom, &styler, "b", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "b", "direction"), "rtl");
+}
+
+#[test]
 fn container_rules_test_the_nearest_container_of_their_name() {
     use prism_css::Container;
     let (mut dom, mut styler) = page(

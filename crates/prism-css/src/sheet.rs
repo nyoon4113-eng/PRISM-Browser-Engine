@@ -516,6 +516,18 @@ fn declaration(toks: &[Tok], out: &mut Vec<Decl>) {
         out.push(decl(Prop::ALL[0], Value::Custom(Arc::new(custom))));
         return;
     }
+    // `all`: one of the CSS-wide words for every property but `direction`
+    // (CSS Cascade 4, section 3.2).
+    if name.eq_ignore_ascii_case("all") {
+        let mut value = Input::new(toks);
+        let Some(w) = value.try_keyword(&Wide::WORDS).filter(|_| value.at_end()) else {
+            return;
+        };
+        let w = Value::Wide(Wide::ALL[w as usize]);
+        let props = Prop::ALL.into_iter().filter(|&p| p != Prop::Direction);
+        out.extend(props.map(|p| decl(p, w.clone())));
+        return;
+    }
     let Some(name) = lookup(&name.to_ascii_lowercase()) else {
         return;
     };
