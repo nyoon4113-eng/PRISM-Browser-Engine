@@ -432,9 +432,12 @@ impl Builder<'_> {
         // formatting context, and its margins collapse with its children's.
         let style = if name == "body"
             && style.clips
-            && self.boxes.list.get(parent as usize).is_some_and(|p| {
-                p.parent == 0 && p.node.is_some() && !p.style.clips
-            }) {
+            && self
+                .boxes
+                .list
+                .get(parent as usize)
+                .is_some_and(|p| p.parent == 0 && p.node.is_some() && !p.style.clips)
+        {
             let mut s = (*style).clone();
             s.clips = false;
             s.scrolls = [false; 2];
