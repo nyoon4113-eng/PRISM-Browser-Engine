@@ -1284,7 +1284,17 @@ impl LineBuilder<'_> {
                 h: fh,
                 baseline: base_y + sh,
             });
-            grow(v, c, self.b, bx + lo, fy, hi - lo, fh, open_at.is_some());
+            // A piece with nothing in it, and no padding or border to
+            // show, adds nothing to the box's rectangle when the box has
+            // other pieces: browsers leave it out (Chrome's culled inline
+            // boxes), as before a block inside the box.
+            let bare = hi <= lo && o.padding[1] + o.padding[3] + o.border[1] + o.border[3] == 0.0;
+            let started = v.get(c).lp == self.b && open_at.is_none();
+            if !(bare && started) {
+                // An earlier bare piece gives way to this one.
+                let afresh = open_at.is_some() || (started && v.get(c).w == 0.0 && hi > lo);
+                grow(v, c, self.b, bx + lo, fy, hi - lo, fh, afresh);
+            }
         }
         for (j, it) in items.iter().enumerate() {
             match it.seg {

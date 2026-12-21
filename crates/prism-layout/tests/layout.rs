@@ -1257,3 +1257,15 @@ fn a_closed_details_lays_out_its_contents_with_no_height() {
     assert_eq!(rect(&dom, &page, "#p")[3], 10.0);
     assert_eq!(rect(&dom, &page, "#after")[1], 10.0);
 }
+
+#[test]
+fn an_inline_leaves_out_its_empty_piece_before_a_block() {
+    // The link opens at the end of the line with x on it, but nothing of it
+    // shows there: its rectangle starts at the block, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div>x <a id=a><div>y</div>z</a></div>"),
+        false,
+    );
+    let r = rect(&dom, &page, "#a");
+    assert_eq!((r[1], r[3]), (10.0, 20.0));
+}
