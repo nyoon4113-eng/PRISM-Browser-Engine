@@ -203,6 +203,27 @@ word-wrap           | alias | overflow-wrap
 -webkit-transform   | alias | transform
 -webkit-transform-origin | alias | transform-origin
 -webkit-animation   | alias | animation
+-webkit-align-items | alias | align-items
+-webkit-align-content | alias | align-content
+-webkit-align-self  | alias | align-self
+-webkit-flex        | alias | flex
+-webkit-flex-basis  | alias | flex-basis
+-webkit-flex-direction | alias | flex-direction
+-webkit-flex-flow   | alias | flex-flow
+-webkit-flex-grow   | alias | flex-grow
+-webkit-flex-shrink | alias | flex-shrink
+-webkit-flex-wrap   | alias | flex-wrap
+-webkit-justify-content | alias | justify-content
+-webkit-order       | alias | order
+-webkit-box-sizing  | alias | box-sizing
+-webkit-animation-name | alias | animation-name
+-webkit-animation-duration | alias | animation-duration
+-webkit-animation-delay | alias | animation-delay
+-webkit-animation-fill-mode | alias | animation-fill-mode
+-webkit-animation-timing-function | alias | animation-timing-function
+-webkit-animation-iteration-count | alias | animation-iteration-count
+-webkit-animation-direction | alias | animation-direction
+-webkit-animation-play-state | alias | animation-play-state
 
 # Flow-relative names. PRISM lays text out in horizontal lines only, so the
 # block axis is always top to bottom and inline sizes are widths. (Inline

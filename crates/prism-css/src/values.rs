@@ -1114,6 +1114,13 @@ fn display(input: &mut Input, words: &[&str]) -> Option<Value> {
         input.next();
     }
     let find = |text: &str| words.iter().position(|w| *w == text);
+    // Browsers still take the old prefixed names of flex.
+    if let [one] = read.as_mut_slice()
+        && let Some(plain) = one.strip_prefix("-webkit-")
+        && matches!(plain, "flex" | "inline-flex")
+    {
+        *one = plain.to_string();
+    }
     if let [one] = read.as_slice()
         && let Some(place) = find(one)
     {

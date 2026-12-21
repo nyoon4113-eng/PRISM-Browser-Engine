@@ -115,6 +115,11 @@ fn values_are_read_and_written_back() {
         ("display: list-item inline", "display", "inline list-item"),
         ("display: flex block", "display", "flex"),
         ("display: table list-item", "display", ""),
+        ("display: -webkit-flex", "display", "flex"),
+        ("display: -webkit-inline-flex", "display", "inline-flex"),
+        ("display: -ms-flexbox", "display", ""),
+        ("-webkit-flex-direction: column", "flex-direction", "column"),
+        ("-webkit-box-sizing: border-box", "box-sizing", "border-box"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
         ("color: rgb(10%, 20, 30%)", "color", ""),
         (
