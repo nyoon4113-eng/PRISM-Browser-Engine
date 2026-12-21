@@ -21,7 +21,7 @@
 
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
-use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE};
+use crate::tree::{ABS, Boxes, CHECK, FIELD, FLOAT, IFC, Kind, NONE, TEXT_SIZED};
 use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
 use std::sync::Arc;
@@ -373,12 +373,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             };
             let out = v.set(b);
             out.h = h;
-            // A field's text sits on a baseline 6px above its content's
-            // bottom in Chrome: 3px of the font's descent, then the 1px
-            // padding and 2px border its 21px height includes.
-            // A check box's is its border's bottom.
+            // A field's text is one line, centred in its content box, and
+            // its baseline is that line's. A check box's is its border's
+            // bottom.
             out.baseline = if d.has(FIELD) {
-                h - out.padding[2] - out.border[2] - 6.0
+                let s = &d.style;
+                let m = cx.shaper.metrics(&s.font);
+                let lh = s.line_height_px(m.normal_line());
+                let content = h - out.bp()[1];
+                let top = out.padding[0] + out.border[0] + (content - lh) / 2.0;
+                top + (lh - (m.ascent + m.descent)) / 2.0 + m.ascent
             } else if d.has(CHECK) {
                 h
             } else {
@@ -691,8 +695,14 @@ pub fn box_ratio(cx: &Cx, b: u32) -> Option<(f32, [f32; 2])> {
 pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2] {
     let d = cx.boxes.get(b);
     let s = &d.style;
-    let [nw, nh] = d.natural;
-    let natural = (nw > 0.0 && nh > 0.0).then(|| nw / nh);
+    let text_sized = d.has(TEXT_SIZED);
+    let [nw, nh] = if text_sized {
+        field_size(cx, s, d.natural, !d.has(FIELD))
+    } else {
+        d.natural
+    };
+    // Form controls have a natural size but no natural ratio.
+    let natural = (nw > 0.0 && nh > 0.0 && !text_sized).then(|| nw / nh);
     let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];
     // The ratio, and what to add to the content box to get the box it is
@@ -791,6 +801,34 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
             );
             [(w - ox).max(0.0), (h - oy).max(0.0)]
         }
+    }
+}
+
+/// The content size of a form control from the letters and lines in its
+/// natural size (see [`TEXT_SIZED`]), in its own font, as Chrome sizes
+/// them: a line is the font's line height; a letter is the font's average
+/// letter, which Chrome reads from the font and which is about half an em
+/// in most fonts and 0.6 of one in monospace fonts. A negative letter
+/// count is a button's or list of choices' text: a field leaves room
+/// past its letters for wide ones, a list of choices for its arrow, and a
+/// text area for its scroll bar.
+fn field_size(cx: &Cx, s: &BoxStyle, [letters, lines]: [f32; 2], area: bool) -> [f32; 2] {
+    let m = cx.shaper.metrics(&s.font);
+    let lh = s.line_height_px(m.normal_line());
+    let mono = s.font.families.first().is_some_and(|f| {
+        matches!(f, prism_css::Family::Generic(2))
+            || matches!(f, prism_css::Family::Named(n) if n.to_ascii_lowercase().contains("mono"))
+    });
+    let letter = s.font.size * if mono { 0.6 } else { 0.5 };
+    if area {
+        return [letters * letter + 15.0, lines * lh];
+    }
+    match (letters < 0.0, lines < 0.0) {
+        // A list of choices (-1 lines): its longest choice, its arrow and
+        // a pixel of room above and below.
+        (_, true) => [letters.abs() * letter + 24.0, lh + 2.0],
+        (true, false) => [-letters * letter, lh],
+        (false, false) => [letters * letter + 0.9 * s.font.size, lh],
     }
 }
 

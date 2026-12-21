@@ -987,8 +987,27 @@ fn check_boxes_and_radio_buttons_are_small_squares() {
     assert_eq!([cw, ch], [13.0, 13.0]);
     let [_, _, rw, rh] = rect(&dom, &page, "#r");
     assert_eq!([rw, rh], [13.0, 13.0]);
-    // A text field is as tall as Chrome's.
-    assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
+    // A text field is one line of its 13.333px font (as tall as the font
+    // here) inside 1px padding and a 2px border, as in Chrome.
+    assert_eq!(rect(&dom, &page, "#t")[3], 13.333 + 6.0);
+}
+
+#[test]
+fn fields_and_text_areas_are_sized_by_their_font_not_a_ratio() {
+    // A wider field or text area is no taller; a text area is `rows`
+    // lines of its font inside 2px padding and a 1px border; a field set
+    // to a 22px line is 22px inside its padding and border.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<input id=a style='width:100%'><textarea id=b style='width:100%' rows=3></textarea>\
+             <textarea id=c></textarea><input id=d style='line-height:22px;padding:0;border:0'>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 13.333 + 6.0);
+    assert!((rect(&dom, &page, "#b")[3] - (3.0 * 13.333 + 6.0)).abs() < 0.01);
+    assert!((rect(&dom, &page, "#c")[3] - (2.0 * 13.333 + 6.0)).abs() < 0.01);
+    assert_eq!(rect(&dom, &page, "#d")[3], 22.0);
 }
 
 #[test]
@@ -1018,13 +1037,16 @@ fn odd_leading_goes_below_the_letters() {
 fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
     // A check box's baseline is its border's bottom, so only its 3px
     // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
-    // A field's baseline is its text's, 6px above its bottom.
+    // A field's baseline is its text's: its 13.333px line sits inside 1px
+    // padding and a 2px border, so the field reaches 3px plus the line's
+    // descent below the baseline, and its line reaches higher than the
+    // div's own.
     let (dom, page) = lay_out(
         &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><input></div>"),
         false,
     );
     assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
-    assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
+    assert!((rect(&dom, &page, "#f")[3] - (13.333 + 6.0)).abs() < 0.01);
 }
 
 #[test]

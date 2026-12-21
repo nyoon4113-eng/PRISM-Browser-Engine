@@ -63,6 +63,12 @@ pub const FIELD: u16 = 128;
 /// A check box or radio button: its baseline is its border's bottom, so
 /// its bottom margin hangs below the line's baseline.
 pub const CHECK: u16 = 256;
+/// A text field, text area, button field or list of choices: its natural
+/// size is in letters and lines of its own font, and it has no aspect
+/// ratio. [`BoxData::natural`] holds how many letters wide and how many
+/// lines tall it is: letters of its text when negative (a button field),
+/// and -1 lines for a list of choices.
+pub const TEXT_SIZED: u16 = 512;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -427,7 +433,9 @@ impl Builder<'_> {
             if name == "input" && is_check(dom, node) {
                 *flags |= CHECK;
             } else if matches!(name, "input" | "select") {
-                *flags |= FIELD;
+                *flags |= FIELD | TEXT_SIZED;
+            } else if name == "textarea" {
+                *flags |= TEXT_SIZED;
             }
             self.flag_out_of_flow(b);
             return;
@@ -913,15 +921,58 @@ fn replaced(dom: &Dom, node: NodeId, name: &str, image: Option<&[f32; 2]>) -> Op
         "svg" => [f32::NAN; 2],
         // Check boxes and radio buttons are 13px squares, as in Chrome.
         "input" if is_check(dom, node) => [13.0, 13.0],
-        // Fields are 21px tall in Chrome: a 15px line of its 13.33px field
-        // font with 1px padding and a 2px border above and below; a list
-        // of choices has no padding, so 19px.
-        "input" if dom.attr(node, "type") != Some("hidden") => [150.0, 21.0],
-        "select" => [150.0, 19.0],
-        "textarea" => [180.0, 36.0],
+        // Fields, text areas and lists of choices are measured in letters
+        // and lines of their font (see `TEXT_SIZED`): a field is `size`
+        // letters wide, a button as wide as its text, a list of choices as
+        // its longest choice, a text area `cols` by `rows`.
+        "input" if dom.attr(node, "type") != Some("hidden") => {
+            let kind = dom.attr(node, "type").unwrap_or("").to_ascii_lowercase();
+            let label = match kind.as_str() {
+                "submit" => Some(dom.attr(node, "value").unwrap_or("Submit")),
+                "reset" => Some(dom.attr(node, "value").unwrap_or("Reset")),
+                "button" => Some(dom.attr(node, "value").unwrap_or("")),
+                _ => None,
+            };
+            match label {
+                Some(text) => [-(text.chars().count() as f32), 1.0],
+                None => [count(dom, node, "size", 20.0).max(1.0), 1.0],
+            }
+        }
+        "select" => {
+            let longest = dom
+                .descendants(node)
+                .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "option")
+                .map(|o| {
+                    let label = dom.attr(o, "label").map(|l| l.chars().count());
+                    label.unwrap_or_else(|| text_of(dom, o).trim().chars().count())
+                })
+                .max()
+                .unwrap_or(0);
+            [-(longest as f32), -1.0]
+        }
+        "textarea" => [
+            count(dom, node, "cols", 20.0).max(1.0),
+            count(dom, node, "rows", 2.0).max(1.0),
+        ],
         "input" => [0.0, 0.0],
         _ => return None,
     })
+}
+
+/// A whole number attribute, or `or` when it is missing or not one.
+fn count(dom: &Dom, node: NodeId, attr: &str, or: f32) -> f32 {
+    dom.attr(node, attr)
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map_or(or, |n| n.min(10_000) as f32)
+}
+
+/// The text inside an element, all of it.
+fn text_of(dom: &Dom, node: NodeId) -> String {
+    dom.descendants(node)
+        .filter(|&n| dom.kind(n) == NodeKind::Text)
+        .map(|n| dom.name(n))
+        .collect()
 }
 
 /// Whether an input is a check box or a radio button.
