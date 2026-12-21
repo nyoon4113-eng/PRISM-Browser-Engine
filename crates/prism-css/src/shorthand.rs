@@ -84,6 +84,17 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         }
         Split::Template => grid::template(input)?.into(),
         Split::Grid => grid_values(sh, input)?,
+        Split::Container => {
+            let name = sh.longhands[0].info().ty.parse(input)?;
+            let kind = match input.peek() {
+                Some(Tok::Delim('/')) => {
+                    input.next();
+                    sh.longhands[1].info().ty.parse(input)?
+                }
+                _ => sh.longhands[1].initial().clone(),
+            };
+            vec![name, kind]
+        }
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -361,6 +372,8 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             }
         }
         Split::Template | Split::Grid => return None,
+        Split::Container if values[1] == sh.longhands[1].initial() => text(0),
+        Split::Container => format!("{} / {}", text(0), text(1)),
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
         Split::Border => {

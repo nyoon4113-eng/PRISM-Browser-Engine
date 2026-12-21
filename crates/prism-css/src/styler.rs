@@ -23,9 +23,10 @@
 use crate::bloom::{self, Bloom};
 use crate::cascade::{Cascade, Names};
 use crate::hints;
+use crate::media;
 use crate::props::Prop;
 use crate::selector::{AFTER, BEFORE};
-use crate::sheet::{Decl, Declarations, Sheet};
+use crate::sheet::{Decl, Declarations, Query, Sheet};
 use crate::style::{ComputedStyle, Env};
 use crate::values::Value;
 use prism_core::{
@@ -122,6 +123,28 @@ struct State {
     pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
+    /// The size containers layout measured, by node number, for the rules
+    /// under `@container`.
+    containers: Map<u32, Container>,
+}
+
+/// An element with a `container-type`, as layout found it: its name and
+/// its content box, for `@container` rules.
+#[derive(Debug, Clone)]
+pub struct Container {
+    /// `container-name`, if it has one.
+    pub name: Option<Box<str>>,
+    /// The content box's width and height; the height is NaN for an
+    /// `inline-size` container, which queries of height never pass.
+    pub size: [f32; 2],
+}
+
+impl PartialEq for Container {
+    /// The same name and size, an unmeasured side (NaN) matching another.
+    fn eq(&self, other: &Container) -> bool {
+        let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        self.name == other.name && (0..2).all(|i| same(self.size[i], other.size[i]))
+    }
 }
 
 /// The styles of an element's `::before` and `::after` boxes. A box is
@@ -239,6 +262,7 @@ impl Styler {
                 groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
+                containers: Map::default(),
             }),
             out: Mutex::default(),
         });
@@ -408,6 +432,33 @@ impl Styler {
     /// The style record with this number, as stored in the style column.
     pub fn record(&self, number: u32) -> Arc<ComputedStyle> {
         self.read().records[number as usize].0.clone()
+    }
+
+    /// Whether the page has rules under `@container`, which need their
+    /// containers' sizes from layout (see [`Styler::set_containers`]).
+    pub fn has_container_rules(&self) -> bool {
+        self.read().cascade.has_container
+    }
+
+    /// Gives the size containers layout found, by element. Takes effect
+    /// at the next styling pass, like [`Styler::restyle_all`]. Returns
+    /// whether they differ from the ones given before.
+    pub fn set_containers(&mut self, containers: Vec<(NodeId, Container)>) -> bool {
+        let map: Map<u32, Container> = containers
+            .into_iter()
+            .map(|(n, c)| (n.index() as u32, c))
+            .collect();
+        let mut st = self.write();
+        let changed = st.containers != map;
+        st.containers = map;
+        changed
+    }
+
+    /// Styles every element again with the same sheets, as after new
+    /// container sizes.
+    pub fn restyle_all(&mut self, dom: &mut Dom) -> Report {
+        let seeds = elements(dom, Dom::ROOT).map(|el| (el, true)).collect();
+        self.run_levels(dom, seeds, &|_, _| None)
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
@@ -661,6 +712,44 @@ impl Worker {
 }
 
 impl State {
+    /// Whether `@container` condition `q`, and those it is inside, hold
+    /// for `el`: each tests the nearest container above it (or `el`
+    /// itself, `with_self`) of the name it asks for. A container layout
+    /// has not measured yet passes no test.
+    fn container_holds(&self, el: NodeId, q: &Query, with_self: bool) -> bool {
+        let mut q = Some(q);
+        while let Some(query) = q {
+            let start = if with_self {
+                Some(el)
+            } else {
+                self.dom.parent(el)
+            };
+            let mut found = None;
+            let mut n = start;
+            while let Some(c) = n {
+                if self.dom.kind(c) != NodeKind::Element {
+                    break;
+                }
+                if let Some(box_) = self.containers.get(&(c.index() as u32))
+                    && query
+                        .name
+                        .as_ref()
+                        .is_none_or(|w| box_.name.as_ref() == Some(w))
+                {
+                    found = Some(box_);
+                    break;
+                }
+                n = self.dom.parent(c);
+            }
+            match found {
+                Some(c) if media::container_holds(&query.cond, c.size) => {}
+                _ => return false,
+            }
+            q = query.outer.as_deref();
+        }
+        true
+    }
+
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
         self.kids.resize(nodes, 0);
@@ -785,7 +874,18 @@ impl State {
         let parent = dom.parent(el).expect("styled elements are in the page");
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
-        let matched = self.cascade.matched(el, dom, ancestors, tested, pseudos);
+        let mut matched = self.cascade.matched(el, dom, ancestors, tested, pseudos);
+        if self.cascade.has_container {
+            // A rule's containers are the element's ancestors; for its
+            // `::before` and `::after` boxes, the element itself too.
+            let holds = |n: &u32, with_self: bool| {
+                self.cascade
+                    .container_of(*n)
+                    .is_none_or(|q| self.container_holds(el, q, with_self))
+            };
+            matched.retain(|n| holds(n, false));
+            pseudos.retain(|n| holds(n, true));
+        }
         let hints = hints::of(dom, el, &self.hint_atoms);
         let hint_decls = match hints.as_str() {
             "" => Declarations(Vec::new()),

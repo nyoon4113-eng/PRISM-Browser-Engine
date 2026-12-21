@@ -47,7 +47,7 @@ use prism_core::{
     Beam, Core, CoreClass, Kind as JobKind, Mode, Policy, Priority, Router, Timings, Topology,
     balanced_groups,
 };
-use prism_css::Styler;
+use prism_css::{Container, Prop, Styler, Value, kw};
 use prism_dom::{Dom, NodeId};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, RwLock};
@@ -113,6 +113,35 @@ impl Page {
             .map(|o| o.page[1] + o.h)
             .fold(self.viewport[1], f32::max)
     }
+}
+
+/// The elements of `page` with a `container-type`, with their names and
+/// content boxes.
+fn containers(dom: &Dom, styler: &Styler, page: &Page) -> Vec<(NodeId, Container)> {
+    let mut found = Vec::new();
+    for (b, o) in page.out.iter().enumerate() {
+        let Some(node) = page.boxes.get(b as u32).node else {
+            continue;
+        };
+        if page.boxes.of(node) != Some(b as u32) {
+            continue;
+        }
+        let Some(style) = styler.style_of(dom, node) else {
+            continue;
+        };
+        let height = match style.get(Prop::ContainerType) {
+            Value::Keyword(kw::container_type::SIZE) => o.content_h(),
+            Value::Keyword(kw::container_type::INLINE_SIZE) => f32::NAN,
+            _ => continue,
+        };
+        let name = match style.get(Prop::ContainerName) {
+            Value::Ident(name) => Some(name.clone()),
+            _ => None,
+        };
+        let size = [o.content_w(), height];
+        found.push((node, Container { name, size }));
+    }
+    found
 }
 
 /// The smallest rectangle (x, y, width, height) holding both.
@@ -345,6 +374,30 @@ impl Layout {
         let mut st = self.write();
         st.shaper = None;
         (std::mem::take(&mut st.page), report)
+    }
+
+    /// Lays out a page, and when its sheets have `@container` rules, gives
+    /// the styler the sizes of the containers it found, restyles the page
+    /// and lays it out again, until the sizes stay put (at most twice
+    /// more). Chrome styles and lays out in turns the same way.
+    pub fn layout_styled(
+        &mut self,
+        dom: &mut Dom,
+        styler: &mut Styler,
+        viewport: [f32; 2],
+    ) -> (Page, Report) {
+        let mut laid = self.layout(dom, styler, viewport);
+        if !styler.has_container_rules() {
+            return laid;
+        }
+        for _ in 0..2 {
+            if !styler.set_containers(containers(dom, styler, &laid.0)) {
+                break;
+            }
+            styler.restyle_all(dom);
+            laid = self.layout(dom, styler, viewport);
+        }
+        laid
     }
 
     /// The passes on beams. The top of the tree, where the boxes with big

@@ -93,7 +93,10 @@ impl Doc {
             let [w, h] = self.viewport;
             self.styler.set_viewport(w, h);
             self.styler.style_page(&mut self.dom);
-            self.page = Some(self.layout.layout(&self.dom, &self.styler, self.viewport).0);
+            let laid = self
+                .layout
+                .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
+            self.page = Some(laid.0);
         }
     }
 }

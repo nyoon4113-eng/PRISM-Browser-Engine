@@ -38,6 +38,38 @@ pub(crate) struct Rule {
     /// The `@layer` it is in, as a place in [`Sheet::layers`], or
     /// [`UNLAYERED`].
     pub layer: u32,
+    /// The `@container` condition it is under, if any.
+    pub container: Option<Arc<Query>>,
+}
+
+/// An `@container` condition: the name of the container it asks about,
+/// if it names one, the condition, and the `@container` it is inside.
+#[derive(Debug)]
+pub(crate) struct Query {
+    pub name: Option<Box<str>>,
+    pub cond: Vec<Tok>,
+    pub outer: Option<Arc<Query>>,
+}
+
+impl Query {
+    /// Reads `[name] condition`; `None` if it is not one.
+    fn read(prelude: &[Tok], outer: Option<Arc<Query>>) -> Option<Query> {
+        let mut toks = prelude.iter().skip_while(|t| **t == Tok::Space).peekable();
+        let name = match toks.peek() {
+            Some(Tok::Ident(w)) if !w.eq_ignore_ascii_case("not") => {
+                let name = w.to_string().into_boxed_str();
+                toks.next();
+                Some(name)
+            }
+            _ => None,
+        };
+        let cond: Vec<Tok> = toks.cloned().collect();
+        (name.is_some() || cond.iter().any(|t| *t != Tok::Space)).then_some(Query {
+            name,
+            cond,
+            outer,
+        })
+    }
 }
 
 /// The layer of a rule outside every `@layer` block.
@@ -90,6 +122,7 @@ impl Sheet {
             keyframes: Vec::new(),
             layers: Vec::new(),
             layer: UNLAYERED,
+            container: None,
         };
         reader.rules(&mut Lexer::new(css), false);
         // Only the style blocks are kept, not the selectors, comments,
@@ -98,7 +131,7 @@ impl Sheet {
         let rules = reader
             .found
             .into_iter()
-            .map(|(selectors, range, layer)| Rule {
+            .map(|(selectors, range, layer, container)| Rule {
                 selectors,
                 decls: Arc::new(Decls {
                     text: text.clone(),
@@ -106,6 +139,7 @@ impl Sheet {
                     read: OnceLock::new(),
                 }),
                 layer,
+                container,
             });
         Sheet {
             rules: rules.collect(),
@@ -125,13 +159,15 @@ struct Reader<'a> {
     window: Window,
     /// The style blocks' text, one after another.
     text: String,
-    /// Each style rule's selectors, where its block is in `text` and its
-    /// layer.
-    found: Vec<(Vec<Arc<Selector>>, Range<usize>, u32)>,
+    /// Each style rule's selectors, where its block is in `text`, its
+    /// layer and its `@container` condition.
+    found: Vec<(Vec<Arc<Selector>>, Range<usize>, u32, Option<Arc<Query>>)>,
     keyframes: Vec<Arc<anim::Rule>>,
     layers: Vec<Box<str>>,
     /// The layer of the block being read.
     layer: u32,
+    /// The `@container` condition of the block being read.
+    container: Option<Arc<Query>>,
 }
 
 impl Reader<'_> {
@@ -182,6 +218,23 @@ impl Reader<'_> {
                         lexer.pass_block();
                     }
                 }
+                // Rules under `@container` are kept with their condition,
+                // which is tested for each element once its containers'
+                // sizes are known.
+                Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("container") => {
+                    let query = Query::read(&prelude[1..], self.container.clone());
+                    match (block, query) {
+                        (false, _) => {}
+                        (true, Some(q)) => {
+                            let outer = self.container.replace(Arc::new(q));
+                            self.rules(lexer, true);
+                            self.container = outer;
+                        }
+                        (true, None) => {
+                            lexer.pass_block();
+                        }
+                    }
+                }
                 Some(Tok::AtKeyword(name))
                     if name.eq_ignore_ascii_case("keyframes")
                         || name.eq_ignore_ascii_case("-webkit-keyframes") =>
@@ -205,8 +258,12 @@ impl Reader<'_> {
                         let at = self.text.len();
                         self.text.push_str(block);
                         let selectors = selectors.into_iter().map(Arc::new).collect();
-                        self.found
-                            .push((selectors, at..self.text.len(), self.layer));
+                        self.found.push((
+                            selectors,
+                            at..self.text.len(),
+                            self.layer,
+                            self.container.clone(),
+                        ));
                     }
                 }
             }

@@ -146,6 +146,8 @@ transform           | no  | none         | transform
 translate           | no  | none         | translate
 rotate              | no  | none         | rotate
 scale               | no  | none         | scale
+container-type      | no  | normal       | keywords normal size inline-size
+container-name      | no  | none         | names
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
@@ -180,6 +182,7 @@ border-block-width  | shorthand | pair   | border-top-width border-bottom-width
 border-block-style  | shorthand | pair   | border-top-style border-bottom-style
 border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
+container           | shorthand | container | container-name container-type
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end

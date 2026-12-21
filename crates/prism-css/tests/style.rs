@@ -120,6 +120,13 @@ fn values_are_read_and_written_back() {
         ("display: -ms-flexbox", "display", ""),
         ("-webkit-flex-direction: column", "flex-direction", "column"),
         ("-webkit-box-sizing: border-box", "box-sizing", "border-box"),
+        (
+            "container: card / inline-size",
+            "container-type",
+            "inline-size",
+        ),
+        ("container: card / inline-size", "container-name", "card"),
+        ("container: card", "container-type", "normal"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
         ("color: rgb(10%, 20, 30%)", "color", ""),
         (
@@ -763,6 +770,41 @@ fn rules_in_layers_beat_hints_too() {
     );
     assert_eq!(get(&dom, &styler, "a", "height"), "auto");
     assert_eq!(get(&dom, &styler, "a", "width"), "200px");
+}
+
+#[test]
+fn container_rules_test_the_nearest_container_of_their_name() {
+    use prism_css::Container;
+    let (mut dom, mut styler) = page(
+        "<style>@container (min-width: 300px) { p { width: 1px } }\
+         @container side (max-width: 100px) { p { height: 2px } }\
+         @container side (max-width: 100px) { @container (min-width: 300px) { p { order: 3 } } }</style>\
+         <div id=side><div id=main><p id=a></p></div><p id=b></p></div>",
+    );
+    // Before layout has measured any container, no condition holds.
+    assert!(styler.has_container_rules());
+    assert_eq!(get(&dom, &styler, "a", "width"), "auto");
+    let (side, main) = (by_id(&dom, "side"), by_id(&dom, "main"));
+    let named = |w: f32| Container {
+        name: Some("side".into()),
+        size: [w, f32::NAN],
+    };
+    let unnamed = |w: f32| Container {
+        name: None,
+        size: [w, f32::NAN],
+    };
+    assert!(styler.set_containers(vec![(side, named(90.0)), (main, unnamed(400.0))]));
+    styler.restyle_all(&mut dom);
+    // #a's nearest container is #main, 400px wide; `side` is further up.
+    assert_eq!(get(&dom, &styler, "a", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "a", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "a", "order"), "3");
+    // #b's only container is `side`, 90px wide.
+    assert_eq!(get(&dom, &styler, "b", "width"), "auto");
+    assert_eq!(get(&dom, &styler, "b", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "b", "order"), "0");
+    // The same sizes again change nothing.
+    assert!(!styler.set_containers(vec![(side, named(90.0)), (main, unnamed(400.0))]));
 }
 
 #[test]

@@ -24,7 +24,7 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::{COUNT, Prop};
 use crate::selector::{ELEMENT, Selector};
-use crate::sheet::{Decl, Decls, Sheet, UNLAYERED};
+use crate::sheet::{Decl, Decls, Query, Sheet, UNLAYERED};
 use crate::values::Value;
 use crate::vars::Custom;
 use prism_core::{Map, Set};
@@ -44,6 +44,8 @@ struct Entry {
     /// specificity, then rule order, so one number sorts matches into
     /// cascade order.
     key: u64,
+    /// The `@container` condition the rule is under, if any.
+    container: Option<Arc<Query>>,
 }
 
 /// What the rules make of one name on the page (see [`Cascade::name`]).
@@ -98,6 +100,8 @@ pub(crate) struct Cascade {
     pub structural: bool,
     /// The `@keyframes` rules by name; a later rule of a name wins.
     pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
+    /// Whether some rule is under `@container`.
+    pub has_container: bool,
 }
 
 impl Cascade {
@@ -128,6 +132,10 @@ impl Cascade {
                         let key =
                             u64::from(rank) << 56 | u64::from(selector.packed()) << 32 | order;
                         c.add(selector, rule.decls.clone(), author, key);
+                        if let Some(q) = &rule.container {
+                            c.has_container = true;
+                            c.entries.last_mut().expect("just added").container = Some(q.clone());
+                        }
                     }
                 }
             }
@@ -174,7 +182,13 @@ impl Cascade {
             one_name,
             structural,
             key,
+            container: None,
         });
+    }
+
+    /// The `@container` condition of rule `n`, if it has one.
+    pub fn container_of(&self, n: u32) -> Option<&Query> {
+        self.entries[n as usize].container.as_deref()
     }
 
     /// The rules that match `el`, in cascade order (later ones win).

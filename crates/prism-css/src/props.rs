@@ -38,6 +38,8 @@ pub(crate) enum Split {
     Flex,
     /// A start and an end with a `/` between them, like `grid-row`.
     Slash,
+    /// `container`: a name, then maybe `/` and a type.
+    Container,
     /// `font`: a style and a weight in either order, a size, maybe `/` and
     /// a line height, then the family.
     Font,

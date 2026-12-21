@@ -157,7 +157,11 @@ fn main() {
         let mut dom = stage_html(&html);
         let mut styler = styler();
         stage_style(&mut styler, &mut dom);
-        let page = stage_text(&fonts, &dom, &styler);
+        // As a browser shows the page: `@container` rules styled with
+        // their containers' sizes.
+        let mut layout = Layout::new(false);
+        layout.set_shaper(Arc::new(TextShaper::new(fonts.clone())));
+        let page = layout.layout_styled(&mut dom, &mut styler, VIEWPORT).0;
         std::fs::write(out, boxes(&dom, &page)).unwrap_or_else(|e| panic!("{out}: {e}"));
         return;
     }

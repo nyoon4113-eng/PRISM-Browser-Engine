@@ -1284,3 +1284,22 @@ fn a_percentage_height_that_cannot_resolve_leaves_room_for_the_ratio() {
     assert_eq!(rect(&dom, &page, "#a")[3], 100.0);
     assert_eq!(rect(&dom, &page, "#b")[3], 100.0);
 }
+
+#[test]
+fn container_rules_use_the_size_layout_gives_the_container() {
+    // The rule asks for a container at least 300px wide: the 400px one
+    // passes, the 200px one does not.
+    let html = format!(
+        "{BASE}<style>.c {{ container-type: inline-size }}\
+         @container (min-width: 300px) {{ p {{ height: 50px }} }}</style>\
+         <div class=c style='width:400px'><p id=a></p></div>\
+         <div class=c style='width:200px'><p id=b></p></div>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout_styled(&mut dom, &mut styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[3], 50.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
+}
