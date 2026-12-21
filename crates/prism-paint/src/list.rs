@@ -336,7 +336,7 @@ impl Builder<'_> {
         let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
         if opacity(css.opacity()) < 1.0
             || position == Position::Fixed
-            || (d.kind != Kind::Inline && (!css.transform_funcs().is_empty() || animated(css)))
+            || (d.kind != Kind::Inline && (!css.all_transform_funcs().is_empty() || animated(css)))
             || (z.is_some() && (position != Position::Static || item))
         {
             Role::Context(z.unwrap_or(0))
@@ -372,7 +372,7 @@ impl Builder<'_> {
     fn motion(&self, b: u32) -> (Option<Matrix>, Option<Arc<Motion>>) {
         let d = self.page.boxes.get(b);
         let css = &d.style.css;
-        let funcs = css.transform_funcs();
+        let funcs = css.all_transform_funcs();
         if d.kind == Kind::Inline || (funcs.is_empty() && !animated(css)) {
             return (None, None);
         }
@@ -381,7 +381,7 @@ impl Builder<'_> {
         let origin = origin(css, rect);
         let animations = css.animations();
         if animations.is_empty() {
-            return (Some(motion::transform_matrix(funcs, rect, origin)), None);
+            return (Some(motion::transform_matrix(&funcs, rect, origin)), None);
         }
         let motion = Motion {
             rect,
@@ -752,7 +752,7 @@ pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f
         if let Some(b) = page.boxes.of(n) {
             let d = page.boxes.get(b);
             let css = &d.style.css;
-            let funcs = css.transform_funcs();
+            let funcs = css.all_transform_funcs();
             if d.kind != Kind::Inline && (!funcs.is_empty() || animated(css)) {
                 let o = &page.out[b as usize];
                 let r = [o.page[0], o.page[1], o.w, o.h];

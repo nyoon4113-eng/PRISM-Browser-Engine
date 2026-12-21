@@ -197,3 +197,30 @@ fn easing_curves_and_steps() {
     assert_eq!(steps(3, Jump::Both).at(0.0), 0.25);
     assert_eq!(steps(3, Jump::End).at(1.0), 1.0);
 }
+
+#[test]
+fn translate_rotate_and_scale_come_before_transform() {
+    let (dom, styler) = styled(
+        "<style>#a { translate: 0 -50%; rotate: 90deg; scale: 2 1.5; transform: translateX(3px) }
+         #b { rotate: z 45deg } #c { scale: none }</style>
+         <div id=a></div><div id=b></div><div id=c></div>",
+    );
+    assert_eq!(
+        &*style_of(&dom, &styler, "a").all_transform_funcs(),
+        [
+            Func::Translate(Value::Px(0.0), Value::Percent(-50.0)),
+            Func::Rotate(90.0),
+            Func::Scale(2.0, 1.5),
+            Func::Translate(Value::Px(3.0), Value::Px(0.0)),
+        ]
+    );
+    assert_eq!(
+        &*style_of(&dom, &styler, "b").all_transform_funcs(),
+        [Func::Rotate(45.0)]
+    );
+    assert!(
+        style_of(&dom, &styler, "c")
+            .all_transform_funcs()
+            .is_empty()
+    );
+}

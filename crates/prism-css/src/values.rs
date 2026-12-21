@@ -249,6 +249,11 @@ pub(crate) enum Type {
     Easing,
     /// `none`, or functions like `rotate(45deg) scale(2)`.
     Transform,
+    /// The `translate`, `rotate` and `scale` properties: `none` or one
+    /// move, kept as a one-function transform.
+    Translate,
+    Rotate,
+    Scale,
     /// Where a transform turns and stretches around: x and y, as words,
     /// lengths or percentages.
     Origin,
@@ -314,7 +319,13 @@ impl Type {
             Type::FontWeight => &FONT_WEIGHTS,
             Type::LineHeight => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
-            Type::Tracks | Type::Areas | Type::Transform | Type::Names => &["none"],
+            Type::Tracks
+            | Type::Areas
+            | Type::Transform
+            | Type::Translate
+            | Type::Rotate
+            | Type::Scale
+            | Type::Names => &["none"],
             Type::GridLine => &["auto"],
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
@@ -405,6 +416,9 @@ impl Type {
             }),
             Type::Easing => anim::easing(input).map(Value::Easing),
             Type::Transform => anim::transform(input),
+            Type::Translate => anim::translate(input),
+            Type::Rotate => anim::rotate(input),
+            Type::Scale => anim::scale(input),
             Type::Counter(_) => input.attempt(|input| match input.next()? {
                 Tok::Str(text) => Some(Value::Str(text.boxed())),
                 Tok::Ident(name) if !is_wide(name) => Some(Value::Ident(name.boxed())),
@@ -442,7 +456,9 @@ impl Type {
             (Type::List(inner), Value::List(items)) => {
                 Value::List(items.iter().map(|v| inner.compute(v, cx)).collect())
             }
-            (Type::Transform, Value::Transform(funcs)) => anim::compute_transform(funcs, cx),
+            (Type::Transform | Type::Translate, Value::Transform(funcs)) => {
+                anim::compute_transform(funcs, cx)
+            }
             (Type::Ratio, Value::List(parts)) => {
                 let side = Type::Number {
                     min0: true,

@@ -34,6 +34,8 @@
 #   time [min0]               a time, like 2s or 150ms
 #   easing                    linear, ease, cubic-bezier(), steps() and so on
 #   transform                 none, or functions like rotate(45deg)
+#   translate, rotate, scale  the one-move properties: `0 -50%`, `45deg`,
+#                             `2 1.5`, or none
 #   origin                    one or two of left, center, right, top, bottom,
 #                             lengths and percentages
 #   names                     none, or a @keyframes rule's name
@@ -141,6 +143,9 @@ grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
 transform           | no  | none         | transform
+translate           | no  | none         | translate
+rotate              | no  | none         | rotate
+scale               | no  | none         | scale
 transform-origin    | no  | 50% 50%      | origin
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
