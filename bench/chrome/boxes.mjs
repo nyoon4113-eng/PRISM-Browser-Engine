@@ -38,11 +38,25 @@ try {
     await page.setViewport({ width: 1280, height: 800 });
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
-    page.on('request', (r) => (r.url().startsWith('file:') ? r.continue() : r.abort()));
+    let opened = false;
+    page.on('request', (r) => {
+      const leaves = r.isNavigationRequest() && r.frame() === page.mainFrame();
+      // A page that sends itself elsewhere stays: an empty reply ends that.
+      if (leaves && opened) return r.respond({ status: 204 });
+      opened ||= leaves;
+      return r.url().startsWith('file:') ? r.continue() : r.abort();
+    });
     let boxes = '';
     let tree = '';
     try {
       await page.goto(pathToFileURL(resolve(folder, file)).href, { waitUntil: 'load', timeout: 60_000 });
+      // The first layout asks for the page's web fonts, and the text in them
+      // takes its fallback font once the blocked requests have failed.
+      // Measuring before that gave now one answer, now another (Snapchat).
+      await page.evaluate(async () => {
+        document.documentElement.getBoundingClientRect();
+        await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]);
+      });
       boxes = await page.evaluate(() =>
         [...document.querySelectorAll('*')]
           .map((e) => {

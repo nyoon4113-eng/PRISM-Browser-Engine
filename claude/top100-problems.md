@@ -143,6 +143,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | Shapes inside an `<svg>` have rectangles in Chrome; PRISM gave none (10f) | `prism-layout/src/svg.rs` (`shape_rect`) |
 | Shapes inside an `<svg>` ignored CSS: `transform`, `translate`, `rotate`, `scale`, `transform-box` and `display: none` (10bq) | `prism-layout/src/svg.rs` (`Ctx::transform`, `hidden`), `tree.rs` (`shapes`) |
 | Chrome loads the pictures a page holds as `data:` URLs; the check gave PRISM no sizes for them (10bs) | `bench/tier1/src/pictures.rs` |
+| Chrome was measured before it had given up on a page's blocked web fonts, so Snapchat matched in some runs only (10ci) | `bench/chrome/boxes.mjs` |
 
 ## Limits to keep in mind
 
