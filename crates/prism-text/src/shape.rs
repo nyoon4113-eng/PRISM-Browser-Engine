@@ -235,9 +235,7 @@ fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Opt
             let end = seg.range.end;
             let same = match segs.get(i + 1) {
                 Some(next) => next.face == seg.face && next.level == seg.level,
-                None => runs.get(r + 1).is_some_and(|next| {
-                    same_font(&next.font, &run.font) && next.font.size == run.font.size
-                }),
+                None => runs.get(r + 1).is_some_and(|next| next.font == run.font),
             };
             let next = text[end..].chars().next().filter(|_| same);
             shape_seg(
