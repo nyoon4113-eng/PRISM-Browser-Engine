@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-pollster = "0.4"
+pollster = "1.0"
 prism-css = { path = "../prism-css" }
 prism-image = { path = "../prism-image" }
 prism-paint = { path = "../prism-paint" }
