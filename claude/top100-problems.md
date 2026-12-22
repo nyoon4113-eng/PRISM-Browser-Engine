@@ -13,7 +13,7 @@ when 90% of its elements agree.
 
 Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,340 since step 10bp). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
 
-Three entries are closer to copying Chrome than to following a spec, and are marked so: 10ca (which lines `text-wrap: balance` and `pretty` even out; CSS leaves that to the browser, so the rules come from Chrome's lines for 400 random paragraphs), 10bc (a scrolling grid item gives nothing to a min-content size) and 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu).
+Four entries are closer to copying Chrome than to following a spec, and are marked so: 10ca (which lines `text-wrap: balance` and `pretty` even out; CSS leaves that to the browser, so the rules come from Chrome's lines for 400 random paragraphs), 10bc (a scrolling grid item gives nothing to a min-content size) 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu) and 10co (where plain English text may break around punctuation).
 
 ## CSS that PRISM did not read
 
@@ -62,6 +62,8 @@ moves everything after it.
 | Problem | Pages | Fix |
 |---|---|---|
 | Size attributes (`width=`, `height=`) beat rules inside `@layer`, so Tailwind 4 utilities lost (10q) | F5, Windows, publicnode | `prism-css/src/cascade.rs` |
+| `var(--a, fallback)` was dropped when `--a` was itself broken; `light-dark()` was not read (10cl) | MDN's picture | `prism-css/src/vars.rs`, `color.rs` |
+| Tables in pages without a doctype took the page's font size (10cm) | Hacker News' picture | `prism-css/src/hints.rs` |
 
 **Watch for:** any framework that puts its rules in `@layer` (Tailwind 4 does).
 
@@ -102,6 +104,9 @@ moves everything after it.
 | Kerning between a space and the next word was lost, so Arial text with " A", " T" or " Y" ran up to 0.055em wide at each (10bu) | Apple; any page in Arial or Helvetica | `prism-text/src/shape.rs` (`space_kern`) |
 | `text-wrap: balance` and `pretty` filled lines as usual (10ca) | cloudflare, shopify, ubuntu | `prism-layout/src/inline.rs` (`even_lines`) |
 | A subgrid's items did not count toward its parent's columns (10cd) | mozilla | `prism-layout/src/grid.rs` (`col_asks`) |
+| A closed `<details>` was as wide as its hidden part (10cn) | MDN's picture | `prism-layout/src/tree.rs`, `layout.rs` |
+| Lines broke around `/`, `?` and `-` in other places than Chrome's (10co) | MDN's picture | `prism-text/src/shape.rs` (`ascii_breaks`) |
+| Tables with `margin: 0 auto`, and blocks in `<center>` or `align=center`, stayed at the left (10cp) | Hacker News' picture | `prism-layout/src/block.rs` (`size_children`), `prism-css/src/ua.css` |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

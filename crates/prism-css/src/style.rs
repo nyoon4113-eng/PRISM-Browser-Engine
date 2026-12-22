@@ -395,6 +395,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether every rare property has its initial value. Most boxes are
+    /// like this: no shadow, gradient, mask or round corner to look for.
+    pub fn is_plain(&self) -> bool {
+        Arc::ptr_eq(&self.rare, &INITIAL_RARE)
+    }
+
     /// Whether this is `display: none`, so nothing below it shows and
     /// nothing below it is styled.
     pub fn hides_subtree(&self) -> bool {

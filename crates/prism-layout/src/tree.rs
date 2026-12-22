@@ -573,6 +573,8 @@ impl Builder<'_> {
             content.height = Size::Lp(crate::style::Lp::ZERO);
             content.position = Position::Relative;
             content.holds_fixed = true;
+            // What is hidden makes the box no wider.
+            content.container = 1;
             let hidden = self.add(Kind::Block, None, Arc::new(content), b);
             self.boxes.list[hidden as usize].flags |= BFC | SKIPPED;
             for child in dom.children(node) {

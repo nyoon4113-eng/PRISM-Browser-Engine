@@ -15,7 +15,8 @@
 //! columns of the items' rectangles, eight at a time, which compilers turn
 //! into SIMD instructions; that is the job's SIMD form.
 
-use crate::list::{DisplayList, ItemKind};
+use crate::list::{Border, DisplayList, ItemKind, Rounded};
+use crate::svg::Seg;
 use prism_core::{Beam, Kind, Policy, Priority, Router, Timings, Topology};
 use prism_layout::NONE;
 use std::ops::Range;
@@ -24,6 +25,13 @@ use std::sync::{Arc, RwLock};
 
 /// How wide and tall a tile is, in pixels.
 pub const TILE: f32 = 256.0;
+
+/// The most tiles a page keeps, and the most side by side: 16,384 pixels
+/// wide, and over three million tall at 1280 wide. Real pages fit; one
+/// that sizes a box at 1e38 pixels would otherwise list more tiles than
+/// memory holds.
+const MOST_TILES: u32 = 1 << 16;
+const MOST_COLS: u32 = 64;
 
 /// The page's tiles, in rows from the top-left.
 pub struct Tiles {
@@ -112,8 +120,11 @@ impl Tiles {
     /// Takes a new display list for the page. Gives how many painted tiles
     /// changed and must be painted again when they are next seen.
     pub fn update(&mut self, list: &Arc<DisplayList>) -> usize {
-        let cols = (list.size[0] / TILE).ceil().max(1.0) as u32;
-        let rows = (list.size[1] / TILE).ceil().max(1.0) as u32;
+        // A page too big to keep is cut down to its top-left: its tiles
+        // number at most MOST_TILES, and a NaN size counts as one tile.
+        let side = |a: f32, most: u32| (a / TILE).ceil().max(1.0).min(most as f32) as u32;
+        let cols = side(list.size[0], MOST_COLS);
+        let rows = side(list.size[1], MOST_TILES / cols);
         let n = list.items.len();
         {
             let mut w = self.work.write().expect("a tile worker panicked");
@@ -332,7 +343,8 @@ fn spans_wide(a: &[f32], len: &[f32], n: u32) -> ([u32; WIDE], [u32; WIDE]) {
         first[k] = ((av[k] * (1.0 / TILE)) as i32).max(0) as u32;
         let q = (av[k] + lv[k]) * (1.0 / TILE);
         let t = q as i32;
-        end[k] = (t + i32::from((t as f32) < q)).clamp(0, n) as u32;
+        // Saturating: a huge q truncates to i32::MAX already.
+        end[k] = t.saturating_add(i32::from((t as f32) < q)).clamp(0, n) as u32;
     }
     (first, end)
 }
@@ -376,15 +388,61 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
     let h = mix_f32s(group, &item.rect);
     match &item.kind {
         ItemKind::Fill(c) => mix(h, u64::from(u32::from_ne_bytes(*c))),
-        ItemKind::Border {
-            widths,
-            colors,
-            styles,
-        } => {
+        ItemKind::Shadow(s) => {
+            let h = mix_f32s(mix_f32s(h, &s.shape), &s.radii);
+            let h = mix_f32s(mix_f32s(h, &s.hole), &s.hole_radii);
+            let color = u64::from(u32::from_ne_bytes(s.color));
+            mix(mix_f32s(h, &[s.blur]), color)
+        }
+        ItemKind::Gradient(blend) => {
+            let h = mix_f32s(mix_f32s(mix_f32s(h, &blend.radii), &blend.from), &blend.to);
+            let h = mix(h, blend.kind as u64 | u64::from(blend.repeating) << 2);
+            blend.stops.iter().fold(h, |h, (at, c)| {
+                mix(mix_f32s(h, &[*at]), u64::from(u32::from_ne_bytes(*c)))
+            })
+        }
+        ItemKind::Rounded(r) => {
+            let Rounded {
+                fill,
+                radii,
+                border,
+                border_color,
+            } = &**r;
+            let h = mix_f32s(h, radii);
+            let h = mix(h, u64::from(u32::from_ne_bytes(*fill)));
+            mix(
+                mix_f32s(h, &[*border]),
+                u64::from(u32::from_ne_bytes(*border_color)),
+            )
+        }
+        ItemKind::Border(b) => {
+            let Border {
+                widths,
+                colors,
+                styles,
+            } = &**b;
             let h = colors.iter().fold(mix_f32s(h, widths), |h, c| {
                 mix(h, u64::from(u32::from_ne_bytes(*c)))
             });
             mix(h, u64::from(u32::from_ne_bytes(*styles)))
+        }
+        ItemKind::Picture(p) => mix(
+            mix_f32s(mix(h, p.key), &p.place),
+            u64::from(p.repeat[0]) | u64::from(p.repeat[1]) << 1,
+        ),
+        ItemKind::Shape(shape) => {
+            let h = mix(h, u64::from(u32::from_ne_bytes(shape.color)));
+            let h = mix(
+                mix_f32s(h, &[shape.stroke]),
+                u64::from(shape.even_odd) | u64::from(shape.round) << 1,
+            );
+            shape.segs.iter().fold(h, |h, s| match *s {
+                Seg::Move(a) => mix_f32s(mix(h, 1), &a),
+                Seg::Line(a) => mix_f32s(mix(h, 2), &a),
+                Seg::Quad(a, b) => mix_f32s(mix_f32s(mix(h, 3), &a), &b),
+                Seg::Cubic(a, b, c) => mix_f32s(mix_f32s(mix_f32s(mix(h, 4), &a), &b), &c),
+                Seg::Close => mix(h, 5),
+            })
         }
         ItemKind::Glyphs {
             font,

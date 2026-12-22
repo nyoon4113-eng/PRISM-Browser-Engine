@@ -22,8 +22,8 @@
 use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
 use crate::tree::{
-    ABS, Boxes, CHECK, CONTAINED, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, RATIO_ONLY, TEXT_SIZED,
-    UNLOADED,
+    ABS, Boxes, CHECK, CONTAINED, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, RATIO_ONLY, SKIPPED,
+    TEXT_SIZED, UNLOADED,
 };
 use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
@@ -436,7 +436,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         Kind::Block | Kind::Cell | Kind::Caption => block::finish(cx, v, b, None),
         _ => {}
     }
-    if d.style.contains_layout {
+    if d.style.contains_layout || d.has(SKIPPED) {
         let out = v.set(b);
         (out.baseline, out.last_baseline) = (f32::NAN, f32::NAN);
     }

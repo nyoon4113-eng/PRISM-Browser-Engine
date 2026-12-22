@@ -32,6 +32,7 @@
 mod atlas;
 mod compose;
 mod compositor;
+mod cpu;
 mod draw;
 mod gpu;
 mod platform;

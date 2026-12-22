@@ -1022,6 +1022,17 @@ fn custom_properties_feed_var() {
 }
 
 #[test]
+fn a_broken_custom_property_leaves_the_fallback() {
+    let (dom, styler) = page(
+        "<style>body { --bad: var(--none); } \
+         #a { margin-top: var(--bad, 4px) } #b { color: light-dark(red, blue) }</style>\
+         <p id=a></p><p id=b></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "4px");
+    assert_eq!(get(&dom, &styler, "b", "color"), "rgb(255, 0, 0)");
+}
+
+#[test]
 fn monospace_text_is_smaller_at_the_size_words() {
     let (dom, styler) = page(
         "<style>.m { font-family: monospace } #c { font-size: 2em }</style>\

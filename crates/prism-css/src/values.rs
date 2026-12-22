@@ -12,7 +12,9 @@
 
 use crate::anim::{self, Easing, Frames, Func};
 use crate::color::Color;
+use crate::decor::{self, Image, Shadow};
 use crate::grid::{self, Grid};
+use crate::layers;
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
 use prism_core::Map;
@@ -193,6 +195,10 @@ pub enum Value {
     /// A computed `animation-name` that a `@keyframes` rule has.
     Frames(Frames),
     Wide(Wide),
+    /// One shadow of `box-shadow`.
+    Shadow(Box<Shadow>),
+    /// One layer of `background-image`: a gradient or a `url()`.
+    Image(Box<Image>),
     /// A declared value with `var()` in it, read once the element's
     /// custom properties are known. Never a computed value.
     #[doc(hidden)]
@@ -230,10 +236,19 @@ impl Hash for Value {
             Value::Transform(f) => f.hash(h),
             Value::Frames(f) => f.hash(h),
             Value::Wide(w) => w.hash(h),
+            Value::Shadow(s) => s.hash(h),
+            Value::Image(i) => i.hash(h),
             Value::Pending(_) | Value::Custom(_) => {}
         }
     }
 }
+
+/// A length or percentage, for writing back the parts of other types.
+pub(crate) const LENGTH: Type = Type::Length {
+    min0: false,
+    percent: true,
+    words: &[],
+};
 
 /// The kinds of value a property can take: the last column of the table.
 pub(crate) enum Type {
@@ -314,6 +329,22 @@ pub(crate) enum Type {
     /// and the size). Two sides that differ are kept as a list of both;
     /// see [`intrinsic_sides`].
     Intrinsic,
+    /// One `box-shadow` shadow, or `none`.
+    Shadow,
+    /// One `background-image` layer, or `none`.
+    Image,
+    /// Where a background or mask picture sits: an x part and a y part
+    /// (see `layers.rs`). `three` takes the three-piece forms, like
+    /// `right 10px top`, which `background-position` takes and
+    /// `mask-position` does not.
+    Position {
+        three: bool,
+    },
+    /// How big a background or mask picture is drawn: `cover`, `contain`
+    /// or a width and a height.
+    BgSize,
+    /// Whether a background or mask picture repeats, across and down.
+    Repeat,
     /// `clip-path`: `none` or a shape (see `shapes.rs`).
     Clip,
     /// `content`: `normal`, `none`, or a list of parts, each a string
@@ -383,7 +414,8 @@ impl Type {
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
             Type::Intrinsic => &["none", "auto"],
-            Type::Clip => &["none"],
+            Type::Clip | Type::Shadow | Type::Image => &["none"],
+            Type::Position { .. } | Type::BgSize | Type::Repeat => &[],
             Type::Content => &["normal", "none"],
             Type::List(inner) => inner.words(),
             Type::Color
@@ -423,6 +455,12 @@ impl Type {
         if let Type::Content = self {
             return content(input);
         }
+        match self {
+            Type::Position { three } => return layers::position(input, *three),
+            Type::BgSize => return layers::size(input),
+            Type::Repeat => return layers::repeat(input),
+            _ => {}
+        }
         if let Type::Clip = self {
             return crate::shapes::parse(input);
         }
@@ -450,6 +488,9 @@ impl Type {
             | Type::Ratio
             | Type::Intrinsic
             | Type::Clip
+            | Type::Position { .. }
+            | Type::BgSize
+            | Type::Repeat
             | Type::Content => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
@@ -478,6 +519,8 @@ impl Type {
                 (s.is_finite() && !(*min0 && s < 0.0)).then_some(Value::Number(s))
             }),
             Type::Easing => anim::easing(input).map(Value::Easing),
+            Type::Shadow => decor::shadow(input),
+            Type::Image => decor::image(input),
             Type::Transform => anim::transform(input),
             Type::Translate => anim::translate(input),
             Type::Rotate => anim::rotate(input),
@@ -552,6 +595,20 @@ impl Type {
                 None => value.clone(),
             },
             (Type::Clip, Value::List(pieces)) => crate::shapes::compute(pieces, cx),
+            (Type::Shadow | Type::Image, v) => decor::compute(v, cx),
+            (Type::Position { .. }, v) => layers::compute_position(v, cx),
+            (Type::BgSize, Value::List(wh)) => {
+                let side = Type::Length {
+                    min0: true,
+                    percent: true,
+                    words: &[],
+                };
+                let at = |v: &Value| match v {
+                    Value::Keyword(_) => v.clone(),
+                    _ => side.compute(v, cx),
+                };
+                Value::List(wh.iter().map(at).collect())
+            }
             (Type::Origin, Value::List(xyz)) => {
                 let along = Type::Length {
                     min0: false,
@@ -660,6 +717,16 @@ impl Type {
             }
             (Type::Time { .. }, Value::Number(s)) => return format!("{}s", num(*s)),
             (Type::Clip, Value::List(pieces)) => return crate::shapes::to_css(pieces),
+            (Type::Position { .. }, v) => return layers::position_css(v, |v| LENGTH.to_css(v)),
+            (Type::BgSize, Value::Keyword(k)) => return layers::SIZES[*k as usize].into(),
+            (Type::BgSize, Value::List(wh)) => {
+                let side = |v: &Value| match v {
+                    Value::Keyword(_) => "auto".to_owned(),
+                    _ => LENGTH.to_css(v),
+                };
+                return format!("{} {}", side(&wh[0]), side(&wh[1]));
+            }
+            (Type::Repeat, Value::Keyword(k)) => return layers::repeat_css(*k),
             (Type::Origin, Value::List(xyz)) => {
                 let parts: Vec<String> = xyz
                     .iter()
@@ -751,6 +818,8 @@ impl Type {
             Value::Easing(e) => e.to_css(),
             Value::Transform(funcs) => anim::transform_css(funcs, |v| self.to_css(v)),
             Value::Frames(f) => f.name().to_owned(),
+            Value::Shadow(s) => decor::shadow_css(s, |v| self.to_css(v)),
+            Value::Image(i) => decor::image_css(i, |v| self.to_css(v)),
             Value::Wide(w) => Wide::WORDS[*w as usize].to_owned(),
         }
     }

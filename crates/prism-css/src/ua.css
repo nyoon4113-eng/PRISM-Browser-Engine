@@ -18,6 +18,8 @@ dialog:not([open]) { display: none; }
 iframe { border: 2px inset; }
 
 li { display: list-item; }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 table {
   display: table;
   box-sizing: border-box;
@@ -64,6 +66,14 @@ pre, listing, xmp, plaintext { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 center { text-align: center; }
+/* Old pages center a table or a block with a set width by putting it in
+   <center> or an align=center box. */
+center > table, center > div, center > p, center > ul, center > ol, center > form,
+div[align=center i] > table, div[align=center i] > div, div[align=center i] > p, div[align=center i] > ul, div[align=center i] > ol, div[align=center i] > form,
+td[align=center i] > table, td[align=center i] > div, td[align=center i] > p, td[align=center i] > ul, td[align=center i] > ol, td[align=center i] > form {
+  margin-left: auto;
+  margin-right: auto;
+}
 nobr { white-space: nowrap; }
 a:link { color: #0000ee; }
 a:link, a:visited, u, ins { text-decoration: underline; }

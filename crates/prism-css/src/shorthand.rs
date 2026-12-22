@@ -8,7 +8,7 @@
 use crate::grid::{self, AutoFlow, Grid, Line};
 use crate::props::{Shorthand, Split, kw};
 use crate::tokens::Tok;
-use crate::values::{Input, Unit, Value};
+use crate::values::{Input, Type, Unit, Value};
 
 /// Splits a shorthand's value into one value per longhand, in the order
 /// of `sh.longhands`.
@@ -209,66 +209,105 @@ fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Valu
     )
 }
 
-/// Words of `background` besides the color: repeats, attachments,
-/// positions, sizes and boxes.
-const BACKGROUND_WORDS: [&str; 22] = [
-    "none",
-    "repeat",
-    "repeat-x",
-    "repeat-y",
-    "no-repeat",
-    "space",
-    "round",
+/// Words of `background` and `mask` that PRISM reads and drops:
+/// attachments, boxes and how mask layers combine.
+const DROPPED_WORDS: [&str; 17] = [
     "scroll",
     "fixed",
     "local",
-    "top",
-    "bottom",
-    "left",
-    "right",
-    "center",
-    "auto",
-    "cover",
-    "contain",
     "border-box",
     "padding-box",
     "content-box",
+    "fill-box",
+    "stroke-box",
+    "view-box",
+    "no-clip",
     "text",
+    "add",
+    "subtract",
+    "intersect",
+    "exclude",
+    "alpha",
+    "luminance",
 ];
 
-/// Reads `background`. PRISM draws no background images yet, so images,
-/// positions, sizes and the rest are read and dropped, and only the
-/// color, which may only be in the last layer, is kept.
+/// Reads `background` or `mask`: layers separated by commas, each with
+/// an image, a position (maybe `/` and a size) and a repeat in any order,
+/// and for `background` a color in the last layer only. The longhands
+/// go color (only for `background`), image, position, size, repeat.
 fn background(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
-    let ty = &sh.longhands[0].info().ty;
+    let has_color = sh.longhands.len() == 5;
+    let parts = &sh.longhands[sh.longhands.len() - 4..];
+    let types: Vec<&Type> = parts.iter().map(|p| first(&p.info().ty)).collect();
+    let initial: Vec<Value> = parts.iter().map(|p| first_value(p.initial())).collect();
     let mut color = None;
+    let mut layers: Vec<[Option<Value>; 4]> = vec![Default::default()];
     while !input.at_end() {
-        if let Some(c) = ty.parse(input) {
-            if color.replace(c).is_some() {
+        let layer = layers.last_mut()?;
+        if let Tok::Comma = input.peek()? {
+            // A color before a comma was not in the last layer.
+            if color.is_some() {
                 return None;
+            }
+            input.next();
+            layers.push(Default::default());
+            continue;
+        }
+        if layer[1].is_none()
+            && let Some(at) = types[1].parse(input)
+        {
+            layer[1] = Some(at);
+            if crate::layers::slash(input) {
+                layer[2] = Some(types[2].parse(input)?);
             }
             continue;
         }
-        match input.next()? {
-            // A color before a comma was not in the last layer.
-            Tok::Comma if color.is_some() => return None,
-            Tok::Comma
-            | Tok::Url(_)
-            | Tok::Number { .. }
-            | Tok::Percent(_)
-            | Tok::Dimension { .. }
-            | Tok::Delim('/') => {}
-            Tok::Ident(w) if BACKGROUND_WORDS.iter().any(|b| w.eq_ignore_ascii_case(b)) => {}
-            // `url()`, gradients and other images.
-            Tok::Function(_) => {
-                input.block();
+        let mut found = false;
+        for i in [0, 3] {
+            if layer[i].is_none()
+                && let Some(v) = types[i].parse(input)
+            {
+                layer[i] = Some(v);
+                found = true;
+                break;
             }
+        }
+        if found || input.try_keyword(&DROPPED_WORDS).is_some() {
+            continue;
+        }
+        let ty = &sh.longhands[0].info().ty;
+        match ty.parse(input) {
+            Some(c) if has_color && color.is_none() => color = Some(c),
             _ => return None,
         }
     }
-    Some(vec![
-        color.unwrap_or_else(|| sh.longhands[0].initial().clone()),
-    ])
+    let mut out = Vec::new();
+    if has_color {
+        out.push(color.unwrap_or_else(|| sh.longhands[0].initial().clone()));
+    }
+    for i in 0..4 {
+        let list = layers
+            .iter()
+            .map(|l| l[i].clone().unwrap_or_else(|| initial[i].clone()));
+        out.push(Value::List(list.collect()));
+    }
+    Some(out)
+}
+
+/// The type a list type lists.
+fn first(ty: &Type) -> &Type {
+    match ty {
+        Type::List(inner) => inner,
+        other => other,
+    }
+}
+
+/// The first value of a list.
+fn first_value(v: &Value) -> Value {
+    match v {
+        Value::List(l) if !l.is_empty() => l[0].clone(),
+        other => other.clone(),
+    }
 }
 
 /// Reads `flex`: `none`, or a grow factor and maybe a shrink factor, and
@@ -503,6 +542,8 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             parts.push(text(4));
             parts.join(" ")
         }
+        // `mask` is not written back yet.
+        Split::Background if sh.longhands.len() == 4 => return None,
         Split::Background => text(0),
         Split::Animation => animation_text(sh, values, computed)?,
         Split::Place if same_text(sh, values) => text(0),

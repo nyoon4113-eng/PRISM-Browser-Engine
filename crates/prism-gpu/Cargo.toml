@@ -9,9 +9,14 @@ authors.workspace = true
 [dependencies]
 pollster = "0.4"
 prism-css = { path = "../prism-css" }
+prism-image = { path = "../prism-image" }
 prism-paint = { path = "../prism-paint" }
 prism-text = { path = "../prism-text" }
 vello = "0.5"
+# Draws tiles on the processor where that is faster (see src/cpu.rs).
+# Pinned: this is the release that shares vello 0.5's shape and colour
+# types, so the same painter draws for both.
+vello_cpu = "=0.0.2"
 
 # vello leaves wgpu's DirectX 12 backend to its users; turn it on, since
 # PRISM draws with it on Windows.

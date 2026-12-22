@@ -2,43 +2,43 @@
   "speed": 1.69,
   "pages": {
     "bbc-news": {
-      "content": 0.142,
+      "content": 0.9226,
       "ms": 49.3
     },
     "books-shop": {
-      "content": 0.3516,
+      "content": 0.978,
       "ms": 26.32
     },
     "github": {
-      "content": 0.0,
+      "content": 0.9916,
       "ms": 87.4
     },
     "hacker-news": {
-      "content": 0.105,
+      "content": 0.9954,
       "ms": 33.5
     },
     "lobsters": {
-      "content": 0.05,
+      "content": 0.9931,
       "ms": 27.2
     },
     "mdn": {
-      "content": 0.007,
+      "content": 0.6754,
       "ms": 29.3
     },
     "python-org": {
-      "content": 0.317,
+      "content": 0.991,
       "ms": 43.9
     },
     "rust-blog": {
-      "content": 0.268,
+      "content": 0.9997,
       "ms": 38.9
     },
     "rust-book": {
-      "content": 0.032,
+      "content": 0.9603,
       "ms": 19.2
     },
     "wikipedia": {
-      "content": 0.07,
+      "content": 0.8411,
       "ms": 64.9
     }
   }

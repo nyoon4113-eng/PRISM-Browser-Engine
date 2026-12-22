@@ -93,6 +93,15 @@ impl Atlas {
         (s as u32, (old != EMPTY).then_some(old))
     }
 
+    /// Lets go of tile `t`'s slot, if it has one, so its old pixels are
+    /// no longer shown.
+    pub fn release(&mut self, t: u32) {
+        if let Some(s) = self.slot_of.remove(&t) {
+            self.owner[s as usize] = EMPTY;
+            self.used[s as usize] = 0;
+        }
+    }
+
     /// Where slot `s` is: x and y in pixels, and its layer.
     pub fn origin(&self, s: u32) -> [u32; 3] {
         let per_layer = self.per_row * self.per_row;

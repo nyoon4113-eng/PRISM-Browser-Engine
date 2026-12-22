@@ -57,6 +57,15 @@ impl Color {
                     "hsl" | "hsla" => Color::Rgba(hsl(&mut args)?),
                     "hwb" => Color::Rgba(hwb(&mut args)?),
                     "color-mix" => mix(&mut args)?,
+                    // PRISM shows pages in light colors: the first of the two.
+                    "light-dark" => {
+                        let light = Color::parse(&mut args)?;
+                        if !matches!(args.next(), Some(Tok::Comma)) {
+                            return None;
+                        }
+                        Color::parse(&mut args)?;
+                        light
+                    }
                     "color" => {
                         let Tok::Ident(name) = args.next()? else {
                             return None;
@@ -71,6 +80,16 @@ impl Color {
             }
             _ => None,
         })
+    }
+
+    /// Reads a color written on its own, like an SVG `fill="#c00"`
+    /// attribute, with `currentcolor` as `current`. `None` if it is not
+    /// a color.
+    pub fn read(text: &str, current: Color) -> Option<Color> {
+        let toks = crate::tokens::tokenize(text.trim());
+        let mut input = Input::new(&toks);
+        let color = Color::parse(&mut input).filter(|_| input.at_end())?;
+        Some(color.resolve(current))
     }
 
     /// The computed color: names become numbers, and `currentcolor`

@@ -103,7 +103,7 @@ fn main() {
             "border" => 12,
             "sides" => 6,
             "font" => 5,
-            "background" => 1,
+            "background" => words.len().clamp(4, 5),
             "animation" => 8,
             "area" => 4,
             "template" => 3,
@@ -257,9 +257,11 @@ fn value_type(words: &[&str]) -> String {
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
         | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "areas"
         | "easing" | "transform" | "translate" | "rotate" | "scale" | "origin" | "names"
-        | "count" | "ratio" | "clip" | "content" | "intrinsic" => {
+        | "count" | "ratio" | "shadow" | "image" | "repeat" | "clip" | "content" | "intrinsic" => {
             format!("Type::{}", camel(words[0]))
         }
+        "position" => format!("Type::Position {{ three: {} }}", switch("three")),
+        "bg-size" => "Type::BgSize".into(),
         other => panic!("unknown value type {other}"),
     }
 }
