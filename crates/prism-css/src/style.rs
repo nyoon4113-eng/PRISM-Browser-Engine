@@ -12,14 +12,18 @@ use crate::values::{Cx, Family, Unit, Value, Wide, num};
 use crate::vars::{self, Custom, Customs};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Every property's computed value for one element. Many elements can
 /// share one record; the Tiny DOM's style column says which record each
 /// node uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputedStyle {
-    pub(crate) values: [Value; COUNT],
+    /// The first [`COMMON`] properties.
+    values: [Value; COMMON],
+    /// The rest, which few elements set: those that leave them all at
+    /// their initial values share [`INITIAL_RARE`].
+    rare: Arc<Rare>,
     /// Whether a property that is not inherited took its parent's value
     /// through `inherit`. If so, a change to the parent's not-inherited
     /// values must restyle this element too.
@@ -38,12 +42,43 @@ pub struct ComputedStyle {
     was_inline: bool,
 }
 
+/// How many properties every record holds itself. The rows of
+/// `properties.txt` from `grid-template-columns` on, all of them not
+/// inherited, are kept apart.
+const COMMON: usize = Prop::GridTemplateColumns as usize;
+
+type Rare = [Value; COUNT - COMMON];
+
+/// The computed initial values of the rare properties. None of them
+/// depends on the element or the page.
+static INITIAL_RARE: LazyLock<Arc<Rare>> = LazyLock::new(|| {
+    let specified = ComputedStyle::specified();
+    let cx = Cx {
+        parent: &specified,
+        parent_font_size: 16.0,
+        font_size: 16.0,
+        root_font_size: 16.0,
+        viewport: (0.0, 0.0),
+        container: (f32::NAN, f32::NAN),
+        color: Color::BLACK,
+        keyframes: &Map::default(),
+    };
+    Arc::new(std::array::from_fn(|i| {
+        let prop = Prop::ALL[COMMON + i];
+        prop.info().ty.compute(prop.initial(), &cx)
+    }))
+});
+
 /// [`ComputedStyle`]'s word when its font size comes from no size word.
 const NO_WORD: u8 = u8::MAX;
 
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.values.hash(h);
+        // Records with only initial values always share the one block.
+        if !Arc::ptr_eq(&self.rare, &INITIAL_RARE) {
+            self.rare.hash(h);
+        }
     }
 }
 
@@ -74,8 +109,12 @@ impl ComputedStyle {
         self.was_inline
     }
 
+    #[inline]
     pub fn get(&self, prop: Prop) -> &Value {
-        &self.values[prop as usize]
+        match (prop as usize).checked_sub(COMMON) {
+            None => &self.values[prop as usize],
+            Some(i) => &self.rare[i],
+        }
     }
 
     /// A property's computed value as CSS text, like `16px`.
@@ -121,16 +160,24 @@ impl ComputedStyle {
         }
     }
 
-    /// The style the root element inherits from: every initial value.
-    pub(crate) fn initial(env: &Env) -> ComputedStyle {
-        let specified = ComputedStyle {
+    /// Every initial value as `properties.txt` has it.
+    fn specified() -> ComputedStyle {
+        ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
+            rare: Arc::new(std::array::from_fn(|i| {
+                Prop::ALL[COMMON + i].initial().clone()
+            })),
             borrows_parent: false,
             customs: None,
             word: NO_WORD,
             word_scale: 0,
             was_inline: false,
-        };
+        }
+    }
+
+    /// The style the root element inherits from: every initial value.
+    pub(crate) fn initial(env: &Env) -> ComputedStyle {
+        let specified = ComputedStyle::specified();
         let cx = Cx {
             parent: &specified,
             parent_font_size: 16.0,
@@ -146,6 +193,7 @@ impl ComputedStyle {
                 let prop = Prop::ALL[i];
                 prop.info().ty.compute(prop.initial(), &cx)
             }),
+            rare: INITIAL_RARE.clone(),
             borrows_parent: false,
             customs: None,
             word: MEDIUM,
@@ -180,7 +228,7 @@ impl ComputedStyle {
         style.borrows_parent = false;
         style.customs = Customs::compute(parent.customs.as_ref(), customs, &env.registered);
         let unset = Value::Wide(Wide::Unset);
-        for prop in Prop::ALL {
+        for &prop in &Prop::ALL[..COMMON] {
             let i = prop as usize;
             let info = prop.info();
             // A value with var() in it is read now; one that doesn't read
@@ -243,8 +291,50 @@ impl ComputedStyle {
                 _ => {}
             }
         }
+        style.compute_rare(declared_all, parent, env, &cx);
         style.fix_up(root, parent.lays_out_items());
         style
+    }
+
+    /// Works out the rare properties, which all start at their initial
+    /// values.
+    fn compute_rare(
+        &mut self,
+        declared_all: &[Option<&Value>; COUNT],
+        parent: &ComputedStyle,
+        env: &Env,
+        cx: &Cx,
+    ) {
+        self.rare = INITIAL_RARE.clone();
+        if declared_all[COMMON..].iter().all(Option::is_none) {
+            return;
+        }
+        let mut rare = Rare::clone(&self.rare);
+        for (i, declared) in declared_all[COMMON..].iter().enumerate() {
+            let Some(mut value) = *declared else {
+                continue;
+            };
+            let prop = Prop::ALL[COMMON + i];
+            let read;
+            if let Value::Pending(p) = value {
+                read = vars::resolve(p, prop, self.customs.as_deref(), &env.registered);
+                match &read {
+                    Some(v) => value = v,
+                    None => continue,
+                }
+            }
+            match value {
+                Value::Wide(Wide::Inherit) => {
+                    self.borrows_parent = true;
+                    rare[i] = parent.rare[i].clone();
+                }
+                Value::Wide(_) => {}
+                value => rare[i] = prop.info().ty.compute(value, cx),
+            }
+        }
+        if rare != **INITIAL_RARE {
+            self.rare = Arc::new(rare);
+        }
     }
 
     /// Whether children of this box are flex or grid items, which are

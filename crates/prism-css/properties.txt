@@ -7,6 +7,9 @@
 # The build script (build.rs) turns this table into Rust code, so adding a
 # property is one new row. Rows are worked out in this order, so font-size
 # and color come first: em units and currentcolor in later rows need them.
+# The rows from grid-template-columns on must not be inherited: they are the
+# rare ones, kept in a block that elements which set none of them share, so
+# a new one there costs next to no memory (see COMMON in src/style.rs).
 #
 # Value types (see src/values.rs):
 #   keywords a b c            one of the listed words

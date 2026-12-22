@@ -147,7 +147,7 @@ fn main() {
     for (long, prop) in longs.iter().zip(&props) {
         writeln!(
             out,
-            "    /// The computed `{}`.\n    pub fn {}(&self) -> &Value {{\n        &self.values[Prop::{prop} as usize]\n    }}",
+            "    /// The computed `{}`.\n    pub fn {}(&self) -> &Value {{\n        self.get(Prop::{prop})\n    }}",
             long.name,
             long.name.trim_start_matches('-').replace('-', "_")
         )

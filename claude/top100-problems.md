@@ -127,10 +127,10 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 
 ## Limits to keep in mind
 
-- **Style memory:** every new CSS longhand costs about 0.33% style memory (one 24-byte value in
-  each of about 205 style records). The branch is at +4.94% of the 5% limit, so a new property
-  needs an old one folded in (10ao folded `contain-intrinsic-width` and `-height` into one and
-  dropped `text-wrap`).
+- **Style memory:** an inherited or common longhand costs about 0.33% style memory (one 24-byte value
+  in each of about 205 style records). A rare one that is not inherited costs next to nothing when
+  its row in `properties.txt` comes after `grid-template-columns` (10bn). The branch is 12% under
+  main's baseline since then.
 - **Tried and dropped** (each lost more pages than it gained): sizing unloaded images from their
   `width` and `height` attributes; clipping alt boxes; making `pointer` and `hover` media queries say `none`
   (helps Tumblr and Opera, but contradicts the test `media_queries_test_the_window`; Nathan's call).
@@ -139,7 +139,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 
 | Problem | Pages | Note |
 |---|---|---|
-| Images Chrome loaded and PRISM did not | duckdns, wordpress.org, Apple | not a layout fault |
+| `data:` images, which Chrome loads and the check gives PRISM no size for | Apple, Amazon | not a layout fault |
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
 | A subgrid's items counting toward its parent's columns | workers.dev | rows done (10bl) |
