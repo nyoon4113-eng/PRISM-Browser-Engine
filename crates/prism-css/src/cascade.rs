@@ -128,17 +128,17 @@ impl Cascade {
             for (name, initial, inherits) in sheet.properties {
                 c.registered.insert(name, initial, inherits);
             }
-            for rule in sheet.rules {
+            for rule in sheet.rules.iter() {
                 let rank = match rule.layer {
                     UNLAYERED => TOP,
                     l => ranks[l as usize],
                 };
-                for selector in rule.selectors {
+                for selector in &rule.selectors {
                     order += 1;
                     if !selector.never {
                         let key =
                             u64::from(rank) << 56 | u64::from(selector.packed()) << 32 | order;
-                        c.add(selector, rule.decls.clone(), author, key);
+                        c.add(selector.clone(), rule.decls.clone(), author, key);
                         if let Some(q) = &rule.container {
                             c.has_container = true;
                             c.entries.last_mut().expect("just added").container = Some(q.clone());
