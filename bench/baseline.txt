@@ -4,7 +4,7 @@
 
 # Correctness: tests passed. Must not drop.
 score chrome.pages.match 7
-score css.wpt.pass 3275
+score css.wpt.pass 3742
 score layout.CSS2/normal-flow.pass 14
 score layout.css-align.pass 95
 score layout.css-flexbox.pass 1440
@@ -54,7 +54,7 @@ memory mem.list 928796
 # Shown, never checked: totals, timings, page heights.
 info chrome.pages 7
 info top100.pages 100
-info css.wpt.checks 3477
+info css.wpt.checks 4318
 info layout.wpt.tests 5380
 info html5lib.total 1973
 info htmlcheck.cases 20000
