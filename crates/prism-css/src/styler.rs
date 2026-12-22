@@ -504,8 +504,7 @@ impl Styler {
                 (&style, hash),
                 &filter,
                 &mut cache,
-                &mut tested,
-                &mut Vec::new(),
+                (&mut tested, &mut Vec::new()),
             );
             filter = filter_of(&filter, el, dom, &st.cascade, &mut cache.names);
         }
@@ -763,8 +762,7 @@ impl Worker {
                     parent,
                     ancestors,
                     &mut self.cache,
-                    &mut self.tested,
-                    &mut hits,
+                    (&mut self.tested, &mut hits),
                 );
                 let pseudos = st.pseudos_of((&style, hash), hits, &mut self.cache);
                 if self.recent.len() == SHARE_CANDIDATES {
@@ -1032,8 +1030,7 @@ impl State {
         (parent_style, parent_hash): (&Arc<ComputedStyle>, u64),
         ancestors: &Bloom,
         cache: &mut Cache,
-        tested: &mut Vec<(u32, bool)>,
-        pseudos: &mut Vec<u32>,
+        (tested, pseudos): (&mut Vec<(u32, bool)>, &mut Vec<u32>),
     ) -> (Arc<ComputedStyle>, u64) {
         let parent = dom.parent(el).expect("styled elements are in the page");
         let root = dom.kind(parent) == NodeKind::Document;
