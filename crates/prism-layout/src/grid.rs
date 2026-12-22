@@ -739,22 +739,65 @@ struct Ask {
 }
 
 /// What each item asks of the columns it spans. `base` is the width
-/// percentages are of (NaN if not known).
+/// percentages are of (NaN if not known). A subgrid asks what its own items
+/// do, each of the columns it is in, with the subgrid's edges for those next
+/// to them (CSS Grid 2, section 9).
 fn col_asks(cx: &Cx, v: &View, areas: &[Area], defs: &[Def], gap: f32, base: f32) -> Vec<Ask> {
-    areas
-        .iter()
-        .map(|a| {
-            let min = contribution(cx, v, a.item, false);
-            Ask {
-                at: a.col,
-                span: a.cols,
-                least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
-                min,
-                max: contribution(cx, v, a.item, true),
-                scrolls: scrolls_with_auto_min(cx, a.item, 0),
+    let mut out = Vec::with_capacity(areas.len());
+    for a in areas {
+        let is_sub = |axis: &Option<Arc<Grid>>| matches!(axis.as_deref(), Some(Grid::Subgrid));
+        let s = cx.style(a.item);
+        if cx.kind(a.item) == Kind::Grid && is_sub(&s.grid_columns) {
+            let sub = Subgrid {
+                cols: Some(vec![[0.0; 2]; a.cols as usize]),
+                rows: if is_sub(&s.grid_rows) { a.rows } else { 0 },
+            };
+            let (inner, ..) = place(cx, a.item, [f32::NAN; 2], f32::NAN, None, Some(sub));
+            // Items past its edges, in tracks a subgrid does not have.
+            let held = inner.iter().filter(|i| i.col + i.cols <= a.cols);
+            let held: Vec<Area> = held.copied().collect();
+            if !held.is_empty() {
+                let own = &defs[a.col as usize..(a.col + a.cols) as usize];
+                let first = out.len();
+                out.extend(col_asks(cx, v, &held, own, gap, base));
+                let px = |lp: Option<Lp>| lp.map_or(0.0, |l| l.px);
+                let edge = |i: usize| px(s.margin[i]) + s.border[i] + s.padding[i].px;
+                let gaps = gap_change(
+                    s.column_gap,
+                    cx.style(cx.boxes.get(a.item).parent).column_gap,
+                );
+                for ask in &mut out[first..] {
+                    widen(ask, a.cols, [edge(3), edge(1)], gaps);
+                    ask.at += a.col;
+                }
+                continue;
             }
-        })
-        .collect()
+        }
+        let min = contribution(cx, v, a.item, false);
+        out.push(Ask {
+            at: a.col,
+            span: a.cols,
+            least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
+            min,
+            max: contribution(cx, v, a.item, true),
+            scrolls: scrolls_with_auto_min(cx, a.item, 0),
+        });
+    }
+    out
+}
+
+/// Adds to what an item of a subgrid across `n` tracks asks of them, counted
+/// from the subgrid's first: the subgrid's `edges` where the item is next to
+/// them, else half of the difference in gaps.
+fn widen(ask: &mut Ask, n: u32, edges: [f32; 2], gaps: f32) {
+    let start = if ask.at == 0 { edges[0] } else { gaps / 2.0 };
+    let end = match ask.at + ask.span == n {
+        true => edges[1],
+        false => gaps / 2.0,
+    };
+    for size in [&mut ask.least, &mut ask.min, &mut ask.max] {
+        *size += start + end;
+    }
 }
 
 fn scrolls_with_auto_min(cx: &Cx, item: u32, axis: usize) -> bool {
@@ -1270,17 +1313,16 @@ fn subgrid_asks(cx: &Cx, v: &View, b: u32, at: u32, rows: u32, out: &mut Vec<Ask
         cx.style(b).row_gap,
         cx.style(cx.boxes.get(b).parent).row_gap,
     );
-    let [top, bottom] = edges(v, b, 1);
     for a in &d.areas {
         let row = a.row.min(rows - 1);
         let span = a.rows.min(rows - row);
         let first = out.len();
         match has_subgrid_rows(cx, a.item) {
-            true => subgrid_asks(cx, v, a.item, at + row, span, out),
+            true => subgrid_asks(cx, v, a.item, row, span, out),
             false => {
                 let h = v.get(a.item).outer_h();
                 out.push(Ask {
-                    at: at + row,
+                    at: row,
                     span,
                     least: h,
                     min: h,
@@ -1290,14 +1332,8 @@ fn subgrid_asks(cx: &Cx, v: &View, b: u32, at: u32, rows: u32, out: &mut Vec<Ask
             }
         }
         for ask in &mut out[first..] {
-            let start = if ask.at == at { top } else { gaps / 2.0 };
-            let end = match ask.at + ask.span == at + rows {
-                true => bottom,
-                false => gaps / 2.0,
-            };
-            for size in [&mut ask.least, &mut ask.min, &mut ask.max] {
-                *size += start + end;
-            }
+            widen(ask, rows, edges(v, b, 1), gaps);
+            ask.at += at;
         }
     }
 }

@@ -2127,3 +2127,25 @@ fn text_wrap_evens_out_lines() {
     assert_eq!(lay("pretty", "aa bb cc dddd"), [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(lay("balance", "aa bb cc dddd"), [0.0, 0.0, 1.0, 1.0]);
 }
+
+#[test]
+fn a_subgrids_items_size_its_parents_columns() {
+    // Mozilla's article list: each row is a subgrid in a subgrid, and the
+    // columns are as wide as the widest cell of any row.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px}\
+         .s{display:grid;grid-template-columns:subgrid;grid-column:1/-1}</style>\
+         <div style='display:grid;grid-template-columns:max-content max-content 1fr;width:300px'>\
+         <div class=s><div class=s style='padding-left:7px'><i id=a>aa</i><i id=b>bbbbb</i><i>c</i></div></div>\
+         <div class=s><i>aaaa</i><i>bb</i><i id=c>c</i></div></div>",
+        false,
+    );
+    let across = |sel| {
+        let [x, _, w, _] = rect(&dom, &page, sel);
+        [x, w]
+    };
+    // 40px for `aaaa`, not the 27px of the padded `aa`.
+    assert_eq!(across("#a"), [7.0, 33.0]);
+    assert_eq!(across("#b"), [40.0, 50.0]);
+    assert_eq!(across("#c"), [90.0, 210.0]);
+}
