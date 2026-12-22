@@ -1141,8 +1141,9 @@ fn small_large_dynamic_and_container_units_are_viewport_units() {
     assert_eq!(get(&dom, &styler, "a", "max-width"), "100px");
     assert_eq!(get(&dom, &styler, "b", "height"), "428px");
     assert_eq!(get(&dom, &styler, "b", "width"), "50px");
-    // `lh` is a line height, not a viewport unit; PRISM does not read it.
-    assert_eq!(get(&dom, &styler, "b", "margin-top"), "0px");
+    // `lh` is a line height, not a viewport unit: 1.15 times the font size
+    // when it is `normal`.
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "36.8px");
 }
 
 #[test]
@@ -1150,7 +1151,8 @@ fn lengths_round_to_steps_and_count_line_heights() {
     // Apple's footer links pad themselves out to 24px: `max(round(up,
     // calc(24px - 1lh) / 2, 1px), 0px)`.
     let width = |value: &str| {
-        let html = format!("<p style='font-size: 12px; line-height: 17px; width: {value}'>x</p>");
+        let html =
+            format!("<p id=p style='font-size: 12px; line-height: 17px; width: {value}'>x</p>");
         let (dom, styler) = page(&html);
         get(&dom, &styler, "p", "width")
     };
