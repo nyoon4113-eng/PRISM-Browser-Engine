@@ -138,7 +138,8 @@ impl Engine {
     pub fn load(&mut self, html: &str) {
         let sources = {
             let mut doc = self.doc.borrow_mut();
-            doc.dom = Dom::from_html(html);
+            // Where scripts run, a page's `<noscript>` parts do not show.
+            doc.dom = Dom::from_html_scripting(html, self.make_script.is_some());
             doc.styler = styler(self.beams, &self.shaper);
             doc.page = None;
             doc.console.clear();

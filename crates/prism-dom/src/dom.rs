@@ -122,6 +122,9 @@ pub struct Dom {
     /// The page had no `<!DOCTYPE>`, so it is drawn the old way (quirks
     /// mode).
     quirks: bool,
+    /// Read as a browser with scripts on does (see
+    /// [`Dom::from_html_scripting`]).
+    scripting: bool,
     /// Rare things, in side tables sorted by node so a lookup is a binary
     /// search, and pages without them pay nothing: SVG and MathML
     /// elements, each `<template>`'s contents, and the doctype's public
@@ -156,6 +159,7 @@ impl Dom {
             dirty: Vec::new(),
             changed: Vec::new(),
             quirks: false,
+            scripting: false,
             foreign: Vec::new(),
             templates: Vec::new(),
             doctype_ids: Vec::new(),
@@ -193,6 +197,16 @@ impl Dom {
     /// (quirks mode).
     pub fn quirks(&self) -> bool {
         self.quirks
+    }
+
+    /// Whether the page was read with scripts on, so `<noscript>` is not
+    /// shown.
+    pub fn scripting(&self) -> bool {
+        self.scripting
+    }
+
+    pub(crate) fn set_scripting(&mut self, scripting: bool) {
+        self.scripting = scripting;
     }
 
     pub fn set_quirks(&mut self, quirks: bool) {
@@ -454,10 +468,15 @@ impl Dom {
         node
     }
 
+    /// A fragment: a holder for nodes that are outside the page.
+    pub fn create_fragment(&mut self) -> NodeId {
+        self.add(NodeKind::Fragment, "#document-fragment")
+    }
+
     /// A `<template>` element, with an empty fragment for its contents.
     pub fn create_template(&mut self, namespace: Namespace) -> NodeId {
         let node = self.create_element_ns("template", namespace);
-        let content = self.add(NodeKind::Fragment, "#document-fragment");
+        let content = self.create_fragment();
         self.templates.push((node, content));
         node
     }
@@ -490,6 +509,26 @@ impl Dom {
 
     pub fn set_attr(&mut self, node: NodeId, name: &str, value: &str) {
         self.put_attr(node, name, value);
+        self.mark(node, Edit::Attr);
+    }
+
+    /// Takes the attribute `name` away, if `node` has it.
+    pub fn remove_attr(&mut self, node: NodeId, name: &str) {
+        let Some(atom) = self.words.find(name) else {
+            return;
+        };
+        let (start, len) = self.attrs[node.index()];
+        let run = start as usize..(start + len) as usize;
+        let Some(at) = self.attr_list[run.clone()].iter().position(|a| a.0 == atom) else {
+            return;
+        };
+        self.attr_list[run].copy_within(at + 1.., at);
+        self.attrs[node.index()].1 -= 1;
+        match name {
+            "id" => self.ids[node.index()] = None,
+            "class" => self.classes[node.index()] = (0, 0),
+            _ => {}
+        }
         self.mark(node, Edit::Attr);
     }
 

@@ -625,6 +625,11 @@ impl Declarations {
         Declarations(declarations(&tokenize(text)))
     }
 
+    /// Whether nothing in the text was a declaration PRISM knows.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// A property's value as CSS text, like `getPropertyValue` in a
     /// browser: empty if it is not set, or if a shorthand cannot say it.
     pub fn value(&self, name: &str) -> String {

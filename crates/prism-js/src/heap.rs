@@ -94,8 +94,8 @@ pub(crate) enum Kind {
     Scope {
         parent: Value,
     },
-    /// An opaque DOM node handle; see [`crate::host`].
-    Node(u32),
+    /// A DOM node, or one view of it (see [`crate::node`]).
+    Node(u32, crate::node::View),
     /// A number, string or boolean wrapped in an object (`new Number(1)`).
     Boxed(Value),
 }
@@ -426,7 +426,7 @@ impl Heap {
                     Kind::Array(e) => work.extend_from_slice(e),
                     Kind::Closure { env, this, .. } => work.extend([*env, *this]),
                     Kind::Scope { parent } | Kind::Boxed(parent) => work.push(*parent),
-                    Kind::Plain | Kind::Native(_) | Kind::Node(_) => {}
+                    Kind::Plain | Kind::Native(_) | Kind::Node(..) => {}
                 }
             }
         }

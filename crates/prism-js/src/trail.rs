@@ -16,6 +16,7 @@
 //! three bytes.
 
 use crate::engine::Engine;
+use crate::host::Answer;
 
 /// How much Light Trail records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,16 +44,14 @@ pub enum Event {
     /// The host answered a layout question about `node`. Replay feeds the
     /// same answers back, so a run that reads layout still repeats.
     /// `answer` is the number's bits (`f64::to_bits`), so events compare exactly.
-    /// With `node` [`LOOKUP`], it is the answer to a `document.getElementById`
-    /// lookup instead: the node found, or -1.
     Refract { node: u32, answer: u64 },
+    /// The page answered a question or made a change; replay gives the same
+    /// answer back.
+    Page(Answer),
 }
 
-/// The `node` of a [`Event::Refract`] that answers an element lookup.
-pub const LOOKUP: u32 = u32::MAX;
-
 const MAGIC: &[u8; 8] = b"PRISMTRL";
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 
 /// The recorder.
 pub(crate) struct Trail {
@@ -121,6 +120,38 @@ impl Trail {
                 head(4, node, b);
                 b.extend(answer.to_le_bytes());
             }
+            // The kind of answer takes the function's place.
+            Event::Page(answer) => {
+                let text = |b: &mut Vec<u8>, s: &str| {
+                    put(b, s.len() as u64);
+                    b.extend(s.as_bytes());
+                };
+                match answer {
+                    Answer::Nothing => head(6, 0, b),
+                    Answer::Number(n) => {
+                        head(6, 1, b);
+                        put(b, n as u64);
+                    }
+                    Answer::Text(s) => {
+                        head(6, 2, b);
+                        text(b, &s);
+                    }
+                    Answer::Node(n) => {
+                        head(6, 3, b);
+                        put(b, n as u64);
+                    }
+                    Answer::Nodes(list) => {
+                        head(6, 4, b);
+                        put(b, list.len() as u64);
+                        list.iter().for_each(|&n| put(b, n as u64));
+                    }
+                    Answer::Error(name, what) => {
+                        head(6, 5, b);
+                        text(b, &name);
+                        text(b, &what);
+                    }
+                }
+            }
         }
     }
 }
@@ -153,6 +184,7 @@ pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
                     answer: u64::from_le_bytes(raw.try_into().expect("8")),
                 }
             }
+            6 => Event::Page(answer(b, &mut pos, func)?),
             _ => return Err(format!("unknown trail event {kind}")),
         });
         if let Some(Event::Enter { func, .. }) = out.last() {
@@ -160,6 +192,29 @@ pub fn decode(b: &[u8]) -> Result<Vec<Event>, String> {
         }
     }
     Ok(out)
+}
+
+/// Reads one answer of the page, of the kind numbered `kind`.
+fn answer(b: &[u8], pos: &mut usize, kind: u32) -> Result<Answer, String> {
+    let text = |pos: &mut usize| {
+        let len = get(b, pos)? as usize;
+        let end = pos.checked_add(len).ok_or("the trail ends too early")?;
+        let part = b.get(*pos..end).ok_or("the trail ends too early")?.to_vec();
+        *pos = end;
+        String::from_utf8(part).map_err(|_| "the trail text is not UTF-8".to_string())
+    };
+    Ok(match kind {
+        0 => Answer::Nothing,
+        1 => Answer::Number(get(b, pos)? as u32),
+        2 => Answer::Text(text(pos)?),
+        3 => Answer::Node(get(b, pos)? as u32),
+        4 => {
+            let len = get(b, pos)?;
+            Answer::Nodes((0..len).map(|_| Ok(get(b, pos)? as u32)).collect::<Result<_, String>>()?)
+        }
+        5 => Answer::Error(text(pos)?, text(pos)?),
+        n => return Err(format!("unknown page answer {n}")),
+    })
 }
 
 /// The call stack (function ids, outermost first) after the first `n` events.
@@ -306,6 +361,12 @@ mod tests {
             Event::Colors { func: 300, slot: 5, colors: 0b101 },
             Event::Step { func: 0, pc: 70_000 },
             Event::Refract { node: 3, answer: 12.5f64.to_bits() },
+            Event::Page(Answer::Nothing),
+            Event::Page(Answer::Number(300)),
+            Event::Page(Answer::Text("a é".into())),
+            Event::Page(Answer::Node(900)),
+            Event::Page(Answer::Nodes(vec![1, 200])),
+            Event::Page(Answer::Error("A".into(), "b".into())),
             Event::Leave { func: 0 },
         ];
         for e in &events {
@@ -313,7 +374,7 @@ mod tests {
         }
         assert_eq!(decode(&t.bytes).unwrap(), events);
         assert_eq!(scrub(&events, 2), vec![0]);
-        assert_eq!(scrub(&events, 5), Vec::<u32>::new());
+        assert_eq!(scrub(&events, events.len()), Vec::<u32>::new());
         let f = TrailFile {
             level: TrailLevel::Full,
             seed: 9,

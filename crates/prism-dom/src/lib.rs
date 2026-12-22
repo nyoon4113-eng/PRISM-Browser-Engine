@@ -28,6 +28,7 @@
 //! parts of the page that changed. See [`Dom::take_changes`].
 
 mod dom;
+mod edit;
 mod foreign;
 mod html;
 mod phf;

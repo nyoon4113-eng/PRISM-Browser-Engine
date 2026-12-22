@@ -5,8 +5,9 @@
 //! PRISM JS, plugged in: each page's scripts run in a Glow engine whose
 //! host is the page's [`Window`].
 
-use crate::{Script, ScriptMaker, Window};
-use prism_js::{Engine as Js, Host, Layout, NodeId, Options, Rect};
+use crate::{Doc, Script, ScriptMaker, Window};
+use prism_dom::{Dom, Namespace, NodeId as DomId, NodeKind};
+use prism_js::{Answer, Ask, Engine as Js, Host, Layout, NodeId, Options, Rect, Step};
 
 /// Calls and loop turns a page's scripts may make in all, so a page that
 /// loops forever stops instead of holding up the engine.
@@ -60,7 +61,264 @@ impl Host for Page {
         })
     }
 
-    fn element_by_id(&mut self, id: &str) -> Option<NodeId> {
-        self.0.element_by_id(id)
+    fn page(&mut self, ask: Ask) -> Answer {
+        let mut doc = self.0.0.borrow_mut();
+        answer(&mut doc, ask).unwrap_or(Answer::Nothing)
     }
+}
+
+/// Answers one question about the page, or makes one change to it. `None`
+/// is no answer: there is no such node or value.
+fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
+    let number = |n: usize| n as u32;
+    let node = |n: DomId| Answer::Node(number(n.index()));
+    let nodes = |list: Vec<DomId>| {
+        let list = list.into_iter().map(|n| number(n.index()));
+        Answer::Nodes(list.collect())
+    };
+    let element = |dom: &Dom, n: DomId| dom.kind(n) == NodeKind::Element;
+    let bad = |selectors: &str| {
+        let what = format!("'{selectors}' is not a valid selector");
+        Answer::Error("SyntaxError".into(), what)
+    };
+    let dom = &mut doc.dom;
+    Some(match ask {
+        Ask::ById(id) => node(dom.element_by_id(id)?),
+        Ask::Select { node: n, selectors } => {
+            match prism_css::select_in(dom, dom.node_at(n)?, selectors) {
+                Some(list) => nodes(list),
+                None => bad(selectors),
+            }
+        }
+        Ask::Matches { node: n, selectors } => {
+            match prism_css::matches(dom, dom.node_at(n)?, selectors) {
+                Some(fits) => Answer::Number(fits.into()),
+                None => bad(selectors),
+            }
+        }
+        Ask::Kind(n) => Answer::Number(match dom.kind(dom.node_at(n)?) {
+            NodeKind::Element => 1,
+            NodeKind::Text => 3,
+            NodeKind::ProcessingInstruction => 7,
+            NodeKind::Comment => 8,
+            NodeKind::Document => 9,
+            NodeKind::Doctype => 10,
+            NodeKind::Fragment => 11,
+        }),
+        Ask::Name(n) => {
+            let n = dom.node_at(n)?;
+            let name = dom.name(n);
+            Answer::Text(match dom.kind(n) {
+                NodeKind::Element if dom.namespace(n) == Namespace::Html => {
+                    name.to_ascii_uppercase()
+                }
+                NodeKind::Text => "#text".into(),
+                NodeKind::Comment => "#comment".into(),
+                _ => name.into(),
+            })
+        }
+        Ask::Step {
+            node: n,
+            step,
+            elements,
+        } => {
+            let n = dom.node_at(n)?;
+            let mut at = match step {
+                Step::Parent => dom.parent(n),
+                Step::First => dom.first_child(n),
+                Step::Last => dom.last_child(n),
+                Step::Next => dom.next_sibling(n),
+                Step::Previous => dom.prev_sibling(n),
+            };
+            while let Some(m) = at.filter(|&m| elements && !element(dom, m)) {
+                at = match step {
+                    Step::First | Step::Next => dom.next_sibling(m),
+                    Step::Last | Step::Previous => dom.prev_sibling(m),
+                    Step::Parent => dom.parent(m),
+                };
+            }
+            node(at?)
+        }
+        Ask::Children { node: n, elements } => {
+            let all = dom.children(dom.node_at(n)?);
+            nodes(all.filter(|&c| !elements || element(dom, c)).collect())
+        }
+        Ask::Attr { node: n, name } => {
+            let n = dom.node_at(n).filter(|&n| element(dom, n))?;
+            Answer::Text(dom.attr(n, &attr_name(dom, n, name))?.into())
+        }
+        Ask::SetAttr {
+            node: n,
+            name,
+            value,
+        } => {
+            let n = dom.node_at(n).filter(|&n| element(dom, n))?;
+            let name = attr_name(dom, n, name);
+            if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "/>=\"'".contains(c))
+            {
+                let what = format!("'{name}' is not a valid attribute name");
+                return Some(Answer::Error("InvalidCharacterError".into(), what));
+            }
+            match value {
+                // Setting what is there already changes nothing to draw.
+                Some(value) if dom.attr(n, &name) == Some(value) => {}
+                Some(value) => dom.set_attr(n, &name, value),
+                None => dom.remove_attr(n, &name),
+            }
+            Answer::Nothing
+        }
+        Ask::Text(n) => Answer::Text(dom.text_content(dom.node_at(n)?)),
+        Ask::SetText { node: n, text } => {
+            let n = dom.node_at(n)?;
+            match dom.kind(n) {
+                NodeKind::Text | NodeKind::Comment => {
+                    if dom.name(n) != text {
+                        dom.set_text(n, text);
+                    }
+                }
+                NodeKind::Element | NodeKind::Fragment => {
+                    while let Some(c) = dom.first_child(n) {
+                        dom.remove(c);
+                    }
+                    if !text.is_empty() {
+                        let made = dom.create_text(text);
+                        dom.append(n, made);
+                    }
+                }
+                _ => {}
+            }
+            Answer::Nothing
+        }
+        Ask::Html { node: n, outer } => {
+            let n = dom.node_at(n)?;
+            Answer::Text(match outer {
+                true => dom.outer_html(n),
+                false => dom.inner_html(n),
+            })
+        }
+        Ask::Read { node: n, html } => node(dom.fragment_from_html(html, dom.node_at(n)?)),
+        Ask::Element(tag) => {
+            let tag = tag.to_ascii_lowercase();
+            let first = tag.chars().next().is_some_and(char::is_alphabetic);
+            if !first || tag.contains(|c: char| c.is_whitespace() || "/>\0".contains(c)) {
+                let what = format!("'{tag}' is not a valid element name");
+                return Some(Answer::Error("InvalidCharacterError".into(), what));
+            }
+            node(match tag.as_str() {
+                "template" => dom.create_template(Namespace::Html),
+                tag => dom.create_element(tag),
+            })
+        }
+        Ask::TextNode(text) => node(dom.create_text(text)),
+        Ask::Comment(text) => node(dom.create_comment(text)),
+        Ask::Fragment => node(dom.create_fragment()),
+        Ask::Clone { node: n, deep } => node(dom.clone_node(dom.node_at(n)?, deep)),
+        Ask::Insert {
+            node: n,
+            child,
+            before,
+        } => {
+            let (n, child) = (dom.node_at(n)?, dom.node_at(child)?);
+            let before = match before {
+                Some(b) => Some(dom.node_at(b)?),
+                None => None,
+            };
+            insert(dom, n, child, before)
+        }
+        Ask::Remove(n) => {
+            dom.remove(dom.node_at(n)?);
+            Answer::Nothing
+        }
+        Ask::Style { node: n, name } => {
+            if !prism_css::is_property(name) {
+                return None;
+            }
+            let text = dom.attr(dom.node_at(n)?, "style").unwrap_or("");
+            Answer::Text(prism_css::inline_value(text, name))
+        }
+        Ask::SetStyle {
+            node: n,
+            name,
+            value,
+            important,
+        } => {
+            let n = dom.node_at(n)?;
+            let old = dom.attr(n, "style").unwrap_or("");
+            let new = prism_css::with_inline_value(old, name, value, important)?;
+            if new != old {
+                dom.set_attr(n, "style", &new);
+            }
+            Answer::Nothing
+        }
+        Ask::Computed { node: n, name } => Answer::Text(computed(doc, n, name)?),
+    })
+}
+
+/// An attribute's name as the page keeps it: in small letters on HTML
+/// elements.
+fn attr_name(dom: &Dom, n: DomId, name: &str) -> String {
+    match dom.namespace(n) {
+        Namespace::Html => name.to_ascii_lowercase(),
+        _ => name.to_owned(),
+    }
+}
+
+/// Puts `child`, or what is in it if it is a fragment, into `to`, if the
+/// DOM standard lets it go there.
+fn insert(dom: &mut Dom, to: DomId, child: DomId, before: Option<DomId>) -> Answer {
+    let wrong = |what: &str| Answer::Error("HierarchyRequestError".into(), what.into());
+    if matches!(
+        dom.kind(to),
+        NodeKind::Text | NodeKind::Comment | NodeKind::Doctype | NodeKind::ProcessingInstruction
+    ) {
+        return wrong("this node cannot have children");
+    }
+    if matches!(dom.kind(child), NodeKind::Document | NodeKind::Doctype) {
+        return wrong("this node cannot go inside another");
+    }
+    if std::iter::successors(Some(to), |&n| dom.parent(n)).any(|n| n == child) {
+        return wrong("a node cannot go inside itself");
+    }
+    if before.is_some_and(|b| dom.parent(b) != Some(to)) {
+        let what = "the node to go before is not a child of this node";
+        return Answer::Error("NotFoundError".into(), what.into());
+    }
+    if dom.kind(child) == NodeKind::Fragment {
+        while let Some(c) = dom.first_child(child) {
+            dom.insert(to, c, before);
+        }
+    } else if dom.kind(to) == NodeKind::Document
+        && (dom.kind(child) == NodeKind::Text || dom.document_element().is_some_and(|e| e != child))
+    {
+        return wrong("a page has one top element and no text beside it");
+    } else {
+        dom.insert(to, child, before);
+    }
+    Answer::Nothing
+}
+
+/// A computed value. `width` and `height` are the box's size in pixels if
+/// it has one, as in other browsers.
+fn computed(doc: &mut Doc, n: u32, name: &str) -> Option<String> {
+    let n = doc.dom.node_at(n)?;
+    doc.lay_out();
+    let style = doc.styler.style_of(&doc.dom, n)?;
+    let size = match name {
+        "width" | "height" => doc.page.as_ref()?.out_of(n),
+        _ => None,
+    };
+    if let Some(o) = size.filter(|_| style.value("display").as_deref() != Some("inline")) {
+        let (whole, sides) = match name {
+            "width" => (o.w, [1, 3]),
+            _ => (o.h, [0, 2]),
+        };
+        let edges: f32 = match style.value("box-sizing").as_deref() {
+            Some("border-box") => 0.0,
+            _ => sides.iter().map(|&i| o.border[i] + o.padding[i]).sum(),
+        };
+        // At most three decimals, as Chrome writes them.
+        let px = f64::from((whole - edges).max(0.0));
+        return Some(format!("{}px", (px * 1000.0).round() / 1000.0));
+    }
+    style.value(name)
 }

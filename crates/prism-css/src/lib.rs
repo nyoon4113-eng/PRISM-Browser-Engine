@@ -32,6 +32,7 @@ mod color;
 mod decor;
 mod grid;
 mod hints;
+mod inline;
 mod layers;
 mod lexer;
 mod media;
@@ -50,6 +51,7 @@ pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
 pub use decor::{Extent, Gradient, Image, REACH, Shadow, Shape, Stop};
 pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
+pub use inline::{inline_value, is_property, with_inline_value};
 pub use props::{COUNT, Prop, kw};
 pub use shapes::clip_inset;
 pub use sheet::{Declarations, Sheet};
@@ -64,12 +66,26 @@ use prism_dom::{Dom, NodeId, NodeKind};
 /// page order, like `querySelectorAll`. A list that does not parse
 /// matches nothing.
 pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
-    let Some(list) = selector::parse_list(&tokens::tokenize(selectors)) else {
-        return Vec::new();
-    };
-    dom.descendants(Dom::ROOT)
-        .filter(|&n| dom.kind(n) == NodeKind::Element && list.iter().any(|s| s.matches(n, dom)))
-        .collect()
+    select_in(dom, Dom::ROOT, selectors).unwrap_or_default()
+}
+
+/// Every element inside `root` that matches, or `None` for a selector list
+/// that does not parse.
+pub fn select_in(dom: &Dom, root: NodeId, selectors: &str) -> Option<Vec<NodeId>> {
+    let list = selector::parse_list(&tokens::tokenize(selectors))?;
+    let found = dom.descendants(root).filter(|&n| fits(dom, n, &list));
+    Some(found.collect())
+}
+
+/// Whether `node` matches the selector list, or `None` for one that does
+/// not parse.
+pub fn matches(dom: &Dom, node: NodeId, selectors: &str) -> Option<bool> {
+    let list = selector::parse_list(&tokens::tokenize(selectors))?;
+    Some(fits(dom, node, &list))
+}
+
+fn fits(dom: &Dom, node: NodeId, list: &[selector::Selector]) -> bool {
+    dom.kind(node) == NodeKind::Element && list.iter().any(|s| s.matches(node, dom))
 }
 
 /// Whether a media query list, like a `<source>`'s `media`, holds for a

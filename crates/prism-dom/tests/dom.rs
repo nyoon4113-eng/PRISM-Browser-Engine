@@ -481,3 +481,48 @@ fn rules_the_html5ever_checker_found() {
         "html(head body(select(selectedcontent(option('a')))))"
     );
 }
+
+#[test]
+fn pages_are_written_as_html_and_read_back() {
+    let html = "<p class=\"a &quot;b&quot;\">1 &lt; 2 &amp;&nbsp;<br><b>x</b></p><!--c-->\
+                <script>if (1 < 2) {}</script><template><i>t</i></template>";
+    let mut dom = Dom::from_html(html);
+    let body = dom
+        .descendants(Dom::ROOT)
+        .find(|&n| dom.name(n) == "body")
+        .expect("a body");
+    assert_eq!(dom.inner_html(body), html);
+    let p = dom.first_child(body).expect("the p");
+    assert_eq!(dom.text_content(p), "1 < 2 &\u{a0}x");
+    // Reading it back into the page gives the same nodes.
+    let copy = dom.fragment_from_html(html, body);
+    assert_eq!(dom.inner_html(copy), html);
+    let twin = dom.clone_node(body, true);
+    assert_eq!(dom.outer_html(twin), format!("<body>{html}</body>"));
+    assert_eq!(dom.parent(twin), None);
+    let shallow = dom.clone_node(p, false);
+    assert_eq!(dom.outer_html(shallow), "<p class=\"a &quot;b&quot;\"></p>");
+}
+
+#[test]
+fn table_cells_are_read_where_they_belong() {
+    let mut dom = Dom::from_html("<table><tr id=r></table>");
+    let row = dom.element_by_id("r").expect("the row");
+    let made = dom.fragment_from_html("<td>1<td>2", row);
+    assert_eq!(dom.inner_html(made), "<td>1</td><td>2</td>");
+}
+
+#[test]
+fn attributes_can_be_taken_away() {
+    let mut dom = Dom::from_html("<p id=a class='x y' title=t>");
+    let p = dom.element_by_id("a").expect("the p");
+    dom.take_changes();
+    dom.remove_attr(p, "missing");
+    assert!(dom.take_changes().is_empty());
+    dom.remove_attr(p, "class");
+    dom.remove_attr(p, "id");
+    assert_eq!(dom.take_changes(), [p]);
+    assert_eq!(dom.outer_html(p), "<p title=\"t\"></p>");
+    assert_eq!((dom.id(p), dom.classes(p).count()), (None, 0));
+    assert_eq!(dom.element_by_id("a"), None);
+}

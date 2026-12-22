@@ -35,10 +35,12 @@ enum Kind {
     Frame,
     /// `svg`: its sizes as CSS lengths, and its `viewBox`'s ratio.
     Svg,
+    /// `noscript`: not shown where scripts run.
+    NoScript,
 }
 
 /// The tags that take hints, and their kinds.
-const TAGS: [(&str, Kind); 25] = [
+const TAGS: [(&str, Kind); 26] = [
     ("table", Kind::Table),
     ("td", Kind::Cell),
     ("th", Kind::Cell),
@@ -64,6 +66,7 @@ const TAGS: [(&str, Kind); 25] = [
     ("embed", Kind::Frame),
     ("object", Kind::Frame),
     ("svg", Kind::Svg),
+    ("noscript", Kind::NoScript),
 ];
 
 /// The attributes that can give hints. The cascade counts them among the
@@ -161,6 +164,7 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms, window: Window) -> String {
         }
     }
     match kind {
+        Kind::NoScript if dom.scripting() => return "display:none".to_owned(),
         Kind::Media => {
             let from = picture_source(dom, el, window).unwrap_or(el);
             return embedded(attrs(from), true);

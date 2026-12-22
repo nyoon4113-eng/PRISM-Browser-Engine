@@ -4,10 +4,10 @@
 
 //! The host interface: everything PRISM JS asks of the browser around it.
 //!
-//! It is kept narrow on purpose. The engine prints through the host,
-//! finds elements through [`Host::element_by_id`] and asks layout
-//! questions through one function, [`Host::refract`]. DOM nodes are opaque
-//! ids ([`NodeId`]); the engine never sees the DOM.
+//! It is kept narrow on purpose. The engine prints through the host, reads
+//! and changes the page through one function, [`Host::page`], and asks
+//! layout questions through another, [`Host::refract`]. DOM nodes are
+//! opaque ids ([`NodeId`]); the engine never sees the DOM.
 //!
 //! **Refraction.** When a script reads layout, like `el.offsetHeight` or
 //! `el.getBoundingClientRect()`, the answer depends on layout. Every such
@@ -17,6 +17,7 @@
 //! with anything, and tests use a fake host.
 
 use crate::engine::Engine;
+use std::collections::VecDeque;
 
 /// An opaque handle for a DOM node, chosen by the host.
 pub type NodeId = u32;
@@ -70,11 +71,143 @@ pub trait Host {
     fn print(&mut self, line: &str);
     /// Refraction: answers layout question `q` about node `node`.
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect;
-    /// `document.getElementById`: the element whose `id` is `id`. A host
-    /// without a page keeps this default and finds nothing.
-    fn element_by_id(&mut self, _id: &str) -> Option<NodeId> {
-        None
+    /// Reads or changes the page (see [`Ask`]). A host without a page
+    /// keeps this default and answers nothing.
+    fn page(&mut self, _ask: Ask) -> Answer {
+        Answer::Nothing
     }
+}
+
+/// The node number of the document itself.
+pub const DOCUMENT: NodeId = 0;
+
+/// A step from one node to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Parent,
+    First,
+    Last,
+    Next,
+    Previous,
+}
+
+/// One question about the page, or one change to it. Names of elements,
+/// attributes and CSS properties are written as HTML and CSS write them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask<'a> {
+    /// The first element whose `id` is this: a node or nothing.
+    ById(&'a str),
+    /// The elements inside `node` that match a selector list, in page
+    /// order: nodes, or an error for a selector that does not read.
+    Select {
+        node: NodeId,
+        selectors: &'a str,
+    },
+    /// Whether `node` matches a selector list: a number, 1 or 0.
+    Matches {
+        node: NodeId,
+        selectors: &'a str,
+    },
+    /// What kind of node it is: a number, as `nodeType` gives it.
+    Kind(NodeId),
+    /// An element's tag, or `#text` and the like.
+    Name(NodeId),
+    /// The nearest node that way: a node or nothing. With `elements`, the
+    /// nearest element.
+    Step {
+        node: NodeId,
+        step: Step,
+        elements: bool,
+    },
+    /// Every child: nodes. With `elements`, only elements.
+    Children {
+        node: NodeId,
+        elements: bool,
+    },
+    /// An attribute's value: text or nothing.
+    Attr {
+        node: NodeId,
+        name: &'a str,
+    },
+    /// Sets an attribute, or takes it away.
+    SetAttr {
+        node: NodeId,
+        name: &'a str,
+        value: Option<&'a str>,
+    },
+    /// All text in a node.
+    Text(NodeId),
+    SetText {
+        node: NodeId,
+        text: &'a str,
+    },
+    /// A node's contents as HTML; with `outer`, the node too.
+    Html {
+        node: NodeId,
+        outer: bool,
+    },
+    /// Reads HTML as contents for `node` into a new fragment: a node.
+    Read {
+        node: NodeId,
+        html: &'a str,
+    },
+    /// Makes a node outside the page: a node.
+    Element(&'a str),
+    TextNode(&'a str),
+    Comment(&'a str),
+    Fragment,
+    /// A copy outside the page: a node.
+    Clone {
+        node: NodeId,
+        deep: bool,
+    },
+    /// Puts `child` into `node` before `before`, or last. Nothing, or an
+    /// error if it cannot go there.
+    Insert {
+        node: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    },
+    /// Takes a node out of the page.
+    Remove(NodeId),
+    /// A property of the `style` attribute: text, or nothing if there is no
+    /// property of that name.
+    Style {
+        node: NodeId,
+        name: &'a str,
+    },
+    /// Sets one, or takes it away if `value` is empty.
+    SetStyle {
+        node: NodeId,
+        name: &'a str,
+        value: &'a str,
+        important: bool,
+    },
+    /// A property as styled and laid out: text or nothing.
+    Computed {
+        node: NodeId,
+        name: &'a str,
+    },
+}
+
+/// What the page answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Nothing,
+    Number(u32),
+    Text(String),
+    Node(NodeId),
+    Nodes(Vec<NodeId>),
+    /// It cannot be done: the error's name, like `HierarchyRequestError`,
+    /// and what was wrong.
+    Error(String, String),
+}
+
+/// Answers saved in a Light Trail, to give back in order on replay.
+#[derive(Default)]
+pub(crate) struct Replay {
+    pub layout: VecDeque<f64>,
+    pub page: VecDeque<Answer>,
 }
 
 /// A host that prints to standard output and answers every layout
@@ -113,7 +246,7 @@ impl Engine {
     pub(crate) fn layout_rect(&mut self, node: NodeId, q: Layout) -> Rect {
         let r = match &mut self.replaying {
             Some(saved) => {
-                let mut next = || saved.pop_front().unwrap_or(0.0);
+                let mut next = || saved.layout.pop_front().unwrap_or(0.0);
                 Rect { x: next(), y: next(), width: next(), height: next() }
             }
             None => self.host.refract(node, q),
@@ -138,21 +271,17 @@ impl Engine {
         }
     }
 
-    /// Asks the host for the element whose `id` is `id`. Like a layout
-    /// read, the answer goes into the Light Trail and comes back on replay.
-    pub(crate) fn element_by_id(&mut self, id: &str) -> Option<NodeId> {
-        let found = match &mut self.replaying {
-            Some(saved) => {
-                let n = saved.pop_front().unwrap_or(-1.0);
-                (n >= 0.0).then_some(n as NodeId)
-            }
-            None => self.host.element_by_id(id),
+    /// Asks the host about the page, or to change it. Like a layout read,
+    /// the answer goes into the Light Trail and comes back on replay.
+    pub(crate) fn page(&mut self, ask: Ask) -> Answer {
+        let answer = match &mut self.replaying {
+            Some(saved) => saved.page.pop_front().unwrap_or(Answer::Nothing),
+            None => self.host.page(ask),
         };
         if self.trail.on() {
-            let answer = found.map_or(-1.0, f64::from).to_bits();
-            self.trail.push(crate::trail::Event::Refract { node: crate::trail::LOOKUP, answer });
+            self.trail.push(crate::trail::Event::Page(answer.clone()));
         }
-        found
+        answer
     }
 
     /// Prints a line through the host (and into the Light Trail).

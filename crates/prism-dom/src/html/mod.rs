@@ -42,6 +42,7 @@ pub(crate) fn load(html: &str, scripting: bool) -> Dom {
     let quirks = b.quirks;
     let mut dom = b.dom;
     dom.set_quirks(quirks);
+    dom.set_scripting(scripting);
     dom.shrink();
     dom
 }
