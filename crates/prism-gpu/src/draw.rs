@@ -2,25 +2,119 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Turning display list items into a vello scene: rectangles, borders and
+//! Turning display list items into drawing: rectangles, borders and
 //! glyphs, inside the layers of their clipped, see-through and moved
-//! groups.
+//! groups. The same painter draws into a vello scene, for the graphics
+//! card, and onto the processor's canvas (see [`crate::cpu`]).
 
 use prism_css::kw::border_top_style as style;
-use prism_paint::{DisplayList, Group, ItemKind, Rgba};
+use prism_paint::{
+    Blend, BlendKind, DisplayList, Group, ItemKind, Outline, Placed, PlacedGlyph, Rgba, Seg, Shadow,
+};
 use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
-use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Cap, Point, Rect, Stroke};
-use vello::peniko::{Blob, Color, Fill, Font, Mix};
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
+use vello::peniko::{Blob, BrushRef, Color, Extend, Fill, Font, Gradient, Image, ImageFormat, Mix};
+use vello::{Glyph, Scene};
+
+/// Where a [`Painter`] draws: a vello [`Scene`], which the graphics card
+/// draws, or a [`crate::cpu::Canvas`], which the processor draws. Both
+/// take the same shapes, paints and layers.
+pub trait Canvas {
+    /// Fills `shape`, placed by `to`, with `brush`, itself placed by
+    /// `brush_to` within the shape's space.
+    fn fill<'b>(
+        &mut self,
+        rule: Fill,
+        to: Affine,
+        brush: impl Into<BrushRef<'b>>,
+        brush_to: Option<Affine>,
+        shape: &impl Shape,
+    );
+    /// Draws the line of `shape` in `color`.
+    fn stroke(&mut self, style: &Stroke, to: Affine, color: Color, shape: &impl Shape);
+    /// Draws what follows only inside `shape`, until the matching
+    /// [`Canvas::pop`].
+    fn clip(&mut self, to: Affine, shape: &impl Shape);
+    /// Draws what follows see-through by `alpha` (inside `clip`, if
+    /// given), until the matching [`Canvas::pop`].
+    fn fade(&mut self, alpha: f32, to: Affine, clip: Option<Rect>);
+    /// Closes the last layer opened.
+    fn pop(&mut self);
+    /// A rounded box blurred by `std_dev`, for shadows.
+    fn blur(&mut self, to: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64);
+    /// Draws `glyphs` of `font` at `size`, filled with `color`.
+    fn glyphs(
+        &mut self,
+        font: &Font,
+        size: f32,
+        to: Affine,
+        color: Color,
+        glyphs: impl Iterator<Item = Glyph>,
+    );
+}
+
+impl Canvas for Scene {
+    fn fill<'b>(
+        &mut self,
+        rule: Fill,
+        to: Affine,
+        brush: impl Into<BrushRef<'b>>,
+        brush_to: Option<Affine>,
+        shape: &impl Shape,
+    ) {
+        Scene::fill(self, rule, to, brush, brush_to, shape);
+    }
+
+    fn stroke(&mut self, style: &Stroke, to: Affine, color: Color, shape: &impl Shape) {
+        Scene::stroke(self, style, to, color, None, shape);
+    }
+
+    fn clip(&mut self, to: Affine, shape: &impl Shape) {
+        self.push_layer(Mix::Clip, 1.0, to, shape);
+    }
+
+    fn fade(&mut self, alpha: f32, to: Affine, clip: Option<Rect>) {
+        // A layer of everything, when it does not clip.
+        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
+        self.push_layer(Mix::Normal, alpha, to, &clip.unwrap_or(all));
+    }
+
+    fn pop(&mut self) {
+        self.pop_layer();
+    }
+
+    fn blur(&mut self, to: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64) {
+        self.draw_blurred_rounded_rect(to, rect, color, radius, std_dev);
+    }
+
+    fn glyphs(
+        &mut self,
+        font: &Font,
+        size: f32,
+        to: Affine,
+        color: Color,
+        glyphs: impl Iterator<Item = Glyph>,
+    ) {
+        self.draw_glyphs(font)
+            .font_size(size)
+            .transform(to)
+            .brush(color)
+            .draw(Fill::NonZero, glyphs);
+    }
+}
 
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
-/// identity.
+/// identity. A copy shares the fonts and pictures already loaded.
+#[derive(Clone)]
 pub struct Painter {
     fonts: Arc<FontDb>,
     loaded: HashMap<u32, Option<Font>>,
+    /// Decoded pictures, by their display-list key, kept from one frame to
+    /// the next so each is uploaded once.
+    images: HashMap<u64, Image>,
     /// The groups whose layers are open, whether each opened one, and
     /// where each one's items are drawn.
     open: Vec<(u32, bool, Affine)>,
@@ -36,6 +130,8 @@ pub struct Place {
     pub scroll: f32,
     /// Seconds into the page's animations.
     pub time: f32,
+    /// The pixels being drawn. Text far outside them is left out.
+    pub area: Rect,
 }
 
 impl Painter {
@@ -45,6 +141,7 @@ impl Painter {
         Painter {
             fonts,
             loaded: HashMap::new(),
+            images: HashMap::new(),
             open: Vec::new(),
         }
     }
@@ -53,7 +150,7 @@ impl Painter {
     /// drawn at `place`.
     pub fn draw(
         &mut self,
-        scene: &mut Scene,
+        scene: &mut impl Canvas,
         list: &DisplayList,
         items: impl IntoIterator<Item = u32>,
         place: Place,
@@ -67,11 +164,53 @@ impl Painter {
             let rect = Rect::new(x, y, x + w, y + h);
             match &item.kind {
                 ItemKind::Fill(c) => scene.fill(Fill::NonZero, to, color(*c), None, &rect),
-                ItemKind::Border {
-                    widths,
-                    colors,
-                    styles,
-                } => border(scene, to, rect, widths, colors, styles),
+                ItemKind::Border(b) => border(scene, to, rect, &b.widths, &b.colors, &b.styles),
+                ItemKind::Rounded(r) => {
+                    rounded(scene, to, rect, r.fill, &r.radii, r.border, r.border_color)
+                }
+                ItemKind::Shadow(shadow) => {
+                    let Shadow {
+                        color: c,
+                        shape,
+                        radii,
+                        blur,
+                        hole,
+                        hole_radii,
+                    } = &**shadow;
+                    scene.clip(to, &outside(rect, hole, hole_radii));
+                    let [x, y, w, h] = shape.map(f64::from);
+                    let shape = Rect::new(x, y, x + w, y + h);
+                    let radius = f64::from(radii.iter().copied().fold(0.0, f32::max));
+                    match *blur > 0.0 {
+                        // CSS blurs by a standard deviation of half the blur.
+                        true => scene.blur(to, shape, color(*c), radius, f64::from(*blur) / 2.0),
+                        false => rounded(scene, to, shape, *c, radii, 0.0, [0; 4]),
+                    }
+                    scene.pop();
+                }
+                ItemKind::Gradient(blend) => gradient(scene, to, rect, blend, &blend.radii),
+                ItemKind::Shape(shape) => outline(scene, to, shape),
+                ItemKind::Picture(placed) => {
+                    let Placed {
+                        picture,
+                        key,
+                        place,
+                        repeat,
+                    } = &**placed;
+                    let image = self.image(*key, picture);
+                    let extend = |r: bool| if r { Extend::Repeat } else { Extend::Pad };
+                    let image = image
+                        .with_x_extend(extend(repeat[0]))
+                        .with_y_extend(extend(repeat[1]));
+                    // From the picture's pixels to its first copy's place.
+                    let [px, py, pw, ph] = place.map(f64::from);
+                    let brush = Affine::translate((px, py))
+                        * Affine::scale_non_uniform(
+                            pw / f64::from(picture.width),
+                            ph / f64::from(picture.height),
+                        );
+                    scene.fill(Fill::NonZero, to, &image, Some(brush), &rect);
+                }
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -82,28 +221,44 @@ impl Painter {
                         continue;
                     };
                     let placed = &list.glyphs[glyphs.start as usize..glyphs.end as usize];
-                    scene
-                        .draw_glyphs(font)
-                        .font_size(*size)
-                        .transform(to)
-                        .brush(color(*c))
-                        .draw(
-                            Fill::NonZero,
-                            placed.iter().map(|g| vello::Glyph {
-                                id: g.id,
-                                x: g.x,
-                                y: g.y,
-                            }),
-                        );
+                    // Only the glyphs within two letters of the area: vello
+                    // makes room for every glyph it is given, and one long
+                    // line, such as a wide <pre>, can need more than a GPU
+                    // allows.
+                    let reach = f64::from(*size) * to.determinant().abs().sqrt() * 2.0;
+                    let near = place.area.inflate(reach, reach);
+                    let near = |g: &&PlacedGlyph| {
+                        near.contains(to * Point::new(f64::from(g.x), f64::from(g.y)))
+                    };
+                    let glyphs = placed.iter().filter(near).map(|g| Glyph {
+                        id: g.id,
+                        x: g.x,
+                        y: g.y,
+                    });
+                    scene.glyphs(font, *size, to, color(*c), glyphs);
                 }
             }
         }
         self.leave(scene, 0);
     }
 
+    /// The picture named `key`, made ready for vello the first time it is
+    /// drawn. Its pixels are shared, not copied, when it is drawn again.
+    fn image(&mut self, key: u64, picture: &prism_image::Picture) -> Image {
+        // Pages rarely use many pictures; start again if one does.
+        if self.images.len() > 512 {
+            self.images.clear();
+        }
+        let image = self.images.entry(key).or_insert_with(|| {
+            let pixels = Blob::from(picture.pixels.clone());
+            Image::new(pixels, ImageFormat::Rgba8, picture.width, picture.height)
+        });
+        image.clone()
+    }
+
     /// Closes the open layers that are not around `group` and opens the
     /// ones that are, from the outside in.
-    fn enter(&mut self, scene: &mut Scene, list: &DisplayList, group: u32, place: Place) {
+    fn enter(&mut self, scene: &mut impl Canvas, list: &DisplayList, group: u32, place: Place) {
         let mut chain = Vec::new();
         let mut g = group;
         while g != 0 {
@@ -144,10 +299,10 @@ impl Painter {
     }
 
     /// Closes open layers until `keep` are left.
-    fn leave(&mut self, scene: &mut Scene, keep: usize) {
+    fn leave(&mut self, scene: &mut impl Canvas, keep: usize) {
         while self.open.len() > keep {
             if let Some((_, true, _)) = self.open.pop() {
-                scene.pop_layer();
+                scene.pop();
             }
         }
     }
@@ -166,17 +321,15 @@ impl Painter {
 
 /// Opens the layer of a group, if it needs one: a clip, or see-through
 /// drawing (`opacity` below 1). Gives whether it opened one.
-fn layer(scene: &mut Scene, group: &Group, opacity: f32, to: Affine) -> bool {
+fn layer(scene: &mut impl Canvas, group: &Group, opacity: f32, to: Affine) -> bool {
     let clip = group.clip.map(|[x, y, w, h]| {
         let [x, y, w, h] = [x, y, w, h].map(f64::from);
         Rect::new(x, y, x + w, y + h)
     });
     if opacity < 1.0 {
-        // A layer of everything, when it does not clip.
-        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
-        scene.push_layer(Mix::Normal, opacity, to, &clip.unwrap_or(all));
+        scene.fade(opacity, to, clip);
     } else if let Some(clip) = clip {
-        scene.push_layer(Mix::Clip, 1.0, to, &clip);
+        scene.clip(to, &clip);
     } else {
         return false;
     }
@@ -213,8 +366,79 @@ const BANDS: [(u8, Bands); 6] = [
 
 /// Draws a border inside `rect`. Each side is the trapezoid between the
 /// outer and inner edges, so the corners meet on the diagonal.
+/// A gradient filling `rect`, with rounded corners.
+fn gradient(scene: &mut impl Canvas, to: Affine, rect: Rect, blend: &Blend, radii: &[f32; 4]) {
+    let stops: Vec<(f32, Color)> = blend.stops.iter().map(|&(at, c)| (at, color(c))).collect();
+    let extend = if blend.repeating {
+        Extend::Repeat
+    } else {
+        Extend::Pad
+    };
+    let [a, b] = blend.from.map(f64::from);
+    let [c, d] = blend.to.map(f64::from);
+    let (brush, brush_to) = match blend.kind {
+        // A unit circle, stretched to the ellipse and moved to the middle.
+        BlendKind::Radial => (
+            Gradient::new_radial((0.0, 0.0), 1.0),
+            Some(Affine::translate((a, b)) * Affine::scale_non_uniform(c.max(1e-3), d.max(1e-3))),
+        ),
+        // A sweep starts pointing right; CSS starts pointing up, so turn
+        // it back a quarter, then by the gradient's own start.
+        BlendKind::Conic => (
+            Gradient::new_sweep((0.0, 0.0), 0.0, (d * std::f64::consts::TAU) as f32),
+            Some(Affine::translate((a, b)) * Affine::rotate((c - 90.0).to_radians())),
+        ),
+        BlendKind::Linear => (Gradient::new_linear((a, b), (c, d)), None),
+    };
+    let brush = brush.with_stops(&stops[..]).with_extend(extend);
+    let [r0, r1, r2, r3] = radii.map(f64::from);
+    let shape = RoundedRect::from_rect(rect, (r0, r1, r2, r3));
+    scene.fill(Fill::NonZero, to, &brush, brush_to, &shape);
+}
+
+/// A rounded rectangle, filled, with its border drawn as the ring between
+/// its edge and the same shape `border` pixels further in.
+/// The area `rect` less the rounded box `hole`, as a path to clip to: an
+/// outer shadow only shows outside its box. The clip fills by the
+/// nonzero rule, so the hole is drawn turning the other way: built with
+/// its corners swapped left for right, then mirrored.
+fn outside(rect: Rect, hole: &[f32; 4], radii: &[f32; 4]) -> BezPath {
+    let [x, y, w, h] = hole.map(f64::from);
+    let [tl, tr, br, bl] = radii.map(f64::from);
+    let mirrored = RoundedRect::new(x, y, x + w, y + h, (tr, tl, bl, br));
+    let flip = Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x + w, 0.0]);
+    let mut path = rect.inflate(1.0, 1.0).to_path(0.1);
+    path.extend(flip * mirrored.to_path(0.1));
+    path
+}
+
+fn rounded(
+    scene: &mut impl Canvas,
+    to: Affine,
+    rect: Rect,
+    fill: Rgba,
+    radii: &[f32; 4],
+    border: f32,
+    border_color: Rgba,
+) {
+    let [a, b, c, d] = radii.map(f64::from);
+    let outer = RoundedRect::new(rect.x0, rect.y0, rect.x1, rect.y1, (a, b, c, d));
+    if fill[3] > 0 {
+        scene.fill(Fill::NonZero, to, color(fill), None, &outer);
+    }
+    let w = f64::from(border);
+    if w > 0.0 && border_color[3] > 0 {
+        let inside = rect.inset(-w);
+        let less = |r: f64| (r - w).max(0.0);
+        let inner = RoundedRect::from_rect(inside, (less(a), less(b), less(c), less(d)));
+        let mut ring = outer.to_path(0.1);
+        ring.extend(inner.path_elements(0.1));
+        scene.fill(Fill::EvenOdd, to, color(border_color), None, &ring);
+    }
+}
+
 fn border(
-    scene: &mut Scene,
+    scene: &mut impl Canvas,
     to: Affine,
     rect: Rect,
     widths: &[f32; 4],
@@ -263,9 +487,9 @@ fn border(
                     .with_dashes(0.0, [0.0, 2.0 * w]),
                 false => Stroke::new(w).with_dashes(0.0, [3.0 * w, 2.0 * w]),
             };
-            scene.push_layer(Mix::Clip, 1.0, to, &band(0.0, 1.0));
-            scene.stroke(&stroke, to, color(c), None, &line);
-            scene.pop_layer();
+            scene.clip(to, &band(0.0, 1.0));
+            scene.stroke(&stroke, to, color(c), &line);
+            scene.pop();
             continue;
         }
         let Some((_, bands)) = BANDS.iter().find(|(k, _)| *k == s) else {
@@ -301,4 +525,38 @@ fn polygon(points: &[Point]) -> BezPath {
 fn darker([r, g, b, a]: Rgba) -> Rgba {
     let d = |c: u8| (u16::from(c) * 2 / 3) as u8;
     [d(r), d(g), d(b), a]
+}
+
+/// Fills or strokes a shape from an `<svg>` picture.
+fn outline(scene: &mut impl Canvas, to: Affine, shape: &Outline) {
+    // A path must start with a move; one that does not draws nothing.
+    if !matches!(shape.segs.first(), Some(Seg::Move(_))) {
+        return;
+    }
+    let p = |[x, y]: [f32; 2]| Point::new(f64::from(x), f64::from(y));
+    let mut path = BezPath::new();
+    for seg in &shape.segs {
+        match *seg {
+            Seg::Move(a) => path.move_to(p(a)),
+            Seg::Line(a) => path.line_to(p(a)),
+            Seg::Quad(a, b) => path.quad_to(p(a), p(b)),
+            Seg::Cubic(a, b, c) => path.curve_to(p(a), p(b), p(c)),
+            Seg::Close => path.close_path(),
+        }
+    }
+    let brush = color(shape.color);
+    if shape.stroke > 0.0 {
+        let mut stroke = Stroke::new(f64::from(shape.stroke));
+        if shape.round {
+            stroke = stroke.with_caps(Cap::Round).with_join(Join::Round);
+        }
+        scene.stroke(&stroke, to, brush, &path);
+    } else {
+        let rule = if shape.even_odd {
+            Fill::EvenOdd
+        } else {
+            Fill::NonZero
+        };
+        scene.fill(rule, to, brush, None, &path);
+    }
 }

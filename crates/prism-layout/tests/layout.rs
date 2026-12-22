@@ -244,7 +244,7 @@ fn grid_right_to_left_auto_fit_and_baselines() {
 fn table_columns() {
     let (dom, page) = lay_out(
         &format!(
-            "{BASE}<table style='border-spacing:0'><tr><td id=a>xx</td><td id=b>xxxx</td></tr><tr><td id=c colspan=2>x</td></tr></table>"
+            "<!DOCTYPE html>{BASE}<table style='border-spacing:0'><tr><td id=a>xx</td><td id=b>xxxx</td></tr><tr><td id=c colspan=2>x</td></tr></table>"
         ),
         false,
     );
@@ -2148,4 +2148,51 @@ fn a_subgrids_items_size_its_parents_columns() {
     assert_eq!(across("#a"), [7.0, 33.0]);
     assert_eq!(across("#b"), [40.0, 50.0]);
     assert_eq!(across("#c"), [90.0, 210.0]);
+}
+
+#[test]
+fn centered_and_auto_margin_tables_sit_in_the_middle() {
+    // Chrome's numbers for the same boxes in a 200px body.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;width:200px;font-size:10px}table{border-spacing:0}</style>\
+         <center><table id=a width='50%'><tr><td>x</table></center>\
+         <table id=b style='margin:0 auto;width:80px'><tr><td>x</table>\
+         <table id=c style='margin-left:auto;width:80px'><tr><td>x</table>\
+         <div align=center><div id=d style='width:60px'>x</div></div>\
+         <div><div id=e style='width:60px'>x</div></div>",
+        false,
+    );
+    let left = |sel| rect(&dom, &page, sel)[0];
+    assert_eq!(
+        ["#a", "#b", "#c", "#d", "#e"].map(left),
+        [50.0, 60.0, 120.0, 70.0, 0.0]
+    );
+}
+
+#[test]
+fn a_table_in_an_old_page_starts_its_text_afresh() {
+    let width = |doctype: &str| {
+        let html = format!(
+            "{doctype}<style>body{{margin:0;font-size:10px}}table{{border-spacing:0}}\
+             td{{padding:0}}</style><table><tr><td id=a>xx</table>"
+        );
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")[2]
+    };
+    assert_eq!(width("<!DOCTYPE html>"), 20.0);
+    // Quirks mode: the table does not take the body's font size.
+    assert_eq!(width(""), 32.0);
+}
+
+#[test]
+fn a_closed_details_box_is_as_wide_as_its_summary() {
+    let (dom, page) = lay_out(
+        "<!DOCTYPE html><style>body{margin:0;font:10px/20px Arial}</style>\
+         <details id=a style='display:inline-block'><summary style='list-style:none'>ab</summary>\
+         <div style='width:300px;height:50px'>x</div></details><b id=b>c</b>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 20.0, 20.0]);
+    // Its line is the summary's, not one of the hidden text's.
+    assert_eq!(rect(&dom, &page, "#b")[0], 20.0);
 }

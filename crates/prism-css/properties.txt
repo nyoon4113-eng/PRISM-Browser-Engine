@@ -33,6 +33,14 @@
 #   intrinsic                 a width and maybe a height, each `none`, a
 #                             length, or `auto` before either
 #                             (`contain-intrinsic-size`)
+#   position [three]          where a background or mask picture sits: one
+#                             to four words and offsets; three also takes
+#                             forms like `right 10px top`
+#   bg-size                   cover, contain, or a width and a height
+#   repeat                    repeat-x, repeat-y, or one or two of repeat,
+#                             space, round and no-repeat
+#   image                     none, `url()` or a gradient
+#   shadow                    none, or one `box-shadow` shadow
 #   clip                      none, `inset()` or another shape or box
 #                             (`clip-path`)
 #   tracks, auto-tracks       grid tracks, with or without line names
@@ -118,6 +126,7 @@ text-transform      | yes | none         | keywords none capitalize uppercase lo
 overflow-wrap       | yes | normal       | keywords normal break-word anywhere
 word-break          | yes | normal       | keywords normal break-all keep-all break-word
 text-box-edge       | yes | auto         | keywords auto text cap+text cap+alphabetic ex+text ex+alphabetic text+alphabetic text+text=text
+fill                | yes | black        | color
 list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
 list-style-position | yes | outside      | keywords outside inside
 content             | no  | normal       | content
@@ -169,6 +178,19 @@ text-box-trim       | no  | none         | keywords none trim-start trim-end tri
 content-visibility  | no  | visible      | keywords visible auto hidden
 contain-intrinsic-size | no | none     | intrinsic
 clip-path           | no  | none         | clip
+background-image    | no  | none         | list image
+background-position | no  | 0% 0%        | list position three
+background-size     | no  | auto         | list bg-size
+background-repeat   | no  | repeat       | list repeat
+box-shadow          | no  | none         | list shadow
+mask-image          | no  | none         | list image
+mask-position       | no  | 0% 0%        | list position
+mask-size           | no  | auto         | list bg-size
+mask-repeat         | no  | repeat       | list repeat
+border-top-left-radius     | no | 0 | length min0 percent
+border-top-right-radius    | no | 0 | length min0 percent
+border-bottom-right-radius | no | 0 | length min0 percent
+border-bottom-left-radius  | no | 0 | length min0 percent
 transform-origin    | no  | 50% 50%      | origin
 transform-box       | no  | view-box     | keywords content-box border-box fill-box stroke-box view-box
 animation-name      | no  | none         | list names
@@ -229,12 +251,19 @@ place-content       | shorthand | place  | align-content justify-content
 place-items         | shorthand | place  | align-items justify-items
 place-self          | shorthand | place  | align-self justify-self
 font                | shorthand | font   | font-style font-weight font-size line-height font-family
-background          | shorthand | background | background-color
+background          | shorthand | background | background-color background-image background-position background-size background-repeat
+mask                | shorthand | background | mask-image mask-position mask-size mask-repeat
+border-radius       | shorthand | box4   | border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius
 text-decoration     | shorthand | any    | text-decoration-line text-decoration-thickness text-decoration-style text-decoration-color
 animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state
 
 # Older names that pages still use.
 -webkit-clip-path   | alias | clip-path
+-webkit-mask-image  | alias | mask-image
+-webkit-mask-position | alias | mask-position
+-webkit-mask-size   | alias | mask-size
+-webkit-mask-repeat | alias | mask-repeat
+-webkit-mask        | alias | mask
 grid-gap            | alias | gap
 grid-row-gap        | alias | row-gap
 grid-column-gap     | alias | column-gap

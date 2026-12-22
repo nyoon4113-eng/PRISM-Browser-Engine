@@ -58,16 +58,22 @@ impl Screen {
     }
 
     fn with(list: Arc<DisplayList>) -> Screen {
+        Screen::sized(list, SIZE)
+    }
+
+    /// A screen `size` pixels big; as wide as [`SIZE`], so [`at`] can
+    /// find its pixels.
+    fn sized(list: Arc<DisplayList>, size: [u32; 2]) -> Screen {
         let gpu = gpu();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer =
-            Renderer::new(gpu, FontDb::shared(), format, SIZE, 1.0).expect("vello starts");
+            Renderer::new(gpu, FontDb::shared(), format, size, 1.0).expect("vello starts");
         renderer.show(list);
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("screen"),
             size: wgpu::Extent3d {
-                width: SIZE[0],
-                height: SIZE[1],
+                width: size[0],
+                height: size[1],
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -229,6 +235,23 @@ fn borders_take_each_sides_color() {
 }
 
 #[test]
+fn a_shadow_shows_only_outside_its_box() {
+    let _turn = turn();
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='margin:10px;width:60px;height:20px;box-shadow:0 4px red'></div>\
+         <div style='margin:40px 10px;width:60px;height:40px;border-radius:12px;\
+         box-shadow:0 0 6px 4px blue'></div>"
+    ));
+    s.draw(0.0);
+    let p = s.pixels();
+    // The box has no background, so the page shows through it.
+    assert_pixel(&p, 40, 20, WHITE);
+    assert_pixel(&p, 40, 32, RED);
+    assert_pixel(&p, 40, 90, WHITE);
+    assert_pixel(&p, 12, 80, WHITE);
+}
+
+#[test]
 fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
     let _turn = turn();
     let mut s = Screen::with(list(
@@ -245,6 +268,48 @@ fn text_is_drawn_with_the_fonts_it_was_shaped_with() {
     };
     assert!(ink(0, 150, 0, 50) > 200, "the letters left too little ink");
     assert_eq!(ink(0, 300, 60, 200), 0, "ink below the line");
+}
+
+#[test]
+fn a_tile_left_empty_shows_the_page_background() {
+    let _turn = turn();
+    let mut s = Screen::new(&format!(
+        "{RESET}<div style='width:50px;height:50px;background:red'></div>"
+    ));
+    s.draw(0.0);
+    assert_pixel(&s.pixels(), 5, 5, RED);
+    // The box is gone: its tile now holds nothing and is not drawn, so
+    // its old pixels must not show through.
+    s.renderer.show(list(RESET, false));
+    s.draw(0.0);
+    assert_pixel(&s.pixels(), 5, 5, WHITE);
+}
+
+#[test]
+fn the_first_frame_draws_tiles_only_down_to_the_screens_edge() {
+    let _turn = turn();
+    // Blue to 280 pixels down, red below: the second row of tiles, 256
+    // to 512, shows only its top 44 pixels on a screen 300 tall.
+    let page = list(
+        &format!(
+            "{RESET}<div style='height:280px;background:blue'></div>\
+             <div style='height:300px;background:red'></div>"
+        ),
+        false,
+    );
+    let mut s = Screen::sized(page, [SIZE[0], 300]);
+    assert_eq!(s.draw(0.0), 4);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 270, BLUE);
+    assert_pixel(&p, 5, 299, RED);
+    // The next frame draws the two cut tiles whole, and then all is done.
+    assert_eq!(s.draw(0.0), 2);
+    assert_eq!(s.draw(0.0), 0);
+    // Their lower parts were drawn, not kept from the first frame.
+    assert_eq!(s.draw(200.0), 0);
+    let p = s.pixels();
+    assert_pixel(&p, 5, 70, BLUE);
+    assert_pixel(&p, 5, 290, RED);
 }
 
 #[test]

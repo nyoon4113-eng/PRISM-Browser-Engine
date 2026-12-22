@@ -10,6 +10,7 @@ authors.workspace = true
 prism-core = { path = "../prism-core" }
 prism-css = { path = "../prism-css" }
 prism-dom = { path = "../prism-dom" }
+prism-image = { path = "../prism-image" }
 prism-layout = { path = "../prism-layout" }
 
 [[bench]]

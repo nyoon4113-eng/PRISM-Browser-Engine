@@ -265,6 +265,31 @@ fn bidi_levels(text: &str, rtl: bool) -> Vec<u8> {
     info.levels.iter().map(|l| l.number()).collect()
 }
 
+/// Chrome's own rules for ASCII letters and marks next to each other,
+/// where they differ from Unicode's: web addresses and code keep together
+/// (`https://example.org/a|b`). Found by laying out every mark between
+/// letters, digits and brackets in Chrome.
+fn ascii_breaks(text: &str, at: &mut [Break]) {
+    let bytes = text.as_bytes();
+    for (i, pair) in bytes.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]];
+        let word = b.is_ascii_alphanumeric();
+        let rule = match a {
+            b'!' | b'/' | b'|' | b'}' if word => Break::No,
+            b'/' if b == b'(' => Break::No,
+            b'"' | b'#' | b'%' | b'&' | b'*' | b'+' | b'=' | b'>' | b'\\' | b'~' if b == b'(' => {
+                Break::Allowed
+            }
+            b'-' if b.is_ascii_digit() && i > 0 && bytes[i - 1].is_ascii_alphanumeric() => {
+                Break::Allowed
+            }
+            b')' if b == b'<' => Break::Allowed,
+            _ => continue,
+        };
+        at[i + 1] = rule;
+    }
+}
+
 /// For each byte offset, whether a line may break there (before the
 /// letter at that offset). `word-break` changes the rules inside its runs.
 fn break_opportunities(text: &str, runs: &[Run]) -> Vec<Break> {
@@ -275,6 +300,7 @@ fn break_opportunities(text: &str, runs: &[Run]) -> Vec<Break> {
             BreakOpportunity::Allowed => Break::Allowed,
         };
     }
+    ascii_breaks(text, &mut at);
     // A line ends at the end of the paragraph anyway; like the stand-in
     // shaper, only call it a break after a newline or a space.
     at[text.len()] = match text.chars().next_back() {
@@ -666,6 +692,17 @@ mod tests {
         assert_eq!(at[8], Break::Mandatory);
         assert_eq!(at[2], Break::No);
         assert_eq!(at[text.len()], Break::No);
+    }
+
+    #[test]
+    fn a_web_address_does_not_break_after_its_slashes() {
+        let text = "see https://en.example.org/wiki and/or 1/2";
+        let at = break_opportunities(text, &[run(0..text.len())]);
+        assert!((4..text.len()).all(|i| at[i] != Break::Allowed || text[..i].ends_with(' ')));
+        // A letter outside ASCII keeps Unicode's rule, as in Chrome.
+        let text = "aa/éé a-1";
+        let at = break_opportunities(text, &[run(0..text.len())]);
+        assert_eq!((at[3], at[10]), (Break::Allowed, Break::Allowed));
     }
 
     #[test]

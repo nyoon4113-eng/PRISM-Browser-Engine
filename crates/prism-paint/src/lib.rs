@@ -18,15 +18,27 @@
 //!    change only tiles whose fingerprint changed are drawn again, and
 //!    scrolling draws only tiles never drawn before.
 //!
+//! Box shadows and gradients are fitted to their boxes in `decor`,
+//! pictures drawn with `<svg>` in the page become outlines in `svg`, and
+//! `url(...)` backgrounds and masks are decoded and placed in `pictures`.
+//!
 //! Colors in other color spaces (`lab()`, `oklch()`, `display-p3`) become
 //! sRGB here, in [`color`].
 
 pub mod color;
+mod decor;
 mod list;
 mod motion;
+mod pictures;
+mod svg;
 mod tiles;
 
 pub use color::Rgba;
-pub use list::{DisplayList, Group, Item, ItemKind, PlacedGlyph, client_rect, intersect};
+pub use decor::{Blend, BlendKind};
+pub use list::{
+    Border, DisplayList, Group, Item, ItemKind, Placed, PlacedGlyph, Rounded, Shadow, client_rect,
+    intersect,
+};
 pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
+pub use svg::{Outline, Seg};
 pub use tiles::{TILE, Tiles};

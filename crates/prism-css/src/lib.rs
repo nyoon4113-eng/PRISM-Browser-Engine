@@ -29,8 +29,10 @@ mod anim;
 mod bloom;
 mod cascade;
 mod color;
+mod decor;
 mod grid;
 mod hints;
+mod layers;
 mod lexer;
 mod media;
 mod props;
@@ -46,6 +48,7 @@ mod vars;
 
 pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
+pub use decor::{Extent, Gradient, Image, REACH, Shadow, Shape, Stop};
 pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
 pub use shapes::clip_inset;

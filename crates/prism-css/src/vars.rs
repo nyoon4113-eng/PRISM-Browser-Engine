@@ -184,8 +184,25 @@ fn env_known(name: &str) -> bool {
 /// The tokens with every `var()` replaced, or `None` if one names a
 /// missing property and has no fallback, or the names loop.
 fn substitute(toks: &[Tok], customs: &Customs, reg: &Registered, depth: u8) -> Option<Vec<Tok>> {
+    replace(toks, customs, reg, depth).ok()
+}
+
+/// Why a `var()` has no value.
+enum Empty {
+    /// It names a missing property, or one that names a missing property.
+    Missing,
+    /// The names lead back to where they started. No fallback helps.
+    Loop,
+}
+
+fn replace(
+    toks: &[Tok],
+    customs: &Customs,
+    reg: &Registered,
+    depth: u8,
+) -> Result<Vec<Tok>, Empty> {
     if depth > DEEPEST {
-        return None;
+        return Err(Empty::Loop);
     }
     let mut out = Vec::with_capacity(toks.len());
     let mut i = 0;
@@ -199,47 +216,53 @@ fn substitute(toks: &[Tok], customs: &Customs, reg: &Registered, depth: u8) -> O
         let inner = &toks[i + 1..i + 1 + len];
         if f.eq_ignore_ascii_case("var") {
             let mut parts = inner.splitn(2, |t| matches!(t, Tok::Comma));
-            let mut head = parts.next()?.iter().filter(|t| !matches!(t, Tok::Space));
+            let mut head = parts
+                .next()
+                .ok_or(Empty::Missing)?
+                .iter()
+                .filter(|t| !matches!(t, Tok::Space));
             let (Some(Tok::Ident(name)), None) = (head.next(), head.next()) else {
-                return None;
+                return Err(Empty::Missing);
             };
             if !name.starts_with("--") {
-                return None;
+                return Err(Empty::Missing);
             }
             let value = customs.get(name).or_else(|| reg.initial(name));
             let found = match (value, parts.next()) {
-                (Some(value), _) => substitute(value, customs, reg, depth + 1)?,
-                (None, Some(fallback)) => substitute(fallback, customs, reg, depth + 1)?,
-                (None, None) => return None,
+                (Some(value), _) => replace(value, customs, reg, depth + 1)?,
+                (None, Some(fallback)) => replace(fallback, customs, reg, depth + 1)?,
+                (None, None) => return Err(Empty::Missing),
             };
             out.extend(found);
         } else if f.eq_ignore_ascii_case("env") {
             // `env(name, fallback)`: zero for the variables a window has,
             // else the fallback.
             let mut parts = inner.splitn(2, |t| matches!(t, Tok::Comma));
-            let mut head = parts.next()?.iter().filter(|t| !matches!(t, Tok::Space));
+            let mut head = parts
+                .next()
+                .ok_or(Empty::Missing)?
+                .iter()
+                .filter(|t| !matches!(t, Tok::Space));
             let (Some(Tok::Ident(name)), None) = (head.next(), head.next()) else {
-                return None;
+                return Err(Empty::Missing);
             };
             match (env_known(name), parts.next()) {
                 (true, _) => out.push(Tok::Dimension {
                     value: 0.0,
                     unit: "px".into(),
                 }),
-                (false, Some(fallback)) => {
-                    out.extend(substitute(fallback, customs, reg, depth + 1)?)
-                }
-                (false, None) => return None,
+                (false, Some(fallback)) => out.extend(replace(fallback, customs, reg, depth + 1)?),
+                (false, None) => return Err(Empty::Missing),
             }
         } else {
             // A var() can sit inside another function, like calc().
             out.push(tok.clone());
-            out.extend(substitute(inner, customs, reg, depth)?);
+            out.extend(replace(inner, customs, reg, depth)?);
             out.push(Tok::Close);
         }
         i += len + 2;
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The tokens written back as CSS text.

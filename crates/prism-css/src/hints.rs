@@ -128,6 +128,13 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms, window: Window) -> String {
     let Some(&(_, kind)) = atoms.tags.iter().find(|t| t.0 == tag) else {
         return out;
     };
+    if kind == Kind::Table && dom.quirks() {
+        // In a page with no `<!DOCTYPE>`, a table does not take these from
+        // the text around it (HTML, 15.3.11). Old pages center a table in
+        // <center>, and its text stays on the left.
+        out += "font-weight:initial;font-style:initial;font-size:initial;\
+                line-height:initial;white-space:initial;text-align:initial;";
+    }
     let words = dom.words();
     // Only attributes that can give hints, as text.
     let attrs = |n: NodeId| {

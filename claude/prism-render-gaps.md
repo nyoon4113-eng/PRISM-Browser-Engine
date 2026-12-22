@@ -33,6 +33,13 @@ no page's score may go down, and the pages a module targets should go up.
 
 ## Scores
 
+**Update, 2026-12-22 (all drawing work together in main):** average content
+match 93.7%, speed share 2.82x, score 9.6 / 10. bbc-news 92.1, books-shop
+97.8, github 99.2, hacker-news 99.5, lobsters 100, mdn 68.1, python-org 99.2,
+rust-blog 100, rust-book 96.6, wikipedia 83.7. MDN is held back by its
+declarative shadow roots, which PRISM does not read yet. The table below is
+where the work started.
+
 | Page | Content match | Pixel match | PRISM ms | Chrome ms | Chrome / PRISM |
 |---|--:|--:|--:|--:|--:|
 | bbc-news | 14.2% | 94.9% | 49.3 | 85.2 | 1.73x |
