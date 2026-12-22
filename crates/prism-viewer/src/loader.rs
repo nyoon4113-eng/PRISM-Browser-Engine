@@ -2,37 +2,53 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The loader thread: opens pages in prism-engine, with the system's fonts
-//! and PRISM JS plugged in, and hands each display list to the compositor.
-//! When the window's width changes the engine lays the page out again;
-//! only the newest request is worked on.
+//! The loader thread: opens pages, runs them through prism-engine, and
+//! sends each display list to the compositor. Fetching and layout happen
+//! here, so neither ever holds up the window or scrolling.
 
 use prism_engine::{Engine, Parts};
 use prism_gpu::Msg;
+use prism_net::{Fetcher, Url};
 use prism_text::TextShaper;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 enum Job {
-    /// Read this page, or show the welcome page.
-    Open(Option<PathBuf>),
-    /// The window's new size in CSS pixels.
+    /// Open this page, or say how to open one.
+    Open(Option<Url>),
+    /// Open the page again.
+    Reload,
+    /// Open the page before this one.
+    Back,
+    /// The mouse was clicked here on the page, in CSS pixels, with the page
+    /// scrolled down this far.
+    Click(f32, f32, f32),
+    /// The window's size in CSS pixels.
     Resize([f32; 2]),
 }
 
+/// A thread that opens pages and hands them to the compositor.
 pub struct Loader {
     tx: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Loader {
-    pub fn start(to: Sender<Msg>, viewport: [f32; 2]) -> Loader {
+    /// Starts the thread. It sends display lists to `to`, for a window
+    /// `viewport` wide and high in CSS pixels, and tells `title` what the
+    /// window should be called.
+    pub fn start(
+        to: Sender<Msg>,
+        viewport: [f32; 2],
+        title: impl Fn(String) + Send + 'static,
+    ) -> Loader {
         let (tx, rx) = channel();
         let thread = std::thread::Builder::new()
             .name("loader".into())
-            .spawn(move || run(rx, to, viewport))
+            // Deep pages need room for recursive parsing and layout.
+            .stack_size(16 << 20)
+            .spawn(move || run(&rx, &to, viewport, &title))
             .ok();
         Loader {
             tx: Some(tx),
@@ -40,8 +56,20 @@ impl Loader {
         }
     }
 
-    pub fn open(&self, page: Option<PathBuf>) {
+    pub fn open(&self, page: Option<Url>) {
         self.send(Job::Open(page));
+    }
+
+    pub fn reload(&self) {
+        self.send(Job::Reload);
+    }
+
+    pub fn back(&self) {
+        self.send(Job::Back);
+    }
+
+    pub fn click(&self, x: f32, y: f32, scroll: f32) {
+        self.send(Job::Click(x, y, scroll));
     }
 
     pub fn resize(&self, viewport: [f32; 2]) {
@@ -65,50 +93,106 @@ impl Drop for Loader {
     }
 }
 
-fn run(rx: Receiver<Job>, to: Sender<Msg>, viewport: [f32; 2]) {
+/// The compositor is gone, so the thread should stop.
+struct Closed;
+
+fn run(rx: &Receiver<Job>, to: &Sender<Msg>, viewport: [f32; 2], title: &dyn Fn(String)) {
     let parts = Parts {
         shaper: Arc::new(TextShaper::default()),
         beams: false,
         script: Some(prism_engine::glow()),
     };
     let mut engine = Engine::new(parts, viewport);
-    let mut opened_any = false;
+    let net = Fetcher::new();
+    // The pages opened so far; the last one is showing.
+    let mut history: Vec<Url> = Vec::new();
     while let Ok(job) = rx.recv() {
         // Only the newest page and size matter.
         let mut open = None;
         for job in std::iter::once(job).chain(rx.try_iter()) {
             match job {
-                Job::Open(path) => open = Some(path),
+                Job::Open(url) => {
+                    history.extend(url);
+                    open = Some(history.last().cloned());
+                }
+                Job::Reload => open = Some(history.last().cloned()),
+                Job::Back => {
+                    if history.len() > 1 {
+                        history.pop();
+                        open = Some(history.last().cloned());
+                    }
+                }
+                Job::Click(x, y, scroll) => {
+                    let Some(url) = engine.link_at(x, y, scroll) else {
+                        continue;
+                    };
+                    // A link to a part of this page only scrolls to it.
+                    let mut here = engine.url();
+                    if let (Some(here), Some(part)) = (&mut here, url.fragment()) {
+                        here.set_fragment(Some(part));
+                        if *here == url {
+                            if let Some(y) = engine.part_at(part) {
+                                let _ = to.send(Msg::ScrollTo(y));
+                            }
+                            continue;
+                        }
+                    }
+                    history.push(url.clone());
+                    open = Some(Some(url));
+                }
                 Job::Resize(size) => engine.resize(size),
             }
         }
-        let opened = open.is_some();
-        if let Some(path) = open {
-            let html = match &path {
-                Some(path) => std::fs::read(path)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_else(|e| message("Could not open the page", &e.to_string())),
-                None => message(
-                    "PRISM",
-                    "Drop a saved web page (an .html file) on this window to open it.",
-                ),
-            };
-            engine.load(&html);
-            opened_any = true;
-            for line in engine.take_console() {
-                println!("{line}");
-            }
-        }
-        if !opened_any {
-            continue;
-        }
-        if opened && to.send(Msg::ScrollTo(0.0)).is_err() {
-            return;
-        }
-        if to.send(Msg::Show(Arc::new(engine.frame()))).is_err() {
+        let shown = match open {
+            Some(url) => show(&mut engine, &net, url, to, title),
+            None if engine.is_open() => draw(&mut engine, to),
+            None => Ok(()),
+        };
+        if shown.is_err() {
             return;
         }
     }
+}
+
+/// Opens a page and shows it, then again with its pictures.
+fn show(
+    engine: &mut Engine,
+    net: &Fetcher,
+    url: Option<Url>,
+    to: &Sender<Msg>,
+    title: &dyn Fn(String),
+) -> Result<(), Closed> {
+    let Some(url) = url else {
+        engine.load(&message(
+            "PRISM",
+            "Press Ctrl+L and type an address, or drop a saved web page on this window.",
+        ));
+        title("PRISM".into());
+        to.send(Msg::ScrollTo(0.0)).map_err(|_| Closed)?;
+        return draw(engine, to);
+    };
+    title(format!("Opening {url}"));
+    if let Err(e) = engine.open(net, &url) {
+        engine.load(&message("Could not open the page", &format!("{url}: {e}")));
+    }
+    for line in engine.take_console() {
+        println!("{line}");
+    }
+    let name = engine.title().unwrap_or_else(|| url.to_string());
+    title(format!("{name} - PRISM"));
+    let top = url.fragment().and_then(|part| engine.part_at(part));
+    to.send(Msg::ScrollTo(top.unwrap_or(0.0)))
+        .map_err(|_| Closed)?;
+    draw(engine, to)?;
+    match engine.load_pictures(net) {
+        true => draw(engine, to),
+        false => Ok(()),
+    }
+}
+
+fn draw(engine: &mut Engine, to: &Sender<Msg>) -> Result<(), Closed> {
+    to.send(Msg::Show(Arc::new(engine.frame())))
+        .map_err(|_| Closed)
 }
 
 /// A page with a heading and a line of text.

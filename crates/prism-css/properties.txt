@@ -187,6 +187,7 @@ mask-image          | no  | none         | list image
 mask-position       | no  | 0% 0%        | list position
 mask-size           | no  | auto         | list bg-size
 mask-repeat         | no  | repeat       | list repeat
+object-fit          | no  | fill         | keywords fill contain cover none scale-down
 border-top-left-radius     | no | 0 | length min0 percent
 border-top-right-radius    | no | 0 | length min0 percent
 border-bottom-right-radius | no | 0 | length min0 percent

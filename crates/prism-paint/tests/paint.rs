@@ -903,3 +903,35 @@ fn boxes_of_absurd_sizes_keep_a_bounded_page_of_tiles() {
         }
     }
 }
+
+#[test]
+fn a_box_layout_adds_does_not_repeat_its_parents_look() {
+    // The text beside the inner block gets a box of its own.
+    let p = Painted::new(
+        "<style>body{margin:0;font-size:10px}</style>\
+         <div style='background:#ff000080;opacity:0.5;transform:translate(5px)'>text<div>x</div></div>",
+    );
+    assert_eq!(p.fills([255, 0, 0, 128]).len(), 1);
+    let see_through = p.list.groups.iter().filter(|g| g.opacity < 1.0);
+    assert_eq!(see_through.count(), 1);
+}
+
+#[test]
+fn the_bodys_gradient_covers_the_page() {
+    let p = Painted::new(
+        "<style>body{margin:10px;background:linear-gradient(red,blue)}</style>\
+         text<div style='height:80px'></div>",
+    );
+    let rects: Vec<[f32; 4]> = p
+        .list
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::Gradient(_)))
+        .map(|i| i.rect)
+        .collect();
+    let [w, h] = p.list.size;
+    // Each is as big as the root element's box, one below the other.
+    assert!(rects.len() > 1, "{rects:?}");
+    assert!(rects.iter().all(|r| r[0] == 0.0 && r[2] == w && r[3] < h));
+    assert!(rects.iter().map(|r| r[1] + r[3]).fold(0.0, f32::max) >= h);
+}

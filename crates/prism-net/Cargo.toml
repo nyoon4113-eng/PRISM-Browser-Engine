@@ -1,0 +1,22 @@
+[package]
+name = "prism-net"
+description = "Fetches web pages and the files they need, over HTTP and from disk."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+url = "2.5"
+
+# The HTTP client: small, one request per thread, with no async runtime.
+[dependencies.ureq]
+version = "3.6"
+default-features = false
+features = ["brotli", "gzip", "platform-verifier", "rustls-no-provider"]
+
+[dependencies.rustls]
+version = "0.23"
+default-features = false
+features = ["aws_lc_rs", "std", "tls12"]

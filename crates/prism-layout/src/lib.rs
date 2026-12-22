@@ -20,6 +20,7 @@
 mod block;
 mod flex;
 mod grid;
+mod hit;
 mod inline;
 mod layout;
 mod place;

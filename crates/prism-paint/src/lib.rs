@@ -40,5 +40,6 @@ pub use list::{
     intersect,
 };
 pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
+pub use pictures::{Pictures, image_source};
 pub use svg::{Outline, Seg};
 pub use tiles::{TILE, Tiles};

@@ -1,0 +1,262 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! PRISM's network: fetches a page and the files it needs.
+//!
+//! The hard parts are other people's work: `ureq` speaks HTTP/1.1,
+//! `rustls` keeps the connection private and checks who is at the other
+//! end with the computer's own list of trusted certificates, and
+//! `encoding_rs` turns old encodings into Unicode. PRISM's own part is
+//! small: which addresses a page may ask for ([`resolve`]), fetching many
+//! files at once ([`Fetcher::get_all`]), and working out what encoding a
+//! page is in ([`text`]).
+//!
+//! Nothing a server sends is trusted. A file may be at most
+//! [`MAX_BYTES`] long and take [`TIMEOUT`], and a page from the web can
+//! read neither the computer's files nor its private network.
+
+mod encoding;
+
+pub use encoding::text;
+pub use url::Url;
+
+use std::net::IpAddr;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// The most bytes one file may have.
+pub const MAX_BYTES: u64 = 32 << 20;
+/// The longest one answer may take.
+pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// How many times in a row a server may send PRISM elsewhere.
+const REDIRECTS: usize = 10;
+/// How many files are fetched at once.
+const LANES: usize = 8;
+
+/// How PRISM names itself to servers.
+const AGENT: &str =
+    "Mozilla/5.0 (compatible; PRISM/0.0; +https://github.com/nyoon4113-eng/PRISM-Browser-Engine)";
+
+/// A file that arrived.
+#[derive(Debug, Clone)]
+pub struct Resource {
+    /// Where it came from in the end, after redirects.
+    pub url: Url,
+    /// The HTTP status, like 200 or 404. 200 for a file on disk.
+    pub status: u16,
+    /// Its media type in small letters, like `text/html`; empty if the
+    /// server did not say.
+    pub mime: String,
+    /// The encoding the server named, if it did.
+    pub charset: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+impl Resource {
+    /// Whether the server found what was asked for.
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// Fetches files. Copies share their open connections.
+#[derive(Clone)]
+pub struct Fetcher {
+    agent: ureq::Agent,
+}
+
+impl Default for Fetcher {
+    fn default() -> Fetcher {
+        Fetcher::new()
+    }
+}
+
+impl Fetcher {
+    pub fn new() -> Fetcher {
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(
+                rustls::crypto::aws_lc_rs::default_provider().into(),
+            )
+            .build();
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .user_agent(AGENT)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_global(Some(TIMEOUT))
+            .build();
+        Fetcher {
+            agent: config.into(),
+        }
+    }
+
+    /// Fetches one file, or says why it could not.
+    pub fn get(&self, url: &Url) -> Result<Resource, String> {
+        if url.scheme() == "file" {
+            return read_file(url);
+        }
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
+        }
+        let mut address = url.clone();
+        for _ in 0..=REDIRECTS {
+            address.set_fragment(None);
+            let mut answer = self
+                .agent
+                .get(address.as_str())
+                .call()
+                .map_err(|e| e.to_string())?;
+            let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
+            let status = answer.status().as_u16();
+            // Each step is checked like a link, so a server cannot send
+            // PRISM on to the computer's own network.
+            if matches!(status, 301 | 302 | 303 | 307 | 308)
+                && let Some(to) = header("location")
+            {
+                address = resolve(&address, to).ok_or("it leads to a place it may not")?;
+                continue;
+            }
+            let (mime, charset) = media_type(header("content-type").unwrap_or(""));
+            let body = answer.body_mut().with_config().limit(MAX_BYTES);
+            return Ok(Resource {
+                url: address,
+                status,
+                mime,
+                charset,
+                bytes: body.read_to_vec().map_err(|e| e.to_string())?,
+            });
+        }
+        Err("it leads from place to place without end".into())
+    }
+
+    /// Fetches every file in `urls`, several at once, and gives them in the
+    /// same order. One that did not arrive, or was not found, is `None`.
+    pub fn get_all(&self, urls: &[Url]) -> Vec<Option<Resource>> {
+        let next = AtomicUsize::new(0);
+        let done = Mutex::new(vec![None; urls.len()]);
+        std::thread::scope(|s| {
+            for _ in 0..LANES.min(urls.len()) {
+                s.spawn(|| {
+                    while let Some((i, url)) = {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        urls.get(i).map(|u| (i, u))
+                    } {
+                        let got = self.get(url).ok().filter(Resource::ok);
+                        done.lock().expect("no lane panics")[i] = got;
+                    }
+                });
+            }
+        });
+        done.into_inner().expect("no lane panics")
+    }
+}
+
+fn read_file(url: &Url) -> Result<Resource, String> {
+    let path = url
+        .to_file_path()
+        .map_err(|()| "not a file on this computer".to_owned())?;
+    let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if size > MAX_BYTES {
+        return Err("the file is too big".into());
+    }
+    let end = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let mime = match end.to_ascii_lowercase().as_str() {
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "txt" | "md" => "text/plain",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => "text/html",
+    };
+    Ok(Resource {
+        url: url.clone(),
+        status: 200,
+        mime: mime.into(),
+        charset: None,
+        bytes: std::fs::read(path).map_err(|e| e.to_string())?,
+    })
+}
+
+/// A `Content-Type` split into its media type and its `charset`.
+fn media_type(text: &str) -> (String, Option<String>) {
+    let mut parts = text.split(';');
+    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let charset = parts.find_map(|p| {
+        let (name, value) = p.split_once('=')?;
+        let value = value.trim().trim_matches('"');
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.to_owned())
+    });
+    (mime, charset)
+}
+
+/// The address `link` means on the page at `base`, if that page may ask for
+/// it. A page from the web may only ask the web, and not the computer it
+/// is shown on or its private network, unless it came from there itself.
+pub fn resolve(base: &Url, link: &str) -> Option<Url> {
+    let url = base.join(link.trim()).ok()?;
+    let allowed = match url.scheme() {
+        "http" | "https" => base.scheme() == "file" || is_private(base) || !is_private(&url),
+        "file" => base.scheme() == "file",
+        _ => false,
+    };
+    allowed.then_some(url)
+}
+
+/// Whether the address names this computer or its private network. Only
+/// what is written is looked at, not what a name leads to.
+fn is_private(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => private_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => private_ip(ip.to_canonical()),
+        None => false,
+    }
+}
+
+fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+        }
+    }
+}
+
+/// What a person typed as an address: a full one, a file, or a name like
+/// `example.com`, which gets `https://`.
+pub fn typed(text: &str) -> Option<Url> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(text);
+    if let Ok(full) = path.canonicalize() {
+        return Url::from_file_path(full).ok();
+    }
+    match Url::parse(text) {
+        Ok(url) if matches!(url.scheme(), "http" | "https" | "file") => Some(url),
+        // `localhost:8000` reads as a scheme and a path.
+        _ => {
+            let near = text.starts_with("localhost") || text.starts_with("127.0.0.1");
+            let scheme = if near { "http" } else { "https" };
+            Url::parse(&format!("{scheme}://{text}")).ok()
+        }
+    }
+}

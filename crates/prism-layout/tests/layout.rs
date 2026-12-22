@@ -2196,3 +2196,29 @@ fn a_closed_details_box_is_as_wide_as_its_summary() {
     // Its line is the summary's, not one of the hidden text's.
     assert_eq!(rect(&dom, &page, "#b")[0], 20.0);
 }
+
+#[test]
+fn the_box_on_top_is_under_the_mouse() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px}div{height:20px}</style>\
+         <div id=a><b id=b>xx</b></div>\
+         <div id=c style='position:absolute;top:0;left:0;width:10px;z-index:1'></div>\
+         <div id=d style='margin-top:-20px'></div>\
+         <div id=e style='overflow:hidden;height:5px'><i id=f style='display:block;height:50px'></i></div>\
+         <div id=g></div>\
+         <div id=h style='position:fixed;top:0;right:0;width:10px'></div>\
+         <div style='visibility:hidden;position:absolute;top:0;left:0;width:100%'></div>",
+        false,
+    );
+    let at = |x, y, scroll| {
+        let node = page.node_at(x, y, scroll)?;
+        dom.attr(node, "id").map(str::to_owned)
+    };
+    assert_eq!(at(5.0, 5.0, 0.0).as_deref(), Some("c"));
+    assert_eq!(at(15.0, 5.0, 0.0).as_deref(), Some("d"));
+    assert_eq!(at(15.0, 22.0, 0.0).as_deref(), Some("f"));
+    // Cut off by `overflow: hidden`, so what comes after shows.
+    assert_eq!(at(15.0, 30.0, 0.0).as_deref(), Some("g"));
+    let right = page.viewport[0] - 5.0;
+    assert_eq!(at(right, 305.0, 300.0).as_deref(), Some("h"));
+}

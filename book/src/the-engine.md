@@ -18,11 +18,13 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 
 5. **One question at a time changes the page.** A node in JavaScript is a small object that holds only the node's number. Reading `el.textContent`, setting `el.id` or calling `appendChild` each becomes one `Ask` to the host's `page` function, which answers it from the Tiny DOM or edits it. So the whole DOM API needs one function in the host interface and one table of properties in PRISM JS. The same node always gives the same object, so `===` works; an object that nothing refers to is freed and made again when it is needed.
 
-6. **Light Trail still replays.** Every answer of the page goes into the Light Trail, as layout reads do, so a recorded run that reads or changes the page replays exactly without it.
+6. **A page is opened by its address.** `Engine::open` fetches the page, then its style sheets and scripts together, so it waits for the slowest one and not for all of them in turn; sheets that import others take one more round for each level. The page shows as soon as these are here. Its pictures come after, and the page is drawn again with them: `<img>`s are listed from the page, and background pictures are listed by the paint stage as it meets them, so only the ones that show are fetched. The network part, `prism-net`, is small: `ureq` and `rustls` do the hard work, and PRISM adds which addresses a page may ask for (a page from the web cannot read files or the private network, not even by being sent there), limits on size and time, and finding a page's encoding.
+
+7. **Light Trail still replays.** Every answer of the page goes into the Light Trail, as layout reads do, so a recorded run that reads or changes the page replays exactly without it.
 
 **What it supports so far**
 
-- Opening a page, running its inline scripts, laying it out for a window size and building its display list.
+- Opening a page by its address or from its HTML, running its scripts, laying it out for a window size and building its display list.
 - Finding nodes (`getElementById`, `querySelector`, `closest`), walking them, making, moving and removing them, `innerHTML`, `textContent`, attributes, `classList`, `dataset`, `style` and `getComputedStyle`. A change shows in the next frame, and in the next layout read.
 - Hiding `<noscript>` when scripts run.
 - Every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
@@ -32,7 +34,9 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 
 - Events and timers.
 - Live lists: `children` and `childNodes` give an array of what is there now. `innerText` gives all text, shown or not, and scripts put into the page by other scripts do not run.
-- Scripts with a `src`, and modules.
+- Modules, cookies, forms and `fetch`, and keeping fetched files for the next page.
+- A sandbox. Until then, pages run in the same program as the window.
+- Web fonts, and showing a page while it is still arriving.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.
 - One Beam Router shared by every stage. With beams on, styling and layout each keep their own.
 

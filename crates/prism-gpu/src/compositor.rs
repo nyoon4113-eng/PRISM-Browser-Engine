@@ -15,6 +15,7 @@ use crate::renderer::Renderer;
 use prism_paint::DisplayList;
 use prism_text::FontDb;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use vello::wgpu::{self, Surface, SurfaceTarget, TextureFormat};
@@ -43,6 +44,8 @@ pub struct Compositor {
     tx: Option<Sender<Msg>>,
     thread: Option<JoinHandle<()>>,
     gpu: String,
+    /// How far down the page is, in CSS pixels, as the bits of an `f32`.
+    scroll: Arc<AtomicU32>,
 }
 
 impl Compositor {
@@ -85,12 +88,14 @@ impl Compositor {
         let renderer = Renderer::new(&gpu, fonts, plain, size, scale)?;
         let describe = gpu.describe();
         let (tx, rx) = channel();
+        let scroll = Arc::new(AtomicU32::new(0));
         let screen = Screen {
             gpu,
             surface,
             config,
             plain,
             renderer,
+            scroll: scroll.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("compositor".into())
@@ -99,6 +104,7 @@ impl Compositor {
             tx: Some(tx),
             thread: Some(thread),
             gpu: describe,
+            scroll,
         })
     }
 
@@ -113,6 +119,11 @@ impl Compositor {
     /// A sender for other threads, such as the one laying pages out.
     pub fn sender(&self) -> Sender<Msg> {
         self.tx.clone().expect("taken only when dropped")
+    }
+
+    /// How far down the page the last frame showed, in CSS pixels.
+    pub fn scroll(&self) -> f32 {
+        f32::from_bits(self.scroll.load(Relaxed))
     }
 
     /// The GPU it draws with.
@@ -137,6 +148,7 @@ struct Screen {
     config: wgpu::SurfaceConfiguration,
     plain: TextureFormat,
     renderer: Renderer,
+    scroll: Arc<AtomicU32>,
 }
 
 impl Screen {
@@ -167,6 +179,7 @@ impl Screen {
                 true => to,
                 false => at + (to - at) * GLIDE,
             };
+            self.scroll.store(at.to_bits(), Relaxed);
             let drawn = self.frame(at);
             // Keep drawing while tiles ahead are left to draw, and while
             // animations run.

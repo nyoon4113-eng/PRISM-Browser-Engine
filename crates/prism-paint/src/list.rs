@@ -8,7 +8,7 @@
 use crate::color::{Rgba, rgba};
 use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
-use crate::pictures::{Area, Pictures};
+use crate::pictures::{Area, Pictures, image_source};
 use prism_css::{Image, Value, kw};
 use prism_dom::Dom;
 use prism_layout::{
@@ -158,6 +158,12 @@ pub struct Placed {
 impl DisplayList {
     /// Builds the display list of a laid-out page.
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
+        DisplayList::build_with(dom, page, &mut Pictures::default())
+    }
+
+    /// Builds it with the pictures fetched for the page. Those it needs that
+    /// are not there are noted (see [`Pictures::take_missing`]).
+    pub fn build_with(dom: &Dom, page: &Page, pictures: &mut Pictures) -> DisplayList {
         let mut b = Builder {
             page,
             dom,
@@ -169,9 +175,10 @@ impl DisplayList {
             },
             canvas_from: NONE,
             lined: lined(page),
-            pictures: Pictures::default(),
+            pictures: std::mem::take(pictures),
         };
         if page.boxes.is_empty() {
+            *pictures = b.pictures;
             return b.list;
         }
         b.canvas(dom);
@@ -185,9 +192,11 @@ impl DisplayList {
         });
         b.list.glyphs.reserve_exact(glyphs.sum());
         let mut layer = Layer::default();
+        b.canvas_layers(&mut layer.own);
         b.root(0, &mut layer, 0);
         b.list.items = layer.flatten();
         b.list.lift();
+        *pictures = b.pictures;
         b.list
     }
 
@@ -403,7 +412,12 @@ impl Builder<'_> {
         };
         let name = |b: u32| boxes.get(b).node.map(|n| dom.name(n));
         let mut from = root;
-        if background(self.page, root)[3] == 0
+        let none = |b: u32| {
+            let css = &boxes.get(b).style.css;
+            background(self.page, b)[3] == 0
+                && (css.is_plain() || !pictured(css.background_image()))
+        };
+        if none(root)
             && name(root) == Some("html")
             && let Some(body) = boxes.children(root).find(|&c| name(c) == Some("body"))
         {
@@ -416,10 +430,66 @@ impl Builder<'_> {
         self.canvas_from = from;
     }
 
+    /// The canvas's background pictures: placed in the root element's box,
+    /// and drawn over the whole page.
+    fn canvas_layers(&mut self, out: &mut Vec<Item>) {
+        let page = self.page;
+        if self.canvas_from == NONE || page.boxes.get(self.canvas_from).style.css.is_plain() {
+            return;
+        }
+        let Some(root) = page.boxes.children(0).next() else {
+            return;
+        };
+        let o = &page.out[root as usize];
+        let area = Area {
+            origin: [o.page[0], o.page[1], o.w, o.h],
+            clip: [0.0, 0.0, self.list.size[0], self.list.size[1]],
+            group: 0,
+        };
+        let css = &page.boxes.get(self.canvas_from).style.css;
+        let Value::List(list) = css.background_image() else {
+            return;
+        };
+        for (i, v) in list.iter().enumerate().rev() {
+            let Value::Image(image) = v else { continue };
+            match &**image {
+                Image::Url(url) => self.pictures.layer(url, css, i, None, &area, out),
+                Image::Gradient(g) => {
+                    // It starts again below each time it ends.
+                    let [x, mut y, w, h] = area.origin;
+                    let step = h.max(self.list.size[1] / 64.0);
+                    y -= (y / step).ceil() * step;
+                    while y < self.list.size[1] && w > 0.0 && h > 0.0 {
+                        let rect = [x, y, w, h];
+                        if let Some(kind) = decor::gradient(g, rect, [0.0; 4]) {
+                            out.push(Item {
+                                rect,
+                                group: 0,
+                                kind,
+                            });
+                        }
+                        y += step;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `b` is a box layout put around some of its parent's content.
+    /// It holds the parent's style for its text to take, but the parent
+    /// itself already shows that style's background, opacity and transform.
+    fn wraps(&self, b: u32) -> bool {
+        let boxes = &self.page.boxes;
+        let d = boxes.get(b);
+        d.node.is_none()
+            && d.parent != NONE
+            && Arc::ptr_eq(&d.style.css, &boxes.get(d.parent).style.css)
+    }
+
     fn role(&self, b: u32) -> Role {
         let boxes = &self.page.boxes;
         let d = boxes.get(b);
-        if matches!(d.kind, Kind::Text | Kind::Break | Kind::Marker) || b == 0 {
+        if matches!(d.kind, Kind::Text | Kind::Break | Kind::Marker) || b == 0 || self.wraps(b) {
             return Role::Flow;
         }
         let css = &d.style.css;
@@ -609,7 +679,7 @@ impl Builder<'_> {
     /// The background and border of a box that is not in lines.
     fn decorate(&mut self, b: u32, group: u32, out: &mut Vec<Item>) {
         let d = self.page.boxes.get(b);
-        if b == 0 || d.kind == Kind::Inline || !visible(&d.style.css) {
+        if b == 0 || d.kind == Kind::Inline || self.wraps(b) || !visible(&d.style.css) {
             return;
         }
         let o = &self.page.out[b as usize];
@@ -722,13 +792,15 @@ impl Builder<'_> {
         }
     }
 
-    /// The shapes of an `<svg>` box, inside its padding and border.
-    fn picture(&self, b: u32, rect: [f32; 4], group: u32, out: &mut Vec<Item>) {
+    /// An `<img>`'s picture, or the shapes of an `<svg>`, inside the box's
+    /// padding and border.
+    fn picture(&mut self, b: u32, rect: [f32; 4], group: u32, out: &mut Vec<Item>) {
         let d = self.page.boxes.get(b);
         let Some(node) = d.node.filter(|_| d.kind == Kind::Replaced) else {
             return;
         };
-        if !self.dom.name(node).eq_ignore_ascii_case("svg") {
+        let img = self.dom.name(node) == "img";
+        if !img && !self.dom.name(node).eq_ignore_ascii_case("svg") {
             return;
         }
         let o = &self.page.out[b as usize];
@@ -740,6 +812,12 @@ impl Builder<'_> {
             rect[3] - p[0] - p[2] - e[0] - e[2],
         ];
         let css = &d.style.css;
+        if img {
+            if let Some(url) = image_source(self.dom, node, self.page.viewport) {
+                self.pictures.image(&url, css, content, group, out);
+            }
+            return;
+        }
         for outline in crate::svg::outlines(self.dom, node, content, css.color(), css.fill()) {
             out.push(Item {
                 rect,
@@ -984,7 +1062,12 @@ fn background(page: &Page, b: u32) -> Rgba {
 /// color is drawn as the mask's pictures, in `pictures`; a plain square
 /// of color is further from the page than nothing.
 fn masked(css: &prism_css::ComputedStyle) -> bool {
-    matches!(css.mask_image(), Value::List(l) if l.iter().any(|v| matches!(v, Value::Image(_))))
+    pictured(css.mask_image())
+}
+
+/// Whether a list of pictures has any but `none`.
+fn pictured(list: &Value) -> bool {
+    matches!(list, Value::List(l) if l.iter().any(|v| matches!(v, Value::Image(_))))
 }
 
 /// The radii of a box's corners in pixels, shrunk together when

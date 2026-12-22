@@ -1,0 +1,127 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Fetching from a small server on this computer, and which addresses a
+//! page may ask for.
+
+use prism_net::{Fetcher, Url, resolve, typed};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+
+/// A server that answers each path with what `reply` gives, a whole HTTP
+/// answer. It runs until the tests end.
+fn serve(reply: fn(&str) -> String) -> Url {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = server.local_addr().expect("an address");
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut read = BufReader::new(stream.try_clone().expect("a stream"));
+                let mut first = String::new();
+                let _ = read.read_line(&mut first);
+                let mut line = String::new();
+                while read.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let path = first.split(' ').nth(1).unwrap_or("/");
+                let _ = (&stream).write_all(reply(path).as_bytes());
+            });
+        }
+    });
+    Url::parse(&format!("http://{at}/")).expect("reads")
+}
+
+fn page(kind: &str, body: &str) -> String {
+    let len = body.len();
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\n\
+         Connection: close\r\n\r\n{body}"
+    )
+}
+
+#[test]
+fn files_arrive_with_their_type_and_final_address() {
+    let base = serve(|path| match path {
+        "/old" => "HTTP/1.1 302 Found\r\nLocation: /new?x=1\r\nContent-Length: 0\r\n\
+                   Connection: close\r\n\r\n"
+            .into(),
+        "/round" => "HTTP/1.1 301 Moved\r\nLocation: /round\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+            .into(),
+        "/disk" => "HTTP/1.1 301 Moved\r\nLocation: file:///etc/hosts\r\nContent-Length: 0\r\n\
+                    Connection: close\r\n\r\n"
+            .into(),
+        "/new?x=1" => page("Text/HTML; Charset=\"utf-8\"", "hi"),
+        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngone".into(),
+    });
+    let net = Fetcher::new();
+    let got = net
+        .get(&base.join("/old#part").expect("reads"))
+        .expect("arrives");
+    assert_eq!(got.url.path(), "/new");
+    assert_eq!(
+        (got.mime.as_str(), got.charset.as_deref()),
+        ("text/html", Some("utf-8"))
+    );
+    assert_eq!((got.status, got.bytes.as_slice()), (200, &b"hi"[..]));
+    let gone = net
+        .get(&base.join("/none").expect("reads"))
+        .expect("arrives");
+    assert_eq!((gone.status, gone.ok()), (404, false));
+    for bad in ["/round", "/disk"] {
+        assert!(net.get(&base.join(bad).expect("reads")).is_err(), "{bad}");
+    }
+    let all: Vec<Url> = ["/new?x=1", "/none", "/old"]
+        .map(|p| base.join(p).expect("reads"))
+        .into();
+    let found: Vec<bool> = net.get_all(&all).iter().map(Option::is_some).collect();
+    assert_eq!(found, [true, false, true]);
+}
+
+#[test]
+fn a_page_may_only_ask_for_what_it_should() {
+    let web = Url::parse("https://example.com/a/b.html").expect("reads");
+    let ask = |base: &Url, link| resolve(base, link).map(|u| u.to_string());
+    assert_eq!(
+        ask(&web, " ../c.css ").as_deref(),
+        Some("https://example.com/c.css")
+    );
+    assert_eq!(
+        ask(&web, "//other.org/x").as_deref(),
+        Some("https://other.org/x")
+    );
+    for link in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://localhost:8080/",
+        "http://127.0.0.1/",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://[::ffff:10.0.0.1]/",
+        "http://printer.local/",
+    ] {
+        assert_eq!(ask(&web, link), None, "{link}");
+    }
+    let near = Url::parse("http://localhost:8080/").expect("reads");
+    assert!(ask(&near, "http://127.0.0.1/x").is_some());
+    assert!(ask(&near, "file:///etc/passwd").is_none());
+    let disk = Url::parse("file:///home/n/page.html").expect("reads");
+    assert_eq!(ask(&disk, "p.css").as_deref(), Some("file:///home/n/p.css"));
+}
+
+#[test]
+fn typed_addresses() {
+    let read = |text| typed(text).map(|u| u.to_string());
+    assert_eq!(
+        read("example.com/x").as_deref(),
+        Some("https://example.com/x")
+    );
+    assert_eq!(read("http://a.org").as_deref(), Some("http://a.org/"));
+    assert_eq!(
+        read("localhost:8000").as_deref(),
+        Some("http://localhost:8000/")
+    );
+    assert_eq!(read(" "), None);
+    assert!(read("Cargo.toml").is_some_and(|u| u.starts_with("file://")));
+}

@@ -22,20 +22,25 @@
 //! - **A renderer**, which takes the [`DisplayList`] that
 //!   [`Engine::frame`] returns: prism-gpu in the viewer, or anything else.
 //!
+//! With the `net` feature, [`Engine::open`] opens a page by its address and
+//! fetches the style sheets, scripts and pictures it needs.
+//!
 //! Style and layout run only when something they read has changed: the
 //! page or the window's size. A script that reads layout a thousand times
 //! from a page it has not changed pays for one pass.
 
 #[cfg(feature = "js")]
 mod glow;
+#[cfg(feature = "net")]
+mod load;
 
 #[cfg(feature = "js")]
 pub use glow::glow;
 
 use prism_css::Styler;
-use prism_dom::{Dom, NodeKind};
-use prism_layout::{Layout, Out, Page, Shaper, ShaperFonts};
-use prism_paint::DisplayList;
+use prism_dom::{Dom, NodeId, NodeKind};
+use prism_layout::{Images, Layout, Out, Page, Shaper, ShaperFonts};
+use prism_paint::{DisplayList, Pictures, image_source};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -69,6 +74,7 @@ pub struct Engine {
     shaper: Arc<dyn Shaper>,
     make_script: Option<ScriptMaker>,
     script: Option<Box<dyn Script>>,
+    opened: bool,
 }
 
 /// The page and the stages' state, shared with the page's [`Window`].
@@ -81,6 +87,13 @@ struct Doc {
     page: Option<Page>,
     /// What the page's scripts printed, and their errors.
     console: Vec<String>,
+    /// The pictures fetched for the page.
+    pictures: Pictures,
+    /// The page's address, and where its links start from.
+    #[cfg(feature = "net")]
+    url: Option<prism_net::Url>,
+    #[cfg(feature = "net")]
+    base: Option<prism_net::Url>,
 }
 
 impl Doc {
@@ -94,11 +107,34 @@ impl Doc {
             let [w, h] = self.viewport;
             self.styler.set_viewport(w, h);
             self.styler.style_page(&mut self.dom);
+            let images = self.image_sizes();
+            self.layout.set_images(images);
             let laid = self
                 .layout
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
         }
+    }
+
+    /// The page's `<img>`s, with the address of the picture each shows.
+    fn images(&self) -> Vec<(NodeId, String)> {
+        let img = |&n: &NodeId| self.dom.kind(n) == NodeKind::Element && self.dom.name(n) == "img";
+        let all = self.dom.descendants(Dom::ROOT).filter(img);
+        all.filter_map(|n| Some((n, image_source(&self.dom, n, self.viewport)?)))
+            .collect()
+    }
+
+    /// The natural sizes of the pictures that are here.
+    fn image_sizes(&mut self) -> Images {
+        let all = self.images();
+        all.into_iter()
+            .filter_map(|(n, url)| Some((n, self.pictures.size(&url)?)))
+            .collect()
+    }
+
+    #[cfg(feature = "net")]
+    fn image_urls(&self) -> Vec<String> {
+        self.images().into_iter().map(|i| i.1).collect()
     }
 }
 
@@ -122,6 +158,11 @@ impl Engine {
             viewport,
             page: None,
             console: Vec::new(),
+            pictures: Pictures::default(),
+            #[cfg(feature = "net")]
+            url: None,
+            #[cfg(feature = "net")]
+            base: None,
         };
         Engine {
             doc: Rc::new(RefCell::new(doc)),
@@ -129,6 +170,7 @@ impl Engine {
             shaper: parts.shaper,
             make_script: parts.script,
             script: None,
+            opened: false,
         }
     }
 
@@ -136,19 +178,43 @@ impl Engine {
     /// order, as if each were marked `defer`. Scripts that fail print
     /// their errors to the console and the rest still run.
     pub fn load(&mut self, html: &str) {
-        let sources = {
+        self.start(html, None);
+    }
+
+    /// Opens a page that came from `from`, if it has an address, fetching
+    /// what it needs to show.
+    fn start(&mut self, html: &str, from: Option<From>) {
+        // Where scripts run, a page's `<noscript>` parts do not show.
+        let mut dom = Dom::from_html_scripting(html, self.make_script.is_some());
+        #[cfg(feature = "net")]
+        let (files, url) = match from {
+            Some((net, url)) => (Some(load::Files::fetch(&mut dom, net, &url)), Some(url)),
+            None => (None, None),
+        };
+        #[cfg(feature = "net")]
+        let fetched = |src: &str| files.as_ref()?.script(src).cloned();
+        #[cfg(not(feature = "net"))]
+        let fetched = |_: &str| from.map(|never| match never {});
+        dom.take_changes();
+        // With no script engine there is no need to look for scripts.
+        let sources = match self.make_script {
+            Some(_) => scripts(&dom, fetched),
+            None => Vec::new(),
+        };
+        {
             let mut doc = self.doc.borrow_mut();
-            // Where scripts run, a page's `<noscript>` parts do not show.
-            doc.dom = Dom::from_html_scripting(html, self.make_script.is_some());
+            doc.dom = dom;
             doc.styler = styler(self.beams, &self.shaper);
             doc.page = None;
+            doc.pictures = Pictures::default();
             doc.console.clear();
-            // With no script engine there is no need to look for scripts.
-            match self.make_script {
-                Some(_) => scripts(&doc.dom),
-                None => Vec::new(),
+            #[cfg(feature = "net")]
+            {
+                doc.base = files.as_ref().map(|f| f.base.clone());
+                doc.url = url;
             }
-        };
+        }
+        self.opened = true;
         let window = Window(self.doc.clone());
         self.script = self.make_script.as_ref().map(|make| make(window));
         for source in sources {
@@ -162,6 +228,11 @@ impl Engine {
     /// scripts left. Does nothing when no script engine is plugged in.
     pub fn run_script(&mut self, source: &str) -> Result<(), String> {
         self.script.as_mut().map_or(Ok(()), |s| s.run(source))
+    }
+
+    /// Whether a page was opened.
+    pub fn is_open(&self) -> bool {
+        self.opened
     }
 
     /// The window's new size in CSS pixels.
@@ -178,8 +249,14 @@ impl Engine {
     pub fn frame(&mut self) -> DisplayList {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
-        let page = doc.page.as_ref().expect("just laid out");
-        DisplayList::build(&doc.dom, page)
+        let Doc {
+            dom,
+            page,
+            pictures,
+            ..
+        } = &mut *doc;
+        let page = page.as_ref().expect("just laid out");
+        DisplayList::build_with(dom, page, pictures)
     }
 
     /// The lines the page's scripts printed since the last call, with the
@@ -189,19 +266,27 @@ impl Engine {
     }
 }
 
-/// The text of every inline `<script>` that holds JavaScript, in document
-/// order. Scripts with a `src` are not fetched yet.
-fn scripts(dom: &Dom) -> Vec<String> {
+/// Where a page came from, and what fetches its files.
+#[cfg(feature = "net")]
+type From<'a> = (&'a prism_net::Fetcher, prism_net::Url);
+/// Without the network no page has an address.
+#[cfg(not(feature = "net"))]
+type From<'a> = std::convert::Infallible;
+
+/// The text of every `<script>` that holds JavaScript, in document order.
+/// `fetched` gives the text of those with a `src`; one that did not come
+/// is left out.
+fn scripts(dom: &Dom, fetched: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let javascript = |n| {
         let kind = dom.attr(n, "type").unwrap_or("").trim();
         JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
     };
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "script")
-        .filter(|&n| dom.attr(n, "src").is_none() && javascript(n))
-        .map(|n| {
-            let text = dom.children(n).filter(|&c| dom.kind(c) == NodeKind::Text);
-            text.map(|c| dom.name(c)).collect()
+        .filter(|&n| javascript(n))
+        .filter_map(|n| match dom.attr(n, "src") {
+            Some(src) => fetched(src),
+            None => Some(dom.text_content(n)),
         })
         .collect()
 }

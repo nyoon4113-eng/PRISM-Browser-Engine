@@ -1,6 +1,6 @@
 [package]
 name = "prism-viewer"
-description = "Opens saved web pages and draws them with PRISM's own engine."
+description = "Opens web pages and draws them with PRISM's own engine."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ prism-dom = { path = "../prism-dom" }
 prism-engine = { path = "../prism-engine" }
 prism-gpu = { path = "../prism-gpu" }
 prism-layout = { path = "../prism-layout" }
+prism-net = { path = "../prism-net" }
 prism-paint = { path = "../prism-paint" }
 prism-text = { path = "../prism-text" }
 winit = "0.30"
