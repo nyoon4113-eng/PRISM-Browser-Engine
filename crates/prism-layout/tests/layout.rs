@@ -2099,3 +2099,31 @@ fn text_wrap_lets_lines_wrap_again() {
     let heights = ["#a", "#b", "#c", "#d", "#e"].map(height);
     assert_eq!(heights, [20.0, 10.0, 10.0, 20.0, 20.0]);
 }
+
+#[test]
+fn text_wrap_evens_out_lines() {
+    // Each word is one 10px letter wide per letter; a line holds nine.
+    let lay = |wrap: &str, text: &str| {
+        let words: String = text
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| format!("<i id=w{i}>{w}</i> "))
+            .collect();
+        let (dom, page) = lay_out(
+            &format!(
+                "<style>body{{margin:0;font-size:10px;line-height:10px;width:90px}}\
+                 p{{margin:0}}</style><p style='text-wrap:{wrap}'>{words}</p>"
+            ),
+            false,
+        );
+        let line = |i| rect(&dom, &page, &format!("#w{i}"))[1] / 10.0;
+        (0..text.split(' ').count()).map(line).collect::<Vec<_>>()
+    };
+    // Filled lines leave one word over.
+    assert_eq!(lay("wrap", "aa bb cc dd"), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lay("balance", "aa bb cc dd"), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(lay("pretty", "aa bb cc dd"), [0.0, 0.0, 1.0, 1.0]);
+    // `pretty` leaves a last line of two words or a long word alone.
+    assert_eq!(lay("pretty", "aa bb cc dddd"), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lay("balance", "aa bb cc dddd"), [0.0, 0.0, 1.0, 1.0]);
+}

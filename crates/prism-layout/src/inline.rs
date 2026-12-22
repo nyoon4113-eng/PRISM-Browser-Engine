@@ -16,7 +16,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, set_width,
     sides, used_height,
 };
-use crate::style::{BoxStyle, Display, LEFT, LineHeight, Lp, Size, VAlign};
+use crate::style::{BoxStyle, Display, EvenLines, LEFT, LineHeight, Lp, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
 use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, IFC, Kind, NONE};
 use prism_css::kw;
@@ -581,6 +581,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let (mut left, mut avail) = room(0.0, &floats);
     let mut line_w = if lb.first { indent } else { 0.0 };
     let mut done_floats: Vec<u32> = Vec::new();
+    // Where evened-out lines end, last first. Floats leave lines as they are.
+    let mut ends = match floats.as_ref() {
+        _ if s.even_lines == EvenLines::No || columns.is_some() => Vec::new(),
+        Some((fl, _, by)) if fl.next_y(by + y0).is_some() => Vec::new(),
+        _ => even_lines(cx, v, p, s, width, indent),
+    };
     while i < segs.len() {
         let seg = segs[i];
         let mut force = false;
@@ -747,6 +753,15 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                     }
                     break;
                 }
+            }
+        }
+        if ends.last() == Some(&i) {
+            ends.pop();
+            if !force && !items.is_empty() {
+                lb.line(v, &items, left, avail, false, &mut floats, indent);
+                items.clear();
+                (left, avail) = room(lb.y, &floats);
+                line_w = 0.0;
             }
         }
         if force {
@@ -993,6 +1008,138 @@ fn clone_para(e: &Extra) -> Para {
         segs: p.segs.clone(),
         run_box: p.run_box.clone(),
     }
+}
+
+/// Some segments no line may break inside, for [`even_lines`].
+struct Chunk {
+    /// The segment after its last.
+    end: usize,
+    /// How wide everything up to its end is, and the space at its end.
+    upto: f32,
+    hang: f32,
+}
+
+/// `text-wrap: balance` and `pretty`: the segments that lines end before,
+/// last first, or none if lines simply fill up. These are Chrome's rules,
+/// found by comparing its lines for some 400 random paragraphs.
+fn even_lines(cx: &Cx, v: &View, p: &Para, s: &BoxStyle, width: f32, indent: f32) -> Vec<usize> {
+    let skip =
+        !s.space.wrap || s.line_clamp > 0 || p.segs.iter().any(|seg| matches!(seg, Seg::Float(_)));
+    let mut ends = Vec::new();
+    if skip {
+        return ends;
+    }
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let (mut upto, mut hang) = (indent, 0.0);
+    let mut may_break = false;
+    for (i, &seg) in p.segs.iter().enumerate() {
+        // A line may break before this segment, unless a box ends with it.
+        let atomic = matches!(seg, Seg::Atomic(_));
+        if (may_break && !matches!(seg, Seg::Close(_))) || (atomic && i > 0) {
+            chunks.push(Chunk { end: i, upto, hang });
+            may_break = false;
+        }
+        let mut last = i + 1 == p.segs.len();
+        match seg {
+            Seg::Piece(k) => {
+                let piece = &p.shaped.pieces[k as usize];
+                upto += piece.width;
+                hang = piece.space;
+                match piece_break(cx, p, k) {
+                    Break::No => may_break = false,
+                    Break::Allowed => may_break = true,
+                    Break::Mandatory => last = true,
+                }
+            }
+            Seg::Open(c) | Seg::Close(c) => {
+                let (l, r) = edges(v, c);
+                let w = if matches!(seg, Seg::Open(_)) { l } else { r };
+                upto += w;
+                if w != 0.0 {
+                    hang = 0.0;
+                }
+            }
+            Seg::Atomic(c) => {
+                upto += v.get(c).outer_w();
+                (hang, may_break) = (0.0, true);
+            }
+            Seg::Break(_) | Seg::Block(_) => last = true,
+            Seg::Float(_) | Seg::Abs(_) => {}
+        }
+        if last {
+            let end = i + 1;
+            chunks.push(Chunk { end, upto, hang });
+            even_paragraph(&chunks, s.even_lines, width, &mut ends);
+            if s.even_lines == EvenLines::All {
+                // Chrome balances only the text before the first `<br>`.
+                break;
+            }
+            chunks.clear();
+            (upto, hang, may_break) = (0.0, 0.0, false);
+        }
+    }
+    ends.reverse();
+    ends
+}
+
+/// The same for one run of text with no forced break in it: adds where its
+/// lines end, but for the last.
+fn even_paragraph(chunks: &[Chunk], which: EvenLines, width: f32, ends: &mut Vec<usize>) {
+    let n = chunks.len();
+    // How long a line of chunks `a..b` is.
+    let long = |a: usize, b: usize| {
+        let from = if a == 0 { 0.0 } else { chunks[a - 1].upto };
+        chunks[b - 1].upto - from - chunks[b - 1].hang
+    };
+    let fits = |a: usize, b: usize| long(a, b) <= width + FIT;
+    // The chunk each line starts with when every line is filled.
+    let mut full = vec![0];
+    for i in 1..n {
+        if !fits(full[full.len() - 1], i + 1) {
+            full.push(i);
+        }
+    }
+    let last = full[full.len() - 1];
+    let from = match which {
+        EvenLines::All if (2..=6).contains(&full.len()) => 0,
+        // One word under a third of the line: give it company.
+        EvenLines::Last if full.len() > 1 && last + 1 == n && long(last, n) < width / 3.0 => {
+            full.len().saturating_sub(4)
+        }
+        _ => return,
+    };
+    let first = full[from];
+    // The best way to fill lines up to each chunk: how bad it is (the sum
+    // of the squares of the room left over) and where its last line starts.
+    let mut best: Vec<(f32, usize)> = vec![(f32::INFINITY, 0); n + 1];
+    best[first] = (0.0, first);
+    for end in first + 1..=n {
+        let free = end == n && which == EvenLines::Last;
+        for start in (first..end).rev() {
+            if !fits(start, end) {
+                break;
+            }
+            if free && start + 1 == n {
+                continue;
+            }
+            let left = if free { 0.0 } else { width - long(start, end) };
+            let bad = best[start].0 + left * left;
+            if bad <= best[end].0 {
+                best[end] = (bad, start);
+            }
+        }
+    }
+    if !best[n].0.is_finite() {
+        return;
+    }
+    let mut lines = Vec::new();
+    let mut at = best[n].1;
+    while at > first {
+        lines.push(chunks[at - 1].end);
+        at = best[at].1;
+    }
+    ends.extend(full[1..=from].iter().map(|&i| chunks[i - 1].end));
+    ends.extend(lines.into_iter().rev());
 }
 
 /// The last place before its end where a line holding `items` may break:

@@ -383,6 +383,16 @@ pub enum LineHeight {
     Px(f32),
 }
 
+/// `text-wrap-style`: which lines are evened out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvenLines {
+    No,
+    /// `balance`: all lines, about as long as each other.
+    All,
+    /// `pretty`: the last four, when one short word is left on the last.
+    Last,
+}
+
 /// What `white-space` says about spaces and line breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Space {
@@ -408,6 +418,8 @@ pub struct BoxStyle {
     /// `-webkit-line-clamp` on a vertical `-webkit-box`: how many lines
     /// the box is as tall as (0 for no limit).
     pub line_clamp: u32,
+    /// Whether lines are evened out.
+    pub even_lines: EvenLines,
     /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
     /// a block that sets either lays its children out in columns.
     pub columns: (u32, f32),
@@ -665,6 +677,11 @@ impl BoxStyle {
             inline,
             list_item,
             line_clamp,
+            even_lines: match kw(c.text_wrap_style()) {
+                kw::text_wrap_style::BALANCE => EvenLines::All,
+                kw::text_wrap_style::PRETTY => EvenLines::Last,
+                _ => EvenLines::No,
+            },
             columns: (
                 match c.column_count() {
                     Value::Number(n) if *n >= 1.0 => *n as u32,
@@ -880,6 +897,7 @@ impl BoxStyle {
             inline: false,
             list_item: false,
             line_clamp: 0,
+            even_lines: EvenLines::No,
             columns: (0, f32::NAN),
             container: 0,
             contains_layout: false,
