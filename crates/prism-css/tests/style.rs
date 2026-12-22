@@ -1170,3 +1170,20 @@ fn lengths_round_to_steps_and_count_line_heights() {
     // A step of zero gives no number, which counts as zero.
     assert_eq!(width("round(5px, 0px)"), "0px");
 }
+
+#[test]
+fn nth_child_counts_only_the_elements_after_of() {
+    // CNN's cards: the first link in a card is a block, whatever comes
+    // before it.
+    let (dom, styler) = page(
+        "<style>.a { width: 1px } :nth-child(1 of .a) { width: 2px }
+         :nth-last-child(1 of .a, .b) { height: 3px } i:nth-child(1 of .a) { width: 9px }</style>
+         <div><i id=x></i><p id=p class=a></p><p id=q class=a></p><p id=r class=b></p><i id=y></i></div>",
+    );
+    assert_eq!(get(&dom, &styler, "x", "width"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "width"), "2px");
+    assert_eq!(get(&dom, &styler, "q", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "q", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "r", "height"), "3px");
+    assert_eq!(get(&dom, &styler, "y", "height"), "auto");
+}

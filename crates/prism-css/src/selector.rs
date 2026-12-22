@@ -59,6 +59,14 @@ enum Pseudo {
         from_end: bool,
         of_type: bool,
     },
+    /// `:nth-child(an+b of S)`: the element matches one of the selectors,
+    /// and is item `a*n + b` of the siblings that do.
+    NthOf {
+        a: i32,
+        b: i32,
+        from_end: bool,
+        list: Vec<Selector>,
+    },
     /// `:only-child` (or `:only-of-type`): first and last at once.
     Only {
         of_type: bool,
@@ -409,7 +417,23 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
         "nth-last-of-type" => (true, true),
         _ => return None,
     };
-    let (a, b) = an_plus_b(args)?;
+    let of = top_level(
+        args,
+        |t| matches!(t, Tok::Ident(w) if w.eq_ignore_ascii_case("of")),
+    );
+    let (a, b) = an_plus_b(&args[..of])?;
+    if let Some(list) = args.get(of + 1..) {
+        let list = parse_list(list)?;
+        if of_type || list.iter().any(|s| s.pseudo != ELEMENT) {
+            return None;
+        }
+        return Some(Pseudo::NthOf {
+            a,
+            b,
+            from_end,
+            list,
+        });
+    }
     Some(Pseudo::Nth {
         a,
         b,
@@ -523,6 +547,9 @@ impl Compound {
                 }
                 Pseudo::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or(0),
                 Pseudo::Is { zero: true, .. } => 0,
+                Pseudo::NthOf { list, .. } => {
+                    (1 << 10) + list.iter().map(|s| s.specificity).max().unwrap_or(0)
+                }
                 _ => 1 << 10,
             };
         }
@@ -558,7 +585,7 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
-                Pseudo::Not(list) | Pseudo::Is { list, .. } => {
+                Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
                     }
@@ -577,7 +604,11 @@ impl Compound {
     pub fn structural(&self) -> bool {
         self.pseudos.iter().any(|p| match p {
             // `:has()` looks at what is inside and after the element.
-            Pseudo::Nth { .. } | Pseudo::Only { .. } | Pseudo::Empty | Pseudo::Has(_) => true,
+            Pseudo::Nth { .. }
+            | Pseudo::NthOf { .. }
+            | Pseudo::Only { .. }
+            | Pseudo::Empty
+            | Pseudo::Has(_) => true,
             Pseudo::Not(list) | Pseudo::Is { list, .. } => list.iter().any(Selector::structural),
             _ => false,
         })
@@ -649,6 +680,14 @@ impl AttrTest {
     }
 }
 
+/// Whether `place`, counted from 1, is one of `a*n + b`.
+fn nth_holds(a: i32, b: i32, place: i32) -> bool {
+    match a {
+        0 => place == b,
+        a => (place - b) % a == 0 && (place - b) / a >= 0,
+    }
+}
+
 impl Pseudo {
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
         match *self {
@@ -657,12 +696,25 @@ impl Pseudo {
                 b,
                 from_end,
                 of_type,
+            } => nth_holds(a, b, place(el, dom, from_end, of_type)),
+            Pseudo::NthOf {
+                a,
+                b,
+                from_end,
+                ref list,
             } => {
-                let place = place(el, dom, from_end, of_type);
-                match a {
-                    0 => place == b,
-                    a => (place - b) % a == 0 && (place - b) / a >= 0,
-                }
+                let fits = |n: NodeId| list.iter().any(|s| s.matches(n, dom));
+                let Some(parent) = dom.parent(el).filter(|_| fits(el)) else {
+                    return false;
+                };
+                let siblings = dom
+                    .children(parent)
+                    .filter(|&n| dom.kind(n) == NodeKind::Element && fits(n));
+                let place = match from_end {
+                    false => siblings.take_while(|&n| n != el).count(),
+                    true => siblings.skip_while(|&n| n != el).skip(1).count(),
+                };
+                nth_holds(a, b, place as i32 + 1)
             }
             Pseudo::Only { of_type } => {
                 place(el, dom, false, of_type) == 1 && place(el, dom, true, of_type) == 1

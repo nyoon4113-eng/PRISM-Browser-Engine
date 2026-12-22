@@ -48,6 +48,7 @@ moves everything after it.
 | `all: unset` (10aw) | Roku (16 pages use `all:`) | `prism-css/src/sheet.rs` |
 | `text-box`, `text-box-trim` and `text-box-edge` were unknown (10bo) | Fastly, GitHub, Sentry (13 pages) | `properties.txt`, `shorthand.rs`, `prism-layout/src/inline.rs` (`trims`, `text_edges`) |
 | `round()`, `mod()`, `rem()` and the `lh` unit (10bt) | CNN, Apple (10 pages use `round()`, 25 `lh`) | `prism-css/src/values.rs` (`strategy`, `Math::fold`), `style.rs` (`line_height_px`) |
+| `:nth-child(1 of .link)`: a list after `of` (10bv) | CNN (5 pages use it) | `prism-css/src/selector.rs` (`Pseudo::NthOf`) |
 
 ## Cascade
 
