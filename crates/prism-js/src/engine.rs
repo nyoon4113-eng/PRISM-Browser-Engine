@@ -12,7 +12,8 @@ use crate::builtins::{self, NATIVES, Owner};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
-use crate::host::{Host, LAYOUT_PROPS};
+use crate::host::{Host, LAYOUT_PROPS, NodeId};
+use crate::node::{ROWS, View};
 use crate::trail::{Trail, TrailLevel};
 use crate::value::Value;
 use std::cmp::Ordering;
@@ -315,6 +316,9 @@ pub(crate) struct Intrinsics {
     pub number: Value,
     pub boolean: Value,
     pub node: Value,
+    /// Prototypes of `el.style` and `el.classList`.
+    pub style: Value,
+    pub classes: Value,
     /// Prototypes of Error, TypeError, RangeError, ReferenceError, SyntaxError.
     pub errors: [Value; 5],
     /// Atoms for the `typeof` results.
@@ -355,8 +359,8 @@ pub struct Engine {
     pub(crate) regs_end: usize,
     pub(crate) frames_start: usize,
     pub(crate) trail: Trail,
-    /// Layout answers to give back while replaying a Light Trail.
-    pub(crate) replaying: Option<std::collections::VecDeque<f64>>,
+    /// The host's answers to give back while replaying a Light Trail.
+    pub(crate) replaying: Option<crate::host::Replay>,
     pub(crate) trail_full: bool,
     pub(crate) host: Box<dyn Host>,
     pub(crate) rng: u64,
@@ -373,7 +377,11 @@ pub struct Engine {
     pub(crate) joining: Vec<u32>,
     /// True while a built-in runs as `new F()`. Built-ins read it first.
     pub(crate) constructing: bool,
-    pub(crate) layout_atoms: Vec<Atom>,
+    /// The properties of DOM nodes: rows of `LAYOUT_PROPS`, then of
+    /// [`crate::node::ROWS`].
+    pub(crate) node_atoms: FxMap<Atom, u16>,
+    /// The object made for each view of each node.
+    pub(crate) nodes: FxMap<(NodeId, View), Value>,
 }
 
 // The `to_*` names follow the JavaScript spec (ToNumber, ToPrimitive), and
@@ -391,6 +399,8 @@ impl Engine {
         let number = new_proto(&mut heap);
         let boolean = new_proto(&mut heap);
         let node = new_proto(&mut heap);
+        let style = new_proto(&mut heap);
+        let classes = new_proto(&mut heap);
         let error = new_proto(&mut heap);
         let mut errors = [error; 5];
         for e in errors.iter_mut().skip(1) {
@@ -400,7 +410,8 @@ impl Engine {
             .map(|n| heap.atom(n));
         let global = heap.new_obj(object, Kind::Plain);
         heap.make_dict(global.as_obj().expect("object"));
-        let layout_atoms = LAYOUT_PROPS.iter().map(|(n, _)| heap.atom(n)).collect();
+        let names = LAYOUT_PROPS.iter().map(|p| p.0).chain(ROWS.iter().map(|r| r.name));
+        let node_atoms = names.zip(0..).map(|(n, at)| (heap.atom(n), at)).collect();
         let mut vm = Engine {
             heap,
             regs: new_registers(opts.max_depth.max(1) * 256),
@@ -414,6 +425,8 @@ impl Engine {
                 number,
                 boolean,
                 node,
+                style,
+                classes,
                 errors,
                 type_names,
             },
@@ -443,7 +456,8 @@ impl Engine {
             nested: 0,
             constructing: false,
             joining: Vec::new(),
-            layout_atoms,
+            node_atoms,
+            nodes: FxMap::default(),
         };
         builtins::install(&mut vm);
         vm.regs_start = vm.regs.as_ptr() as usize;
@@ -972,8 +986,20 @@ impl Engine {
             }
         }
         let i = &self.intr;
-        let fixed =
-            [self.global, i.object, i.function, i.array, i.string, i.number, i.boolean, i.node];
+        let fixed = [
+            self.global,
+            i.object,
+            i.function,
+            i.array,
+            i.string,
+            i.number,
+            i.boolean,
+            i.node,
+            i.style,
+            i.classes,
+        ];
+        // A node's object stays while a script keeps something on it.
+        let kept = |v: &Value| v.as_obj().is_some_and(|i| !self.heap.obj(i).slots.is_empty());
         let roots = self.regs[..top.min(self.regs.len())]
             .iter()
             .copied()
@@ -981,8 +1007,12 @@ impl Engine {
             .chain(fixed)
             .chain(i.errors)
             .chain(self.temp.iter().copied())
+            .chain(self.nodes.values().copied().filter(kept))
             .collect::<Vec<_>>();
-        self.heap.collect(roots.into_iter())
+        let freed = self.heap.collect(roots.into_iter());
+        let objs = &self.heap.objs;
+        self.nodes.retain(|_, v| v.as_obj().is_some_and(|i| objs[i as usize].is_some()));
+        freed
     }
 
     // ----- scopes -----
@@ -1121,7 +1151,7 @@ impl Engine {
             Num(f64),
             Name(String),
             Prototype,
-            Layout(u32, usize),
+            Node(NodeId, View),
         }
         loop {
             let o = self.heap.obj(i);
@@ -1141,10 +1171,7 @@ impl Engine {
                     A_LENGTH => Special::Num(NATIVES[*id as usize].len as f64),
                     _ => Special::None,
                 },
-                Kind::Node(node) => match self.layout_atoms.iter().position(|&a| a == key) {
-                    Some(p) => Special::Layout(*node, p),
-                    None => Special::None,
-                },
+                Kind::Node(node, view) => Special::Node(*node, *view),
                 _ => Special::None,
             };
             let proto = o.proto;
@@ -1158,8 +1185,10 @@ impl Engine {
                     self.heap.add_prop(i, A_PROTOTYPE, p);
                     return Ok(Some(p));
                 }
-                Special::Layout(node, p) => {
-                    return Ok(Some(Value::num(self.refract(node, LAYOUT_PROPS[p].1))));
+                Special::Node(node, view) => {
+                    if let Some(v) = self.node_prop(node, view, key)? {
+                        return Ok(Some(v));
+                    }
                 }
                 Special::None => {}
             }
@@ -1224,6 +1253,11 @@ impl Engine {
         };
         if let Some(off) = self.heap.find(self.heap.obj(i), key) {
             self.heap.obj_mut(i).slots[off] = val;
+            return Ok(());
+        }
+        if let Kind::Node(node, view) = self.heap.obj(i).kind
+            && self.set_node_prop(node, view, key, val)?
+        {
             return Ok(());
         }
         match self.heap.obj(i).kind {
@@ -1701,11 +1735,20 @@ impl Engine {
 
     /// Makes an error object of `kind` with a message and a stack.
     pub(crate) fn make_error(&mut self, kind: ErrKind, message: &str) -> Value {
+        self.named_error(kind, builtins::ERROR_NAMES[kind as usize], message)
+    }
+
+    /// An error object of `kind` that goes by another name, like the
+    /// `NotFoundError` of a DOM method.
+    pub(crate) fn named_error(&mut self, kind: ErrKind, name: &str, message: &str) -> Value {
         let e = self.heap.new_obj(self.intr.errors[kind as usize], Kind::Plain);
         let i = e.as_obj().expect("object");
         let m = self.str_value(message);
         self.heap.add_prop(i, A_MESSAGE, m);
-        let name = builtins::ERROR_NAMES[kind as usize];
+        if name != builtins::ERROR_NAMES[kind as usize] {
+            let n = self.str_value(name);
+            self.heap.add_prop(i, A_NAME, n);
+        }
         let mut stack =
             if message.is_empty() { name.to_string() } else { format!("{name}: {message}") };
         for (name, line) in self.stack() {

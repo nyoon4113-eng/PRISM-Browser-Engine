@@ -6,7 +6,7 @@
 
 #![allow(dead_code)] // Each test file uses a different part of this.
 
-use prism_js::{Engine, Host, Layout, NodeId, Options, Rect};
+use prism_js::{Answer, Ask, Engine, Host, Layout, NodeId, Options, Rect};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,8 +30,14 @@ impl Host for Fake {
         self.calls.borrow_mut().push((node, q));
         Rect { x: 1.0, y: 2.0, width: 10.0 * node as f64, height: 5.0 }
     }
-    fn element_by_id(&mut self, id: &str) -> Option<NodeId> {
-        id.strip_prefix('n')?.parse().ok()
+    fn page(&mut self, ask: Ask) -> Answer {
+        match ask {
+            Ask::ById(id) => {
+                let node = id.strip_prefix('n').and_then(|n| n.parse().ok());
+                node.map_or(Answer::Nothing, Answer::Node)
+            }
+            _ => Answer::Nothing,
+        }
     }
 }
 

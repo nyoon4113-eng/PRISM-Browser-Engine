@@ -144,3 +144,30 @@ fn element_lookups_replay_without_the_host() {
     assert_eq!(file.output, "30 null 5\n");
     prism_js::replay(source, &file).expect("replays exactly");
 }
+
+#[test]
+fn questions_about_the_page_replay_without_it() {
+    /// A page that says something different each time it is asked.
+    struct Moody(u32);
+    impl prism_js::Host for Moody {
+        fn print(&mut self, _: &str) {}
+        fn refract(&mut self, _: prism_js::NodeId, _: Layout) -> prism_js::Rect {
+            Default::default()
+        }
+        fn page(&mut self, ask: prism_js::Ask) -> prism_js::Answer {
+            self.0 += 1;
+            match ask {
+                prism_js::Ask::Kind(_) => prism_js::Answer::Number(1),
+                prism_js::Ask::Select { .. } => prism_js::Answer::Nodes(vec![self.0, 9]),
+                _ => prism_js::Answer::Text(format!("answer {}", self.0)),
+            }
+        }
+    }
+    let source = "const all = document.querySelectorAll('p');
+         console.log(all.length, all[0].id, all[1].getAttribute('x'), all[1].textContent)";
+    let opts = Options { trail: TrailLevel::Summary, ..Options::default() };
+    let (result, file) = prism_js::record(source, Box::new(Moody(0)), opts);
+    result.expect("runs");
+    assert_eq!(file.output, "2 answer 3 answer 4 answer 5\n");
+    prism_js::replay(source, &file).expect("replays exactly");
+}

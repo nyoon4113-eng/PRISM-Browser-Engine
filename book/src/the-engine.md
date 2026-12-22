@@ -16,17 +16,22 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 
 4. **Each page gets a fresh script engine.** Loading a page makes a new one, so nothing a script leaves behind reaches the next page. The page's inline scripts run in order after it is read, as if each were marked `defer`. A script that throws prints its error to the console and the rest still run. Scripts are given a limit on how much they may run and how much memory they may keep, so a page that loops forever stops instead of freezing the viewer.
 
-5. **Light Trail still replays.** `document.getElementById` asks the host like a layout read does, and its answer goes into the Light Trail the same way, so a recorded run that looks up elements replays exactly without the page.
+5. **One question at a time changes the page.** A node in JavaScript is a small object that holds only the node's number. Reading `el.textContent`, setting `el.id` or calling `appendChild` each becomes one `Ask` to the host's `page` function, which answers it from the Tiny DOM or edits it. So the whole DOM API needs one function in the host interface and one table of properties in PRISM JS. The same node always gives the same object, so `===` works; an object that nothing refers to is freed and made again when it is needed.
+
+6. **Light Trail still replays.** Every answer of the page goes into the Light Trail, as layout reads do, so a recorded run that reads or changes the page replays exactly without it.
 
 **What it supports so far**
 
 - Opening a page, running its inline scripts, laying it out for a window size and building its display list.
-- `document.getElementById`, and every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
+- Finding nodes (`getElementById`, `querySelector`, `closest`), walking them, making, moving and removing them, `innerHTML`, `textContent`, attributes, `classList`, `dataset`, `style` and `getComputedStyle`. A change shows in the next frame, and in the next layout read.
+- Hiding `<noscript>` when scripts run.
+- Every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
 - Building without PRISM JS (the `js` feature), with scripts left unrun or run by another engine.
 
 **What it leaves for later**
 
-- Changing the page from scripts (`textContent`, `appendChild`, `style`), events and timers. When they come, a change marks the Tiny DOM, and the next read or frame lays the page out again.
+- Events and timers.
+- Live lists: `children` and `childNodes` give an array of what is there now. `innerText` gives all text, shown or not, and scripts put into the page by other scripts do not run.
 - Scripts with a `src`, and modules.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.
 - One Beam Router shared by every stage. With beams on, styling and layout each keep their own.

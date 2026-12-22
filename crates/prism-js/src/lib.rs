@@ -39,6 +39,7 @@ mod focus;
 mod heap;
 pub mod host;
 pub mod lexer;
+mod node;
 pub mod ops;
 pub mod parser;
 mod ray;
@@ -47,13 +48,12 @@ pub mod value;
 
 pub use engine::{Abort, Engine, Options};
 pub use feedback::SlotFeedback;
-pub use host::{BufferHost, Host, Layout, NodeId, Rect, StdHost};
+pub use host::{Answer, Ask, BufferHost, DOCUMENT, Host, Layout, NodeId, Rect, StdHost, Step};
 pub use lexer::SyntaxError;
 pub use trail::{TrailFile, TrailLevel};
 pub use value::Value;
 
 use engine::Throw;
-use heap::Kind;
 use std::fmt;
 
 /// Why a script stopped with an error.
@@ -130,7 +130,7 @@ impl Engine {
     /// Makes a handle for DOM node `id`, to hand to scripts. Reading its
     /// layout properties asks the host through Refraction.
     pub fn node(&mut self, id: NodeId) -> Value {
-        self.heap.new_obj(self.intr.node, Kind::Node(id))
+        self.node_value(id)
     }
 
     /// Makes a string value.
@@ -163,14 +163,20 @@ impl Engine {
         self.funcs.iter().map(|f| (f.id, f.name.clone())).collect()
     }
 
-    /// Answers layout questions with the answers recorded in `file`, in
+    /// Answers questions about the page and its layout with the answers recorded in `file`, in
     /// order, instead of asking the host. Replay uses this.
     pub fn use_recorded_layout(&mut self, file: &TrailFile) -> Result<(), String> {
-        let answers = trail::decode(&file.events)?.into_iter().filter_map(|e| match e {
-            trail::Event::Refract { answer, .. } => Some(f64::from_bits(answer)),
-            _ => None,
-        });
-        self.replaying = Some(answers.collect());
+        let mut saved = host::Replay::default();
+        for event in trail::decode(&file.events)? {
+            match event {
+                trail::Event::Refract { answer, .. } => {
+                    saved.layout.push_back(f64::from_bits(answer));
+                }
+                trail::Event::Page(answer) => saved.page.push_back(answer),
+                _ => {}
+            }
+        }
+        self.replaying = Some(saved);
         Ok(())
     }
 

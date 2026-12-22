@@ -6,7 +6,7 @@ PRISM is an open-source, educational browser engine written in Rust for Windows.
 
 The web needs more than one or two engines. PRISM is an independent engine: no ads, no search deals, no tracking, and decisions made in public.
 
-> **Status:** PRISM reads, styles, lays out and draws saved web pages, and matches Chrome's layout on 94 of the 100 test pages. It runs JavaScript, but scripts cannot change the page yet, and it does not open live websites yet.
+> **Status:** PRISM reads, styles, lays out and draws saved web pages, and matches Chrome's layout on 94 of the 100 test pages. Its JavaScript engine can read and change the page, but it knows only part of the language, and PRISM does not open live websites yet.
 
 ## What makes PRISM different
 

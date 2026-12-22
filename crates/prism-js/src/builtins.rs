@@ -3,13 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Built-in functions, all in one table: `console.log`, `Math`, a few
-//! string and array methods, number parsing, the error types and
-//! `document.getElementById`.
+//! string and array methods, number parsing, the error types and the
+//! methods of DOM nodes (see [`crate::node`]).
 
 use crate::convert;
 use crate::engine::{Engine, ErrKind, Throw};
 use crate::heap::*;
-use crate::host::Layout;
+use crate::host::{DOCUMENT, Layout};
+use crate::node;
 use crate::value::Value;
 
 type NativeFn = fn(&mut Engine, Value, &[Value]) -> Result<Value, Throw>;
@@ -28,6 +29,10 @@ pub(crate) enum Owner {
     FunctionProto,
     ErrorProto,
     NodeProto,
+    /// `el.classList`
+    ClassesProto,
+    /// `el.style`
+    StyleProto,
     Document,
 }
 
@@ -301,7 +306,7 @@ natives! {
     };
     NodeProto "getBoundingClientRect" 0 |vm, this, _| {
         let node = match this.as_obj().map(|i| &vm.heap.obj(i).kind) {
-            Some(Kind::Node(n)) => *n,
+            Some(Kind::Node(n, node::View::Itself)) => *n,
             _ => return Err(vm.error(ErrKind::Type, "getBoundingClientRect needs a DOM node")),
         };
         let r = vm.layout_rect(node, Layout::BoundingRect);
@@ -313,13 +318,49 @@ natives! {
         }
         Ok(o)
     };
-    Document "getElementById" 1 |vm, _, a| {
-        let id = vm.to_rust_string(arg(a, 0))?;
-        Ok(match vm.element_by_id(&id) {
-            Some(n) => vm.heap.new_obj(vm.intr.node, Kind::Node(n)),
-            None => Value::NULL,
-        })
-    };
+    NodeProto "getAttribute" 1 node::get_attribute;
+    NodeProto "setAttribute" 2 node::set_attribute;
+    NodeProto "removeAttribute" 1 node::remove_attribute;
+    NodeProto "hasAttribute" 1 node::has_attribute;
+    NodeProto "toggleAttribute" 1 node::toggle_attribute;
+    NodeProto "querySelector" 1 node::query_selector;
+    NodeProto "querySelectorAll" 1 node::query_selector_all;
+    NodeProto "getElementsByClassName" 1 node::by_class;
+    NodeProto "getElementsByTagName" 1 node::by_tag;
+    NodeProto "matches" 1 node::matches;
+    NodeProto "closest" 1 node::closest;
+    NodeProto "contains" 1 node::contains;
+    NodeProto "hasChildNodes" 0 node::has_child_nodes;
+    NodeProto "appendChild" 1 node::append_child;
+    NodeProto "insertBefore" 2 node::insert_before;
+    NodeProto "removeChild" 1 node::remove_child;
+    NodeProto "replaceChild" 2 node::replace_child;
+    NodeProto "remove" 0 node::remove;
+    NodeProto "append" 0 node::append;
+    NodeProto "prepend" 0 node::prepend;
+    NodeProto "before" 0 node::before;
+    NodeProto "after" 0 node::after;
+    NodeProto "replaceWith" 0 node::replace_with;
+    NodeProto "replaceChildren" 0 node::replace_children;
+    NodeProto "cloneNode" 0 node::clone_node;
+    NodeProto "insertAdjacentHTML" 2 node::insert_adjacent_html;
+    NodeProto "insertAdjacentElement" 2 node::insert_adjacent_element;
+    ClassesProto "add" 0 node::class_add;
+    ClassesProto "remove" 0 node::class_remove;
+    ClassesProto "toggle" 1 node::class_toggle;
+    ClassesProto "replace" 2 node::class_replace;
+    ClassesProto "contains" 1 node::class_contains;
+    ClassesProto "item" 1 node::class_item;
+    ClassesProto "toString" 0 node::class_text;
+    StyleProto "getPropertyValue" 1 node::style_get;
+    StyleProto "setProperty" 2 node::style_set;
+    StyleProto "removeProperty" 1 node::style_remove;
+    Document "getElementById" 1 node::by_id;
+    Document "createElement" 1 node::create_element;
+    Document "createTextNode" 1 node::create_text_node;
+    Document "createComment" 1 node::create_comment;
+    Document "createDocumentFragment" 0 node::create_fragment;
+    Global "getComputedStyle" 1 node::computed_style;
 }
 
 fn arg(a: &[Value], i: usize) -> Value {
@@ -540,7 +581,7 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
         _ => None,
     };
     match &vm.heap.obj(i).kind {
-        Kind::Node(n) => return format!("[Node {n}]"),
+        Kind::Node(n, _) => return format!("[Node {n}]"),
         &Kind::Boxed(p) => {
             let name = ["Number", "String", "Boolean"]
                 [usize::from(p.is_str()) + 2 * usize::from(p.is_bool())];
@@ -616,7 +657,7 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
 pub(crate) fn install(vm: &mut Engine) {
     let console = vm.new_object();
     let math = vm.new_object();
-    let document = vm.new_object();
+    let document = vm.node_value(DOCUMENT);
     let mut ctors = Vec::new();
     for (n, native) in NATIVES.iter().enumerate() {
         let f = vm.heap.new_obj(vm.intr.function, Kind::Native(n as u16));
@@ -633,6 +674,8 @@ pub(crate) fn install(vm: &mut Engine) {
             Owner::FunctionProto => i.function,
             Owner::ErrorProto => i.errors[0],
             Owner::NodeProto => i.node,
+            Owner::ClassesProto => i.classes,
+            Owner::StyleProto => i.style,
             Owner::Document => document,
         };
         let a = vm.heap.atom(native.name);
@@ -680,8 +723,14 @@ pub(crate) fn install(vm: &mut Engine) {
         let a = vm.heap.atom(k);
         vm.heap.add_prop(owner.as_obj().expect("object"), a, Value::num(v));
     }
-    let globals =
-        [("console", console), ("Math", math), ("document", document), ("globalThis", vm.global)];
+    let globals = [
+        ("console", console),
+        ("Math", math),
+        ("document", document),
+        ("globalThis", vm.global),
+        ("window", vm.global),
+        ("self", vm.global),
+    ];
     for (k, v) in globals {
         let a = vm.heap.atom(k);
         vm.heap.add_prop(vm.global.as_obj().expect("global"), a, v);
