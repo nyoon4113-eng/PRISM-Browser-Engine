@@ -117,6 +117,17 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether no rule set the element's `transform-origin`: shapes inside
+    /// an svg then turn around their viewport's corner, not the middle.
+    pub fn default_transform_origin(&self) -> bool {
+        const AT: usize = Prop::TransformOrigin as usize - COMMON;
+        match (&self.rare[AT], &INITIAL_RARE[AT]) {
+            // The initial value is one list that every style shares.
+            (Value::List(own), Value::List(initial)) => Arc::ptr_eq(own, initial),
+            _ => false,
+        }
+    }
+
     /// A property's computed value as CSS text, like `16px`.
     pub fn to_css(&self, prop: Prop) -> String {
         prop.info().ty.to_css(self.get(prop))

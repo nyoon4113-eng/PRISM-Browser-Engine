@@ -149,6 +149,9 @@ pub struct Boxes {
     pub vertical: bool,
     /// Whether any box has `text-box-trim`.
     pub trims: bool,
+    /// The styles of the elements inside `<svg>`s that CSS moves or hides,
+    /// for [`crate::shape_rect`].
+    pub shapes: prism_core::Map<NodeId, Arc<prism_css::ComputedStyle>>,
 }
 
 /// One table column (or several, with `span`) that a `<col>` or
@@ -510,11 +513,12 @@ impl Builder<'_> {
                 && matches!(name, "video" | "embed" | "object" | "iframe")
             {
                 *flags |= NO_RATIO;
-            } else if name == "svg"
-                && let Some(r) = svg_ratio(dom, node)
-            {
-                *flags |= RATIO_ONLY;
-                self.boxes.list[b as usize].natural = [r, f32::NAN];
+            } else if name == "svg" {
+                if let Some(r) = svg_ratio(dom, node) {
+                    *flags |= RATIO_ONLY;
+                    self.boxes.list[b as usize].natural = [r, f32::NAN];
+                }
+                self.shapes(node);
             }
             self.flag_out_of_flow(b);
             return;
@@ -705,6 +709,19 @@ impl Builder<'_> {
         }
         self.fix(b);
         self.boxes.ends[b as usize] = self.boxes.list.len() as u32;
+    }
+
+    /// Keeps the styles of the elements inside `svg` that a `transform`
+    /// moves or `display: none` hides.
+    fn shapes(&mut self, svg: NodeId) {
+        for n in self.dom.descendants(svg).filter(|&n| n != svg) {
+            if self.dom.kind(n) == NodeKind::Element
+                && let Some(s) = self.style(n)
+                && (s.display == Display::None || s.css.has_transform())
+            {
+                self.boxes.shapes.insert(n, s.css.clone());
+            }
+        }
     }
 
     /// Makes the two boxes of `node`, with vertical writing inside

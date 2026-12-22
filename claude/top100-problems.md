@@ -11,7 +11,7 @@ when 90% of its elements agree.
 
 ## Are the fixes general?
 
-Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,053 at step 10bb). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
+Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,340 at step 10bp). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
 
 Two entries are closer to copying Chrome than to following a spec, and are marked so: 10bc (a scrolling grid item gives nothing to a min-content size) and 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu).
 
@@ -127,6 +127,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 |---|---|
 | Chrome's rectangles move with `transform`; PRISM gave layout boxes (10e) | `prism-paint/src/lib.rs` (`client_rect`) |
 | Shapes inside an `<svg>` have rectangles in Chrome; PRISM gave none (10f) | `prism-layout/src/svg.rs` (`shape_rect`) |
+| Shapes inside an `<svg>` ignored CSS: `transform`, `translate`, `rotate`, `scale`, `transform-box` and `display: none` (10bq) | `prism-layout/src/svg.rs` (`Ctx::transform`, `hidden`), `tree.rs` (`shapes`) |
 
 ## Limits to keep in mind
 

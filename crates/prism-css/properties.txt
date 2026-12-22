@@ -163,6 +163,7 @@ text-box-trim       | no  | none         | keywords none trim-start trim-end tri
 content-visibility  | no  | visible      | keywords visible auto hidden
 contain-intrinsic-size | no | none     | intrinsic
 transform-origin    | no  | 50% 50%      | origin
+transform-box       | no  | view-box     | keywords content-box border-box fill-box stroke-box view-box
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
 animation-timing-function | no | ease    | list easing

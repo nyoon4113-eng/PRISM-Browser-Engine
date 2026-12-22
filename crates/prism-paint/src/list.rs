@@ -745,29 +745,38 @@ fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
 /// page's animations start. A shape inside an svg has the rectangle of its
 /// outline. `None` if it has no box.
 pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f32; 4]> {
+    // The matrix of a style's transforms on a box, as its animations start.
+    let moved = |css: &prism_css::ComputedStyle, rect: [f32; 4], origin: [f32; 2]| {
+        Motion {
+            rect,
+            origin,
+            opacity: 1.0,
+            transform: css.all_transform_funcs().to_vec(),
+            animations: css.animations(),
+        }
+        .at(0.0)
+        .1
+    };
+    let shape = |css: &prism_css::ComputedStyle, view: [f32; 4]| {
+        let origin = match css.default_transform_origin() {
+            true => [view[0], view[1]],
+            false => origin(css, view),
+        };
+        moved(css, view, origin)
+    };
     let rect = page
         .rect(node)
-        .or_else(|| prism_layout::shape_rect(dom, page, node))?;
+        .or_else(|| prism_layout::shape_rect(dom, page, node, &shape))?;
     let mut m = motion::IDENTITY;
     let mut at = Some(node);
     while let Some(n) = at {
         if let Some(b) = page.boxes.of(n) {
             let d = page.boxes.get(b);
             let css = &d.style.css;
-            let funcs = css.all_transform_funcs();
-            if d.kind != Kind::Inline && (!funcs.is_empty() || animated(css)) {
+            if d.kind != Kind::Inline && (css.has_transform() || animated(css)) {
                 let o = &page.out[b as usize];
                 let r = [o.page[0], o.page[1], o.w, o.h];
-                let own = Motion {
-                    rect: r,
-                    origin: origin(css, r),
-                    opacity: 1.0,
-                    transform: funcs.to_vec(),
-                    animations: css.animations(),
-                }
-                .at(0.0)
-                .1;
-                m = motion::multiply(own, m);
+                m = motion::multiply(moved(css, r, origin(css, r)), m);
             }
         }
         at = dom.parent(n);

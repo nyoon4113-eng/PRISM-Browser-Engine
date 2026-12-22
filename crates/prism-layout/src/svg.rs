@@ -9,11 +9,12 @@
 //! the page by the `transform`s around it and the svg's `viewBox`.
 
 use crate::Page;
+use prism_css::ComputedStyle;
 use prism_dom::{Dom, NodeId, NodeKind};
 
 /// A 2D matrix: `[a, b, c, d, e, f]` takes (x, y) to
 /// (a x + c y + e, b x + d y + f).
-type Matrix = [f32; 6];
+pub type Matrix = [f32; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// `m` after `n`.
@@ -95,8 +96,15 @@ fn hidden_kind(name: &str) -> bool {
 /// The rectangle (x, y, width, height on the page) of an element inside an
 /// `<svg>`, as `getBoundingClientRect` gives it before the CSS transforms of
 /// the svg and the boxes around it. `None` if `node` is not inside a laid
-/// out svg; a rectangle at 0,0 with no size if it is not drawn.
-pub fn shape_rect(dom: &Dom, page: &Page, node: NodeId) -> Option<[f32; 4]> {
+/// out svg; a rectangle at 0,0 with no size if it is not drawn. `place`
+/// gives the matrix of a style's CSS transforms, on a box of a given
+/// place and size.
+pub fn shape_rect(
+    dom: &Dom,
+    page: &Page,
+    node: NodeId,
+    place: &dyn Fn(&ComputedStyle, [f32; 4]) -> Matrix,
+) -> Option<[f32; 4]> {
     // The nearest ancestor with a box must be an svg.
     let mut chain = Vec::new();
     let mut at = dom.parent(node);
@@ -112,9 +120,11 @@ pub fn shape_rect(dom: &Dom, page: &Page, node: NodeId) -> Option<[f32; 4]> {
         return None;
     }
     let none = Some([0.0; 4]);
-    if chain.iter().chain([&node]).any(|&n| {
-        hidden_kind(dom.name(n)) || dom.attr(n, "display").is_some_and(|d| d.trim() == "none")
-    }) {
+    if chain
+        .iter()
+        .chain([&node])
+        .any(|&n| hidden_kind(dom.name(n)) || hidden(dom, page, n))
+    {
         return none;
     }
     let b = page.boxes.of(svg)?;
@@ -128,6 +138,8 @@ pub fn shape_rect(dom: &Dom, page: &Page, node: NodeId) -> Option<[f32; 4]> {
     let font = page.boxes.get(b).style.font.size;
     let mut cx = Ctx {
         dom,
+        page,
+        place,
         font,
         view: [content[2], content[3]],
         depth: 0,
@@ -142,9 +154,9 @@ pub fn shape_rect(dom: &Dom, page: &Page, node: NodeId) -> Option<[f32; 4]> {
             m = multiply(m, viewport(dom, n, [x, y, w, h], &mut view));
             cx.view = view;
         }
-        m = multiply(m, transform(dom.attr(n, "transform").unwrap_or("")));
+        m = multiply(m, cx.transform(n));
     }
-    let own = multiply(m, transform(dom.attr(node, "transform").unwrap_or("")));
+    let own = multiply(m, cx.transform(node));
     let bounds = if dom.name(node) == "svg" {
         // A nested svg's own rectangle is its viewport.
         let [x, y, w, h] = cx.rect_attrs(node, 100.0);
@@ -242,8 +254,20 @@ fn page_level(dom: &Dom, svg: NodeId) -> bool {
     true
 }
 
+/// Whether an element inside an svg is not shown: by its `display`
+/// attribute or by CSS.
+fn hidden(dom: &Dom, page: &Page, node: NodeId) -> bool {
+    dom.attr(node, "display")
+        .is_some_and(|d| d.trim() == "none")
+        || page.boxes.shapes.get(&node).is_some_and(|css| {
+            *css.display() == prism_css::Value::Keyword(prism_css::kw::display::NONE)
+        })
+}
+
 struct Ctx<'a> {
     dom: &'a Dom,
+    page: &'a Page,
+    place: &'a dyn Fn(&ComputedStyle, [f32; 4]) -> Matrix,
     font: f32,
     /// The size percentages count from.
     view: [f32; 2],
@@ -252,6 +276,28 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// `node`'s transforms: those of CSS, or else its `transform`
+    /// attribute after CSS's `translate`, `rotate` and `scale`.
+    fn transform(&mut self, node: NodeId) -> Matrix {
+        let attr = |cx: &Self| transform(cx.dom.attr(node, "transform").unwrap_or(""));
+        let Some(css) = self.page.boxes.shapes.get(&node) else {
+            return attr(self);
+        };
+        use prism_css::{Value, kw::transform_box};
+        // The box percentages and the origin count from: the viewport, or
+        // the shape's own outline.
+        let around = match css.transform_box() {
+            Value::Keyword(transform_box::VIEW_BOX) => None,
+            _ => self.bounds(node, IDENTITY, 0.0),
+        };
+        let [x0, y0, x1, y1] = around.unwrap_or([0.0, 0.0, self.view[0], self.view[1]]);
+        let own = (self.place)(css, [x0, y0, x1 - x0, y1 - y0]);
+        match css.transform_funcs().is_empty() {
+            true => multiply(own, attr(self)),
+            false => own,
+        }
+    }
+
     /// A length attribute; `axis` 0 is across, 1 down, 2 the diagonal.
     fn len(&self, node: NodeId, attr: &str, axis: usize, or: f32) -> f32 {
         let Some(v) = self.dom.attr(node, attr) else {
@@ -284,11 +330,7 @@ impl Ctx<'_> {
             return None;
         }
         let name = dom.name(node);
-        if hidden_kind(name)
-            || dom
-                .attr(node, "display")
-                .is_some_and(|d| d.trim() == "none")
-        {
+        if hidden_kind(name) || hidden(dom, self.page, node) {
             return None;
         }
         let half = stroke / 2.0;
@@ -391,7 +433,7 @@ impl Ctx<'_> {
                     self.view = saved;
                     out
                 } else {
-                    let own = multiply(at, transform(dom.attr(target, "transform").unwrap_or("")));
+                    let own = multiply(at, self.transform(target));
                     let s = stroke_of(dom, target).max(stroke);
                     self.bounds(target, own, s)
                 };
@@ -420,7 +462,7 @@ impl Ctx<'_> {
             if dom.kind(c) != NodeKind::Element {
                 continue;
             }
-            let own = multiply(m, transform(dom.attr(c, "transform").unwrap_or("")));
+            let own = multiply(m, self.transform(c));
             let s = stroke_of(dom, c);
             out = join(out, self.bounds(c, own, s));
         }

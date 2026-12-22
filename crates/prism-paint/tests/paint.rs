@@ -489,3 +489,36 @@ fn a_closed_details_does_not_draw_its_contents() {
     ));
     assert!(closed.fills(RED).is_empty());
 }
+
+#[test]
+fn css_moves_and_hides_shapes_inside_an_svg() {
+    // workers.dev's drawings: `transform` in CSS on an svg's groups. The
+    // viewBox is drawn at four times its size.
+    let html = format!(
+        "{BASE}<style>#a{{transform:scale(.5) translate(10px,20px)}}\
+         #b{{transform:translate(50%);transform-box:fill-box}}\
+         #c{{transform:scale(2);transform-origin:center;transform-box:fill-box}}\
+         #d{{translate:10px 5px}}#e{{display:none}}</style>\
+         <svg viewBox='0 0 100 50' width=400 height=200 style='display:block'>\
+         <g id=a><rect id=a1 x=10 y=10 width=20 height=10 /></g>\
+         <rect id=b x=10 y=10 width=20 height=10 transform='scale(9)' />\
+         <rect id=c x=10 y=10 width=20 height=10 />\
+         <rect id=d x=10 y=10 width=20 height=10 transform='scale(2)' />\
+         <rect id=e x=10 y=10 width=20 height=10 /></svg>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    // Around the viewport's corner unless told otherwise; a group moves
+    // what is in it.
+    assert_eq!(rect("#a"), [40.0, 60.0, 40.0, 20.0]);
+    assert_eq!(rect("#a1"), [40.0, 60.0, 40.0, 20.0]);
+    // CSS's `transform` replaces the attribute; `translate` goes before it.
+    assert_eq!(rect("#b"), [80.0, 40.0, 80.0, 40.0]);
+    assert_eq!(rect("#c"), [0.0, 20.0, 160.0, 80.0]);
+    assert_eq!(rect("#d"), [120.0, 100.0, 160.0, 80.0]);
+    assert_eq!(rect("#e"), [0.0; 4]);
+}
