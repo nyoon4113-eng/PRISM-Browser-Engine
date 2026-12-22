@@ -51,6 +51,7 @@ moves everything after it.
 | `:nth-child(1 of .link)`: a list after `of` (10bv) | CNN (5 pages use it) | `prism-css/src/selector.rs` (`Pseudo::NthOf`) |
 | `ch` and `ex` were half an em whatever the font, and `lh` guessed at a normal line (10bw) | GitHub, Shopify, Centinel (37 pages use `ch`) | `prism-css/src/values.rs` (`Fonts`), `prism-layout/src/text.rs` (`ShaperFonts`) |
 | `border-block` and `border-inline` were unread (10bx) | stripe, github | `prism-css/src/shorthand.rs` (`Split::Sides`), `prism-css/properties.txt` |
+| `contain` was unread, and a flex item with no baseline did not line up by its bottom edge (10by) | github (24 of the pages use it) | `prism-layout/src/{style,tree,layout,flex}.rs`, `prism-paint/src/list.rs` |
 
 ## Cascade
 

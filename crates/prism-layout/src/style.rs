@@ -414,6 +414,14 @@ pub struct BoxStyle {
     /// A size container (`container-type`): 1 when its content counts for
     /// nothing in its width, 2 in its height too.
     pub container: u8,
+    /// Layout containment (`contain: layout`, `content` or `strict`): the
+    /// box keeps everything in, and has no baseline.
+    pub contains_layout: bool,
+    /// Paint containment: nothing shows outside the box.
+    pub contains_paint: bool,
+    /// Margins and floats stay in: a size container, layout or paint
+    /// containment (but not `contain: size` by itself).
+    pub contains_flow: bool,
     /// `text-box-trim`: bit 1 cuts the room above the first line's text,
     /// bit 2 the room below the last one's.
     pub text_trim: u8,
@@ -608,6 +616,14 @@ impl BoxStyle {
             }
             k => display(k),
         };
+        // `contain` does nothing on a box that is part of a line.
+        use kw::contain as is;
+        let contain = if disp == Display::Inline {
+            0
+        } else {
+            kw(c.contain())
+        };
+        let contains = |kinds: u8| contain & kinds != 0;
         let line_clamp = match (c.webkit_line_clamp(), vertical_box(c)) {
             (Value::Number(n), true) if *n >= 1.0 => *n as u32,
             _ => 0,
@@ -660,10 +676,19 @@ impl BoxStyle {
                 },
             ),
             container: match kw(c.container_type()) {
-                kw::container_type::INLINE_SIZE => 1,
                 kw::container_type::SIZE => 2,
+                _ if contains(is::STRICT | is::SIZE) => 2,
+                kw::container_type::INLINE_SIZE => 1,
+                _ if contains(is::INLINE_SIZE) => 1,
                 _ => 0,
             },
+            contains_layout: contains(is::STRICT | is::CONTENT | is::LAYOUT),
+            contains_paint: contains(is::STRICT | is::CONTENT | is::PAINT),
+            contains_flow: contains(is::STRICT | is::CONTENT | is::LAYOUT | is::PAINT)
+                || matches!(
+                    kw(c.container_type()),
+                    kw::container_type::INLINE_SIZE | kw::container_type::SIZE
+                ),
             text_trim: kw(c.text_box_trim()),
             text_edge: kw(c.text_box_edge()),
             content_visibility: match c.content_visibility() {
@@ -681,7 +706,8 @@ impl BoxStyle {
                 },
             ),
             font_size: number(c.font_size(), 16.0),
-            holds_fixed: matches!(c.transform(), Value::Transform(_)),
+            holds_fixed: matches!(c.transform(), Value::Transform(_))
+                || contains(is::STRICT | is::CONTENT | is::LAYOUT | is::PAINT),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
                 kw::position::ABSOLUTE => Position::Absolute,
@@ -856,6 +882,9 @@ impl BoxStyle {
             line_clamp: 0,
             columns: (0, f32::NAN),
             container: 0,
+            contains_layout: false,
+            contains_paint: false,
+            contains_flow: false,
             text_trim: 0,
             content_visibility: 0,
             intrinsic_size: [f32::NAN; 2],

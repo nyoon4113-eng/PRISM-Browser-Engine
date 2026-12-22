@@ -11,7 +11,8 @@
 //! the height, which is only known in step 3, so both happen there.
 
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, View, clamp_height, definite_height, relayout, set_width, used_height,
+    Collapse, Cx, Extra, Fit, Out, View, clamp_height, definite_height, relayout, set_width,
+    used_height,
 };
 use crate::style::{Align, BoxStyle, Lp, Size};
 use crate::tree::{ABS, Kind};
@@ -410,6 +411,12 @@ fn distribute(align: Align, free: f32, n: usize) -> (f32, f32) {
     }
 }
 
+/// An item's first baseline, from its top border edge: its bottom edge
+/// when it has none (CSS Align 3, section 9.1).
+fn baseline_of(o: &Out) -> f32 {
+    if o.baseline.is_nan() { o.h } else { o.baseline }
+}
+
 /// Step 3: works out line sizes, stretches items and places them.
 pub fn finish(cx: &Cx, v: &mut View, b: u32) {
     let s = cx.style(b);
@@ -478,8 +485,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             let o = v.get(c);
             let st = cx.style(c);
             let align = cross_align(s, st);
-            if !column && align == Align::Baseline && !o.baseline.is_nan() {
-                let a = o.margin[0] + o.baseline;
+            if !column && align == Align::Baseline {
+                let a = o.margin[0] + baseline_of(o);
                 above = above.max(a);
                 below = below.max(o.outer_h() - a);
             } else if !column && align == Align::LastBaseline && !o.last_baseline.is_nan() {
@@ -681,9 +688,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                     }
                     Align::End | Align::LastBaseline => cfree,
                     Align::Center => cfree / 2.0,
-                    Align::Baseline if !column && !o.baseline.is_nan() => {
-                        line_base[li] - o.margin[0] - o.baseline
-                    }
+                    Align::Baseline if !column => line_base[li] - o.margin[0] - baseline_of(&o),
                     _ => 0.0,
                 },
             };
@@ -720,7 +725,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             let last = y + o2.last_baseline;
             let align = cross_align(s, st);
             if li == first_line {
-                if !column && align == Align::Baseline && !o2.baseline.is_nan() {
+                if !column && align == Align::Baseline {
                     shared_first = first;
                 }
                 if reverse || baseline.is_nan() {

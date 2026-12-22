@@ -405,7 +405,8 @@ impl Builder<'_> {
         let page = self.page;
         let d = page.boxes.get(b);
         let o = &page.out[b as usize];
-        let group = if d.style.clips && d.kind != Kind::Inline {
+        let clips = d.style.clips || d.style.contains_paint;
+        let group = if clips && d.kind != Kind::Inline {
             let clip = [
                 o.page[0] + o.border[3],
                 o.page[1] + o.border[0],

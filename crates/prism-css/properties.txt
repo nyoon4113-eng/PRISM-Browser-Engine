@@ -160,6 +160,7 @@ container-name      | no  | none         | names
 -webkit-line-clamp  | no  | none         | integer none
 column-count        | no  | auto         | integer auto
 column-width        | no  | auto         | length min0 auto
+contain             | no  | none         | flags none strict content size inline-size layout style paint
 text-box-trim       | no  | none         | keywords none trim-start trim-end trim-both
 content-visibility  | no  | visible      | keywords visible auto hidden
 contain-intrinsic-size | no | none     | intrinsic

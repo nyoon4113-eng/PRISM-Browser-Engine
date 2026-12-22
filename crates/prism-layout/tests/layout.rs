@@ -2041,3 +2041,43 @@ fn both_logical_sides_take_one_border() {
     assert_eq!(rect(&dom, &page, "#b")[2..], [54.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#c")[2..], [52.0, 10.0]);
 }
+
+#[test]
+fn containment_keeps_a_boxs_content_in() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:20px}\
+         p{margin:14px 0}</style>\
+         <div id=layout style='contain:layout'><p>x</p></div>\
+         <div id=paint style='contain:paint'><p>x</p></div>\
+         <div id=strict style='contain:strict'><p>x</p></div>\
+         <div id=style style='contain:style'><p>x</p></div>\
+         <span style='contain:layout'>y</span>\
+         <div id=flex style='display:flex;align-items:baseline'>\
+         <i style='contain:layout;height:30px'>x</i><b id=b>y</b></div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    // Layout and paint containment hold the margins of what is inside.
+    assert_eq!(height("#layout"), 48.0);
+    assert_eq!(height("#paint"), 48.0);
+    // Size containment (part of `strict`) counts the content for nothing.
+    assert_eq!(height("#strict"), 0.0);
+    assert_eq!(height("#style"), 20.0);
+    // The item has no baseline, so the text beside it sits on its bottom
+    // edge: 30px less the 13px from the top of a line to its baseline.
+    let top = rect(&dom, &page, "#b")[1] - rect(&dom, &page, "#flex")[1];
+    assert!(top > 10.0, "{top}");
+}
+
+#[test]
+fn containment_holds_fixed_boxes() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0}i{position:fixed;top:0;height:5px;width:5px}</style>\
+         <div style='height:40px'></div>\
+         <div style='contain:layout'><i id=a></i></div>\
+         <div style='contain:size'><i id=b></i></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
+}

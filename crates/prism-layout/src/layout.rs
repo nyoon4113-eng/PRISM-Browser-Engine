@@ -436,6 +436,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         Kind::Block | Kind::Cell | Kind::Caption => block::finish(cx, v, b, None),
         _ => {}
     }
+    if d.style.contains_layout {
+        let out = v.set(b);
+        (out.baseline, out.last_baseline) = (f32::NAN, f32::NAN);
+    }
 }
 
 /// Steps 2 and 3 for `b` and everything it lays out, top to bottom.
