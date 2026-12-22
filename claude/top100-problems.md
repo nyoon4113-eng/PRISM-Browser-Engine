@@ -53,6 +53,7 @@ moves everything after it.
 | `border-block` and `border-inline` were unread (10bx) | stripe, github | `prism-css/src/shorthand.rs` (`Split::Sides`), `prism-css/properties.txt` |
 | `contain` was unread, and a flex item with no baseline did not line up by its bottom edge (10by) | github (24 of the pages use it) | `prism-layout/src/{style,tree,layout,flex}.rs`, `prism-paint/src/list.rs` |
 | `text-wrap` was unread, so it could not undo a parent's `white-space: nowrap` (10bz) | shopify, mozilla (48 of the pages use it) | `prism-css/src/shorthand.rs` (`white_space`), `prism-css/properties.txt` |
+| `clip-path` was unread, so `@supports (clip-path: ...)` was false (10cb) | mozilla (72 of the pages use it) | `prism-css/src/values.rs` (`clip`), `prism-paint/src/list.rs` (`clip_path`). Only `inset()` clips so far |
 
 ## Cascade
 
@@ -156,7 +157,6 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | `data:` images, which Chrome loads and the check gives PRISM no size for | Apple, Amazon | not a layout fault |
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
-| A subgrid's items counting toward its parent's columns | workers.dev | rows done (10bl) |
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
 | Right-to-left pages get inline sides the wrong way round | | inline sides are read as left and right |

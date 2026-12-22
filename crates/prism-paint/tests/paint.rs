@@ -522,3 +522,36 @@ fn css_moves_and_hides_shapes_inside_an_svg() {
     assert_eq!(rect("#d"), [120.0, 100.0, 160.0, 80.0]);
     assert_eq!(rect("#e"), [0.0; 4]);
 }
+
+#[test]
+fn clip_path_inset_cuts_a_box_down() {
+    let list = |clip: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>body{{margin:0}}div{{width:100px;height:40px;background:red;clip-path:{clip}}}\
+             </style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        paint(&dom, &styler)
+    };
+    let clip = |text: &str| list(text).groups.iter().find_map(|g| g.clip);
+    assert_eq!(clip("none"), None);
+    assert_eq!(clip("inset(5px 25%)"), Some([25.0, 5.0, 50.0, 30.0]));
+    // The usual way to hide a label from sight but not from readers.
+    assert_eq!(clip("inset(50%)"), Some([50.0, 20.0, 0.0, 0.0]));
+    // Other shapes are read but do not clip yet; nonsense is not read.
+    assert_eq!(clip("circle(10px)"), None);
+    let supports = |test: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>@supports (clip-path:{test}){{div{{width:7px}}}}</style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        let div = prism_css::select(&dom, "div")[0];
+        styler.style_of(&dom, div).unwrap().value("width").unwrap() == "7px"
+    };
+    assert!(supports("polygon(50% 0%,0% 100%,100% 100%)"));
+    assert!(supports("border-box"));
+    assert!(!supports("inset()"));
+    assert!(!supports("wobble(3px)"));
+}

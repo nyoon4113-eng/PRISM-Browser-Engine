@@ -336,6 +336,7 @@ impl Builder<'_> {
         let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
         if opacity(css.opacity()) < 1.0
             || position == Position::Fixed
+            || *css.clip_path() != Value::Keyword(0)
             || (d.kind != Kind::Inline && (css.has_transform() || animated(css)))
             || (z.is_some() && (position != Position::Static || item))
         {
@@ -393,6 +394,27 @@ impl Builder<'_> {
         (None, Some(Arc::new(motion)))
     }
 
+    /// What a `clip-path: inset()` leaves of box `b`. Other shapes do not
+    /// clip yet.
+    fn clip_path(&self, b: u32) -> Option<[f32; 4]> {
+        let d = self.page.boxes.get(b);
+        let Value::List(sides) = d.style.css.clip_path() else {
+            return None;
+        };
+        if d.kind == Kind::Inline {
+            return None;
+        }
+        let o = &self.page.out[b as usize];
+        let at = |i: usize| along(&sides[i], if i % 2 == 0 { o.h } else { o.w });
+        let [top, right, bottom, left] = [at(0), at(1), at(2), at(3)];
+        Some([
+            o.page[0] + left,
+            o.page[1] + top,
+            (o.w - left - right).max(0.0),
+            (o.h - top - bottom).max(0.0),
+        ])
+    }
+
     /// Paints `b` as the root of `layer`: its background and border first,
     /// then what is inside it.
     fn root(&mut self, b: u32, layer: &mut Layer, group: u32) {
@@ -441,13 +463,16 @@ impl Builder<'_> {
                 let alpha = opacity(d.style.css.opacity());
                 let fixed = d.style.position == Position::Fixed;
                 let (transform, motion) = self.motion(c);
-                let group = match alpha < 1.0 || fixed || transform.is_some() || motion.is_some() {
+                let clip = self.clip_path(c);
+                let plain = alpha >= 1.0 && !fixed && clip.is_none();
+                let group = match !plain || transform.is_some() || motion.is_some() {
                     true => self.group(Group {
                         parent: group,
                         opacity: alpha,
                         fixed,
                         transform,
                         motion,
+                        clip,
                         ..Group::default()
                     }),
                     false => group,
@@ -722,20 +747,24 @@ fn keyword(v: &Value) -> u8 {
     }
 }
 
-/// Whether an element names a `@keyframes` rule that exists.
+/// A computed length or percentage of `whole`; half of it for anything else.
+fn along(v: &Value, whole: f32) -> f32 {
+    match v {
+        Value::Px(n) => *n,
+        Value::Percent(p) => p * whole / 100.0,
+        Value::PxPercent(n, p) => n + p * whole / 100.0,
+        _ => whole / 2.0,
+    }
+}
+
 /// Where a box at `rect` on the page turns and stretches around: its
 /// `transform-origin`.
 fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
     match css.transform_origin() {
-        Value::List(xy) if xy.len() >= 2 => {
-            let at = |v: &Value, whole: f32| match v {
-                Value::Px(n) => *n,
-                Value::Percent(p) => p * whole / 100.0,
-                Value::PxPercent(n, p) => n + p * whole / 100.0,
-                _ => whole / 2.0,
-            };
-            [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
-        }
+        Value::List(xy) if xy.len() >= 2 => [
+            rect[0] + along(&xy[0], rect[2]),
+            rect[1] + along(&xy[1], rect[3]),
+        ],
         _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
     }
 }

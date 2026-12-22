@@ -33,6 +33,8 @@
 #   intrinsic                 a width and maybe a height, each `none`, a
 #                             length, or `auto` before either
 #                             (`contain-intrinsic-size`)
+#   clip                      none, `inset()` or another shape or box
+#                             (`clip-path`)
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
@@ -166,6 +168,7 @@ contain             | no  | none         | flags none strict content size inline
 text-box-trim       | no  | none         | keywords none trim-start trim-end trim-both
 content-visibility  | no  | visible      | keywords visible auto hidden
 contain-intrinsic-size | no | none     | intrinsic
+clip-path           | no  | none         | clip
 transform-origin    | no  | 50% 50%      | origin
 transform-box       | no  | view-box     | keywords content-box border-box fill-box stroke-box view-box
 animation-name      | no  | none         | list names

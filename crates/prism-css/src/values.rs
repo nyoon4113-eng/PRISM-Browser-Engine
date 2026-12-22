@@ -314,6 +314,9 @@ pub(crate) enum Type {
     /// and the size). Two sides that differ are kept as a list of both;
     /// see [`intrinsic_sides`].
     Intrinsic,
+    /// `clip-path`: `none`, `inset()` as a list of how far in its top, right,
+    /// bottom and left are, or the text of any other shape.
+    Clip,
     /// `content`: `normal`, `none`, or a list of parts, each a string
     /// (quote marks become strings too) or an `attr()` as an identifier,
     /// read against the element when its box is made.
@@ -381,6 +384,7 @@ impl Type {
             Type::Count => &["infinite"],
             Type::Ratio => &["auto"],
             Type::Intrinsic => &["none", "auto"],
+            Type::Clip => &["none"],
             Type::Content => &["normal", "none"],
             Type::List(inner) => inner.words(),
             Type::Color
@@ -420,6 +424,9 @@ impl Type {
         if let Type::Content = self {
             return content(input);
         }
+        if let Type::Clip = self {
+            return clip(input);
+        }
         if let Type::Display(words) = self {
             return display(input, words);
         }
@@ -443,6 +450,7 @@ impl Type {
             | Type::Origin
             | Type::Ratio
             | Type::Intrinsic
+            | Type::Clip
             | Type::Content => None,
             Type::Names => input.attempt(|input| match input.next()? {
                 // A quoted name that is a keyword keeps its quotes.
@@ -544,6 +552,9 @@ impl Type {
                 Some(rule) => Value::Frames(Frames::compute(rule, cx)),
                 None => value.clone(),
             },
+            (Type::Clip, Value::List(sides)) => {
+                Value::List(sides.iter().map(|v| CLIP_SIDE.compute(v, cx)).collect())
+            }
             (Type::Origin, Value::List(xyz)) => {
                 let along = Type::Length {
                     min0: false,
@@ -651,6 +662,18 @@ impl Type {
                 return parts.join(", ");
             }
             (Type::Time { .. }, Value::Number(s)) => return format!("{}s", num(*s)),
+            (Type::Clip, Value::Str(shape)) => return shape.to_string(),
+            (Type::Clip, Value::List(sides)) => {
+                let same = |a: usize, b: usize| sides[a] == sides[b];
+                let count = match (same(3, 1), same(2, 0), same(1, 0)) {
+                    (true, true, true) => 1,
+                    (true, true, false) => 2,
+                    (true, false, _) => 3,
+                    _ => 4,
+                };
+                let sides: Vec<String> = sides[..count].iter().map(|v| self.to_css(v)).collect();
+                return format!("inset({})", sides.join(" "));
+            }
             (Type::Origin, Value::List(xyz)) => {
                 let parts: Vec<String> = xyz
                     .iter()
@@ -828,6 +851,87 @@ pub(crate) fn integer(input: &mut Input) -> Option<Value> {
         }
         _ => number(input).filter(|n| matches!(n, Value::Calc(_))),
     }
+}
+
+const CLIP_SIDE: Type = Type::Length {
+    min0: false,
+    percent: true,
+    words: &[],
+};
+
+/// A `clip-path`. The rounding of an `inset()` is read and let go.
+fn clip(input: &mut Input) -> Option<Value> {
+    const BOXES: [&str; 7] = [
+        "border-box",
+        "padding-box",
+        "content-box",
+        "margin-box",
+        "fill-box",
+        "stroke-box",
+        "view-box",
+    ];
+    if input.try_keyword(&["none"]).is_some() {
+        return Some(Value::Keyword(0));
+    }
+    let all = input.rest();
+    let mut shape = None;
+    let mut boxed = false;
+    while let Some(tok) = input.peek().cloned() {
+        match tok {
+            Tok::Ident(_) if !boxed && input.try_keyword(&BOXES).is_some() => boxed = true,
+            Tok::Url(_) if shape.is_none() && !boxed && all.len() == 1 => {
+                input.next();
+                shape = Some(None);
+            }
+            Tok::Function(name) if shape.is_none() => {
+                input.next();
+                let mut args = input.block();
+                let known = [
+                    "circle", "ellipse", "polygon", "path", "shape", "rect", "xywh",
+                ];
+                shape = Some(if name.eq_ignore_ascii_case("inset") {
+                    Some(inset(&mut args)?)
+                } else if known.iter().any(|k| name.eq_ignore_ascii_case(k)) {
+                    // Only the first two may be empty.
+                    let round = known[..2].iter().any(|k| name.eq_ignore_ascii_case(k));
+                    if args.at_end() && !round {
+                        return None;
+                    }
+                    None
+                } else {
+                    return None;
+                });
+            }
+            _ => return None,
+        }
+    }
+    match shape {
+        None if !boxed => None,
+        Some(Some(sides)) if !boxed => Some(sides),
+        _ => Some(Value::Str(crate::vars::to_text(all).trim().into())),
+    }
+}
+
+/// The inside of `inset()`: one to four sides, then maybe `round`.
+fn inset(input: &mut Input) -> Option<Value> {
+    let mut got = Vec::new();
+    while got.len() < 4
+        && let Some(v) = CLIP_SIDE.parse(input)
+    {
+        got.push(v);
+    }
+    let round = input.try_keyword(&["round"]).is_some();
+    if input.at_end() == round {
+        return None;
+    }
+    let pick = match got.len() {
+        0 => return None,
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        _ => [0, 1, 2, 3],
+    };
+    Some(Value::List(pick.iter().map(|&i| got[i].clone()).collect()))
 }
 
 /// `none`, a length that is not negative, or `auto` before either; `auto`
