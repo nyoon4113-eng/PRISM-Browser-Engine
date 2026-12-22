@@ -6,7 +6,7 @@
 //! longhands, and joining longhand values back into one.
 
 use crate::grid::{self, AutoFlow, Grid, Line};
-use crate::props::{Shorthand, Split};
+use crate::props::{Shorthand, Split, kw};
 use crate::tokens::Tok;
 use crate::values::{Input, Unit, Value};
 
@@ -36,6 +36,21 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         }
         Split::Side | Split::Any => any_order(sh.longhands, input)?,
         Split::ListStyle => list_style(sh, input)?,
+        Split::TextBox if input.try_keyword(&["normal"]).is_some() => {
+            sh.longhands.iter().map(|p| p.initial().clone()).collect()
+        }
+        Split::TextBox => {
+            let both = Value::Keyword(kw::text_box_trim::TRIM_BOTH);
+            let parsed = |p: usize, input: &mut Input| sh.longhands[p].info().ty.parse(input);
+            let edge = parsed(1, input);
+            let trim = parsed(0, input);
+            let edge = edge.or_else(|| parsed(1, input));
+            if edge.is_none() && trim.is_none() {
+                return None;
+            }
+            let auto = || sh.longhands[1].initial().clone();
+            vec![trim.unwrap_or(both), edge.unwrap_or_else(auto)]
+        }
         Split::Border => {
             // The longhands go widths, styles, colors; read one of each.
             let parts = [sh.longhands[0], sh.longhands[4], sh.longhands[8]];
@@ -396,6 +411,7 @@ fn end_for(start: &Value) -> Value {
 pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Option<String> {
     let text = |i: usize| sh.longhands[i].info().ty.to_css(values[i]);
     let same = |a: usize, b: usize| values[a] == values[b];
+    let same_initial = |i: usize| values[i] == sh.longhands[i].initial();
     Some(match sh.split {
         Split::Box4 => {
             let count = match (same(3, 1), same(2, 0), same(1, 0)) {
@@ -419,6 +435,12 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
                 false => parts.join(" "),
             }
         }
+        Split::TextBox => match (same_initial(0), same_initial(1)) {
+            (true, true) => "normal".to_owned(),
+            (_, true) => text(0),
+            _ if *values[0] == Value::Keyword(kw::text_box_trim::TRIM_BOTH) => text(1),
+            _ => format!("{} {}", text(0), text(1)),
+        },
         Split::Flex => (0..3).map(text).collect::<Vec<_>>().join(" "),
         Split::Font => {
             let mut parts: Vec<String> = (0..2)

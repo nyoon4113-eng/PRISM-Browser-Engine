@@ -147,6 +147,8 @@ pub struct Boxes {
     pub columns: Vec<ColumnAt>,
     /// Whether the page has vertical writing: some [`Kind::Ortho`] box.
     pub vertical: bool,
+    /// Whether any box has `text-box-trim`.
+    pub trims: bool,
 }
 
 /// One table column (or several, with `span`) that a `<col>` or
@@ -328,6 +330,7 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn add(&mut self, kind: Kind, node: Option<NodeId>, style: Arc<BoxStyle>, parent: u32) -> u32 {
         let id = self.boxes.list.len() as u32;
+        self.boxes.trims |= style.text_trim != 0;
         self.boxes.list.push(BoxData {
             kind,
             node,

@@ -411,6 +411,11 @@ pub struct BoxStyle {
     /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
     /// a block that sets either lays its children out in columns.
     pub columns: (u32, f32),
+    /// `text-box-trim`: bit 1 cuts the room above the first line's text,
+    /// bit 2 the room below the last one's.
+    pub text_trim: u8,
+    /// `text-box-edge`: which lines of the font to cut to.
+    pub text_edge: u8,
     /// `content-visibility`: 0 for `visible`, 1 for `auto`, 2 for
     /// `hidden`. Off screen (`auto`) or always (`hidden`), the box is as
     /// big as [`BoxStyle::intrinsic_size`] says, whatever is inside it.
@@ -651,6 +656,8 @@ impl BoxStyle {
                     _ => f32::NAN,
                 },
             ),
+            text_trim: kw(c.text_box_trim()),
+            text_edge: kw(c.text_box_edge()),
             content_visibility: match c.content_visibility() {
                 Value::Keyword(k) => *k,
                 _ => 0,
@@ -840,6 +847,7 @@ impl BoxStyle {
             list_item: false,
             line_clamp: 0,
             columns: (0, f32::NAN),
+            text_trim: 0,
             content_visibility: 0,
             intrinsic_size: [f32::NAN; 2],
             font_size: parent.font_size,

@@ -33,6 +33,8 @@ pub struct Metrics {
     pub line_gap: f32,
     /// The height of a lowercase x.
     pub x_height: f32,
+    /// The height of a capital letter.
+    pub cap_height: f32,
 }
 
 impl Metrics {
@@ -215,6 +217,7 @@ impl Shaper for Fixed {
             descent: font.size * 0.2,
             line_gap: 0.0,
             x_height: font.size * 0.8,
+            cap_height: font.size * 0.8,
         }
     }
 }

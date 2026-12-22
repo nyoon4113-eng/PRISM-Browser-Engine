@@ -112,6 +112,7 @@ word-spacing        | yes | normal       | length percent normal
 text-transform      | yes | none         | keywords none capitalize uppercase lowercase full-width full-size-kana
 overflow-wrap       | yes | normal       | keywords normal break-word anywhere
 word-break          | yes | normal       | keywords normal break-all keep-all break-word
+text-box-edge       | yes | auto         | keywords auto text cap+text cap+alphabetic ex+text ex+alphabetic text+alphabetic text+text=text
 list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
 list-style-position | yes | outside      | keywords outside inside
 content             | no  | normal       | content
@@ -158,6 +159,7 @@ container-name      | no  | none         | names
 -webkit-line-clamp  | no  | none         | integer none
 column-count        | no  | auto         | integer auto
 column-width        | no  | auto         | length min0 auto
+text-box-trim       | no  | none         | keywords none trim-start trim-end trim-both
 content-visibility  | no  | visible      | keywords visible auto hidden
 contain-intrinsic-size | no | none     | intrinsic
 transform-origin    | no  | 50% 50%      | origin
@@ -201,6 +203,7 @@ border-inline-style | shorthand | pair   | border-left-style border-right-style
 border-inline-color | shorthand | pair   | border-left-color border-right-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
 container           | shorthand | container | container-name container-type
+text-box            | shorthand | text-box | text-box-trim text-box-edge
 columns             | shorthand | any    | column-width column-count
 list-style          | shorthand | list-style | list-style-type list-style-position
 flex-flow           | shorthand | any    | flex-direction flex-wrap

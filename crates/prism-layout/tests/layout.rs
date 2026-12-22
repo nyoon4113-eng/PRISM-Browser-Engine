@@ -1039,6 +1039,7 @@ impl prism_layout::Shaper for TallX {
             descent: size,
             line_gap: 0.0,
             x_height: size / 2.0,
+            cap_height: size,
         })
     }
 }
@@ -1917,4 +1918,34 @@ fn an_image_button_is_a_picture_with_a_label() {
     assert!(rect(&dom, &page, "#b")[3] > 40.0);
     // With no label of its own it says "Submit".
     assert!((width("#c") - em(6.0)).abs() < 0.1);
+}
+
+#[test]
+fn text_box_trim_cuts_a_box_to_its_text() {
+    // Fastly's, GitHub's and Sentry's labels: `text-box: trim-both cap
+    // alphabetic` leaves only the letters' height. The test font's letters
+    // are 0.8em above the baseline and 0.2em below it, in 30px lines.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:30px}p{margin:0}\
+         .t{text-box:trim-both cap alphabetic}</style>\
+         <div id=a class=t>a</div>\
+         <div id=b class=t><p id=b1>a</p><p id=b2>b</p></div>\
+         <div id=c class=t style='padding:1px'><p style='padding-top:2px'>a</p></div>\
+         <div id=d style='text-box:trim-start'>a</div>\
+         <div>x<span id=e class=t>a</span></div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    assert_eq!(height("#a"), 8.0);
+    // Blocks inside pass it on to their first and last lines...
+    assert_eq!(
+        [height("#b"), height("#b1"), height("#b2")],
+        [38.0, 20.0, 18.0]
+    );
+    // ...unless an edge stands between: only the end is cut here.
+    assert_eq!(height("#c"), 22.0);
+    // One end, to the font's own top.
+    assert_eq!(height("#d"), 20.0);
+    // An inline box loses only its own height, not its line's.
+    assert_eq!(height("#e"), 8.0);
 }

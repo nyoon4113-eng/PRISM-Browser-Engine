@@ -16,9 +16,9 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, set_width,
     sides, used_height,
 };
-use crate::style::{BoxStyle, Display, LEFT, LineHeight, Size, VAlign};
+use crate::style::{BoxStyle, Display, LEFT, LineHeight, Lp, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
-use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
+use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, IFC, Kind, NONE};
 use prism_css::kw;
 use std::ops::Range;
 use std::sync::Arc;
@@ -476,6 +476,53 @@ fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
     }
 }
 
+/// Which ends of `b`'s lines `text-box-trim` cuts: its own, and those of
+/// the blocks it is the first (bit 1) or last (bit 2) one in, with no
+/// padding or border between (CSS Inline 3, section 5.1).
+fn trims(cx: &Cx, b: u32) -> u8 {
+    let mut found = 0;
+    for (bit, side) in [(1, 0), (2, 2)] {
+        let mut c = b;
+        loop {
+            let s = cx.style(c);
+            found |= s.text_trim & bit;
+            let p = cx.boxes.get(c).parent;
+            // A box's own edges stand between its line and the boxes
+            // around it, but not between the line and it.
+            let edge = s.padding[side] != Lp::ZERO || s.border[side] != 0.0;
+            if found & bit != 0 || edge || c == 0 || cx.kind(p) != Kind::Block || cx.has(p, IFC) {
+                break;
+            }
+            let mut flow = cx.boxes.children(p).filter(|&k| {
+                !cx.has(k, ABS | FLOAT) && !matches!(cx.kind(k), Kind::Marker | Kind::Text)
+            });
+            let end = if bit == 1 { flow.next() } else { flow.last() };
+            if end != Some(c) {
+                break;
+            }
+            c = p;
+        }
+    }
+    found
+}
+
+/// How far above and below the baseline `text-box-edge` cuts text in style
+/// `s` to.
+fn text_edges(cx: &Cx, s: &BoxStyle) -> (f32, f32) {
+    use kw::text_box_edge::*;
+    let m = cx.shaper.metrics(&s.font);
+    let over = match s.text_edge {
+        CAP_TEXT | CAP_ALPHABETIC => m.cap_height,
+        EX_TEXT | EX_ALPHABETIC => m.x_height,
+        _ => m.ascent,
+    };
+    let under = match s.text_edge {
+        CAP_ALPHABETIC | EX_ALPHABETIC | TEXT_ALPHABETIC => 0.0,
+        _ => m.descent,
+    };
+    (over, under)
+}
+
 /// How much wider than its line text may be and still fit: Chrome's
 /// smallest unit of length, 1/64px.
 const FIT: f32 = 1.0 / 64.0 + 1e-4;
@@ -733,6 +780,28 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             .nth(n as usize - 1)
             .map_or(content, |l| l.y + l.h - y0),
     };
+    // `text-box-trim` cuts the room above the first line's text and below
+    // the last one's.
+    let trim = match cx.boxes.trims {
+        true => trims(cx, b),
+        false => 0,
+    };
+    let (over, under) = match trim {
+        0 => (0.0, 0.0),
+        _ => text_edges(cx, s),
+    };
+    let (mut content, mut cut) = (content, 0.0);
+    if trim & 2 != 0
+        && let Some(last) = lines.lines.iter().rfind(|l| l.h > 0.0)
+    {
+        content -= last.h - last.baseline - under;
+    }
+    if trim & 1 != 0
+        && let Some(first) = lines.lines.iter().find(|l| l.h > 0.0)
+    {
+        cut = first.baseline - over;
+        content -= cut;
+    }
     // A last block's bottom margin joins the paragraph's when it may.
     let (trail, lead) = (lb.trail, lb.lead);
     let bottom_collapses = trail.is_some()
@@ -760,7 +829,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let h = used_height(cx, v, b, content);
     // `align-content` moves the lines down in a taller box.
-    let dy = crate::block::content_shift(cx, b, h - out.bp()[1], content);
+    let dy = crate::block::content_shift(cx, b, h - out.bp()[1], content) - cut;
     if dy != 0.0 {
         lines.lines.iter_mut().for_each(|l| l.y += dy);
         for f in &mut lines.frags {
@@ -1441,8 +1510,18 @@ impl LineBuilder<'_> {
                 lo = x;
                 hi = x;
             }
-            let fy = base_y + sh - m.a - o.padding[0] - o.border[0];
-            let fh = m.a + m.d + o.padding[0] + o.padding[2] + o.border[0] + o.border[2];
+            // `text-box-trim` on the box itself cuts its content area.
+            let cs = self.cx.style(c);
+            let (over, under) = match cs.text_trim {
+                0 => (m.a, m.d),
+                t => {
+                    let (over, under) = text_edges(self.cx, cs);
+                    let pick = |bit, cut, whole| if t & bit != 0 { cut } else { whole };
+                    (pick(1, over, m.a), pick(2, under, m.d))
+                }
+            };
+            let fy = base_y + sh - over - o.padding[0] - o.border[0];
+            let fh = over + under + o.padding[0] + o.padding[2] + o.border[0] + o.border[2];
             self.lines.frags.push(Frag {
                 kind: FragKind::Inline {
                     b: c,

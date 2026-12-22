@@ -46,6 +46,7 @@ moves everything after it.
 | A bracketed count such as `(5 - 1) * 24px` in a `calc()` that also holds `max()` (10ay) | Amazon Video, Amazon | `values.rs` (`inner_terms`) |
 | Grid lines could not be a `calc()` (`grid-row-start: calc(11 + var(--rows))`) (10ba) | SharePoint | `prism-css/src/grid.rs` (`line`), `values.rs` (`calc_integer`) |
 | `all: unset` (10aw) | Roku (16 pages use `all:`) | `prism-css/src/sheet.rs` |
+| `text-box`, `text-box-trim` and `text-box-edge` were unknown (10bo) | Fastly, GitHub, Sentry (13 pages) | `properties.txt`, `shorthand.rs`, `prism-layout/src/inline.rs` (`trims`, `text_edges`) |
 
 ## Cascade
 

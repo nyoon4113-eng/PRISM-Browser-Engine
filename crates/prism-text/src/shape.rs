@@ -153,6 +153,7 @@ impl Shaper for TextShaper {
             descent: (m.descent * size).round(),
             line_gap: (m.line_gap * size).round(),
             x_height: m.x_height * size,
+            cap_height: m.cap_height * size,
         })
     }
 }

@@ -53,6 +53,9 @@ impl Face {
             descent: -f32::from(t.descender()) * scale,
             line_gap: f32::from(t.line_gap()) * scale,
             x_height: t.x_height().map_or(0.5, |x| f32::from(x) * scale),
+            cap_height: t
+                .capital_height()
+                .map_or(f32::from(t.ascender()) * scale, |x| f32::from(x) * scale),
         };
         let space = t.glyph_index(' ').map_or((0, 0.25), |g| {
             let advance = t.glyph_hor_advance(g).unwrap_or(0);
