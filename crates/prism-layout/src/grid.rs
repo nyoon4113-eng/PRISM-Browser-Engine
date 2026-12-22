@@ -248,7 +248,9 @@ fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> u
     if avail.is_nan() {
         return 1;
     }
-    // A track's fixed maximum, but never under its fixed minimum.
+    // A track's fixed maximum, but never under its fixed minimum, nor
+    // under 1px, so that there is an end to how many fit (CSS Grid 2,
+    // section 7.2.3.2; 1px as in Chrome).
     let size = |t: &Track| match t {
         Track::Size(s) => {
             let d = def(s);
@@ -257,8 +259,8 @@ fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> u
                 _ => 0.0,
             };
             match d.max {
-                Br::Fixed(_) => at(d.max).max(at(d.min)),
-                _ => at(d.min),
+                Br::Fixed(_) => at(d.max).max(at(d.min)).max(1.0),
+                _ => at(d.min).max(1.0),
             }
         }
         _ => 0.0,
@@ -429,6 +431,8 @@ pub struct GridData {
     /// more entry for the end.
     pub col_at: Vec<[f32; 2]>,
     pub row_at: Vec<[f32; 2]>,
+    /// The rows a parent grid gave this one, whose rows are `subgrid`.
+    given: Option<Vec<[f32; 2]>>,
     row_defs: Vec<Def>,
     /// The lines around each absolute child's area: first row, last row,
     /// first column, last column (`None` for the padding edge).
@@ -467,7 +471,9 @@ fn place(
         2,
         repeat_room(s.border_box, w, [s.max_width, s.min_width], bp[0], f32::NAN),
         gap(s.column_gap, w),
-        sub.as_ref().map_or(0, |s| s.at.len() as u32),
+        sub.as_ref()
+            .and_then(|s| s.cols.as_ref())
+            .map_or(0, |c| c.len() as u32),
     );
     let rows_t = Template::new(
         s.grid_rows.as_ref(),
@@ -476,7 +482,7 @@ fn place(
         0,
         repeat_room(s.border_box, h, [s.max_height, s.min_height], bp[1], pct_h),
         gap(s.row_gap, h),
-        0,
+        sub.as_ref().map_or(0, |s| s.rows),
     );
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
@@ -994,7 +1000,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
             }
         }
     }
-    let gaps = gap * n.saturating_sub(1) as f32;
+    // Collapsed tracks take their gaps with them.
+    let shown = defs.iter().filter(|d| !d.gone).count();
+    let gaps = gap * shown.saturating_sub(1) as f32;
     // Grow tracks towards their limits.
     match room {
         Room::Definite(avail) => {
@@ -1190,15 +1198,20 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
     }
 }
 
-/// The columns of a grid whose columns are `subgrid`: those of the area
-/// it has in its parent grid, from its own content box.
+/// What a grid takes from its parent grid on the axes that are `subgrid`:
+/// the columns its area spans, from its own content box, and how many
+/// rows it spans (0 when its rows are its own).
 #[derive(Clone)]
 struct Subgrid {
-    at: Vec<[f32; 2]>,
+    cols: Option<Vec<[f32; 2]>>,
+    rows: u32,
 }
 
 fn subgrid(cx: &Cx, v: &View, b: u32) -> Option<Subgrid> {
-    if !matches!(cx.style(b).grid_columns.as_deref(), Some(Grid::Subgrid)) {
+    let s = cx.style(b);
+    let cols = matches!(s.grid_columns.as_deref(), Some(Grid::Subgrid));
+    let rows = has_subgrid_rows(cx, b);
+    if !cols && !rows {
         return None;
     }
     let parent = cx.boxes.get(b).parent;
@@ -1206,15 +1219,89 @@ fn subgrid(cx: &Cx, v: &View, b: u32) -> Option<Subgrid> {
         return None;
     };
     let a = d.areas.iter().find(|a| a.item == b)?;
+    let gaps = gap_change(s.column_gap, cx.style(parent).column_gap);
+    let cols = match cols {
+        true => Some(taken(&d.col_at, a.col, a.cols, edges(v, b, 0), gaps)?),
+        false => None,
+    };
+    let rows = if rows { a.rows } else { 0 };
+    Some(Subgrid { cols, rows })
+}
+
+fn has_subgrid_rows(cx: &Cx, b: u32) -> bool {
+    cx.kind(b) == Kind::Grid && matches!(cx.style(b).grid_rows.as_deref(), Some(Grid::Subgrid))
+}
+
+/// `b`'s margin, border and padding at the start and end of its columns
+/// (axis 0) or rows (1).
+fn edges(v: &View, b: u32, axis: usize) -> [f32; 2] {
     let o = v.get(b);
-    let start = d.col_at.get(a.col as usize)?[0] + o.margin[3] + o.border[3] + o.padding[3];
-    let at = d
-        .col_at
-        .get(a.col as usize..(a.col + a.cols) as usize)?
+    [[3, 1], [0, 2]][axis].map(|i| o.margin[i] + o.border[i] + o.padding[i])
+}
+
+/// How much wider a subgrid's gap is than its parent's; `normal` takes the
+/// parent's.
+fn gap_change(own: Option<Lp>, parent: Option<Lp>) -> f32 {
+    own.map_or(0.0, |g| g.px - gap(parent, f32::NAN))
+}
+
+/// The `n` tracks of `at` from `first` on, as a subgrid sees them: from its
+/// content box, the outer two cut short by its `edges`, and half of the
+/// difference in gaps taken from each side of an inner line (CSS Grid 2,
+/// section 9).
+fn taken(at: &[[f32; 2]], first: u32, n: u32, edges: [f32; 2], gaps: f32) -> Option<Vec<[f32; 2]>> {
+    let tracks = at.get(first as usize..(first + n) as usize)?;
+    let start = tracks.first()?[0] + edges[0];
+    let mut own: Vec<[f32; 2]> = tracks
         .iter()
-        .map(|[x0, x1]| [x0 - start, x1 - start])
+        .map(|[a, b]| [a - start + gaps / 2.0, b - start - gaps / 2.0])
         .collect();
-    Some(Subgrid { at })
+    own[0][0] = 0.0;
+    own[n as usize - 1][1] = tracks[n as usize - 1][1] - edges[1] - start;
+    Some(own)
+}
+
+/// What the items of `b`, a subgrid across `rows` rows from `at` on, ask of
+/// those rows, which its parent sizes: each its own height, with the
+/// subgrid's edges for those next to them.
+fn subgrid_asks(cx: &Cx, v: &View, b: u32, at: u32, rows: u32, out: &mut Vec<Ask>) {
+    let Some(Extra::Grid(d)) = v.get(b).extra.as_deref() else {
+        return;
+    };
+    let gaps = gap_change(
+        cx.style(b).row_gap,
+        cx.style(cx.boxes.get(b).parent).row_gap,
+    );
+    let [top, bottom] = edges(v, b, 1);
+    for a in &d.areas {
+        let row = a.row.min(rows - 1);
+        let span = a.rows.min(rows - row);
+        let first = out.len();
+        match has_subgrid_rows(cx, a.item) {
+            true => subgrid_asks(cx, v, a.item, at + row, span, out),
+            false => {
+                let h = v.get(a.item).outer_h();
+                out.push(Ask {
+                    at: at + row,
+                    span,
+                    least: h,
+                    min: h,
+                    max: h,
+                    scrolls: false,
+                });
+            }
+        }
+        for ask in &mut out[first..] {
+            let start = if ask.at == at { top } else { gaps / 2.0 };
+            let end = match ask.at + ask.span == at + rows {
+                true => bottom,
+                false => gaps / 2.0,
+            };
+            for size in [&mut ask.least, &mut ask.min, &mut ask.max] {
+                *size += start + end;
+            }
+        }
+    }
 }
 
 /// Step 1: places the items and sizes the columns at their narrowest and
@@ -1296,8 +1383,8 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         (Align::Right, true) => Align::Start,
         (a, _) => a,
     };
-    let col_at = match &sub {
-        Some(sub) => sub.at.clone(),
+    let col_at = match sub.and_then(|s| s.cols) {
+        Some(at) => at,
         None => positions(&sizes, &col_defs, g, free, justify),
     };
     for a in &areas {
@@ -1334,6 +1421,7 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         areas,
         col_at,
         row_at: Vec::new(),
+        given: None,
         row_defs,
         abs_lines,
         abs: Vec::new(),
@@ -1397,10 +1485,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             _ => 0.0,
         })
         .collect();
-    let asks: Vec<Ask> = d
+    // A subgrid's items size the rows it spans, not the subgrid itself.
+    let takes_rows = |c: u32| has_subgrid_rows(cx, c);
+    let mut asks: Vec<Ask> = d
         .areas
         .iter()
         .zip(&shim)
+        .filter(|(a, _)| !takes_rows(a.item))
         .map(|(a, shim)| {
             let h = v.get(a.item).outer_h() + shim;
             let room = room_of(&d.row_defs, a.row, a.rows, g, cbh);
@@ -1414,6 +1505,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             }
         })
         .collect();
+    for a in d.areas.iter().filter(|a| takes_rows(a.item)) {
+        subgrid_asks(cx, v, a.item, a.row, a.rows, &mut asks);
+    }
     let room = if cbh.is_nan() {
         Room::MaxContent
     } else {
@@ -1446,7 +1540,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         free = content - length(&sizes, &d.row_defs, g);
     }
     let free = safe(free, s.unsafe_align & SAFE_CONTENT != 0);
-    d.row_at = positions(&sizes, &d.row_defs, g, free, s.align_content);
+    let given = d.given.clone();
+    d.row_at = given.unwrap_or_else(|| positions(&sizes, &d.row_defs, g, free, s.align_content));
     // The grid's own baseline comes from its first row: a baseline-aligned
     // item there if any, else the first item in grid order.
     let first_row = d
@@ -1463,6 +1558,24 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let area_w = span_size(&d.col_at, a.col, a.cols);
         let area_h = span_size(&d.row_at, a.row, a.rows);
         let al = self_align(s.align_items, st.align_self);
+        // A subgrid fills its area, whatever its alignment, and is laid out
+        // again on the rows it spans.
+        if takes_rows(c) {
+            let gaps = gap_change(st.row_gap, s.row_gap);
+            let rows = taken(&d.row_at, a.row, a.rows, edges(v, c, 1), gaps);
+            if let (Some(Extra::Grid(sub)), Some(rows)) = (v.get(c).extra.as_deref(), rows) {
+                let mut sub = sub.clone();
+                for item in &mut sub.areas {
+                    item.row = item.row.min(a.rows - 1);
+                    item.rows = item.rows.min(a.rows - item.row);
+                }
+                sub.given = Some(rows);
+                let o = v.set(c);
+                o.extra = Some(Arc::new(Extra::Grid(sub)));
+                o.fixed_h = (area_h - o.margin[0] - o.margin[2]).max(0.0);
+                finish(cx, v, c);
+            }
+        }
         // A percentage height is of the grid area, known only now.
         let pct = |size: Size| matches!(size, Size::Lp(lp) if lp.has_pct());
         if pct(st.height) || pct(st.min_height) || pct(st.max_height) {

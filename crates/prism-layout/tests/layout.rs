@@ -1857,3 +1857,41 @@ fn a_float_goes_below_the_floats_it_clears() {
         assert_eq!(rect(&dom, &page, "#b")[..2], [750.0, 30.0], "{start:?}");
     }
 }
+
+#[test]
+fn a_subgrids_items_size_its_parents_rows() {
+    // Telekom's footer: columns of a title and a list, each `grid-row:
+    // span 2; grid-template-rows: subgrid`, so the titles share a row and
+    // the lists start level, below the tallest title.
+    let sub = "display:grid;grid-row:span 2;grid-template-rows:subgrid";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;width:400px;align-items:start;\
+             grid-template:auto 1fr / 1fr 1fr;gap:10px'>\
+             <div id=a style='{sub};padding:3px 0 5px'><div>a</div><div id=a2>b<br>c</div></div>\
+             <div id=b style='{sub};row-gap:4px'><div>a<br>b<br>c</div><div id=b2>d</div></div></div>"
+        ),
+        false,
+    );
+    // The first row holds 30px and half of the 6px that b's narrower gap
+    // gives back; the second one 20px and a's padding.
+    assert_eq!(rect(&dom, &page, "#g")[3], 62.0);
+    assert_eq!(rect(&dom, &page, "#a")[3], 62.0);
+    assert_eq!(rect(&dom, &page, "#a2")[1], 37.0);
+    assert_eq!(rect(&dom, &page, "#b2")[1], 34.0);
+}
+
+#[test]
+fn auto_fit_fits_tracks_with_no_least_size() {
+    // `minmax(0, 1fr)` tracks count as 1px when working out how many fit,
+    // and the empty ones collapse, their gaps too: three equal columns.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:320px;gap:10px;\
+             grid-template-columns:repeat(auto-fit,minmax(0,1fr))'>\
+             <b>a</b><b>b</b><b id=c>c</b></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#c"), [220.0, 0.0, 100.0, 10.0]);
+}

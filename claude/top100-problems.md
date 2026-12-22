@@ -84,6 +84,8 @@ moves everything after it.
 | A word that did not fit beside a float at the start of its line stayed there; Chrome starts the line below the float (10bk; replaces 10ap) | Discord, Apache, b-cdn, Windows, flickr, Zoom, Office, Ubuntu, Guardian: the icon of every broken picture is such a float | `inline.rs` (`finish`) |
 | `clear` on a float was ignored (10bk) | Wikipedia | `prism-layout/src/block.rs` (`Floats::place`) |
 | Text 1/64px wider than its line did not fit; Chrome allows its smallest unit (10bk) | nginx.org | `inline.rs` (`FIT`) |
+| `grid-template-rows: subgrid` was read but laid out as rows of its own; a subgrid's own gap was ignored (10bl) | Telekom, hCaptcha, Stripe, Shopify, publicnode (16 pages use it) | `prism-layout/src/grid.rs` (`subgrid_asks`, `taken`) |
+| `repeat(auto-fit, minmax(0, 1fr))` made one column; and the gaps of collapsed tracks still took room (10bl) | Telekom, YouTube | `prism-layout/src/grid.rs` (`auto_repeat`, `size_tracks`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
