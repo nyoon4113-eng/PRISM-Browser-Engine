@@ -212,6 +212,9 @@ struct Seg {
     run: usize,
     face: u32,
     level: u8,
+    /// The letter after it, when it is in the same font: kerning goes on
+    /// into the next box.
+    next: Option<char>,
 }
 
 fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Option<Shaped> {
@@ -228,26 +231,18 @@ fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Opt
             Some((f, faces)) if same_font(f, &run.font) => faces.clone(),
             _ => db.faces_for(&run.font),
         };
-        let segs = segments(db, &faces, text, r, run, &levels)?;
-        for (i, seg) in segs.iter().enumerate() {
-            // The letter after it, when it is in the same font: kerning
-            // goes on into the next box.
-            let end = seg.range.end;
+        let mut segs = segments(db, &faces, text, r, run, &levels)?;
+        for i in 0..segs.len() {
             let same = match segs.get(i + 1) {
-                Some(next) => next.face == seg.face && next.level == seg.level,
+                Some(next) => next.face == segs[i].face && next.level == segs[i].level,
                 None => runs.get(r + 1).is_some_and(|next| next.font == run.font),
             };
-            let next = text[end..].chars().next().filter(|_| same);
-            shape_seg(
-                db.face(seg.face)?,
-                words,
-                text,
-                run,
-                seg,
-                next,
-                &breaks,
-                &mut out,
-            );
+            if same {
+                segs[i].next = text[segs[i].range.end..].chars().next();
+            }
+        }
+        for seg in &segs {
+            shape_seg(db.face(seg.face)?, words, text, run, seg, &breaks, &mut out);
         }
         last = Some((&run.font, faces));
     }
@@ -358,6 +353,7 @@ fn segments(
                 run: r,
                 face,
                 level,
+                next: None,
             });
             script = None;
         }
@@ -475,7 +471,6 @@ fn shape_seg(
     text: &str,
     run: &Run,
     seg: &Seg,
-    next: Option<char>,
     breaks: &[Break],
     out: &mut Shaped,
 ) {
@@ -514,7 +509,7 @@ fn shape_seg(
             }
         }
         if text[start..end].ends_with(' ') {
-            kern(&mut shaped, next);
+            kern(&mut shaped, seg.next);
         }
     }
 
