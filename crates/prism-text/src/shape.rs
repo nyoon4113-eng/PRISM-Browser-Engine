@@ -314,13 +314,21 @@ fn segments(
         let neutral = matches!(s, Script::Common | Script::Inherited | Script::Unknown);
         // Spaces, punctuation and marks stay in the font before them when
         // it has them, so a word in a fallback font is not cut at its
-        // spaces.
+        // spaces. After one of the style's own fonts, they take the first
+        // of those that has them, as in Chrome: with a color emoji font
+        // named before `sans-serif`, spaces and digits are the emoji
+        // font's.
         let current = segs.last().filter(|seg| seg.range.end == at);
         let face = match current {
             Some(seg)
                 if !emoji
                     && neutral
-                    && (joins(ch) || ch.is_control() || db.covers(seg.face, ch)) =>
+                    && (joins(ch)
+                        || ch.is_control()
+                        || (db.covers(seg.face, ch)
+                            && (!faces.contains(&seg.face)
+                                || faces.iter().find(|&&f| db.covers(f, ch))
+                                    == Some(&seg.face)))) =>
             {
                 seg.face
             }

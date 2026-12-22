@@ -100,6 +100,7 @@ CSS or the unloaded-image rules, not its file.
 | `system-ui` is Noto Sans in Chrome on Ubuntu (10i) | `prism-text/src/unix.rs` |
 | Monospace is DejaVu Sans Mono, and Arial, Helvetica, Times, Courier fall back to Liberation (10n) | `prism-text/src/fonts.rs` |
 | `cursive` and `fantasy` are the serif font in Chrome on Ubuntu (10bd, Chrome's choice) | `prism-text/src/unix.rs` |
+| Spaces and digits stayed in the letters' font; Chrome takes them from the first listed font that has them, an emoji font too (10be) | `prism-text/src/shape.rs` |
 
 A probe page laid out in Chrome on CI checked 59 family names one by one: PRISM picks Chrome's font for each. `@font-face` rules with `src: local(Arial)` (the size-adjusted "Fallback" faces many pages have) do not load in CI's Chrome, so PRISM's ignoring them agrees.
 

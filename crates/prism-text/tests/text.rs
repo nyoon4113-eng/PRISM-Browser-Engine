@@ -175,3 +175,29 @@ fn words_shaped_again_come_out_the_same() {
         assert_ne!(g.id, 0);
     }
 }
+
+/// With a color emoji font named before `sans-serif` (Snapchat's
+/// `"Noto Color Emoji", sans-serif`), Chrome draws the letters in the
+/// sans-serif font but takes spaces and digits from the emoji font, which
+/// has them first. The emoji font is Noto Color Emoji, which CI installs on
+/// Linux.
+#[cfg(not(windows))]
+#[test]
+fn spaces_and_digits_come_from_the_first_listed_font_that_has_them() {
+    let text = "Hi 1";
+    let run = Run {
+        range: 0..text.len(),
+        font: Font {
+            families: Arc::from([Family::Named("Noto Color Emoji".into()), Family::Generic(1)]),
+            ..font(16.0)
+        },
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaped = TextShaper::default().shape(text, &[run], false);
+    assert!(!family_at(&shaped, 0).to_lowercase().contains("emoji"));
+    assert!(family_at(&shaped, 2).to_lowercase().contains("emoji"));
+    assert!(family_at(&shaped, 3).to_lowercase().contains("emoji"));
+}
