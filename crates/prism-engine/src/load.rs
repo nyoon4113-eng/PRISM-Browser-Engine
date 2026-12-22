@@ -446,9 +446,9 @@ fn decode(bytes: &[u8]) -> Option<Picture> {
         }
         let mut rgb = vec![0; w as usize * h as usize * 3];
         file.read_image(&mut rgb).ok()?;
-        for (to, from) in picture.pixels.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
-            to[..3].copy_from_slice(from);
-            to[3] = 255;
+        let pixels = picture.pixels.as_chunks_mut::<4>().0;
+        for (to, &[r, g, b]) in pixels.iter_mut().zip(rgb.as_chunks::<3>().0) {
+            *to = [r, g, b, 255];
         }
         return Some(picture);
     }
