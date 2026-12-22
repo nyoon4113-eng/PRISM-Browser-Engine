@@ -19,6 +19,9 @@ pub enum Grid {
     Line(Line),
     /// `grid-template-areas`.
     Areas(Areas),
+    /// `subgrid`: the tracks of the parent grid the box spans. Line names
+    /// after it are read and let go.
+    Subgrid,
 }
 
 /// Named areas, drawn as rows of strings.
@@ -94,6 +97,10 @@ const BREADTH_WORDS: [&str; 3] = ["auto", "min-content", "max-content"];
 /// Reads a track list. `full` allows line names and `repeat()`, as
 /// `grid-template-columns` does; `grid-auto-columns` takes sizes only.
 pub(crate) fn tracks(input: &mut Input, full: bool) -> Option<Value> {
+    if full && input.try_keyword(&["subgrid"]).is_some() {
+        while names(input).is_some() {}
+        return Some(Value::Grid(Grid::Subgrid.into()));
+    }
     let list = track_list(input, full, true)?;
     Some(Value::Grid(Grid::Tracks(list).into()))
 }
@@ -239,6 +246,10 @@ pub(crate) fn line(input: &mut Input) -> Option<Value> {
                 Some(Tok::Number { value, int: true }) if number.is_none() => {
                     number = Some(*value as i32);
                 }
+                Some(Tok::Function(_)) if number.is_none() => {
+                    number = Some(crate::values::calc_integer(input)?);
+                    continue;
+                }
                 Some(Tok::Ident(word))
                     if name.is_none() && !is_wide(word) && !is_grid_word(word) =>
                 {
@@ -270,6 +281,7 @@ impl Grid {
     pub(crate) fn to_css(&self) -> String {
         match self {
             Grid::Tracks(list) => list_css(list),
+            Grid::Subgrid => "subgrid".to_owned(),
             Grid::Line(line) => {
                 let mut parts = Vec::new();
                 if line.span {

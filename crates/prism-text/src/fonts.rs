@@ -16,6 +16,7 @@ use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 /// A shaping plan, with the direction, script and ligature setting it is for.
@@ -37,6 +38,9 @@ pub(crate) struct Face {
     /// Which ASCII letters it has, one bit each, so the common case needs
     /// no lookup in the font's tables.
     ascii: u128,
+    /// How much nearer a space brings the ASCII letter after it, in font
+    /// units; `i32::MIN` until it is asked for (see [`Face::space_kern`]).
+    space_kerns: [AtomicI32; 128],
     /// Shaping plans made so far: which of the font's lookups apply to a
     /// direction and script. Making one reads the font's tables, so they
     /// are kept, as HarfBuzz's plan cache does.
@@ -53,6 +57,15 @@ impl Face {
             descent: -f32::from(t.descender()) * scale,
             line_gap: f32::from(t.line_gap()) * scale,
             x_height: t.x_height().map_or(0.5, |x| f32::from(x) * scale),
+            cap_height: t
+                .capital_height()
+                .map_or(f32::from(t.ascender()) * scale, |x| f32::from(x) * scale),
+            zero_width: 0.5,
+        };
+        let zero = t.glyph_index('0').and_then(|g| t.glyph_hor_advance(g));
+        let metrics = Metrics {
+            zero_width: zero.map_or(0.5, |w| f32::from(w) * scale),
+            ..metrics
         };
         let space = t.glyph_index(' ').map_or((0, 0.25), |g| {
             let advance = t.glyph_hor_advance(g).unwrap_or(0);
@@ -69,8 +82,26 @@ impl Face {
             scale,
             space,
             ascii,
+            space_kerns: std::array::from_fn(|_| AtomicI32::new(i32::MIN)),
             plans: Mutex::default(),
         })
+    }
+
+    /// What kerning adds to the advance of a space before `next`, in font
+    /// units: Arial's letters A, T and Y sit closer to one. Words are
+    /// shaped alone, so this is all of the next word that one can feel.
+    pub fn space_kern(&self, next: char, work_out: impl FnOnce(&Face) -> i32) -> i32 {
+        let Some(kept) = self.space_kerns.get(next as usize) else {
+            return 0;
+        };
+        match kept.load(Relaxed) {
+            i32::MIN => {
+                let kern = work_out(self);
+                kept.store(kern, Relaxed);
+                kern
+            }
+            kern => kern,
+        }
     }
 
     /// The plan for shaping text in `direction` and `script`, with
@@ -243,7 +274,13 @@ impl FontDb {
                     .get(usize::from(*g))
                     .map_or(&[][..], |n| *n)
                     .to_vec(),
-                Family::Named(name) => vec![&**name],
+                Family::Named(name) => {
+                    let alias = system::ALIASES
+                        .iter()
+                        .find(|a| a.0.eq_ignore_ascii_case(name))
+                        .map(|a| a.1);
+                    std::iter::once(&**name).chain(alias).collect()
+                }
             };
             let face = names
                 .iter()

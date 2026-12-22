@@ -45,6 +45,19 @@ pub(crate) fn media_holds(text: &str, window: Window) -> bool {
     media_matches(&tokenize(text), window)
 }
 
+/// Whether an `@container` condition holds for a container whose content
+/// box is `size` (NaN for a side it does not measure, which no test of
+/// that side passes).
+pub(crate) fn container_holds(toks: &[Tok], size: [f32; 2]) -> bool {
+    let w = Window {
+        width: size[0],
+        height: size[1],
+    };
+    let mut input = Input::new(toks);
+    let leaf = |i: Input| feature(i, w).unwrap_or(false);
+    condition(&mut input, &leaf) == Some(true) && input.at_end()
+}
+
 /// One query: `[not | only] type [and condition]`, or a condition alone.
 fn query(toks: &[Tok], window: Window) -> bool {
     let mut input = Input::new(toks);
@@ -256,8 +269,8 @@ fn value_of(toks: &[&Tok]) -> Option<f32> {
 /// The features that are numbers: sizes, ratios and resolutions.
 fn number(name: &str, w: Window) -> Option<f32> {
     Some(match name {
-        "width" | "device-width" => w.width,
-        "height" | "device-height" => w.height,
+        "width" | "device-width" | "inline-size" => w.width,
+        "height" | "device-height" | "block-size" => w.height,
         "aspect-ratio" | "device-aspect-ratio" => w.width / w.height,
         "resolution" | "device-pixel-ratio" => 1.0,
         "color" => 8.0,

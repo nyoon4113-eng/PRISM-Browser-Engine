@@ -15,39 +15,64 @@ pub struct Lp {
     pub px: f32,
     /// A fraction: 0.05 for 5%.
     pub pct: f32,
+    /// The least and greatest the length may be, from `min()`, `max()`
+    /// or `clamp()` (infinite when unbounded).
+    pub lo: f32,
+    pub hi: f32,
 }
 
 impl Lp {
-    pub const ZERO: Lp = Lp { px: 0.0, pct: 0.0 };
+    pub const ZERO: Lp = Lp::px(0.0);
 
-    pub fn px(px: f32) -> Lp {
-        Lp { px, pct: 0.0 }
+    pub const fn px(px: f32) -> Lp {
+        Lp {
+            px,
+            pct: 0.0,
+            lo: f32::NEG_INFINITY,
+            hi: f32::INFINITY,
+        }
     }
 
     /// The length, with percentages of `base`. A percentage of a size that
     /// is not known (NaN) counts as 0.
     pub fn of(self, base: f32) -> f32 {
-        if self.pct == 0.0 || base.is_nan() {
+        let n = if self.pct == 0.0 || base.is_nan() {
             self.px
         } else {
             self.px + self.pct * base
+        };
+        // Only `min()`, `max()` and `clamp()` with a percentage have
+        // bounds, and those have a percentage too.
+        if self.pct == 0.0 || (self.lo == f32::NEG_INFINITY && self.hi == f32::INFINITY) {
+            return n;
         }
+        n.min(self.hi).max(self.lo)
     }
 
+    /// Whether it has a percentage, `0%` included (a negative zero).
     pub fn has_pct(self) -> bool {
-        self.pct != 0.0
+        self.pct != 0.0 || self.pct.is_sign_negative()
     }
 
     pub(crate) fn value(v: &Value) -> Option<Lp> {
         Some(match v {
             Value::Px(px) => Lp::px(*px),
+            // `0%` keeps a (negative) zero, so it still reads as a
+            // percentage: of a size that is not known, it is no size.
             Value::Percent(p) => Lp {
-                px: 0.0,
-                pct: p / 100.0,
+                pct: if *p == 0.0 { -0.0 } else { p / 100.0 },
+                ..Lp::ZERO
             },
             Value::PxPercent(px, p) => Lp {
                 px: *px,
                 pct: p / 100.0,
+                ..Lp::ZERO
+            },
+            Value::Clamped(px, p, lo, hi) => Lp {
+                px: *px,
+                pct: p / 100.0,
+                lo: *lo,
+                hi: *hi,
             },
             Value::Number(n) => Lp::px(*n),
             _ => return None,
@@ -358,6 +383,16 @@ pub enum LineHeight {
     Px(f32),
 }
 
+/// `text-wrap-style`: which lines are evened out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvenLines {
+    No,
+    /// `balance`: all lines, about as long as each other.
+    All,
+    /// `pretty`: the last four, when one short word is left on the last.
+    Last,
+}
+
 /// What `white-space` says about spaces and line breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Space {
@@ -380,6 +415,39 @@ pub struct BoxStyle {
     /// rather than on its own.
     pub inline: bool,
     pub list_item: bool,
+    /// `-webkit-line-clamp` on a vertical `-webkit-box`: how many lines
+    /// the box is as tall as (0 for no limit).
+    pub line_clamp: u32,
+    /// Whether lines are evened out.
+    pub even_lines: EvenLines,
+    /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
+    /// a block that sets either lays its children out in columns.
+    pub columns: (u32, f32),
+    /// A size container (`container-type`): 1 when its content counts for
+    /// nothing in its width, 2 in its height too.
+    pub container: u8,
+    /// Layout containment (`contain: layout`, `content` or `strict`): the
+    /// box keeps everything in, and has no baseline.
+    pub contains_layout: bool,
+    /// Paint containment: nothing shows outside the box.
+    pub contains_paint: bool,
+    /// Margins and floats stay in: a size container, layout or paint
+    /// containment (but not `contain: size` by itself).
+    pub contains_flow: bool,
+    /// `text-box-trim`: bit 1 cuts the room above the first line's text,
+    /// bit 2 the room below the last one's.
+    pub text_trim: u8,
+    /// `text-box-edge`: which lines of the font to cut to.
+    pub text_edge: u8,
+    /// `content-visibility`: 0 for `visible`, 1 for `auto`, 2 for
+    /// `hidden`. Off screen (`auto`) or always (`hidden`), the box is as
+    /// big as [`BoxStyle::intrinsic_size`] says, whatever is inside it.
+    pub content_visibility: u8,
+    /// `contain-intrinsic-size`'s width and height in pixels, NaN for `none`
+    /// (an `auto` before a length is let go: PRISM remembers no sizes).
+    pub intrinsic_size: [f32; 2],
+    /// The font size, for a column gap of `normal` (1em).
+    pub font_size: f32,
     pub position: Position,
     /// Has a `transform`, which makes the box the containing block of the
     /// absolute and fixed boxes inside it, as a positioned box is.
@@ -422,6 +490,9 @@ pub struct BoxStyle {
     /// `overflow-wrap: anywhere` or `break-word`, or `word-break:
     /// break-word`: a word too long for its line may break anywhere.
     pub break_anywhere: bool,
+    /// Those breaks count toward its min-content width too: not for
+    /// `overflow-wrap: break-word` (CSS Text 3, section 5.4).
+    pub break_min: bool,
     /// `word-break: break-all`.
     pub break_all: bool,
     /// `word-break: keep-all`.
@@ -467,6 +538,17 @@ pub struct BoxStyle {
     /// `writing-mode`: 0 for horizontal, else [`crate::vertical::LR`] or
     /// [`crate::vertical::RL`].
     pub vertical: u8,
+}
+
+/// Whether a style is a `-webkit-box` laid out top to bottom.
+fn vertical_box(c: &ComputedStyle) -> bool {
+    matches!(
+        kw(c.display()),
+        kw::display::_WEBKIT_BOX | kw::display::_WEBKIT_INLINE_BOX
+    ) && matches!(
+        kw(c.webkit_box_orient()),
+        kw::webkit_box_orient::VERTICAL | kw::webkit_box_orient::BLOCK_AXIS
+    )
 }
 
 fn kw(v: &Value) -> u8 {
@@ -533,7 +615,31 @@ fn display(k: u8) -> (Display, bool, bool) {
 impl BoxStyle {
     pub fn new(css: Arc<ComputedStyle>) -> BoxStyle {
         let c = &*css;
-        let (disp, inline, list_item) = display(kw(c.display()));
+        let (disp, inline, list_item) = match kw(c.display()) {
+            // The old flexible box: a row of items, or with a vertical
+            // orient, a block whose lines `-webkit-line-clamp` may cut,
+            // as Chrome lays it out now.
+            k @ (kw::display::_WEBKIT_BOX | kw::display::_WEBKIT_INLINE_BOX) => {
+                let inline = k == kw::display::_WEBKIT_INLINE_BOX;
+                match vertical_box(c) {
+                    true => (Display::Block, inline, false),
+                    false => (Display::Flex, inline, false),
+                }
+            }
+            k => display(k),
+        };
+        // `contain` does nothing on a box that is part of a line.
+        use kw::contain as is;
+        let contain = if disp == Display::Inline {
+            0
+        } else {
+            kw(c.contain())
+        };
+        let contains = |kinds: u8| contain & kinds != 0;
+        let line_clamp = match (c.webkit_line_clamp(), vertical_box(c)) {
+            (Value::Number(n), true) if *n >= 1.0 => *n as u32,
+            _ => 0,
+        };
         let border = |style: &Value, width: &Value| match kw(style) {
             // none, hidden
             0 | 1 => 0.0,
@@ -546,13 +652,13 @@ impl BoxStyle {
         };
         let size = |v: &Value| Size::from(v, Size::Auto, &SIZE_WORDS);
         let max = |v: &Value| Size::from(v, Size::None, &SIZE_WORDS);
-        let ws = kw(c.white_space());
         let space = {
-            use kw::white_space as w;
+            use kw::white_space_collapse as w;
+            let kept = kw(c.white_space_collapse());
             Space {
-                collapse: matches!(ws, w::NORMAL | w::NOWRAP | w::PRE_LINE),
-                join_lines: matches!(ws, w::NORMAL | w::NOWRAP),
-                wrap: !matches!(ws, w::NOWRAP | w::PRE),
+                collapse: matches!(kept, w::COLLAPSE | w::PRESERVE_BREAKS),
+                join_lines: matches!(kept, w::COLLAPSE | w::PRESERVE_SPACES),
+                wrap: kw(c.text_wrap_mode()) == kw::text_wrap_mode::WRAP,
             }
         };
         let families = match c.font_family() {
@@ -570,7 +676,55 @@ impl BoxStyle {
             display: disp,
             inline,
             list_item,
-            holds_fixed: matches!(c.transform(), Value::Transform(_)),
+            line_clamp,
+            even_lines: match kw(c.text_wrap_style()) {
+                kw::text_wrap_style::BALANCE => EvenLines::All,
+                kw::text_wrap_style::PRETTY => EvenLines::Last,
+                _ => EvenLines::No,
+            },
+            columns: (
+                match c.column_count() {
+                    Value::Number(n) if *n >= 1.0 => *n as u32,
+                    _ => 0,
+                },
+                match c.column_width() {
+                    Value::Px(n) => *n,
+                    _ => f32::NAN,
+                },
+            ),
+            container: match kw(c.container_type()) {
+                kw::container_type::SIZE => 2,
+                _ if contains(is::STRICT | is::SIZE) => 2,
+                kw::container_type::INLINE_SIZE => 1,
+                _ if contains(is::INLINE_SIZE) => 1,
+                _ => 0,
+            },
+            contains_layout: contains(is::STRICT | is::CONTENT | is::LAYOUT),
+            contains_paint: contains(is::STRICT | is::CONTENT | is::PAINT),
+            contains_flow: contains(is::STRICT | is::CONTENT | is::LAYOUT | is::PAINT)
+                || matches!(
+                    kw(c.container_type()),
+                    kw::container_type::INLINE_SIZE | kw::container_type::SIZE
+                ),
+            text_trim: kw(c.text_box_trim()),
+            text_edge: kw(c.text_box_edge()),
+            content_visibility: match c.content_visibility() {
+                Value::Keyword(k) => *k,
+                _ => 0,
+            },
+            intrinsic_size: prism_css::intrinsic_sides(c.contain_intrinsic_size()).map(
+                |v| match v {
+                    Value::Px(n) => *n,
+                    Value::List(l) => match l.last() {
+                        Some(Value::Px(n)) => *n,
+                        _ => f32::NAN,
+                    },
+                    _ => f32::NAN,
+                },
+            ),
+            font_size: number(c.font_size(), 16.0),
+            holds_fixed: matches!(c.transform(), Value::Transform(_))
+                || contains(is::STRICT | is::CONTENT | is::LAYOUT | is::PAINT),
             position: match kw(c.position()) {
                 kw::position::RELATIVE => Position::Relative,
                 kw::position::ABSOLUTE => Position::Absolute,
@@ -675,8 +829,13 @@ impl BoxStyle {
             letter_spacing: auto(c.letter_spacing()).map_or(0.0, |l| l.of(size_px)),
             word_spacing: auto(c.word_spacing()).unwrap_or(Lp::ZERO),
             text_transform: kw(c.text_transform()),
-            break_anywhere: ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD,
-            break_all: wb == kw::word_break::BREAK_ALL,
+            // Text that may not wrap (`white-space: pre` or `nowrap`)
+            // breaks nowhere, whatever `word-break` and `overflow-wrap` say.
+            break_anywhere: space.wrap
+                && (ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD),
+            break_min: space.wrap
+                && (ow == kw::overflow_wrap::ANYWHERE || wb == kw::word_break::BREAK_WORD),
+            break_all: space.wrap && wb == kw::word_break::BREAK_ALL,
             keep_all: wb == kw::word_break::KEEP_ALL,
             list_style_type: kw(c.list_style_type()),
             list_inside: kw(c.list_style_position()) == kw::list_style_position::INSIDE,
@@ -737,6 +896,17 @@ impl BoxStyle {
             display,
             inline: false,
             list_item: false,
+            line_clamp: 0,
+            even_lines: EvenLines::No,
+            columns: (0, f32::NAN),
+            container: 0,
+            contains_layout: false,
+            contains_paint: false,
+            contains_flow: false,
+            text_trim: 0,
+            content_visibility: 0,
+            intrinsic_size: [f32::NAN; 2],
+            font_size: parent.font_size,
             holds_fixed: false,
             position: Position::Static,
             float: 0,
@@ -780,6 +950,9 @@ impl BoxStyle {
             grid_lines: [None, None, None, None],
             fixed_table: false,
             caption_bottom: parent.caption_bottom,
+            // `aspect-ratio` is not inherited: a box made to hold its
+            // parent's text keeps no ratio of its own.
+            ratio: None,
             ..parent.clone()
         }
     }

@@ -9,14 +9,14 @@
 //! everything.
 
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, View, clamp_height, contribution, definite_height, layout_tree,
-    relayout, set_width, used_height,
+    Collapse, Cx, Extra, Fit, View, clamp_height, clamp_width, contribution, definite_height,
+    layout_tree, relayout, set_width, used_height,
 };
 use crate::style::{
     Align, BoxStyle, Lp, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY_CONTENT, SAFE_JUSTIFY_ITEMS,
     SAFE_JUSTIFY_SELF, SAFE_SELF, SELF_JUSTIFY_ITEMS, SELF_JUSTIFY_SELF, Size,
 };
-use crate::tree::{ABS, Kind};
+use crate::tree::{ABS, Kind, TEXT_SIZED};
 use prism_css::{Areas, Breadth, Grid, Line, Repeat, Track, kw};
 use std::sync::Arc;
 
@@ -117,15 +117,28 @@ impl Template {
         axis: usize,
         room: (f32, bool),
         gap: f32,
+        sub: u32,
     ) -> Template {
         let mut t = Template {
             names: vec![Vec::new()],
             ..Template::default()
         };
-        if let Some(Grid::Tracks(list)) = list.map(|g| &**g) {
-            for track in list {
-                t.push(track, room, gap, list);
+        match list.map(|g| &**g) {
+            Some(Grid::Tracks(list)) => {
+                for track in list {
+                    t.push(track, room, gap, list);
+                }
             }
+            // A subgrid has as many tracks as it spans of its parent's;
+            // their sizes are the parent's.
+            Some(Grid::Subgrid) => {
+                for _ in 0..sub {
+                    t.defs.push(AUTO);
+                    t.auto_fit.push(false);
+                    t.names.push(Vec::new());
+                }
+            }
+            _ => {}
         }
         if let Some(Grid::Tracks(list)) = auto.map(|g| &**g) {
             for track in list {
@@ -235,7 +248,9 @@ fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> u
     if avail.is_nan() {
         return 1;
     }
-    // A track's fixed maximum, but never under its fixed minimum.
+    // A track's fixed maximum, but never under its fixed minimum, nor
+    // under 1px, so that there is an end to how many fit (CSS Grid 2,
+    // section 7.2.3.2; 1px as in Chrome).
     let size = |t: &Track| match t {
         Track::Size(s) => {
             let d = def(s);
@@ -244,8 +259,8 @@ fn auto_repeat(inner: &[Track], all: &[Track], room: (f32, bool), gap: f32) -> u
                 _ => 0.0,
             };
             match d.max {
-                Br::Fixed(_) => at(d.max).max(at(d.min)),
-                _ => at(d.min),
+                Br::Fixed(_) => at(d.max).max(at(d.min)).max(1.0),
+                _ => at(d.min).max(1.0),
             }
         }
         _ => 0.0,
@@ -416,6 +431,8 @@ pub struct GridData {
     /// more entry for the end.
     pub col_at: Vec<[f32; 2]>,
     pub row_at: Vec<[f32; 2]>,
+    /// The rows a parent grid gave this one, whose rows are `subgrid`.
+    given: Option<Vec<[f32; 2]>>,
     row_defs: Vec<Def>,
     /// The lines around each absolute child's area: first row, last row,
     /// first column, last column (`None` for the padding edge).
@@ -440,6 +457,7 @@ fn place(
     [w, h]: [f32; 2],
     pct_h: f32,
     bp: Option<[f32; 2]>,
+    sub: Option<Subgrid>,
 ) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
     let s = cx.style(b);
     // Else the fixed parts of them.
@@ -453,6 +471,9 @@ fn place(
         2,
         repeat_room(s.border_box, w, [s.max_width, s.min_width], bp[0], f32::NAN),
         gap(s.column_gap, w),
+        sub.as_ref()
+            .and_then(|s| s.cols.as_ref())
+            .map_or(0, |c| c.len() as u32),
     );
     let rows_t = Template::new(
         s.grid_rows.as_ref(),
@@ -461,6 +482,7 @@ fn place(
         0,
         repeat_room(s.border_box, h, [s.max_height, s.min_height], bp[1], pct_h),
         gap(s.row_gap, h),
+        sub.as_ref().map_or(0, |s| s.rows),
     );
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
@@ -710,24 +732,78 @@ struct Ask {
     /// Its min-content and max-content contributions.
     min: f32,
     max: f32,
+    /// It scrolls along the axis and its minimum is `auto`: under a
+    /// min-content constraint it asks only its minimum contribution, as
+    /// in Chrome.
+    scrolls: bool,
 }
 
 /// What each item asks of the columns it spans. `base` is the width
-/// percentages are of (NaN if not known).
+/// percentages are of (NaN if not known). A subgrid asks what its own items
+/// do, each of the columns it is in, with the subgrid's edges for those next
+/// to them (CSS Grid 2, section 9).
 fn col_asks(cx: &Cx, v: &View, areas: &[Area], defs: &[Def], gap: f32, base: f32) -> Vec<Ask> {
-    areas
-        .iter()
-        .map(|a| {
-            let min = contribution(cx, v, a.item, false);
-            Ask {
-                at: a.col,
-                span: a.cols,
-                least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
-                min,
-                max: contribution(cx, v, a.item, true),
+    let mut out = Vec::with_capacity(areas.len());
+    for a in areas {
+        let is_sub = |axis: &Option<Arc<Grid>>| matches!(axis.as_deref(), Some(Grid::Subgrid));
+        let s = cx.style(a.item);
+        if cx.kind(a.item) == Kind::Grid && is_sub(&s.grid_columns) {
+            let sub = Subgrid {
+                cols: Some(vec![[0.0; 2]; a.cols as usize]),
+                rows: if is_sub(&s.grid_rows) { a.rows } else { 0 },
+            };
+            let (inner, ..) = place(cx, a.item, [f32::NAN; 2], f32::NAN, None, Some(sub));
+            // Items past its edges, in tracks a subgrid does not have.
+            let held = inner.iter().filter(|i| i.col + i.cols <= a.cols);
+            let held: Vec<Area> = held.copied().collect();
+            if !held.is_empty() {
+                let own = &defs[a.col as usize..(a.col + a.cols) as usize];
+                let first = out.len();
+                out.extend(col_asks(cx, v, &held, own, gap, base));
+                let px = |lp: Option<Lp>| lp.map_or(0.0, |l| l.px);
+                let edge = |i: usize| px(s.margin[i]) + s.border[i] + s.padding[i].px;
+                let gaps = gap_change(
+                    s.column_gap,
+                    cx.style(cx.boxes.get(a.item).parent).column_gap,
+                );
+                for ask in &mut out[first..] {
+                    widen(ask, a.cols, [edge(3), edge(1)], gaps);
+                    ask.at += a.col;
+                }
+                continue;
             }
-        })
-        .collect()
+        }
+        let min = contribution(cx, v, a.item, false);
+        out.push(Ask {
+            at: a.col,
+            span: a.cols,
+            least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
+            min,
+            max: contribution(cx, v, a.item, true),
+            scrolls: scrolls_with_auto_min(cx, a.item, 0),
+        });
+    }
+    out
+}
+
+/// Adds to what an item of a subgrid across `n` tracks asks of them, counted
+/// from the subgrid's first: the subgrid's `edges` where the item is next to
+/// them, else half of the difference in gaps.
+fn widen(ask: &mut Ask, n: u32, edges: [f32; 2], gaps: f32) {
+    let start = if ask.at == 0 { edges[0] } else { gaps / 2.0 };
+    let end = match ask.at + ask.span == n {
+        true => edges[1],
+        false => gaps / 2.0,
+    };
+    for size in [&mut ask.least, &mut ask.min, &mut ask.max] {
+        *size += start + end;
+    }
+}
+
+fn scrolls_with_auto_min(cx: &Cx, item: u32, axis: usize) -> bool {
+    let s = cx.style(item);
+    let min = [s.min_width, s.min_height][axis];
+    s.scrolls[axis] && min == Size::Auto
 }
 
 /// What the tracks `at..at + span` allow an item's automatic minimum: the
@@ -856,6 +932,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                 match room {
                     _ if !auto => min_ask,
                     Room::Definite(_) => a.least,
+                    // A box that scrolls asks no more than its minimum
+                    // contribution of a min-content size.
+                    Room::MinContent if a.scrolls => a.least,
                     // Under a content constraint, the item's content size
                     // held to a fixed most, but never below its minimum
                     // contribution.
@@ -964,7 +1043,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
             }
         }
     }
-    let gaps = gap * n.saturating_sub(1) as f32;
+    // Collapsed tracks take their gaps with them.
+    let shown = defs.iter().filter(|d| !d.gone).count();
+    let gaps = gap * shown.saturating_sub(1) as f32;
     // Grow tracks towards their limits.
     match room {
         Room::Definite(avail) => {
@@ -1028,7 +1109,10 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                     }
                 }
             }
-            _ => {
+            // Under a min-content constraint flexible tracks stay at their
+            // minimums (CSS Grid 12.7).
+            Room::MinContent => 0.0,
+            Room::MaxContent => {
                 let mut unit = 0.0f32;
                 // A track's own size asks base / factor, with factors below
                 // 1 counting as 1 (CSS Grid 12.7.1).
@@ -1041,14 +1125,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                     if sum <= 0.0 {
                         continue;
                     }
-                    let ask = if room == Room::MaxContent {
-                        a.max
-                    } else {
-                        a.min
-                    };
                     let rest: f32 = span.filter(|&i| !flexible(i)).map(|i| base[i]).sum::<f32>()
                         + gap * (a.span - 1) as f32;
-                    unit = unit.max((ask - rest) / sum.max(1.0));
+                    unit = unit.max((a.max - rest) / sum.max(1.0));
                 }
                 unit
             }
@@ -1117,6 +1196,13 @@ fn stretches(a: Align) -> bool {
     matches!(a, Align::Normal | Align::Stretch)
 }
 
+/// Whether `b` is a text field (an `<input>`, `<select>` or `<textarea>`),
+/// which Chrome stretches in a grid area though it lays it out as a
+/// replaced box.
+fn text_field(cx: &Cx, b: u32) -> bool {
+    cx.kind(b) == Kind::Replaced && cx.has(b, TEXT_SIZED)
+}
+
 /// Whether an item stretches to fill its area: `normal` acts as `start`
 /// for one with an `aspect-ratio`, which keeps its own proportions.
 fn fills(cx: &Cx, item: u32, a: Align) -> bool {
@@ -1153,11 +1239,110 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
     }
 }
 
+/// What a grid takes from its parent grid on the axes that are `subgrid`:
+/// the columns its area spans, from its own content box, and how many
+/// rows it spans (0 when its rows are its own).
+#[derive(Clone)]
+struct Subgrid {
+    cols: Option<Vec<[f32; 2]>>,
+    rows: u32,
+}
+
+fn subgrid(cx: &Cx, v: &View, b: u32) -> Option<Subgrid> {
+    let s = cx.style(b);
+    let cols = matches!(s.grid_columns.as_deref(), Some(Grid::Subgrid));
+    let rows = has_subgrid_rows(cx, b);
+    if !cols && !rows {
+        return None;
+    }
+    let parent = cx.boxes.get(b).parent;
+    let Some(Extra::Grid(d)) = v.get(parent).extra.as_deref() else {
+        return None;
+    };
+    let a = d.areas.iter().find(|a| a.item == b)?;
+    let gaps = gap_change(s.column_gap, cx.style(parent).column_gap);
+    let cols = match cols {
+        true => Some(taken(&d.col_at, a.col, a.cols, edges(v, b, 0), gaps)?),
+        false => None,
+    };
+    let rows = if rows { a.rows } else { 0 };
+    Some(Subgrid { cols, rows })
+}
+
+fn has_subgrid_rows(cx: &Cx, b: u32) -> bool {
+    cx.kind(b) == Kind::Grid && matches!(cx.style(b).grid_rows.as_deref(), Some(Grid::Subgrid))
+}
+
+/// `b`'s margin, border and padding at the start and end of its columns
+/// (axis 0) or rows (1).
+fn edges(v: &View, b: u32, axis: usize) -> [f32; 2] {
+    let o = v.get(b);
+    [[3, 1], [0, 2]][axis].map(|i| o.margin[i] + o.border[i] + o.padding[i])
+}
+
+/// How much wider a subgrid's gap is than its parent's; `normal` takes the
+/// parent's.
+fn gap_change(own: Option<Lp>, parent: Option<Lp>) -> f32 {
+    own.map_or(0.0, |g| g.px - gap(parent, f32::NAN))
+}
+
+/// The `n` tracks of `at` from `first` on, as a subgrid sees them: from its
+/// content box, the outer two cut short by its `edges`, and half of the
+/// difference in gaps taken from each side of an inner line (CSS Grid 2,
+/// section 9).
+fn taken(at: &[[f32; 2]], first: u32, n: u32, edges: [f32; 2], gaps: f32) -> Option<Vec<[f32; 2]>> {
+    let tracks = at.get(first as usize..(first + n) as usize)?;
+    let start = tracks.first()?[0] + edges[0];
+    let mut own: Vec<[f32; 2]> = tracks
+        .iter()
+        .map(|[a, b]| [a - start + gaps / 2.0, b - start - gaps / 2.0])
+        .collect();
+    own[0][0] = 0.0;
+    own[n as usize - 1][1] = tracks[n as usize - 1][1] - edges[1] - start;
+    Some(own)
+}
+
+/// What the items of `b`, a subgrid across `rows` rows from `at` on, ask of
+/// those rows, which its parent sizes: each its own height, with the
+/// subgrid's edges for those next to them.
+fn subgrid_asks(cx: &Cx, v: &View, b: u32, at: u32, rows: u32, out: &mut Vec<Ask>) {
+    let Some(Extra::Grid(d)) = v.get(b).extra.as_deref() else {
+        return;
+    };
+    let gaps = gap_change(
+        cx.style(b).row_gap,
+        cx.style(cx.boxes.get(b).parent).row_gap,
+    );
+    for a in &d.areas {
+        let row = a.row.min(rows - 1);
+        let span = a.rows.min(rows - row);
+        let first = out.len();
+        match has_subgrid_rows(cx, a.item) {
+            true => subgrid_asks(cx, v, a.item, row, span, out),
+            false => {
+                let h = v.get(a.item).outer_h();
+                out.push(Ask {
+                    at: row,
+                    span,
+                    least: h,
+                    min: h,
+                    max: h,
+                    scrolls: false,
+                });
+            }
+        }
+        for ask in &mut out[first..] {
+            widen(ask, rows, edges(v, b, 1), gaps);
+            ask.at += at;
+        }
+    }
+}
+
 /// Step 1: places the items and sizes the columns at their narrowest and
 /// widest.
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let s = cx.style(b);
-    let (areas, _, cols, _) = place(cx, b, [f32::NAN; 2], f32::NAN, None);
+    let (areas, _, cols, _) = place(cx, b, [f32::NAN; 2], f32::NAN, None, None);
     let g = gap(s.column_gap, f32::NAN);
     let asks = col_asks(cx, v, &areas, &cols, g, f32::NAN);
     let gaps = g * cols.iter().filter(|d| !d.gone).count().saturating_sub(1) as f32;
@@ -1210,8 +1395,9 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let sub = subgrid(cx, v, b);
     let (areas, row_defs, col_defs, abs_lines) =
-        place(cx, b, [cbw, cbh], out.avail_h, Some(out.bp()));
+        place(cx, b, [cbw, cbh], out.avail_h, Some(out.bp()), sub.clone());
 
     let g = gap(s.column_gap, cbw);
     let asks = col_asks(cx, v, &areas, &col_defs, g, cbw);
@@ -1231,14 +1417,18 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         (Align::Right, true) => Align::Start,
         (a, _) => a,
     };
-    let col_at = positions(&sizes, &col_defs, g, free, justify);
+    let col_at = match sub.and_then(|s| s.cols) {
+        Some(at) => at,
+        None => positions(&sizes, &col_defs, g, free, justify),
+    };
     for a in &areas {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);
         let js = self_align(s.justify_items, st.justify_self);
         // Auto margins take the free room, so the item keeps its own width.
         let auto_h = st.margin[1].is_none() || st.margin[3].is_none();
-        let fill = stretches(js) && !auto_h && cx.kind(a.item) != Kind::Replaced;
+        let field = text_field(cx, a.item);
+        let fill = stretches(js) && !auto_h && (cx.kind(a.item) != Kind::Replaced || field);
         set_width(
             cx,
             v,
@@ -1247,12 +1437,25 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
             f32::NAN,
             if fill { Fit::Fill } else { Fit::Shrink(w) },
         );
+        // A text field stretches across its area as a block would.
+        // Filling put the room it left into its end margin, which goes
+        // back to the one it sets.
+        if fill && field && st.width == Size::Auto {
+            let margin = crate::layout::sides(cx, a.item, w).0;
+            let bp = v.get(a.item).bp()[0];
+            let content = (w - margin[1] - margin[3] - bp).max(0.0);
+            let content = clamp_width(cx, v, a.item, content, w, bp);
+            let o = v.set(a.item);
+            o.w = content + bp;
+            o.margin = margin;
+        }
         v.set(a.item).fixed_h = f32::NAN;
     }
     let data = GridData {
         areas,
         col_at,
         row_at: Vec::new(),
+        given: None,
         row_defs,
         abs_lines,
         abs: Vec::new(),
@@ -1316,10 +1519,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
             _ => 0.0,
         })
         .collect();
-    let asks: Vec<Ask> = d
+    // A subgrid's items size the rows it spans, not the subgrid itself.
+    let takes_rows = |c: u32| has_subgrid_rows(cx, c);
+    let mut asks: Vec<Ask> = d
         .areas
         .iter()
         .zip(&shim)
+        .filter(|(a, _)| !takes_rows(a.item))
         .map(|(a, shim)| {
             let h = v.get(a.item).outer_h() + shim;
             let room = room_of(&d.row_defs, a.row, a.rows, g, cbh);
@@ -1329,9 +1535,13 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 least: least(cx, a.item, 1, h, room),
                 min: h,
                 max: h,
+                scrolls: scrolls_with_auto_min(cx, a.item, 1),
             }
         })
         .collect();
+    for a in d.areas.iter().filter(|a| takes_rows(a.item)) {
+        subgrid_asks(cx, v, a.item, a.row, a.rows, &mut asks);
+    }
     let room = if cbh.is_nan() {
         Room::MaxContent
     } else {
@@ -1364,7 +1574,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         free = content - length(&sizes, &d.row_defs, g);
     }
     let free = safe(free, s.unsafe_align & SAFE_CONTENT != 0);
-    d.row_at = positions(&sizes, &d.row_defs, g, free, s.align_content);
+    let given = d.given.clone();
+    d.row_at = given.unwrap_or_else(|| positions(&sizes, &d.row_defs, g, free, s.align_content));
     // The grid's own baseline comes from its first row: a baseline-aligned
     // item there if any, else the first item in grid order.
     let first_row = d
@@ -1381,6 +1592,24 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         let area_w = span_size(&d.col_at, a.col, a.cols);
         let area_h = span_size(&d.row_at, a.row, a.rows);
         let al = self_align(s.align_items, st.align_self);
+        // A subgrid fills its area, whatever its alignment, and is laid out
+        // again on the rows it spans.
+        if takes_rows(c) {
+            let gaps = gap_change(st.row_gap, s.row_gap);
+            let rows = taken(&d.row_at, a.row, a.rows, edges(v, c, 1), gaps);
+            if let (Some(Extra::Grid(sub)), Some(rows)) = (v.get(c).extra.as_deref(), rows) {
+                let mut sub = sub.clone();
+                for item in &mut sub.areas {
+                    item.row = item.row.min(a.rows - 1);
+                    item.rows = item.rows.min(a.rows - item.row);
+                }
+                sub.given = Some(rows);
+                let o = v.set(c);
+                o.extra = Some(Arc::new(Extra::Grid(sub)));
+                o.fixed_h = (area_h - o.margin[0] - o.margin[2]).max(0.0);
+                finish(cx, v, c);
+            }
+        }
         // A percentage height is of the grid area, known only now.
         let pct = |size: Size| matches!(size, Size::Lp(lp) if lp.has_pct());
         if pct(st.height) || pct(st.min_height) || pct(st.max_height) {
@@ -1389,7 +1618,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
         }
         let o = v.get(c).clone();
         let auto_v = st.margin[0].is_none() || st.margin[2].is_none();
-        if fills(cx, c, al) && st.height == Size::Auto && !auto_v && cx.kind(c) != Kind::Replaced {
+        let stretchy = cx.kind(c) != Kind::Replaced || text_field(cx, c);
+        if fills(cx, c, al) && st.height == Size::Auto && !auto_v && stretchy {
             let h = (area_h - o.margin[0] - o.margin[2] - o.bp()[1]).max(0.0);
             let h = clamp_height(cx, v, c, h, (o.h - o.bp()[1]).max(0.0)) + o.bp()[1];
             if (h - o.h).abs() > 0.001 || o.fixed_h.is_nan() {

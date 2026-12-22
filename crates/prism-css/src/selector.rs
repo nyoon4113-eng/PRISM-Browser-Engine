@@ -59,6 +59,14 @@ enum Pseudo {
         from_end: bool,
         of_type: bool,
     },
+    /// `:nth-child(an+b of S)`: the element matches one of the selectors,
+    /// and is item `a*n + b` of the siblings that do.
+    NthOf {
+        a: i32,
+        b: i32,
+        from_end: bool,
+        list: Vec<Selector>,
+    },
     /// `:only-child` (or `:only-of-type`): first and last at once.
     Only {
         of_type: bool,
@@ -75,6 +83,9 @@ enum Pseudo {
         list: Vec<Selector>,
         zero: bool,
     },
+    /// `:has(...)`: some element placed as each relative selector says,
+    /// from the element (inside it, by default), matches it.
+    Has(Vec<(Combinator, Selector)>),
     /// `:defined`: every element but a custom one like `<my-menu>`, which
     /// only a script can define.
     Defined,
@@ -128,9 +139,59 @@ pub(crate) struct Selector {
     pub specificity: u32,
     /// Hashes of names its ancestors must have, for the Bloom filter.
     pub ancestor_hashes: Vec<u32>,
-    /// Whether it can never match, like `p::before`, because PRISM does not
-    /// make boxes for pseudo-elements yet.
+    /// Whether it can never match, like `p::first-line`, because PRISM does
+    /// not make boxes for that pseudo-element.
     pub never: bool,
+    /// The box it styles: [`ELEMENT`] for the element itself, or
+    /// [`BEFORE`] or [`AFTER`] for `p::before` and `p::after`.
+    pub pseudo: u8,
+}
+
+/// A selector that styles the element itself.
+pub const ELEMENT: u8 = 0;
+/// A selector that styles the box made by `::before`.
+pub const BEFORE: u8 = 1;
+/// A selector that styles the box made by `::after`.
+pub const AFTER: u8 = 2;
+/// A pseudo-element PRISM makes no box for, or one in the wrong place.
+const OTHER: u8 = 255;
+
+/// The relative selectors of `:has()`, like `> img, + p, .icon`: each
+/// with the combinator that joins it to the element (a descendant when
+/// none is written). Pseudo-elements and `:has()` inside `:has()` are not
+/// allowed, as CSS says.
+fn has(toks: &[Tok]) -> Option<Vec<(Combinator, Selector)>> {
+    let mut list = Vec::new();
+    let mut rest = toks;
+    loop {
+        let end = top_level(rest, |t| t == &Tok::Comma);
+        let mut part = &rest[..end];
+        while part.first() == Some(&Tok::Space) {
+            part = &part[1..];
+        }
+        let lead = match part.first() {
+            Some(Tok::Delim('>')) => Combinator::Child,
+            Some(Tok::Delim('+')) => Combinator::Next,
+            Some(Tok::Delim('~')) => Combinator::Later,
+            _ => Combinator::Descendant,
+        };
+        if lead != Combinator::Descendant {
+            part = &part[1..];
+        }
+        let sel = parse(part)?;
+        let nested = sel
+            .compounds
+            .iter()
+            .any(|c| c.pseudos.iter().any(|p| matches!(p, Pseudo::Has(_))));
+        if sel.never || sel.pseudo != ELEMENT || nested {
+            return None;
+        }
+        list.push((lead, sel));
+        if end == rest.len() {
+            return Some(list);
+        }
+        rest = &rest[end + 1..];
+    }
 }
 
 /// Reads a comma-separated selector list. One bad selector spoils the
@@ -167,9 +228,13 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
     p.skip_space();
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
-    let mut never = false;
+    let mut pseudo = ELEMENT;
     loop {
-        compounds.push(p.compound(&mut never)?);
+        // A pseudo-element must be in the last compound.
+        if pseudo != ELEMENT {
+            pseudo = OTHER;
+        }
+        compounds.push(p.compound(&mut pseudo)?);
         let spaced = p.skip_space();
         let combinator = match p.toks.get(p.pos) {
             None => break,
@@ -195,7 +260,8 @@ fn parse(toks: &[Tok]) -> Option<Selector> {
         combinators,
         specificity,
         ancestor_hashes,
-        never,
+        never: pseudo == OTHER,
+        pseudo: if pseudo == OTHER { ELEMENT } else { pseudo },
     })
 }
 
@@ -246,7 +312,7 @@ impl<'a> Reader<'a> {
         &rest[..len]
     }
 
-    fn compound(&mut self, never: &mut bool) -> Option<Compound> {
+    fn compound(&mut self, pseudo: &mut u8) -> Option<Compound> {
         let mut c = Compound::default();
         let start = self.pos;
         match self.peek() {
@@ -267,15 +333,19 @@ impl<'a> Reader<'a> {
                 Some(Tok::Open('[')) => c.attrs.push(attr_test(self.block())?),
                 Some(Tok::Colon) => match self.next()? {
                     // `::before` and other pseudo-elements.
-                    Tok::Colon => {
-                        *never = true;
-                        match self.next()? {
-                            Tok::Ident(_) => {}
-                            Tok::Function(_) => _ = self.block(),
-                            _ => return None,
+                    Tok::Colon => match self.next()? {
+                        Tok::Ident(name) => pseudo_element(name, pseudo),
+                        Tok::Function(_) => {
+                            _ = self.block();
+                            *pseudo = OTHER;
                         }
-                    }
-                    Tok::Ident(name) => c.pseudos.push(plain_pseudo(name, never)?),
+                        _ => return None,
+                    },
+                    Tok::Ident(name) => match plain_pseudo(name, pseudo) {
+                        Some(p) => c.pseudos.push(p),
+                        None if *pseudo != ELEMENT => {}
+                        None => return None,
+                    },
                     Tok::Function(name) => c.pseudos.push(function_pseudo(name, self.block())?),
                     _ => return None,
                 },
@@ -292,12 +362,29 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn plain_pseudo(name: &str, never: &mut bool) -> Option<Pseudo> {
+/// Notes the pseudo-element `name` in `pseudo`. A second one, or one
+/// with anything after it, is [`OTHER`].
+fn pseudo_element(name: &str, pseudo: &mut u8) {
+    *pseudo = match (*pseudo, name.to_ascii_lowercase().as_str()) {
+        (ELEMENT, "before") => BEFORE,
+        (ELEMENT, "after") => AFTER,
+        _ => OTHER,
+    };
+}
+
+/// A pseudo-class, or `None` for one PRISM does not know. Old one-colon
+/// spellings of pseudo-elements go to [`pseudo_element`]; a pseudo-class
+/// after a pseudo-element (like `::before:hover`) is none PRISM can
+/// match, so it is noted as [`OTHER`].
+fn plain_pseudo(name: &str, pseudo: &mut u8) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
-    // Old one-colon spellings of pseudo-elements.
     if ["before", "after", "first-line", "first-letter"].contains(&name.as_str()) {
-        *never = true;
-        return Some(Pseudo::Never);
+        pseudo_element(&name, pseudo);
+        return None;
+    }
+    if *pseudo != ELEMENT {
+        *pseudo = OTHER;
+        return None;
     }
     named_pseudo(&name)
 }
@@ -306,6 +393,9 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
     if name == "not" {
         let list = parse_list(args)?;
+        if list.iter().any(|s| s.never || s.pseudo != ELEMENT) {
+            return None;
+        }
         return Some(Pseudo::Not(list));
     }
     if matches!(name.as_str(), "is" | "where" | "matches" | "-webkit-any") {
@@ -317,6 +407,9 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
     if matches!(name.as_str(), "host" | "host-context") {
         return Some(Pseudo::Never);
     }
+    if name == "has" {
+        return has(args).map(Pseudo::Has);
+    }
     let (from_end, of_type) = match name.as_str() {
         "nth-child" => (false, false),
         "nth-last-child" => (true, false),
@@ -324,7 +417,23 @@ fn function_pseudo(name: &str, args: &[Tok]) -> Option<Pseudo> {
         "nth-last-of-type" => (true, true),
         _ => return None,
     };
-    let (a, b) = an_plus_b(args)?;
+    let of = top_level(
+        args,
+        |t| matches!(t, Tok::Ident(w) if w.eq_ignore_ascii_case("of")),
+    );
+    let (a, b) = an_plus_b(&args[..of])?;
+    if let Some(list) = args.get(of + 1..) {
+        let list = parse_list(list)?;
+        if of_type || list.iter().any(|s| s.pseudo != ELEMENT) {
+            return None;
+        }
+        return Some(Pseudo::NthOf {
+            a,
+            b,
+            from_end,
+            list,
+        });
+    }
     Some(Pseudo::Nth {
         a,
         b,
@@ -340,7 +449,7 @@ fn forgiving(toks: &[Tok]) -> Vec<Selector> {
     let mut rest = toks;
     loop {
         let end = top_level(rest, |t| t == &Tok::Comma);
-        list.extend(parse(&rest[..end]).filter(|s| !s.never));
+        list.extend(parse(&rest[..end]).filter(|s| !s.never && s.pseudo == ELEMENT));
         match rest.get(end + 1..) {
             Some(more) => rest = more,
             None => return list,
@@ -436,7 +545,11 @@ impl Compound {
                 Pseudo::Not(list) | Pseudo::Is { list, zero: false } => {
                     list.iter().map(|s| s.specificity).max().unwrap_or(0)
                 }
+                Pseudo::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or(0),
                 Pseudo::Is { zero: true, .. } => 0,
+                Pseudo::NthOf { list, .. } => {
+                    (1 << 10) + list.iter().map(|s| s.specificity).max().unwrap_or(0)
+                }
                 _ => 1 << 10,
             };
         }
@@ -472,8 +585,13 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
-                Pseudo::Not(list) | Pseudo::Is { list, .. } => {
+                Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
                     for s in list {
+                        s.compounds.iter().for_each(|c| c.attr_names(f));
+                    }
+                }
+                Pseudo::Has(list) => {
+                    for (_, s) in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
                     }
                 }
@@ -485,14 +603,29 @@ impl Compound {
     /// Whether the compound needs the element's place among its siblings.
     pub fn structural(&self) -> bool {
         self.pseudos.iter().any(|p| match p {
-            Pseudo::Nth { .. } | Pseudo::Only { .. } | Pseudo::Empty => true,
+            // `:has()` looks at what is inside and after the element.
+            Pseudo::Nth { .. }
+            | Pseudo::NthOf { .. }
+            | Pseudo::Only { .. }
+            | Pseudo::Empty
+            | Pseudo::Has(_) => true,
             Pseudo::Not(list) | Pseudo::Is { list, .. } => list.iter().any(Selector::structural),
             _ => false,
         })
     }
 
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        self.names_match(el, dom) && self.pseudos.iter().all(|p| p.matches(el, dom))
+        self.names_match(el, dom) && self.pseudos_match(el, dom)
+    }
+
+    fn pseudos_match(&self, el: NodeId, dom: &Dom) -> bool {
+        self.pseudos.iter().all(|p| p.matches(el, dom))
+    }
+
+    /// Whether it needs at most one name of an element.
+    pub fn one_name(&self) -> bool {
+        let names = usize::from(self.tag.is_some()) + usize::from(self.id.is_some());
+        names + self.classes.len() + self.attrs.len() <= 1 && self.attrs.is_empty()
     }
 
     /// Whether `el` has the tag, id, classes and attributes the compound
@@ -547,6 +680,14 @@ impl AttrTest {
     }
 }
 
+/// Whether `place`, counted from 1, is one of `a*n + b`.
+fn nth_holds(a: i32, b: i32, place: i32) -> bool {
+    match a {
+        0 => place == b,
+        a => (place - b) % a == 0 && (place - b) / a >= 0,
+    }
+}
+
 impl Pseudo {
     fn matches(&self, el: NodeId, dom: &Dom) -> bool {
         match *self {
@@ -555,12 +696,25 @@ impl Pseudo {
                 b,
                 from_end,
                 of_type,
+            } => nth_holds(a, b, place(el, dom, from_end, of_type)),
+            Pseudo::NthOf {
+                a,
+                b,
+                from_end,
+                ref list,
             } => {
-                let place = place(el, dom, from_end, of_type);
-                match a {
-                    0 => place == b,
-                    a => (place - b) % a == 0 && (place - b) / a >= 0,
-                }
+                let fits = |n: NodeId| list.iter().any(|s| s.matches(n, dom));
+                let Some(parent) = dom.parent(el).filter(|_| fits(el)) else {
+                    return false;
+                };
+                let siblings = dom
+                    .children(parent)
+                    .filter(|&n| dom.kind(n) == NodeKind::Element && fits(n));
+                let place = match from_end {
+                    false => siblings.take_while(|&n| n != el).count(),
+                    true => siblings.skip_while(|&n| n != el).skip(1).count(),
+                };
+                nth_holds(a, b, place as i32 + 1)
             }
             Pseudo::Only { of_type } => {
                 place(el, dom, false, of_type) == 1 && place(el, dom, true, of_type) == 1
@@ -575,6 +729,26 @@ impl Pseudo {
             Pseudo::Link => matches!(dom.name(el), "a" | "area") && dom.attr(el, "href").is_some(),
             Pseudo::Not(ref list) => !list.iter().any(|s| s.matches(el, dom)),
             Pseudo::Is { ref list, .. } => list.iter().any(|s| s.matches(el, dom)),
+            Pseudo::Has(ref list) => list.iter().any(|(lead, s)| {
+                let element = |n: &NodeId| dom.kind(*n) == NodeKind::Element;
+                // Where the elements it may find are: inside `el`, or in or
+                // after the siblings after it.
+                let inside = || dom.descendants(el).filter(element);
+                let after = || {
+                    std::iter::successors(dom.next_sibling(el), |&n| dom.next_sibling(n))
+                        .filter(element)
+                        .flat_map(|n| std::iter::once(n).chain(dom.descendants(n).filter(element)))
+                };
+                let anchor = Some((el, *lead));
+                match lead {
+                    Combinator::Child | Combinator::Descendant => {
+                        inside().any(|x| !s.never && s.match_from(0, x, dom, anchor))
+                    }
+                    Combinator::Next | Combinator::Later => {
+                        after().any(|x| !s.never && s.match_from(0, x, dom, anchor))
+                    }
+                }
+            }),
             Pseudo::Defined => !dom.name(el).contains('-'),
             Pseudo::Never => false,
         }
@@ -635,43 +809,87 @@ impl Selector {
         }
     }
 
-    /// Whether `el` matches, given the Bloom filter of its ancestors' names.
-    pub fn matches_with(&self, el: NodeId, dom: &Dom, ancestors: &Bloom) -> bool {
+    /// False means no element whose ancestors' names are in `ancestors`
+    /// can match.
+    pub fn may_match_below(&self, ancestors: &Bloom) -> bool {
         self.ancestor_hashes
             .iter()
             .all(|&h| ancestors.may_contain(h))
-            && self.matches(el, dom)
     }
 
     pub fn matches(&self, el: NodeId, dom: &Dom) -> bool {
-        !self.never && self.match_from(0, el, dom)
+        !self.never && self.match_from(0, el, dom, None)
     }
 
-    fn match_from(&self, i: usize, el: NodeId, dom: &Dom) -> bool {
-        if !self.compounds[i].matches(el, dom) {
-            return false;
-        }
+    /// [`Selector::matches`] for an `el` already known to have the names
+    /// the last compound needs.
+    pub fn matches_named(&self, el: NodeId, dom: &Dom) -> bool {
+        !self.never
+            && self.compounds[0].pseudos_match(el, dom)
+            && self.match_outer(0, el, dom, None)
+    }
+
+    /// Whether compound `i` and the ones past it match from `el`. With an
+    /// `anchor` (a `:has()` element and how its relative selector joins
+    /// it), the last compound's element must be joined to it that way.
+    fn match_from(
+        &self,
+        i: usize,
+        el: NodeId,
+        dom: &Dom,
+        anchor: Option<(NodeId, Combinator)>,
+    ) -> bool {
+        self.compounds[i].matches(el, dom) && self.match_outer(i, el, dom, anchor)
+    }
+
+    /// Whether the compounds past `i` match around `el`, which matches
+    /// compound `i`.
+    fn match_outer(
+        &self,
+        i: usize,
+        el: NodeId,
+        dom: &Dom,
+        anchor: Option<(NodeId, Combinator)>,
+    ) -> bool {
         let Some(&combinator) = self.combinators.get(i) else {
-            return true;
+            let Some((a, lead)) = anchor else {
+                return true;
+            };
+            let element = |n: &NodeId| dom.kind(*n) == NodeKind::Element;
+            return match lead {
+                Combinator::Child => dom.parent(el) == Some(a),
+                Combinator::Descendant => {
+                    std::iter::successors(dom.parent(el), |&p| dom.parent(p)).any(|p| p == a)
+                }
+                Combinator::Next => {
+                    std::iter::successors(dom.prev_sibling(el), |&n| dom.prev_sibling(n))
+                        .find(element)
+                        == Some(a)
+                }
+                Combinator::Later => {
+                    std::iter::successors(dom.prev_sibling(el), |&n| dom.prev_sibling(n))
+                        .any(|n| n == a)
+                }
+            };
         };
         let element = |n: &NodeId| dom.kind(*n) == NodeKind::Element;
         match combinator {
             Combinator::Child => dom
                 .parent(el)
                 .filter(element)
-                .is_some_and(|p| self.match_from(i + 1, p, dom)),
+                .is_some_and(|p| self.match_from(i + 1, p, dom, anchor)),
             Combinator::Descendant => std::iter::successors(dom.parent(el), |&p| dom.parent(p))
                 .take_while(element)
-                .any(|p| self.match_from(i + 1, p, dom)),
+                .any(|p| self.match_from(i + 1, p, dom, anchor)),
             Combinator::Next => {
                 std::iter::successors(dom.prev_sibling(el), |&s| dom.prev_sibling(s))
                     .find(element)
-                    .is_some_and(|s| self.match_from(i + 1, s, dom))
+                    .is_some_and(|s| self.match_from(i + 1, s, dom, anchor))
             }
             Combinator::Later => {
                 std::iter::successors(dom.prev_sibling(el), |&s| dom.prev_sibling(s))
                     .filter(element)
-                    .any(|s| self.match_from(i + 1, s, dom))
+                    .any(|s| self.match_from(i + 1, s, dom, anchor))
             }
         }
     }

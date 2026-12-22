@@ -21,16 +21,19 @@
 //! ever write the same thing.
 
 use crate::bloom::{self, Bloom};
-use crate::cascade::Cascade;
+use crate::cascade::{Cascade, Names};
 use crate::hints;
+use crate::media;
 use crate::props::Prop;
-use crate::sheet::{Decl, Declarations, Sheet};
+use crate::selector::{AFTER, BEFORE};
+use crate::sheet::{Decl, Declarations, Query, Sheet};
 use crate::style::{ComputedStyle, Env};
+use crate::values::Value;
 use prism_core::{
     Beam, Core, CoreClass, Kind, Policy, Priority, Router, Timings, Topology, balanced_groups,
 };
 use prism_core::{Fx, Map};
-use prism_dom::{Dom, LAYOUT, NodeId, NodeKind, STYLE};
+use prism_dom::{Atom, Dom, LAYOUT, NodeId, NodeKind, STYLE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -100,11 +103,15 @@ struct State {
     /// Per node: the Bloom filter of names on it and its ancestors, which
     /// its children match against.
     filters: Vec<Bloom>,
-    /// Per node: its [`Cascade::outer_names`] when it was last styled.
-    outer: Vec<Box<[u64]>>,
+    /// By node number: its [`Cascade::outer_names`] when it was last
+    /// styled, for the nodes that have some.
+    outer: Map<u32, Box<[u64]>>,
     /// Per node: a fingerprint of its element children, to see whether
     /// they changed since it was last styled.
     kids: Vec<u64>,
+    /// The styles of the `::before` and `::after` boxes of the few
+    /// elements that have one, by node number.
+    pseudos: Map<u32, Arc<Pseudos>>,
     /// The elements of the level being styled.
     level: Vec<NodeId>,
     /// Elements whose whole subtree is styled in one go.
@@ -116,13 +123,40 @@ struct State {
     pass: u64,
     /// A hash of the page's `<style>` sheets, to see whether they changed.
     sheets: u64,
+    /// The size containers layout measured, by node number, for the rules
+    /// under `@container`.
+    containers: Map<u32, Container>,
 }
+
+/// An element with a `container-type`, as layout found it: its name and
+/// its content box, for `@container` rules.
+#[derive(Debug, Clone)]
+pub struct Container {
+    /// `container-name`, if it has one.
+    pub name: Option<Box<str>>,
+    /// The content box's width and height; the height is NaN for an
+    /// `inline-size` container, which queries of height never pass.
+    pub size: [f32; 2],
+}
+
+impl PartialEq for Container {
+    /// The same name and size, an unmeasured side (NaN) matching another.
+    fn eq(&self, other: &Container) -> bool {
+        let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        self.name == other.name && (0..2).all(|i| same(self.size[i], other.size[i]))
+    }
+}
+
+/// The styles of an element's `::before` and `::after` boxes. A box is
+/// made only when its `content` is not `normal` or `none`.
+pub type Pseudos = [Option<Arc<ComputedStyle>>; 2];
 
 /// A recently styled element whose style a look-alike sibling may reuse.
 struct Candidate {
     node: NodeId,
     style: Arc<ComputedStyle>,
     hash: u64,
+    pseudos: Option<Arc<Pseudos>>,
     /// The results of the selectors it tried that look at siblings.
     tested: Vec<(u32, bool)>,
 }
@@ -139,6 +173,10 @@ struct Cache {
     /// equal to one of these is dropped for it, so equal styles are one
     /// object and later checks compare pointers, not every value.
     styles: Map<u64, Arc<ComputedStyle>>,
+    /// Each distinct pair of `::before` and `::after` styles, by where
+    /// the two styles are, so elements with the same pair share one.
+    pseudos: Map<[usize; 2], Arc<Pseudos>>,
+    names: Names,
 }
 
 thread_local! {
@@ -156,6 +194,8 @@ struct Cached {
     matched: Vec<u32>,
     inline: Box<str>,
     hints: Box<str>,
+    /// The bits of the nearest container's sides, for container units.
+    container: [u32; 2],
     style: Arc<ComputedStyle>,
     hash: u64,
 }
@@ -180,6 +220,7 @@ struct Styled {
     filter: Bloom,
     outer: Box<[u64]>,
     shared: bool,
+    pseudos: Option<Arc<Pseudos>>,
 }
 
 impl Styler {
@@ -203,6 +244,8 @@ impl Styler {
             root_font_size: 16.0,
             viewport: (1280.0, 800.0),
             keyframes: Arc::default(),
+            registered: Arc::default(),
+            fonts: None,
         };
         let shared = Arc::new(Shared {
             state: RwLock::new(State {
@@ -215,13 +258,15 @@ impl Styler {
                 numbers: Map::default(),
                 seen: Map::default(),
                 filters: Vec::new(),
-                outer: Vec::new(),
+                outer: Map::default(),
                 kids: Vec::new(),
+                pseudos: Map::default(),
                 level: Vec::new(),
                 subtrees: Vec::new(),
                 groups: Vec::new(),
                 pass: 0,
                 sheets: 0,
+                containers: Map::default(),
             }),
             out: Mutex::default(),
         });
@@ -283,6 +328,7 @@ impl Styler {
             };
             st.cascade = Cascade::new(ua, author);
             st.env.keyframes = Arc::new(std::mem::take(&mut st.cascade.keyframes));
+            st.env.registered = Arc::new(std::mem::take(&mut st.cascade.registered));
             st.env.root_font_size = 16.0;
             st.resize(dom.node_count());
             let initial = Arc::new(ComputedStyle::initial(&st.env));
@@ -357,9 +403,20 @@ impl Styler {
                         .filter(|&c| matches!(dom.name(c), "td" | "th"));
                     seeds.extend(cells.map(|c| (c, false)));
                 }
-                let names = st.cascade.outer_names(n, dom);
-                let reached = st.cascade.reached(n, dom, &st.outer[n.index()], &names);
-                if names != st.outer[n.index()] {
+                // A `<source>` may give the image beside it its size.
+                let picture = match dom.name(n) {
+                    "picture" => Some(n),
+                    "source" => dom.parent(n),
+                    _ => None,
+                };
+                let images = picture.into_iter().flat_map(|p| elements(dom, p));
+                seeds.extend(images.filter(|&c| dom.name(c) == "img").map(|c| (c, false)));
+                let names = st.cascade.outer_names(n, dom, &mut Names::default());
+                let old = st.outer.get(&(n.index() as u32));
+                let old = old.map_or(&[][..], |names| names);
+                let changed = *names != *old;
+                let reached = st.cascade.reached(n, dom, old, &names);
+                if changed {
                     st.refresh_filters(n, dom);
                 }
                 seeds.extend(reached.into_iter().map(|el| (el, false)));
@@ -379,15 +436,54 @@ impl Styler {
         Some(self.read().records[dom.style(node)? as usize].0.clone())
     }
 
+    /// The styles of `node`'s `::before` and `::after` boxes, if it has
+    /// either. Most elements have neither, which costs one look.
+    pub fn pseudos_of(&self, node: NodeId) -> Option<Arc<Pseudos>> {
+        self.read().pseudos.get(&(node.index() as u32)).cloned()
+    }
+
     /// The style record with this number, as stored in the style column.
     pub fn record(&self, number: u32) -> Arc<ComputedStyle> {
         self.read().records[number as usize].0.clone()
+    }
+
+    /// Whether the page has rules under `@container`, which need their
+    /// containers' sizes from layout (see [`Styler::set_containers`]).
+    pub fn has_container_rules(&self) -> bool {
+        self.read().cascade.has_container
+    }
+
+    /// Gives the size containers layout found, by element. Takes effect
+    /// at the next styling pass, like [`Styler::restyle_all`]. Returns
+    /// whether they differ from the ones given before.
+    pub fn set_containers(&mut self, containers: Vec<(NodeId, Container)>) -> bool {
+        let map: Map<u32, Container> = containers
+            .into_iter()
+            .map(|(n, c)| (n.index() as u32, c))
+            .collect();
+        let mut st = self.write();
+        let changed = st.containers != map;
+        st.containers = map;
+        changed
+    }
+
+    /// Styles every element again with the same sheets, as after new
+    /// container sizes.
+    pub fn restyle_all(&mut self, dom: &mut Dom) -> Report {
+        let seeds = elements(dom, Dom::ROOT).map(|el| (el, true)).collect();
+        self.run_levels(dom, seeds, &|_, _| None)
     }
 
     /// Sets the window size, for `vw`, `vh` and `@media`. Takes effect
     /// at the next [`Styler::style_page`].
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.write().env.viewport = (width, height);
+    }
+
+    /// Sets the fonts that `ex`, `ch` and `lh` lengths are measured in.
+    /// Takes effect at the next [`Styler::style_page`].
+    pub fn set_fonts(&mut self, fonts: Arc<dyn crate::Fonts>) {
+        self.write().env.fonts = Some(crate::style::AnyFonts(fonts));
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
@@ -480,8 +576,13 @@ impl Styler {
                 st.apply(done, &mut report);
             }
         }
+        // This pass's cache is no good to the next one, so it is given
+        // back now rather than kept with the page. (Other lanes drop theirs
+        // at their next pass.)
+        LANE_CACHE.take();
         let mut st = self.write();
-        st.seen.clear();
+        st.seen = Map::default();
+        (st.level, st.subtrees, st.groups) = Default::default();
         std::mem::swap(&mut st.dom, dom);
         report.records = st.records.len();
         report
@@ -565,14 +666,23 @@ impl Worker {
         parent: (&Arc<ComputedStyle>, u64),
         ancestors: &Bloom,
     ) {
-        let filter = filter_of(ancestors, el, &st.dom);
-        let outer = st.cascade.outer_names(el, &st.dom);
-        let share = |c: &&Candidate| st.can_share(c, el, ancestors);
-        let (style, hash, shared) = match self.recent.iter().find(share) {
-            Some(c) => (c.style.clone(), c.hash, true),
+        let names = &mut self.cache.names;
+        let filter = filter_of(ancestors, el, &st.dom, &st.cascade, names);
+        let outer = st.cascade.outer_names(el, &st.dom, names);
+        let share = |c: &&Candidate| st.can_share(c, el, names);
+        let (style, hash, shared, pseudos) = match self.recent.iter().find(share) {
+            Some(c) => (c.style.clone(), c.hash, true, c.pseudos.clone()),
             None => {
-                let (style, hash) =
-                    st.style_one(el, parent, ancestors, &mut self.cache, &mut self.tested);
+                let mut hits = Vec::new();
+                let (style, hash) = st.style_one(
+                    el,
+                    parent,
+                    ancestors,
+                    &mut self.cache,
+                    &mut self.tested,
+                    &mut hits,
+                );
+                let pseudos = st.pseudos_of((&style, hash), hits, &mut self.cache);
                 if self.recent.len() == SHARE_CANDIDATES {
                     self.recent.remove(0);
                 }
@@ -580,9 +690,10 @@ impl Worker {
                     node: el,
                     style: style.clone(),
                     hash,
+                    pseudos: pseudos.clone(),
                     tested: self.tested.clone(),
                 });
-                (style, hash, false)
+                (style, hash, false, pseudos)
             }
         };
         self.out.push(Styled {
@@ -592,6 +703,7 @@ impl Worker {
             filter,
             outer,
             shared,
+            pseudos,
         });
     }
 
@@ -619,10 +731,138 @@ impl Worker {
 }
 
 impl State {
+    /// Whether `@container` condition `q`, and those it is inside, hold
+    /// for `el`: each tests the nearest container above it (or `el`
+    /// itself, `with_self`) of the name it asks for. A container layout
+    /// has not measured yet passes no test.
+    fn container_holds(&self, el: NodeId, q: &Query, with_self: bool) -> bool {
+        let mut q = Some(q);
+        while let Some(query) = q {
+            let start = if with_self {
+                Some(el)
+            } else {
+                self.dom.parent(el)
+            };
+            let mut found = None;
+            let mut n = start;
+            while let Some(c) = n {
+                if self.dom.kind(c) != NodeKind::Element {
+                    break;
+                }
+                if let Some(box_) = self.containers.get(&(c.index() as u32))
+                    && query
+                        .name
+                        .as_ref()
+                        .is_none_or(|w| box_.name.as_ref() == Some(w))
+                {
+                    found = Some(box_);
+                    break;
+                }
+                n = self.dom.parent(c);
+            }
+            match found {
+                Some(c) if media::container_holds(&query.cond, c.size) => {}
+                _ => return false,
+            }
+            q = query.outer.as_deref();
+        }
+        true
+    }
+
+    /// The content box of the nearest size container above `el`, as
+    /// layout measured it, for container units; NaN where none is known.
+    fn container_above(&self, el: NodeId) -> (f32, f32) {
+        let mut n = self.dom.parent(el);
+        while let Some(c) = n {
+            if self.dom.kind(c) != NodeKind::Element {
+                break;
+            }
+            if let Some(box_) = self.containers.get(&(c.index() as u32)) {
+                return (box_.size[0], box_.size[1]);
+            }
+            n = self.dom.parent(c);
+        }
+        (f32::NAN, f32::NAN)
+    }
+
     fn resize(&mut self, nodes: usize) {
         self.filters.resize(nodes, Bloom::default());
-        self.outer.resize(nodes, Box::default());
         self.kids.resize(nodes, 0);
+    }
+
+    /// The styles of an element's `::before` and `::after` boxes, from
+    /// its style (with its hash) and the rules that match them, or `None`
+    /// when it has neither. A pseudo-element's style is worked out only
+    /// when its rules set `content`, which is rare: a rule like
+    /// `*::before { box-sizing: border-box }` makes no box.
+    fn pseudos_of(
+        &self,
+        (style, hash): (&Arc<ComputedStyle>, u64),
+        mut hits: Vec<u32>,
+        cache: &mut Cache,
+    ) -> Option<Arc<Pseudos>> {
+        if hits.is_empty() {
+            return None;
+        }
+        hits.sort_unstable_by_key(|&n| self.cascade.key(n));
+        let mut out: Pseudos = [None, None];
+        for (i, which) in [BEFORE, AFTER].into_iter().enumerate() {
+            let matched: Vec<u32> = hits
+                .iter()
+                .copied()
+                .filter(|&n| self.cascade.pseudo_of(n) == which)
+                .collect();
+            if !self.cascade.sets(&matched, Prop::Content) {
+                continue;
+            }
+            // Pseudo-elements share the element styles' cache: their rules
+            // are never an element's, so the keys never clash.
+            let key = hash_of(&(hash, &matched, "", ""));
+            let hit = |c: &&Cached| equal(&c.parent, style) && c.matched == matched;
+            let s = match cache.hits.get(&key).filter(hit) {
+                Some(c) => c.style.clone(),
+                None => {
+                    let (declared, customs) = self.cascade.values(&matched, &[], &[]);
+                    let nowhere = (f32::NAN, f32::NAN);
+                    let s = ComputedStyle::compute(
+                        &declared, &customs, style, false, &self.env, nowhere,
+                    );
+                    // Elements that differ only in what children don't
+                    // inherit give equal pseudo-element styles: keep one.
+                    let h = hash_of(&s);
+                    let s = match cache.styles.get(&h) {
+                        Some(same) if **same == s => same.clone(),
+                        _ => Arc::new(s),
+                    };
+                    cache.styles.entry(h).or_insert_with(|| s.clone());
+                    cache.hits.entry(key).or_insert_with(|| Cached {
+                        parent: style.clone(),
+                        matched,
+                        inline: "".into(),
+                        hints: "".into(),
+                        container: [f32::NAN.to_bits(); 2],
+                        style: s.clone(),
+                        hash: 0,
+                    });
+                    s
+                }
+            };
+            if matches!(s.content(), Value::List(_)) {
+                out[i] = Some(s);
+            }
+        }
+        if out == [None, None] {
+            return None;
+        }
+        let at = |s: &Option<Arc<ComputedStyle>>| s.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
+        let key = [at(&out[0]), at(&out[1])];
+        Some(
+            cache
+                .pseudos
+                .entry(key)
+                .or_insert_with(|| Arc::new(out))
+                .clone(),
+        )
     }
 
     /// Style sharing: `el` can take a recent element's style if both have
@@ -631,23 +871,35 @@ impl State {
     /// attribute selectors). Then every rule matches both the same way,
     /// except rules that look at siblings or children, so those few are
     /// tried again on `el`.
-    fn can_share(&self, c: &Candidate, el: NodeId, ancestors: &Bloom) -> bool {
+    fn can_share(&self, c: &Candidate, el: NodeId, names: &mut Names) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
-        let tested = |n: NodeId| {
-            dom.attrs(n)
-                .filter(|(name, _)| self.cascade.tests_attr(name))
+        if dom.parent(c.node) != Some(parent) || dom.name_atom(c.node) != dom.name_atom(el) {
+            return false;
+        }
+        // The next attribute in `attrs` that some rule tests.
+        let mut next = |attrs: &mut std::slice::Iter<(Atom, Atom)>| {
+            attrs
+                .find(|a| self.cascade.name(bloom::ATTR, a.0, dom, names).tested)
+                .map(|a| (a.0, dom.words().get(a.1)))
         };
-        dom.parent(c.node) == Some(parent)
-            && dom.name(c.node) == dom.name(el)
-            && tested(c.node).eq(tested(el))
-            && self.cascade.retest(&c.tested, el, dom, ancestors)
+        let mut a = dom.attr_atoms(c.node).iter();
+        let mut b = dom.attr_atoms(el).iter();
+        let same = loop {
+            match (next(&mut a), next(&mut b)) {
+                (None, None) => break true,
+                (x, y) if x != y => break false,
+                _ => {}
+            }
+        };
+        same && self.cascade.retest(&c.tested, el, dom)
     }
 
     /// Matches and computes one element's style, and gives its hash.
     /// Puts the results of the selectors tried that look at siblings or
     /// children in `tested`, which it clears first (one list is reused,
-    /// so it does not grow anew for every element).
+    /// so it does not grow anew for every element), and the rules that
+    /// match its `::before` and `::after` boxes in `pseudos`.
     fn style_one(
         &self,
         el: NodeId,
@@ -655,16 +907,37 @@ impl State {
         ancestors: &Bloom,
         cache: &mut Cache,
         tested: &mut Vec<(u32, bool)>,
+        pseudos: &mut Vec<u32>,
     ) -> (Arc<ComputedStyle>, u64) {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
         let root = dom.kind(parent) == NodeKind::Document;
         tested.clear();
-        let matched = self.cascade.matched(el, dom, ancestors, tested);
-        let hints = hints::of(dom, el, &self.hint_atoms);
+        let mut matched = self.cascade.matched(el, dom, ancestors, tested, pseudos);
+        if self.cascade.has_container {
+            // A rule's containers are the element's ancestors; for its
+            // `::before` and `::after` boxes, the element itself too.
+            let holds = |n: &u32, with_self: bool| {
+                self.cascade
+                    .container_of(*n)
+                    .is_none_or(|q| self.container_holds(el, q, with_self))
+            };
+            matched.retain(|n| holds(n, false));
+            pseudos.retain(|n| holds(n, true));
+        }
+        let hints = {
+            let (width, height) = self.env.viewport;
+            let window = crate::media::Window { width, height };
+            hints::of(dom, el, &self.hint_atoms, window)
+        };
         let hint_decls = match hints.as_str() {
             "" => Declarations(Vec::new()),
             text => Declarations::parse(text),
+        };
+        // The nearest size container above, for container units.
+        let container = match self.cascade.has_container {
+            true => self.container_above(el),
+            false => (f32::NAN, f32::NAN),
         };
         let compute = |matched: &[u32], inline: &[Decl]| {
             let (declared, customs) = self.cascade.values(matched, &hint_decls.0, inline);
@@ -674,6 +947,7 @@ impl State {
                 parent_style,
                 root,
                 &self.env,
+                container,
             ));
             let hash = hash_of(&style);
             (style, hash)
@@ -687,9 +961,11 @@ impl State {
         // Pages repeat `style=""` texts as much as classes, so they are part
         // of the key too.
         let text = dom.attr(el, "style").unwrap_or("");
-        let key = hash_of(&(parent_hash, &matched, text, &hints));
+        let sides = [container.0.to_bits(), container.1.to_bits()];
+        let key = hash_of(&(parent_hash, &matched, text, &hints, sides));
         let hit = |c: &&Cached| {
             equal(&c.parent, parent_style)
+                && c.container == sides
                 && c.matched == matched
                 && *c.inline == *text
                 && *c.hints == *hints
@@ -712,6 +988,7 @@ impl State {
             matched,
             inline: text.into(),
             hints: hints.as_str().into(),
+            container: sides,
             style: style.clone(),
             hash,
         });
@@ -722,9 +999,10 @@ impl State {
     /// filters below it up to date, so restyled elements down there see
     /// the new names.
     fn refresh_filters(&mut self, el: NodeId, dom: &Dom) {
-        let refreshed = |filters: &[Bloom], n: NodeId| {
+        let mut names = Names::default();
+        let mut refreshed = |filters: &[Bloom], n: NodeId| {
             let parent = dom.parent(n).expect("styled elements are in the page");
-            filter_of(&filters[parent.index()], n, dom)
+            filter_of(&filters[parent.index()], n, dom, &self.cascade, &mut names)
         };
         if refreshed(&self.filters, el) == self.filters[el.index()] {
             return;
@@ -771,12 +1049,23 @@ impl State {
             }
             child = self.dom.next_sibling(c);
         }
+        let key = el.index() as u32;
+        let pseudos_changed = self.pseudos.get(&key) != done.pseudos.as_ref();
+        match done.pseudos {
+            Some(p) => drop(self.pseudos.insert(key, p)),
+            None if pseudos_changed => drop(self.pseudos.remove(&key)),
+            None => {}
+        }
         self.filters[el.index()] = done.filter;
-        self.outer[el.index()] = done.outer;
+        if !done.outer.is_empty() {
+            self.outer.insert(key, done.outer);
+        } else if old.is_some() {
+            self.outer.remove(&key);
+        }
         self.kids[el.index()] = kids;
         report.styled += 1;
         report.shared += usize::from(done.shared);
-        report.changed += usize::from(old != Some(n));
+        report.changed += usize::from(old != Some(n) || pseudos_changed);
         let parent = self
             .dom
             .parent(el)
@@ -806,14 +1095,15 @@ impl State {
 }
 
 /// The Bloom filter of `el` and its ancestors' names, from its parent's.
-fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom) -> Bloom {
+fn filter_of(parent: &Bloom, el: NodeId, dom: &Dom, cascade: &Cascade, names: &mut Names) -> Bloom {
     let mut filter = *parent;
-    filter.insert(bloom::hash(bloom::TAG, dom.name(el)));
-    if let Some(id) = dom.id(el) {
-        filter.insert(bloom::hash(bloom::ID, id));
+    let mut add = |kind, atom| filter.insert(cascade.name(kind, atom, dom, names).hash);
+    add(bloom::TAG, dom.name_atom(el));
+    if let Some(id) = dom.id_atom(el) {
+        add(bloom::ID, id);
     }
-    for class in dom.classes(el) {
-        filter.insert(bloom::hash(bloom::CLASS, class));
+    for &class in dom.class_atoms(el) {
+        add(bloom::CLASS, class);
     }
     filter
 }

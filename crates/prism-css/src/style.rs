@@ -8,18 +8,22 @@ use crate::anim;
 use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
-use crate::values::{Cx, Family, Unit, Value, Wide, num};
+use crate::values::{Cx, Family, Fonts, Unit, Value, Wide, num};
 use crate::vars::{self, Custom, Customs};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Every property's computed value for one element. Many elements can
 /// share one record; the Tiny DOM's style column says which record each
 /// node uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputedStyle {
-    pub(crate) values: [Value; COUNT],
+    /// The first [`COMMON`] properties.
+    values: [Value; COMMON],
+    /// The rest, which few elements set: those that leave them all at
+    /// their initial values share [`INITIAL_RARE`].
+    rare: Arc<Rare>,
     /// Whether a property that is not inherited took its parent's value
     /// through `inherit`. If so, a change to the parent's not-inherited
     /// values must restyle this element too.
@@ -27,14 +31,57 @@ pub struct ComputedStyle {
     /// Custom properties (`--name: value`), if any are set.
     pub(crate) customs: Option<Arc<Customs>>,
     /// If the font size comes from a size word (`medium`, `small`...),
-    /// maybe scaled by `em`s or `larger`: the word's number and the
-    /// scale's bits. Browsers make those sizes smaller for monospace.
-    pub(crate) font_word: Option<(u8, u32)>,
+    /// maybe scaled by `em`s or `larger`: the word's number ([`NO_WORD`]
+    /// if not) and the scale's bits. Browsers make those sizes smaller for
+    /// monospace. Two plain fields beside `borrows_parent`, not an
+    /// `Option`, so the three share eight bytes in every record.
+    word: u8,
+    word_scale: u32,
+    /// Taken out of the flow from an inline-level `display`, which a
+    /// static position still follows. In the same eight bytes as `word`.
+    was_inline: bool,
 }
+
+/// How many properties every record holds itself. The rows of
+/// `properties.txt` from `grid-template-columns` on, all of them not
+/// inherited, are kept apart.
+const COMMON: usize = Prop::GridTemplateColumns as usize;
+
+type Rare = [Value; COUNT - COMMON];
+
+/// The computed initial values of the rare properties. None of them
+/// depends on the element or the page.
+static INITIAL_RARE: LazyLock<Arc<Rare>> = LazyLock::new(|| {
+    let specified = ComputedStyle::specified();
+    let cx = Cx {
+        parent: &specified,
+        parent_font_size: 16.0,
+        font_size: 16.0,
+        line_height: 0.0,
+        root_font_size: 16.0,
+        viewport: (0.0, 0.0),
+        container: (f32::NAN, f32::NAN),
+        color: Color::BLACK,
+        keyframes: &Map::default(),
+        fonts: None,
+        face: (None, 400.0, false),
+    };
+    Arc::new(std::array::from_fn(|i| {
+        let prop = Prop::ALL[COMMON + i];
+        prop.info().ty.compute(prop.initial(), &cx)
+    }))
+});
+
+/// [`ComputedStyle`]'s word when its font size comes from no size word.
+const NO_WORD: u8 = u8::MAX;
 
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.values.hash(h);
+        // Records with only initial values always share the one block.
+        if !Arc::ptr_eq(&self.rare, &INITIAL_RARE) {
+            self.rare.hash(h);
+        }
     }
 }
 
@@ -45,11 +92,54 @@ pub(crate) struct Env {
     pub viewport: (f32, f32),
     /// The page's `@keyframes` rules, by name.
     pub keyframes: Arc<Map<Box<str>, Arc<anim::Rule>>>,
+    /// The custom properties the page's `@property` rules register.
+    pub registered: Arc<vars::Registered>,
+    pub fonts: Option<AnyFonts>,
+}
+
+/// The fonts a styler was given.
+#[derive(Clone)]
+pub(crate) struct AnyFonts(pub Arc<dyn Fonts>);
+
+impl std::fmt::Debug for AnyFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnyFonts")
+    }
 }
 
 impl ComputedStyle {
+    /// The size word the font size comes from and its scale's bits.
+    fn font_word(&self) -> Option<(u8, u32)> {
+        (self.word != NO_WORD).then_some((self.word, self.word_scale))
+    }
+
+    fn set_font_word(&mut self, word: Option<(u8, u32)>) {
+        (self.word, self.word_scale) = word.unwrap_or((NO_WORD, 0));
+    }
+
+    /// Whether the box was inline-level before being taken out of the
+    /// flow (an absolute `span`): its static position stays on its line.
+    pub fn was_inline(&self) -> bool {
+        self.was_inline
+    }
+
+    #[inline]
     pub fn get(&self, prop: Prop) -> &Value {
-        &self.values[prop as usize]
+        match (prop as usize).checked_sub(COMMON) {
+            None => &self.values[prop as usize],
+            Some(i) => &self.rare[i],
+        }
+    }
+
+    /// Whether no rule set the element's `transform-origin`: shapes inside
+    /// an svg then turn around their viewport's corner, not the middle.
+    pub fn default_transform_origin(&self) -> bool {
+        const AT: usize = Prop::TransformOrigin as usize - COMMON;
+        match (&self.rare[AT], &INITIAL_RARE[AT]) {
+            // The initial value is one list that every style shares.
+            (Value::List(own), Value::List(initial)) => Arc::ptr_eq(own, initial),
+            _ => false,
+        }
     }
 
     /// A property's computed value as CSS text, like `16px`.
@@ -88,6 +178,31 @@ impl ComputedStyle {
         }
     }
 
+    /// The line height in pixels, for `lh`; NaN for `normal`, which is the
+    /// font's.
+    fn line_height_px(&self) -> f32 {
+        match self.line_height() {
+            Value::Number(n) => n * self.font_size_px(),
+            Value::Px(px) => *px,
+            _ => f32::NAN,
+        }
+    }
+
+    /// The font, for units that depend on it.
+    fn face(&self) -> (Option<Arc<[Family]>>, f32, bool) {
+        let families = match self.font_family() {
+            Value::Families(list) => Some(list.clone()),
+            _ => None,
+        };
+        let weight = match self.font_weight() {
+            Value::Number(n) => *n,
+            _ => 400.0,
+        };
+        // The first of its words is `normal`.
+        let upright = Value::Keyword(0);
+        (families, weight, *self.font_style() != upright)
+    }
+
     fn color_value(&self) -> Color {
         match self.color() {
             Value::Color(c) => *c,
@@ -95,31 +210,48 @@ impl ComputedStyle {
         }
     }
 
-    /// The style the root element inherits from: every initial value.
-    pub(crate) fn initial(env: &Env) -> ComputedStyle {
-        let specified = ComputedStyle {
+    /// Every initial value as `properties.txt` has it.
+    fn specified() -> ComputedStyle {
+        ComputedStyle {
             values: std::array::from_fn(|i| Prop::ALL[i].initial().clone()),
+            rare: Arc::new(std::array::from_fn(|i| {
+                Prop::ALL[COMMON + i].initial().clone()
+            })),
             borrows_parent: false,
             customs: None,
-            font_word: None,
-        };
+            word: NO_WORD,
+            word_scale: 0,
+            was_inline: false,
+        }
+    }
+
+    /// The style the root element inherits from: every initial value.
+    pub(crate) fn initial(env: &Env) -> ComputedStyle {
+        let specified = ComputedStyle::specified();
         let cx = Cx {
             parent: &specified,
             parent_font_size: 16.0,
             font_size: 16.0,
+            line_height: 0.0,
             root_font_size: 16.0,
             viewport: env.viewport,
+            container: (f32::NAN, f32::NAN),
             color: Color::BLACK,
             keyframes: &env.keyframes,
+            fonts: None,
+            face: (None, 400.0, false),
         };
         let mut style = ComputedStyle {
             values: std::array::from_fn(|i| {
                 let prop = Prop::ALL[i];
                 prop.info().ty.compute(prop.initial(), &cx)
             }),
+            rare: INITIAL_RARE.clone(),
             borrows_parent: false,
             customs: None,
-            font_word: Some((MEDIUM, 1f32.to_bits())),
+            word: MEDIUM,
+            word_scale: 1f32.to_bits(),
+            was_inline: false,
         };
         style.fix_up(false, false);
         style
@@ -133,21 +265,26 @@ impl ComputedStyle {
         parent: &ComputedStyle,
         root: bool,
         env: &Env,
+        container: (f32, f32),
     ) -> ComputedStyle {
         let mut cx = Cx {
             parent,
             parent_font_size: parent.font_size_px(),
             font_size: parent.font_size_px(),
+            line_height: parent.line_height_px(),
             root_font_size: env.root_font_size,
             viewport: env.viewport,
+            container,
             color: parent.color_value(),
             keyframes: &env.keyframes,
+            fonts: env.fonts.as_ref().map(|f| &*f.0),
+            face: parent.face(),
         };
         let mut style = parent.clone();
         style.borrows_parent = false;
-        style.customs = Customs::compute(parent.customs.as_ref(), customs);
+        style.customs = Customs::compute(parent.customs.as_ref(), customs, &env.registered);
         let unset = Value::Wide(Wide::Unset);
-        for prop in Prop::ALL {
+        for &prop in &Prop::ALL[..COMMON] {
             let i = prop as usize;
             let info = prop.info();
             // A value with var() in it is read now; one that doesn't read
@@ -155,21 +292,24 @@ impl ComputedStyle {
             let read;
             let declared = match declared_all[i] {
                 Some(Value::Pending(p)) => {
-                    read = vars::resolve(p, prop, style.customs.as_deref());
+                    read = vars::resolve(p, prop, style.customs.as_deref(), &env.registered);
                     Some(read.as_ref().unwrap_or(&unset))
                 }
                 other => other,
             };
             if prop == Prop::FontSize {
-                style.font_word = font_word(declared, parent.font_word);
+                style.set_font_word(font_word(declared, parent.font_word()));
             }
             match declared {
-                _ if prop == Prop::FontSize && style.font_word.is_some() => {
-                    let (word, scale) = style.font_word.unwrap_or_default();
+                _ if prop == Prop::FontSize && style.font_word().is_some() => {
+                    let (word, scale) = style.font_word().unwrap_or_default();
                     let family = match declared_all[Prop::FontFamily as usize] {
-                        Some(Value::Pending(p)) => {
-                            vars::resolve(p, Prop::FontFamily, style.customs.as_deref())
-                        }
+                        Some(Value::Pending(p)) => vars::resolve(
+                            p,
+                            Prop::FontFamily,
+                            style.customs.as_deref(),
+                            &env.registered,
+                        ),
                         other => other.cloned(),
                     };
                     let mono = monospace(family.as_ref(), parent);
@@ -181,7 +321,8 @@ impl ComputedStyle {
                     style.values[i] = parent.values[i].clone();
                 }
                 // Inherited properties start as the parent's value already.
-                Some(Value::Wide(Wide::Inherit | Wide::Unset)) | None if info.inherited => {}
+                Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) | None
+                    if info.inherited => {}
                 Some(Value::Wide(_)) | None => {
                     style.values[i] = info.ty.compute(prop.initial(), &cx);
                 }
@@ -190,6 +331,8 @@ impl ComputedStyle {
             match prop {
                 Prop::FontSize => cx.font_size = style.font_size_px(),
                 Prop::Color => cx.color = style.color_value(),
+                Prop::FontStyle => cx.face = style.face(),
+                Prop::LineHeight => cx.line_height = style.line_height_px(),
                 // `match-parent` takes the parent's alignment, with start
                 // and end turned into sides (text runs left to right
                 // until PRISM knows other directions).
@@ -206,8 +349,50 @@ impl ComputedStyle {
                 _ => {}
             }
         }
+        style.compute_rare(declared_all, parent, env, &cx);
         style.fix_up(root, parent.lays_out_items());
         style
+    }
+
+    /// Works out the rare properties, which all start at their initial
+    /// values.
+    fn compute_rare(
+        &mut self,
+        declared_all: &[Option<&Value>; COUNT],
+        parent: &ComputedStyle,
+        env: &Env,
+        cx: &Cx,
+    ) {
+        self.rare = INITIAL_RARE.clone();
+        if declared_all[COMMON..].iter().all(Option::is_none) {
+            return;
+        }
+        let mut rare = Rare::clone(&self.rare);
+        for (i, declared) in declared_all[COMMON..].iter().enumerate() {
+            let Some(mut value) = *declared else {
+                continue;
+            };
+            let prop = Prop::ALL[COMMON + i];
+            let read;
+            if let Value::Pending(p) = value {
+                read = vars::resolve(p, prop, self.customs.as_deref(), &env.registered);
+                match &read {
+                    Some(v) => value = v,
+                    None => continue,
+                }
+            }
+            match value {
+                Value::Wide(Wide::Inherit) => {
+                    self.borrows_parent = true;
+                    rare[i] = parent.rare[i].clone();
+                }
+                Value::Wide(_) => {}
+                value => rare[i] = prop.info().ty.compute(value, cx),
+            }
+        }
+        if rare != **INITIAL_RARE {
+            self.rare = Arc::new(rare);
+        }
     }
 
     /// Whether children of this box are flex or grid items, which are
@@ -271,6 +456,7 @@ impl ComputedStyle {
                     CONTENTS if root => BLOCK,
                     d => d,
                 };
+                self.was_inline = out_of_flow && block != *d;
                 self.values[Display as usize] = Value::Keyword(block);
             }
         }
@@ -290,7 +476,7 @@ const MONO_SIZE_PX: [f32; 8] = [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0];
 fn font_word(declared: Option<&Value>, parent: Option<(u8, u32)>) -> Option<(u8, u32)> {
     let scaled = |by: f32| parent.map(|(w, s)| (w, (f32::from_bits(s) * by).to_bits()));
     match declared {
-        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => parent,
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) => parent,
         Some(Value::Wide(Wide::Initial)) => Some((MEDIUM, 1f32.to_bits())),
         Some(Value::Keyword(k)) if (*k as usize) < SIZE_PX.len() => Some((*k, 1f32.to_bits())),
         Some(Value::Keyword(8)) => scaled(1.2),
@@ -307,7 +493,7 @@ fn monospace(declared: Option<&Value>, parent: &ComputedStyle) -> bool {
     let only_mono =
         |v: &Value| matches!(v, Value::Families(f) if f.len() == 1 && f[0] == Family::Generic(2));
     match declared {
-        None | Some(Value::Wide(Wide::Inherit | Wide::Unset)) => {
+        None | Some(Value::Wide(Wide::Inherit | Wide::Unset | Wide::Revert)) => {
             only_mono(parent.get(Prop::FontFamily))
         }
         Some(v) => only_mono(v),

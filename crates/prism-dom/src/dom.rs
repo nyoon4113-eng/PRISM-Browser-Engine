@@ -348,6 +348,17 @@ impl Dom {
         self.ids[node.index()].map(|a| self.words.get(a))
     }
 
+    /// [`Dom::id`] as its atom.
+    pub fn id_atom(&self, node: NodeId) -> Option<Atom> {
+        self.ids[node.index()]
+    }
+
+    /// [`Dom::classes`] as their atoms.
+    pub fn class_atoms(&self, node: NodeId) -> &[Atom] {
+        let (start, len) = self.classes[node.index()];
+        &self.class_list[start as usize..(start + len) as usize]
+    }
+
     /// The element's classes, in the order of its `class` attribute.
     pub fn classes(&self, node: NodeId) -> impl Iterator<Item = &str> + '_ {
         let (start, len) = self.classes[node.index()];

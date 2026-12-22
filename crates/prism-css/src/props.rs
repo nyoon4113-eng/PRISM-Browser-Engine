@@ -32,12 +32,25 @@ pub(crate) enum Split {
     Side,
     /// [`Split::Side`] for all four sides at once.
     Border,
+    /// [`Split::Side`] for two sides facing each other: `border-block`.
+    Sides,
     /// One value for each longhand, in any order, like `flex-flow`.
     Any,
     /// `flex`: a grow factor, a shrink factor and a basis.
     Flex,
     /// A start and an end with a `/` between them, like `grid-row`.
     Slash,
+    /// `container`: a name, then maybe `/` and a type.
+    Container,
+    /// `list-style`: a position, a marker type and an image, in any order;
+    /// a `none` is the type's or the image's, whichever is not given.
+    ListStyle,
+    /// `white-space`: one word for what becomes of spaces and whether
+    /// lines wrap, or the two longhands' words in either order.
+    WhiteSpace,
+    /// `text-box`: which ends to trim and to what, in either order;
+    /// both ends when only the second is given.
+    TextBox,
     /// `font`: a style and a weight in either order, a size, maybe `/` and
     /// a line height, then the family.
     Font,

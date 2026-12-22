@@ -9,7 +9,7 @@ use prism_core::Mode;
 use prism_css::{Styler, select};
 use prism_dom::Dom;
 use prism_layout::Layout;
-use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles};
+use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles, client_rect};
 use std::sync::Arc;
 
 const VIEW: [f32; 2] = [800.0, 600.0];
@@ -433,4 +433,190 @@ fn transform_lists_of_other_kinds_mix_as_matrices() {
         m.at(0.5).1
     );
     assert!(near(m.at(0.999_99).1, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]));
+}
+
+#[test]
+fn client_rects_follow_transforms_like_get_bounding_client_rect() {
+    // A box moved up by its own height, a box scaled to half around its
+    // centre, and a box inside a parent moved down 10px.
+    let html = format!(
+        "{BASE}<div id=a style='height:40px;transform:translateY(-100%)'></div>\
+         <div id=b style='height:40px;transform:scale(0.5)'></div>\
+         <div style='transform:translate(0,10px)'><div id=c style='height:20px'></div></div>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    assert_eq!(rect("#a")[1], -40.0);
+    assert_eq!(rect("#a")[3], 40.0);
+    assert_eq!(rect("#b")[1], 50.0);
+    assert_eq!(rect("#b")[3], 20.0);
+    assert_eq!(rect("#c")[1], 90.0);
+}
+
+#[test]
+fn shapes_inside_an_svg_have_their_outlines_rects() {
+    // A 24-unit viewBox drawn 48px tall: every unit is 2px. A hidden
+    // shape in `<defs>` has no rectangle.
+    let html = format!(
+        "{BASE}<svg viewBox='0 0 24 24' width=48 height=48 style='display:block'>\
+         <defs><rect id=hid width=5 height=5 /></defs>\
+         <g transform='translate(2 0)'><circle id=c cx=10 cy=10 r=4 /></g>\
+         <path id=p d='M2 20h20' stroke=black stroke-width=2 /></svg>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    assert_eq!(rect("#c"), [16.0, 12.0, 16.0, 16.0]);
+    assert_eq!(rect("#p"), [2.0, 38.0, 44.0, 4.0]);
+    assert_eq!(rect("#hid")[3], 0.0);
+}
+
+#[test]
+fn a_closed_details_does_not_draw_its_contents() {
+    let open = Painted::new(&format!(
+        "{BASE}<details open><summary>s</summary><div style='height:10px;background:red'></div></details>"
+    ));
+    assert!(!open.fills(RED).is_empty());
+    let closed = Painted::new(&format!(
+        "{BASE}<details><summary>s</summary><div style='height:10px;background:red'></div></details>"
+    ));
+    assert!(closed.fills(RED).is_empty());
+}
+
+#[test]
+fn css_moves_and_hides_shapes_inside_an_svg() {
+    // workers.dev's drawings: `transform` in CSS on an svg's groups. The
+    // viewBox is drawn at four times its size.
+    let html = format!(
+        "{BASE}<style>#a{{transform:scale(.5) translate(10px,20px)}}\
+         #b{{transform:translate(50%);transform-box:fill-box}}\
+         #c{{transform:scale(2);transform-origin:center;transform-box:fill-box}}\
+         #d{{translate:10px 5px}}#e{{display:none}}</style>\
+         <svg viewBox='0 0 100 50' width=400 height=200 style='display:block'>\
+         <g id=a><rect id=a1 x=10 y=10 width=20 height=10 /></g>\
+         <rect id=b x=10 y=10 width=20 height=10 transform='scale(9)' />\
+         <rect id=c x=10 y=10 width=20 height=10 />\
+         <rect id=d x=10 y=10 width=20 height=10 transform='scale(2)' />\
+         <rect id=e x=10 y=10 width=20 height=10 /></svg>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(VIEW[0], VIEW[1]);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, VIEW);
+    let rect = |sel: &str| client_rect(&dom, &page, select(&dom, sel)[0]).unwrap();
+    // Around the viewport's corner unless told otherwise; a group moves
+    // what is in it.
+    assert_eq!(rect("#a"), [40.0, 60.0, 40.0, 20.0]);
+    assert_eq!(rect("#a1"), [40.0, 60.0, 40.0, 20.0]);
+    // CSS's `transform` replaces the attribute; `translate` goes before it.
+    assert_eq!(rect("#b"), [80.0, 40.0, 80.0, 40.0]);
+    assert_eq!(rect("#c"), [0.0, 20.0, 160.0, 80.0]);
+    assert_eq!(rect("#d"), [120.0, 100.0, 160.0, 80.0]);
+    assert_eq!(rect("#e"), [0.0; 4]);
+}
+
+#[test]
+fn clip_path_inset_cuts_a_box_down() {
+    let list = |clip: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>body{{margin:0}}div{{width:100px;height:40px;background:red;clip-path:{clip}}}\
+             </style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        paint(&dom, &styler)
+    };
+    let clip = |text: &str| list(text).groups.iter().find_map(|g| g.clip);
+    assert_eq!(clip("none"), None);
+    assert_eq!(clip("inset(5px 25%)"), Some([25.0, 5.0, 50.0, 30.0]));
+    // The usual way to hide a label from sight but not from readers.
+    assert_eq!(clip("inset(50%)"), Some([50.0, 20.0, 0.0, 0.0]));
+    // Other shapes are read but do not clip yet; nonsense is not read.
+    assert_eq!(clip("circle(10px)"), None);
+    let supports = |test: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>@supports (clip-path:{test}){{div{{width:7px}}}}</style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        let div = prism_css::select(&dom, "div")[0];
+        styler.style_of(&dom, div).unwrap().value("width").unwrap() == "7px"
+    };
+    assert!(supports("polygon(50% 0%,0% 100%,100% 100%)"));
+    assert!(supports("border-box"));
+    assert!(!supports("inset()"));
+    assert!(!supports("wobble(3px)"));
+}
+
+#[test]
+fn rotate_and_scale_take_calc() {
+    let same = |calc: &str, plain: &str| {
+        let at = |style: &str| {
+            let mut dom = Dom::from_html(&format!(
+                "<style>body{{margin:0}}div{{--n:1;width:60px;height:20px;{style}}}</style><div></div>"
+            ));
+            let mut styler = Styler::new(false);
+            styler.style_page(&mut dom);
+            let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+            client_rect(&dom, &page, select(&dom, "div")[0]).unwrap()
+        };
+        assert_eq!(at(calc), at(plain), "{calc}");
+        assert_ne!(at(calc), at(""), "{calc}");
+    };
+    // Shopify's ring of tiles, each turned by its number.
+    same("rotate:calc(var(--n)*40deg)", "rotate:40deg");
+    same("rotate:calc(-1*30deg - 10deg)", "rotate:-40deg");
+    same("scale:calc(1/2) 3", "scale:0.5 3");
+}
+
+#[test]
+fn perspective_sizes_boxes_by_their_depth() {
+    let rect = |transform: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>body{{margin:0}}div{{width:60px;height:20px;transform:{transform}}}</style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+        let r = client_rect(&dom, &page, select(&dom, "div")[0]).unwrap();
+        r.map(|n| (n * 100.0).round() / 100.0)
+    };
+    // Shopify's side cards: 10px back, seen from 50px: 50/60 the size.
+    let card = rect("perspective(50px) translate3d(-50%,0,-10px)");
+    assert_eq!(card, [-20.0, 1.67, 50.0, 16.67]);
+    assert_eq!(rect("perspective(100px) translateZ(20px)")[2], 75.0);
+    // Depth needs a perspective, and before it.
+    assert_eq!(rect("translateZ(20px)")[2], 60.0);
+    assert_eq!(rect("translateZ(20px) perspective(100px)")[2], 60.0);
+}
+
+#[test]
+fn text_takes_the_lines_of_the_boxes_around_it() {
+    // How many lines are drawn, each one a fill under `x`.
+    let lines = |inside: &str| {
+        let p = Painted::new(&format!("{BASE}<div style='color:green'>{inside}</div>"));
+        p.fills(GREEN).len()
+    };
+    assert_eq!(lines("x"), 0);
+    assert_eq!(lines("<u><b><i>x</i></b></u>"), 1);
+    assert_eq!(lines("<u><b><s>x</s></b></u>"), 2);
+    assert_eq!(lines("<u><p><i>x</i></p></u>"), 1);
+    // Boxes out of the flow, and inline blocks, are not underlined.
+    assert_eq!(lines("<u><b style='float:left'>x</b></u>"), 0);
+    assert_eq!(
+        lines("<u><b style='display:inline-block'><i>x</i></b></u>"),
+        0
+    );
+    assert_eq!(
+        lines("<u><b style='display:inline-block'><s>x</s></b></u>"),
+        1
+    );
 }

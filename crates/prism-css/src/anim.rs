@@ -14,7 +14,7 @@ use crate::props::Prop;
 use crate::sheet::{Decl, declarations};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
-use crate::values::{Cx, Input, Type, Value, degrees, length, num};
+use crate::values::{Cx, Input, Type, Value, calc_degrees, calc_number, degrees, length, num};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -251,7 +251,7 @@ impl Hash for Func {
 
 /// The 2D functions of `transform`, with how many arguments each takes at
 /// least and at most, and what kind.
-const FUNCS: [(&str, u8, u8, Arg); 12] = [
+const FUNCS: [(&str, u8, u8, Arg); 22] = [
     ("translate", 1, 2, Arg::Length),
     ("translatex", 1, 1, Arg::Length),
     ("translatey", 1, 1, Arg::Length),
@@ -263,6 +263,20 @@ const FUNCS: [(&str, u8, u8, Arg); 12] = [
     ("skewx", 1, 1, Arg::Angle),
     ("skewy", 1, 1, Arg::Angle),
     ("matrix", 6, 6, Arg::Number),
+    // 3D functions, flattened onto the page as Chrome draws them with no
+    // `perspective`: depth is dropped and a turn about x or y squeezes.
+    // With one, depth makes what is level with the page larger or smaller.
+    ("translate3d", 3, 3, Arg::Length),
+    ("translatez", 1, 1, Arg::Length),
+    ("scale3d", 3, 3, Arg::Number),
+    ("scalez", 1, 1, Arg::Number),
+    ("rotatez", 1, 1, Arg::Angle),
+    ("rotatex", 1, 1, Arg::Angle),
+    ("rotatey", 1, 1, Arg::Angle),
+    // Three numbers, then an angle.
+    ("rotate3d", 4, 4, Arg::Number),
+    ("matrix3d", 16, 16, Arg::Number),
+    ("perspective", 1, 1, Arg::Length),
     // `none` is handled before functions are read.
     ("", 0, 0, Arg::Number),
 ];
@@ -280,13 +294,37 @@ pub(crate) fn transform(input: &mut Input) -> Option<Value> {
         return Some(Value::Keyword(0));
     }
     let mut funcs = Vec::new();
+    // Where a `perspective()` is and how far off it sees the page from.
+    let mut eye = None;
+    let mut depth = 0.0;
     while let Some(Tok::Function(_)) = input.peek() {
-        funcs.push(func(input)?);
+        let (f, z) = func(input)?;
+        match z {
+            Depth::Eye(d) => (eye, depth) = (Some((funcs.len(), d)), 0.0),
+            Depth::Moved(z) => depth += z,
+        }
+        funcs.push(f);
+    }
+    // What stays level with the page only looks smaller or larger: a box
+    // 10px back, seen from 50px, is 50/60 as big.
+    if let Some((at, d)) = eye
+        && depth < d
+    {
+        let size = d / (d - depth);
+        funcs[at] = Func::Scale(size, size);
     }
     (!funcs.is_empty()).then(|| Value::Transform(funcs.into()))
 }
 
-fn func(input: &mut Input) -> Option<Func> {
+/// What a transform function does out of the page.
+enum Depth {
+    /// `perspective()`: the page is seen from this many pixels away.
+    Eye(f32),
+    /// It moves toward the viewer by this many pixels.
+    Moved(f32),
+}
+
+fn func(input: &mut Input) -> Option<(Func, Depth)> {
     input.attempt(|input| {
         let Some(Tok::Function(name)) = input.next() else {
             return None;
@@ -297,6 +335,10 @@ fn func(input: &mut Input) -> Option<Func> {
         let mut args = input.block();
         let mut got: Vec<Value> = Vec::new();
         loop {
+            let kind = match name.as_str() {
+                "rotate3d" if got.len() == 3 => Arg::Angle,
+                _ => kind,
+            };
             let arg = match kind {
                 Arg::Length => length(&mut args, false, true)?,
                 Arg::Number => match args.next()? {
@@ -306,6 +348,9 @@ fn func(input: &mut Input) -> Option<Func> {
                 },
                 Arg::Angle => match args.next()? {
                     Tok::Number { value, .. } if *value == 0.0 => Value::Number(0.0),
+                    Tok::Function(f) if f.eq_ignore_ascii_case("calc") => {
+                        Value::Number(calc_degrees(&mut args.block())?)
+                    }
                     tok => Value::Number(degrees(tok)?),
                 },
             };
@@ -324,7 +369,18 @@ fn func(input: &mut Input) -> Option<Func> {
             _ => 0.0,
         };
         let zero = || Value::Length(0.0, crate::Unit::Px);
-        Some(match name.as_str() {
+        // Depths in pixels; other units count for nothing.
+        let deep = |i: usize| match got.get(i) {
+            Some(Value::Length(n, crate::Unit::Px)) => *n,
+            _ => 0.0,
+        };
+        let depth = match name.as_str() {
+            "perspective" if deep(0) > 0.0 => Depth::Eye(deep(0).max(1.0)),
+            "translatez" => Depth::Moved(deep(0)),
+            "translate3d" => Depth::Moved(deep(2)),
+            _ => Depth::Moved(0.0),
+        };
+        let flat = match name.as_str() {
             "translate" => {
                 Func::Translate(got[0].clone(), got.get(1).cloned().unwrap_or_else(zero))
             }
@@ -337,9 +393,116 @@ fn func(input: &mut Input) -> Option<Func> {
             "skew" => Func::Skew(n(0), n(1)),
             "skewx" => Func::Skew(n(0), 0.0),
             "skewy" => Func::Skew(0.0, n(0)),
+            "translate3d" => Func::Translate(got[0].clone(), got[1].clone()),
+            "translatez" => Func::Translate(zero(), zero()),
+            "perspective" => Func::Scale(1.0, 1.0),
+            "scale3d" => Func::Scale(n(0), n(1)),
+            "scalez" => Func::Scale(1.0, 1.0),
+            "rotatez" => Func::Rotate(n(0)),
+            "rotatex" => Func::Scale(1.0, n(0).to_radians().cos()),
+            "rotatey" => Func::Scale(n(0).to_radians().cos(), 1.0),
+            "rotate3d" => flat_turn([n(0), n(1), n(2)], n(3)),
+            "matrix3d" => Func::Matrix([n(0), n(1), n(4), n(5), n(12), n(13)]),
             _ => Func::Matrix(std::array::from_fn(n)),
-        })
+        };
+        Some((flat, depth))
     })
+}
+
+/// Reads the `translate` property: `none`, or x, then maybe y and a depth
+/// (dropped, as with no perspective).
+pub(crate) fn translate(input: &mut Input) -> Option<Value> {
+    if input.try_keyword(&["none"]).is_some() {
+        return Some(Value::Keyword(0));
+    }
+    let x = length(input, false, true)?;
+    let y = length(input, false, true).unwrap_or(Value::Length(0.0, crate::Unit::Px));
+    if input.peek().is_some() {
+        length(input, false, false)?;
+    }
+    Some(Value::Transform([Func::Translate(x, y)].into()))
+}
+
+/// Reads the `rotate` property: `none`, an angle, or an axis (`x`, `y`,
+/// `z` or three numbers) and an angle in either order.
+pub(crate) fn rotate(input: &mut Input) -> Option<Value> {
+    if input.try_keyword(&["none"]).is_some() {
+        return Some(Value::Keyword(0));
+    }
+    let mut axis = [0.0, 0.0, 1.0];
+    let mut angle = None;
+    while input.peek().is_some() {
+        if let Some(w) = input.try_keyword(&["x", "y", "z"]) {
+            axis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]][w as usize];
+            continue;
+        }
+        match input.next()? {
+            Tok::Number { value, .. } if angle.is_none() && *value != 0.0 => {
+                let y = match input.next()? {
+                    Tok::Number { value, .. } => *value,
+                    _ => return None,
+                };
+                let z = match input.next()? {
+                    Tok::Number { value, .. } => *value,
+                    _ => return None,
+                };
+                axis = [*value, y, z];
+            }
+            Tok::Number { value, .. } if *value == 0.0 => angle = Some(0.0),
+            Tok::Function(name) if name.eq_ignore_ascii_case("calc") => {
+                angle = Some(calc_degrees(&mut input.block())?);
+            }
+            tok => angle = Some(degrees(tok)?),
+        }
+    }
+    Some(Value::Transform([flat_turn(axis, angle?)].into()))
+}
+
+/// Reads the `scale` property: `none`, or one to three numbers or
+/// percentages (across, down, depth).
+pub(crate) fn scale(input: &mut Input) -> Option<Value> {
+    if input.try_keyword(&["none"]).is_some() {
+        return Some(Value::Keyword(0));
+    }
+    let mut got = Vec::new();
+    while let Some(tok) = input.next() {
+        got.push(match tok {
+            Tok::Number { value, .. } => *value,
+            Tok::Percent(p) => p / 100.0,
+            Tok::Function(name) if name.eq_ignore_ascii_case("calc") => {
+                calc_number(&mut input.block())?
+            }
+            _ => return None,
+        });
+    }
+    match got[..] {
+        [x] => Some(Value::Transform([Func::Scale(x, x)].into())),
+        [x, y] | [x, y, _] => Some(Value::Transform([Func::Scale(x, y)].into())),
+        _ => None,
+    }
+}
+
+/// A turn of `degrees` about the axis `[x, y, z]`, seen flat on the page.
+fn flat_turn([x, y, z]: [f32; 3], degrees: f32) -> Func {
+    let len = (x * x + y * y + z * z).sqrt();
+    if len == 0.0 {
+        return Func::Rotate(0.0);
+    }
+    let [x, y, z] = [x / len, y / len, z / len];
+    if x == 0.0 && y == 0.0 {
+        return Func::Rotate(degrees * z.signum());
+    }
+    let (s, c) = degrees.to_radians().sin_cos();
+    let t = 1.0 - c;
+    // The top left of the 3D rotation matrix, by columns.
+    Func::Matrix([
+        t * x * x + c,
+        t * x * y + s * z,
+        t * x * y - s * z,
+        t * y * y + c,
+        0.0,
+        0.0,
+    ])
 }
 
 /// The computed `transform`: translations in pixels or percentages.
@@ -584,6 +747,32 @@ impl ComputedStyle {
             Value::Transform(f) => f,
             _ => &[],
         }
+    }
+
+    /// Every move the box makes, in the order CSS does them: `translate`,
+    /// `rotate`, `scale`, then `transform`.
+    /// Whether the box is moved at all: [`Self::all_transform_funcs`] is
+    /// not empty. Cheaper than gathering the functions.
+    pub fn has_transform(&self) -> bool {
+        !self.transform_funcs().is_empty()
+            || [self.translate(), self.rotate(), self.scale()]
+                .iter()
+                .any(|v| matches!(v, Value::Transform(_)))
+    }
+
+    pub fn all_transform_funcs(&self) -> std::borrow::Cow<'_, [Func]> {
+        let parts = [self.translate(), self.rotate(), self.scale()];
+        if parts.iter().all(|v| !matches!(v, Value::Transform(_))) {
+            return std::borrow::Cow::Borrowed(self.transform_funcs());
+        }
+        let mut all = Vec::new();
+        for v in parts {
+            if let Value::Transform(f) = v {
+                all.extend(f.iter().cloned());
+            }
+        }
+        all.extend(self.transform_funcs().iter().cloned());
+        std::borrow::Cow::Owned(all)
     }
 }
 

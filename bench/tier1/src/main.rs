@@ -23,9 +23,11 @@
 //! from Chrome when `BOXES` is set, so the two files show where PRISM's
 //! page first runs taller or shorter than Chrome's.
 
+mod pictures;
+
 use prism_css::Styler;
 use prism_dom::{Dom, NodeKind};
-use prism_layout::{Layout, Page};
+use prism_layout::{Layout, Page, ShaperFonts};
 use prism_paint::{DisplayList, Tiles};
 use prism_text::{FontDb, TextShaper};
 use std::alloc::{GlobalAlloc, Layout as Shape, System};
@@ -107,12 +109,13 @@ fn stage_tiles(list: &Arc<DisplayList>) -> usize {
 }
 
 /// One `tag top height` line per element, in page order; an element
-/// with no box (display: none) gets `tag 0 0`, as in Chrome.
+/// with no box (display: none) gets `tag 0 0`, as in Chrome. Boxes are
+/// moved by their transforms, as `getBoundingClientRect` moves them.
 fn boxes(dom: &Dom, page: &Page) -> String {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element)
         .map(|n| {
-            let [_, y, _, h] = page.rect(n).unwrap_or_default();
+            let [_, y, _, h] = prism_paint::client_rect(dom, page, n).unwrap_or_default();
             format!("{} {:.0} {:.0}\n", dom.name(n), y, h)
         })
         .collect()
@@ -155,8 +158,15 @@ fn main() {
         let out = args.get(i + 1).expect("--boxes needs a file");
         let mut dom = stage_html(&html);
         let mut styler = styler();
+        let shaper = Arc::new(TextShaper::new(fonts.clone()));
+        styler.set_fonts(Arc::new(ShaperFonts(shaper.clone())));
         stage_style(&mut styler, &mut dom);
-        let page = stage_text(&fonts, &dom, &styler);
+        // As a browser shows the page: `@container` rules styled with
+        // their containers' sizes.
+        let mut layout = Layout::new(false);
+        layout.set_shaper(shaper);
+        layout.set_images(pictures::inline_pictures(&dom, VIEWPORT));
+        let page = layout.layout_styled(&mut dom, &mut styler, VIEWPORT).0;
         std::fs::write(out, boxes(&dom, &page)).unwrap_or_else(|e| panic!("{out}: {e}"));
         return;
     }

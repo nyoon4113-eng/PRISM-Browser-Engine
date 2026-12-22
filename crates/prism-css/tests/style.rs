@@ -115,7 +115,115 @@ fn values_are_read_and_written_back() {
         ("display: list-item inline", "display", "inline list-item"),
         ("display: flex block", "display", "flex"),
         ("display: table list-item", "display", ""),
+        ("display: -webkit-flex", "display", "flex"),
+        ("display: -webkit-inline-flex", "display", "inline-flex"),
+        ("display: -ms-flexbox", "display", ""),
+        ("-webkit-flex-direction: column", "flex-direction", "column"),
+        ("-webkit-box-sizing: border-box", "box-sizing", "border-box"),
+        (
+            "container: card / inline-size",
+            "container-type",
+            "inline-size",
+        ),
+        ("container: card / inline-size", "container-name", "card"),
+        ("container: card", "container-type", "normal"),
+        ("display: -webkit-box", "display", "-webkit-box"),
+        ("-webkit-line-clamp: 3", "-webkit-line-clamp", "3"),
+        (
+            "-webkit-box-orient: vertical",
+            "-webkit-box-orient",
+            "vertical",
+        ),
+        ("list-style: none", "list-style-type", "none"),
+        ("list-style: none outside none", "list-style-type", "none"),
+        (
+            "list-style: inside url(a.png)",
+            "list-style-position",
+            "inside",
+        ),
+        ("list-style: square", "list-style-type", "square"),
+        ("list-style: none none none", "list-style-type", ""),
+        ("width: 10cqi", "width", "10cqi"),
+        (
+            "width: calc(100cqw - 2cqmin)",
+            "width",
+            "calc(-2cqmin + 100cqw)",
+        ),
+        (
+            "padding-left: calc(clamp(24px, 4vw, 96px) - 8px)",
+            "padding-left",
+            "calc(clamp(24px, 4vw, 96px) + -8px)",
+        ),
+        (
+            "transform: rotate(calc(2 * 45deg))",
+            "transform",
+            "rotate(90deg)",
+        ),
+        (
+            "contain-intrinsic-size: 10px 500px",
+            "contain-intrinsic-size",
+            "10px 500px",
+        ),
+        (
+            "contain-intrinsic-size: auto 1px",
+            "contain-intrinsic-size",
+            "auto 1px",
+        ),
+        (
+            "contain-intrinsic-size: 2px 2px",
+            "contain-intrinsic-size",
+            "2px",
+        ),
+        (
+            "contain-intrinsic-size: none auto 1em",
+            "contain-intrinsic-size",
+            "none auto 1em",
+        ),
+        ("margin-inline: 1px 2px", "margin-left", "1px"),
+        ("margin-inline: 1px 2px", "margin-right", "2px"),
+        ("padding-inline-end: 3px", "padding-right", "3px"),
+        ("inset-inline: 4px", "right", "4px"),
+        ("border-inline-start: 5px solid", "border-left-width", "5px"),
+        ("columns: 3 120px", "column-count", "3"),
+        ("columns: 3 120px", "column-width", "120px"),
+        ("width: min(10px, 2em)", "width", "min(10px, 2em)"),
+        (
+            "width: clamp(1px, 50%, 3px)",
+            "width",
+            "clamp(1px, 50%, 3px)",
+        ),
+        ("width: clamp(1px, 50%)", "width", ""),
+        (
+            "width: round(up, 10vw, 1px)",
+            "width",
+            "round(up, 10vw, 1px)",
+        ),
+        ("width: round(1px)", "width", ""),
+        ("width: 2lh", "width", "2lh"),
+        (
+            "width: min(151px, max(calc(27vh - 123px), 78px))",
+            "width",
+            "min(151px, max(-123px + 27vh, 78px))",
+        ),
+        ("width: max(10px, 2)", "width", ""),
+        ("width: calc(2 * max(1px, 3px))", "width", "calc(6px)"),
         ("color: hwb(120 0% 50%)", "color", "rgb(0, 128, 0)"),
+        (
+            "color: color-mix(in srgb, #181817 50%, transparent)",
+            "color",
+            "rgba(24, 24, 23, 0.5)",
+        ),
+        (
+            "color: color-mix(in oklab, red, blue)",
+            "color",
+            "rgb(128, 0, 128)",
+        ),
+        (
+            "border: 2px solid color-mix(in oklch longer hue, red 25%, white)",
+            "border-top-width",
+            "2px",
+        ),
+        ("color: color-mix(red, blue)", "color", ""),
         ("color: rgb(10%, 20, 30%)", "color", ""),
         (
             "color: color(display-p3 100% 0.5 none / 50%)",
@@ -173,6 +281,16 @@ fn shorthands_split_and_join() {
         "italic bold 12px serif"
     );
     assert_eq!(declared("font: 12px", "font"), "");
+    // A variant and a stretch may come with the style and the weight,
+    // and any of the four may be `normal`.
+    let font = "font: normal normal 400 1rem/1.5rem arial";
+    assert_eq!(declared(font, "line-height"), "1.5rem");
+    let font = "font: italic small-caps bold condensed 12px/2 serif";
+    assert_eq!(declared(font, "font-weight"), "bold");
+    assert_eq!(
+        declared("font: small-caps small-caps 12px serif", "font"),
+        ""
+    );
     // Only the color of `background` is kept so far.
     let bg = "background: url(a.png) no-repeat 0 0 / 10px #f8f9fa";
     assert_eq!(declared(bg, "background-color"), "rgb(248, 249, 250)");
@@ -749,6 +867,144 @@ fn old_html_attributes_give_hints_that_rules_beat() {
 }
 
 #[test]
+fn rules_in_layers_beat_hints_too() {
+    // Hints come before every author rule, those in `@layer` blocks too,
+    // so Tailwind's layered `h-auto` undoes an image's height attribute.
+    let (dom, styler) = page(
+        "<style>@layer utilities { .h-auto { height: auto } }</style>\
+         <img id=a class=h-auto width=200 height=100>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "a", "width"), "200px");
+}
+
+#[test]
+fn nested_rules_apply_to_the_rule_they_are_in() {
+    // Fastly's sheets nest most rules (`._banner { ...; &[hidden] { display:
+    // none } }`); PRISM dropped every nested rule.
+    let (dom, styler) = page(
+        "<style>.a { color: red; &.b { width: 1px } .c { height: 2px } > p { order: 3 }\
+         @media (min-width: 1px) { margin-top: 4px; .d & { padding-top: 5px } } color: blue }\
+         .a { &[hidden] { display: none } }</style>\
+         <div class='a b' id=x><span class=c id=y></span><p id=z></p></div>\
+         <div class=d><div class=a id=w></div></div><div class=a id=h hidden></div><p id=q></p>",
+    );
+    assert_eq!(get(&dom, &styler, "x", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "y", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "z", "order"), "3");
+    assert_eq!(get(&dom, &styler, "q", "order"), "0");
+    assert_eq!(get(&dom, &styler, "x", "margin-top"), "4px");
+    assert_eq!(get(&dom, &styler, "w", "padding-top"), "5px");
+    assert_eq!(get(&dom, &styler, "x", "padding-top"), "0px");
+    assert_eq!(get(&dom, &styler, "x", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "h", "display"), "none");
+    assert_eq!(get(&dom, &styler, "w", "width"), "auto");
+}
+
+#[test]
+fn registered_custom_properties_have_initial_values() {
+    // Tailwind 4 writes `border-style: var(--tw-border-style)` and gives
+    // `--tw-border-style` its `solid` only in an `@property` rule, which
+    // does not inherit: a parent's `dashed` stays with the parent.
+    let (dom, styler) = page(
+        "<style>@property --tw-border-style { syntax: '*'; inherits: false; initial-value: solid }\
+         @property --gap { syntax: '<length>'; inherits: true; initial-value: 5px }\
+         @property --broken { initial-value: 1px }\
+         p { border-style: var(--tw-border-style); margin-top: var(--gap); margin-left: var(--broken, 3px) }\
+         #a { --tw-border-style: dashed; --gap: 7px }</style>\
+         <div id=a><p id=b></p></div><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "b", "border-top-style"), "solid");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "7px");
+    assert_eq!(get(&dom, &styler, "c", "border-top-style"), "solid");
+    assert_eq!(get(&dom, &styler, "c", "margin-top"), "5px");
+    assert_eq!(get(&dom, &styler, "c", "margin-left"), "3px");
+}
+
+#[test]
+fn env_gives_zero_insets_and_otherwise_its_fallback() {
+    // Intuit's hero is `calc(100svh + env(safe-area-inset-top, 0px) + ...)`
+    // tall; a desktop window has no insets, and names it does not know
+    // take the fallback.
+    let (dom, styler) = page(
+        "<style>#a { height: calc(100px + env(safe-area-inset-top, 9px)) }\
+         #b { width: env(titlebar-area-width, 30px); --gap: env(keyboard-inset-height); margin-top: var(--gap) }\
+         #c { width: env(nonsense) }</style><p id=a></p><p id=b></p><p id=c></p>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "height"), "100px");
+    assert_eq!(get(&dom, &styler, "b", "width"), "30px");
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "c", "width"), "auto");
+}
+
+#[test]
+fn revert_takes_the_browser_sheets_value() {
+    // Weather.com's footer rule `height: revert` undoes a 1px height, and
+    // `revert` on a paragraph's margin brings back the browser's 1em.
+    let (dom, styler) = page(
+        "<style>p { margin: 0; display: flex; height: 1px; color: red }\
+         .r { margin: revert; display: revert; height: revert; color: revert }</style>\
+         <div style='color: blue'><p id=a class=r></p><p id=b></p></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "16px");
+    assert_eq!(get(&dom, &styler, "a", "display"), "block");
+    assert_eq!(get(&dom, &styler, "a", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "a", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "b", "height"), "1px");
+}
+
+#[test]
+fn all_sets_every_property_but_direction() {
+    // Roku's accordion headings: `all: unset` takes away an h3's margins
+    // and block display; `direction` keeps its value.
+    let (dom, styler) = page(
+        "<style>h3 { all: unset } p { all: initial }</style>\
+         <div style='color: blue; direction: rtl'><h3 id=a></h3><p id=b></p></div>",
+    );
+    assert_eq!(get(&dom, &styler, "a", "margin-top"), "0px");
+    assert_eq!(get(&dom, &styler, "a", "display"), "inline");
+    assert_eq!(get(&dom, &styler, "a", "color"), "rgb(0, 0, 255)");
+    assert_eq!(get(&dom, &styler, "a", "direction"), "rtl");
+    assert_eq!(get(&dom, &styler, "b", "color"), "rgb(0, 0, 0)");
+    assert_eq!(get(&dom, &styler, "b", "direction"), "rtl");
+}
+
+#[test]
+fn container_rules_test_the_nearest_container_of_their_name() {
+    use prism_css::Container;
+    let (mut dom, mut styler) = page(
+        "<style>@container (min-width: 300px) { p { width: 1px } }\
+         @container side (max-width: 100px) { p { height: 2px } }\
+         @container side (max-width: 100px) { @container (min-width: 300px) { p { order: 3 } } }</style>\
+         <div id=side><div id=main><p id=a></p></div><p id=b></p></div>",
+    );
+    // Before layout has measured any container, no condition holds.
+    assert!(styler.has_container_rules());
+    assert_eq!(get(&dom, &styler, "a", "width"), "auto");
+    let (side, main) = (by_id(&dom, "side"), by_id(&dom, "main"));
+    let named = |w: f32| Container {
+        name: Some("side".into()),
+        size: [w, f32::NAN],
+    };
+    let unnamed = |w: f32| Container {
+        name: None,
+        size: [w, f32::NAN],
+    };
+    assert!(styler.set_containers(vec![(side, named(90.0)), (main, unnamed(400.0))]));
+    styler.restyle_all(&mut dom);
+    // #a's nearest container is #main, 400px wide; `side` is further up.
+    assert_eq!(get(&dom, &styler, "a", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "a", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "a", "order"), "3");
+    // #b's only container is `side`, 90px wide.
+    assert_eq!(get(&dom, &styler, "b", "width"), "auto");
+    assert_eq!(get(&dom, &styler, "b", "height"), "2px");
+    assert_eq!(get(&dom, &styler, "b", "order"), "0");
+    // The same sizes again change nothing.
+    assert!(!styler.set_containers(vec![(side, named(90.0)), (main, unnamed(400.0))]));
+}
+
+#[test]
 fn custom_properties_feed_var() {
     let (dom, styler) = page(
         "<style>body { --gap: 7px; --fam: monospace } p { margin-top: var(--gap); \
@@ -822,4 +1078,181 @@ fn hidden_inputs_stay_hidden() {
         page("<style>input { display: block }</style><input type=Hidden id=h><input id=t>");
     assert_eq!(get(&dom, &styler, "h", "display"), "none");
     assert_eq!(get(&dom, &styler, "t", "display"), "block");
+}
+
+#[test]
+fn content_reads_and_writes_back_like_the_css_tests() {
+    let cases = [
+        ("open-quote / \"alt text\"", "open-quote / \"alt text\""),
+        ("counter(n, dECiMaL)", "counter(n)"),
+        (
+            "counters(n, \".\", DECIMAL) \"x\"",
+            "counters(n, \".\") \"x\"",
+        ),
+        (
+            "counter(n, symbols(symbolic \"a\"))",
+            "counter(n, symbols(\"a\"))",
+        ),
+        (
+            "counter(n, symbols(numeric \"a\" \"b\"))",
+            "counter(n, symbols(numeric \"a\" \"b\"))",
+        ),
+        ("url(\"p.svg\") \"hi\"", "url(\"p.svg\") \"hi\""),
+        ("counter(\\})", "counter(\\})"),
+    ];
+    for (css, want) in cases {
+        assert_eq!(
+            declared(&format!("content: {css}"), "content"),
+            want,
+            "{css}"
+        );
+    }
+    let refused = [
+        "attr()",
+        "counter()",
+        "counters(n)",
+        "counter(n, none)",
+        "counter(n, symbols(fixed))",
+        "counter(n, symbols(numeric \"a\"))",
+        "counter(n, symbols(additive \"a\" \"b\"))",
+        "\"a\" / url(\"p.svg\")",
+        "\"a\" / no-close-quote",
+        "/ \"a\"",
+        "\"a\" /",
+    ];
+    for css in refused {
+        assert_eq!(declared(&format!("content: {css}"), "content"), "", "{css}");
+    }
+}
+
+#[test]
+fn small_large_dynamic_and_container_units_are_viewport_units() {
+    let mut dom = Dom::from_html(
+        "<style>#a { height: 10dvh; width: 10svw; min-height: 10lvh; max-width: 10cqw }
+         #b { height: calc(100dvh - 72px); width: 10dvmin; margin-top: 2lh }</style>
+         <div id=a></div><div id=b></div>",
+    );
+    let mut styler = Styler::new(false);
+    styler.set_viewport(1000.0, 500.0);
+    styler.style_page(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "height"), "50px");
+    assert_eq!(get(&dom, &styler, "a", "width"), "100px");
+    assert_eq!(get(&dom, &styler, "a", "min-height"), "50px");
+    assert_eq!(get(&dom, &styler, "a", "max-width"), "100px");
+    assert_eq!(get(&dom, &styler, "b", "height"), "428px");
+    assert_eq!(get(&dom, &styler, "b", "width"), "50px");
+    // `lh` is a line height, not a viewport unit. A `normal` one is the
+    // font's: 18px at 16px, as in Times, when the styler has no fonts.
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "36px");
+}
+
+#[test]
+fn lengths_round_to_steps_and_count_line_heights() {
+    // Apple's footer links pad themselves out to 24px: `max(round(up,
+    // calc(24px - 1lh) / 2, 1px), 0px)`.
+    let width = |value: &str| {
+        let html =
+            format!("<p id=p style='font-size: 12px; line-height: 17px; width: {value}'>x</p>");
+        let (dom, styler) = page(&html);
+        get(&dom, &styler, "p", "width")
+    };
+    assert_eq!(
+        width("max(round(up, calc(24px - 1lh) / 2, 1px), 0px)"),
+        "4px"
+    );
+    assert_eq!(width("round(1.24em, 1px)"), "15px");
+    assert_eq!(width("round(down, 109px, 10px)"), "100px");
+    assert_eq!(width("round(to-zero, 109px, 10px)"), "100px");
+    assert_eq!(width("round(up, 100px, 10px)"), "100px");
+    assert_eq!(width("mod(105px, 20px)"), "5px");
+    assert_eq!(width("rem(105px, 20px)"), "5px");
+    assert_eq!(width("calc(2lh + 1px)"), "35px");
+    // A step of zero gives no number, which counts as zero.
+    assert_eq!(width("round(5px, 0px)"), "0px");
+}
+
+#[test]
+fn nth_child_counts_only_the_elements_after_of() {
+    // CNN's cards: the first link in a card is a block, whatever comes
+    // before it.
+    let (dom, styler) = page(
+        "<style>.a { width: 1px } :nth-child(1 of .a) { width: 2px }
+         :nth-last-child(1 of .a, .b) { height: 3px } i:nth-child(1 of .a) { width: 9px }</style>
+         <div><i id=x></i><p id=p class=a></p><p id=q class=a></p><p id=r class=b></p><i id=y></i></div>",
+    );
+    assert_eq!(get(&dom, &styler, "x", "width"), "auto");
+    assert_eq!(get(&dom, &styler, "p", "width"), "2px");
+    assert_eq!(get(&dom, &styler, "q", "width"), "1px");
+    assert_eq!(get(&dom, &styler, "q", "height"), "auto");
+    assert_eq!(get(&dom, &styler, "r", "height"), "3px");
+    assert_eq!(get(&dom, &styler, "y", "height"), "auto");
+}
+
+#[test]
+fn a_source_gives_its_image_a_size() {
+    // Mozilla's tiles: the wide window's file has another shape.
+    let mut dom = Dom::from_html(
+        "<picture id=p>\
+         <source media='(max-width: 10px)' srcset=a.png width=1 height=1>\
+         <source type=text/x srcset=b.png width=2 height=2>\
+         <source id=s srcset=c.png width=1400 height=700>\
+         <source srcset=d.png width=3 height=3>\
+         <img id=a src=e.png width=1400 height=1120></picture>\
+         <picture><source srcset=c.png><img id=b src=e.png width=5 height=6></picture>",
+    );
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "aspect-ratio"), "auto 1400 / 700");
+    assert_eq!(get(&dom, &styler, "a", "height"), "700px");
+    // A source with no size leaves the image its own.
+    assert_eq!(get(&dom, &styler, "b", "height"), "6px");
+    // The source changes: so does the image.
+    dom.take_changes();
+    dom.set_attr(by_id(&dom, "s"), "height", "300");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "height"), "300px");
+}
+
+#[test]
+fn clip_path_shapes_are_read_by_their_grammar() {
+    let read = |clip: &str| {
+        let mut dom = Dom::from_html("<p id=a></p>");
+        dom.set_attr(
+            by_id(&dom, "a"),
+            "style",
+            &format!("font-size:20px;clip-path:{clip}"),
+        );
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        get(&dom, &styler, "a", "clip-path")
+    };
+    for (given, computed) in [
+        ("inset(1em 0 round 0 1px)", "inset(20px 0px round 0px 1px)"),
+        ("rect(0 1% auto 1em)", "inset(0px 99% 0% 20px)"),
+        (
+            "xywh(0 1% 2px 1em)",
+            "inset(1% calc(100% - 2px) calc(99% - 20px) 0px)",
+        ),
+        ("circle(closest-side at top right)", "circle(at right top)"),
+        ("ellipse(1em 5% at 10%)", "ellipse(20px 5% at 10% center)"),
+        (
+            "polygon(evenodd, 1em 2px, 3% 0)",
+            "polygon(evenodd, 20px 2px, 3% 0px)",
+        ),
+        ("path('M1,2h3z')", "path(\"M 1 2 h 3 Z\")"),
+        (
+            "shape(from 0 0, arc to 1em 2px of 5% small cw)",
+            "shape(from 0px 0px, arc to 20px 2px of 5% cw)",
+        ),
+        ("border-box circle()", "circle()"),
+        // Broken shapes are not read.
+        ("circle(-1px)", "none"),
+        ("polygon(1px)", "none"),
+        ("path('h 3')", "none"),
+        ("path('M0 0, L1 1')", "none"),
+        ("shape(from 0 0)", "none"),
+        ("rect(0 1% auto)", "none"),
+    ] {
+        assert_eq!(read(given), computed, "{given}");
+    }
 }

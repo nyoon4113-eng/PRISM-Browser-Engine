@@ -33,6 +33,10 @@ pub struct Metrics {
     pub line_gap: f32,
     /// The height of a lowercase x.
     pub x_height: f32,
+    /// The height of a capital letter.
+    pub cap_height: f32,
+    /// The width of a 0.
+    pub zero_width: f32,
 }
 
 impl Metrics {
@@ -129,6 +133,29 @@ pub trait Shaper: Send + Sync {
     }
 }
 
+/// A shaper's fonts, for the styler (see [`prism_css::Styler::set_fonts`]).
+pub struct ShaperFonts(pub Arc<dyn Shaper>);
+
+impl prism_css::Fonts for ShaperFonts {
+    fn sizes(&self, families: &Arc<[Family]>, weight: f32, italic: bool) -> prism_css::FontSizes {
+        // Shapers round some sizes to whole pixels, so ask at a big one.
+        const BIG: f32 = 1000.0;
+        let m = self.0.metrics(&Font {
+            families: families.clone(),
+            size: BIG,
+            weight,
+            italic,
+        });
+        prism_css::FontSizes {
+            x: m.x_height / BIG,
+            zero: m.zero_width / BIG,
+            ascent: m.ascent / BIG,
+            descent: m.descent / BIG,
+            line_gap: m.line_gap / BIG,
+        }
+    }
+}
+
 /// A shaper where every letter is a square `size` wide, with ascent 0.8
 /// and descent 0.2 of the size, like the Ahem test font. Lines break after
 /// spaces, and newlines in the text are forced breaks.
@@ -215,6 +242,8 @@ impl Shaper for Fixed {
             descent: font.size * 0.2,
             line_gap: 0.0,
             x_height: font.size * 0.8,
+            cap_height: font.size * 0.8,
+            zero_width: font.size,
         }
     }
 }
