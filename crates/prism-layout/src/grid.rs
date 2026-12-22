@@ -117,15 +117,28 @@ impl Template {
         axis: usize,
         room: (f32, bool),
         gap: f32,
+        sub: u32,
     ) -> Template {
         let mut t = Template {
             names: vec![Vec::new()],
             ..Template::default()
         };
-        if let Some(Grid::Tracks(list)) = list.map(|g| &**g) {
-            for track in list {
-                t.push(track, room, gap, list);
+        match list.map(|g| &**g) {
+            Some(Grid::Tracks(list)) => {
+                for track in list {
+                    t.push(track, room, gap, list);
+                }
             }
+            // A subgrid has as many tracks as it spans of its parent's;
+            // their sizes are the parent's.
+            Some(Grid::Subgrid) => {
+                for _ in 0..sub {
+                    t.defs.push(AUTO);
+                    t.auto_fit.push(false);
+                    t.names.push(Vec::new());
+                }
+            }
+            _ => {}
         }
         if let Some(Grid::Tracks(list)) = auto.map(|g| &**g) {
             for track in list {
@@ -440,6 +453,7 @@ fn place(
     [w, h]: [f32; 2],
     pct_h: f32,
     bp: Option<[f32; 2]>,
+    sub: Option<Subgrid>,
 ) -> (Vec<Area>, Vec<Def>, Vec<Def>, Abs) {
     let s = cx.style(b);
     // Else the fixed parts of them.
@@ -453,6 +467,7 @@ fn place(
         2,
         repeat_room(s.border_box, w, [s.max_width, s.min_width], bp[0], f32::NAN),
         gap(s.column_gap, w),
+        sub.as_ref().map_or(0, |s| s.at.len() as u32),
     );
     let rows_t = Template::new(
         s.grid_rows.as_ref(),
@@ -461,6 +476,7 @@ fn place(
         0,
         repeat_room(s.border_box, h, [s.max_height, s.min_height], bp[1], pct_h),
         gap(s.row_gap, h),
+        0,
     );
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
@@ -1174,11 +1190,38 @@ fn span_size(at: &[[f32; 2]], start: u32, n: u32) -> f32 {
     }
 }
 
+/// The columns of a grid whose columns are `subgrid`: those of the area
+/// it has in its parent grid, from its own content box.
+#[derive(Clone)]
+struct Subgrid {
+    at: Vec<[f32; 2]>,
+}
+
+fn subgrid(cx: &Cx, v: &View, b: u32) -> Option<Subgrid> {
+    if !matches!(cx.style(b).grid_columns.as_deref(), Some(Grid::Subgrid)) {
+        return None;
+    }
+    let parent = cx.boxes.get(b).parent;
+    let Some(Extra::Grid(d)) = v.get(parent).extra.as_deref() else {
+        return None;
+    };
+    let a = d.areas.iter().find(|a| a.item == b)?;
+    let o = v.get(b);
+    let start = d.col_at.get(a.col as usize)?[0] + o.margin[3] + o.border[3] + o.padding[3];
+    let at = d
+        .col_at
+        .get(a.col as usize..(a.col + a.cols) as usize)?
+        .iter()
+        .map(|[x0, x1]| [x0 - start, x1 - start])
+        .collect();
+    Some(Subgrid { at })
+}
+
 /// Step 1: places the items and sizes the columns at their narrowest and
 /// widest.
 pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
     let s = cx.style(b);
-    let (areas, _, cols, _) = place(cx, b, [f32::NAN; 2], f32::NAN, None);
+    let (areas, _, cols, _) = place(cx, b, [f32::NAN; 2], f32::NAN, None, None);
     let g = gap(s.column_gap, f32::NAN);
     let asks = col_asks(cx, v, &areas, &cols, g, f32::NAN);
     let gaps = g * cols.iter().filter(|d| !d.gone).count().saturating_sub(1) as f32;
@@ -1231,8 +1274,9 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
     let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let sub = subgrid(cx, v, b);
     let (areas, row_defs, col_defs, abs_lines) =
-        place(cx, b, [cbw, cbh], out.avail_h, Some(out.bp()));
+        place(cx, b, [cbw, cbh], out.avail_h, Some(out.bp()), sub.clone());
 
     let g = gap(s.column_gap, cbw);
     let asks = col_asks(cx, v, &areas, &col_defs, g, cbw);
@@ -1252,7 +1296,10 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         (Align::Right, true) => Align::Start,
         (a, _) => a,
     };
-    let col_at = positions(&sizes, &col_defs, g, free, justify);
+    let col_at = match &sub {
+        Some(sub) => sub.at.clone(),
+        None => positions(&sizes, &col_defs, g, free, justify),
+    };
     for a in &areas {
         let w = span_size(&col_at, a.col, a.cols);
         let st = cx.style(a.item);

@@ -76,6 +76,7 @@ moves everything after it.
 | A `<wbr>` was an empty box, not a place to break a line (10az) | T-Online, Ubuntu, hCaptcha | `tree.rs` |
 | An absolute block after text or a button was placed in the line, not below it (10bb) | NIST | `inline.rs` (static position), `prism-css/src/style.rs` (`was_inline`) |
 | A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc, Chrome's behavior) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
+| `grid-template-columns: subgrid` was not read; items of a subgrid stacked in one column (10bf) | workers.dev (23 pages use `subgrid`) | `prism-css/src/grid.rs`, `prism-layout/src/grid.rs` (`subgrid`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
@@ -131,7 +132,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | Images Chrome loaded and PRISM did not | duckdns, wordpress.org, Apple | not a layout fault |
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
-| `subgrid` | workers.dev | not read |
+| `subgrid` rows, a subgrid's own gap, and its items counting toward the parent's tracks | workers.dev | columns read (10bf) |
 | `text-box-trim` | Sentry | needs a longhand, and memory is near the limit |
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |

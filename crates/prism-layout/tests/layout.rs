@@ -1703,3 +1703,21 @@ fn a_scrolling_grid_item_asks_nothing_of_a_min_content_size() {
     assert_eq!(rect(&dom, &page, "#a")[2], 0.0);
     assert_eq!(rect(&dom, &page, "#b")[2], 100.0);
 }
+
+#[test]
+fn a_subgrid_takes_its_parents_columns() {
+    // workers.dev's table header: a row that spans all three columns of
+    // `1fr 212px 264px` and lays its cells in them with `grid-template-
+    // columns: subgrid`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:600px;grid-template-columns:1fr 100px 200px'>\
+             <div style='grid-column:1 / -1;display:grid;grid-template-columns:subgrid'>\
+             <div id=a>a</div><div id=b>b</div><div id=c>c</div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 300.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [300.0, 0.0, 100.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#c"), [400.0, 0.0, 200.0, 10.0]);
+}
