@@ -100,6 +100,7 @@ fn main() {
             "pair" | "slash" | "place" | "container" | "list-style" | "text-box" => 2,
             "side" | "flex" => 3,
             "border" => 12,
+            "sides" => 6,
             "font" => 5,
             "background" => 1,
             "animation" => 8,

@@ -50,6 +50,7 @@ moves everything after it.
 | `round()`, `mod()`, `rem()` and the `lh` unit (10bt) | CNN, Apple (10 pages use `round()`, 25 `lh`) | `prism-css/src/values.rs` (`strategy`, `Math::fold`), `style.rs` (`line_height_px`) |
 | `:nth-child(1 of .link)`: a list after `of` (10bv) | CNN (5 pages use it) | `prism-css/src/selector.rs` (`Pseudo::NthOf`) |
 | `ch` and `ex` were half an em whatever the font, and `lh` guessed at a normal line (10bw) | GitHub, Shopify, Centinel (37 pages use `ch`) | `prism-css/src/values.rs` (`Fonts`), `prism-layout/src/text.rs` (`ShaperFonts`) |
+| `border-block` and `border-inline` were unread (10bx) | stripe, github | `prism-css/src/shorthand.rs` (`Split::Sides`), `prism-css/properties.txt` |
 
 ## Cascade
 

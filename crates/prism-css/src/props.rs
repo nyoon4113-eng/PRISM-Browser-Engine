@@ -32,6 +32,8 @@ pub(crate) enum Split {
     Side,
     /// [`Split::Side`] for all four sides at once.
     Border,
+    /// [`Split::Side`] for two sides facing each other: `border-block`.
+    Sides,
     /// One value for each longhand, in any order, like `flex-flow`.
     Any,
     /// `flex`: a grow factor, a shrink factor and a basis.

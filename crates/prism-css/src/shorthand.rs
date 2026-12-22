@@ -57,6 +57,11 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             let side = any_order(&parts, input)?;
             side.iter().flat_map(|v| [v, v, v, v]).cloned().collect()
         }
+        Split::Sides => {
+            let parts = [sh.longhands[0], sh.longhands[2], sh.longhands[4]];
+            let side = any_order(&parts, input)?;
+            side.iter().flat_map(|v| [v, v]).cloned().collect()
+        }
         Split::Flex => flex(sh, input)?,
         Split::Font => font(sh, input)?,
         Split::Background => background(sh, input)?,
@@ -470,6 +475,8 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         Split::Container => format!("{} / {}", text(0), text(1)),
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
+        Split::Sides if (0..6).any(|i| values[i] != values[i - i % 2]) => return None,
+        Split::Sides => side_text(sh, values, 2, computed),
         Split::Border => {
             let sides_match = (0..12).all(|i| values[i] == values[i - i % 4]);
             if !sides_match {

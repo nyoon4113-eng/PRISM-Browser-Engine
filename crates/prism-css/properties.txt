@@ -200,6 +200,8 @@ border-block-color  | shorthand | pair   | border-top-color border-bottom-color
 margin-inline       | shorthand | pair   | margin-left margin-right
 padding-inline      | shorthand | pair   | padding-left padding-right
 inset-inline        | shorthand | pair   | left right
+border-block        | shorthand | sides  | border-top-width border-bottom-width border-top-style border-bottom-style border-top-color border-bottom-color
+border-inline       | shorthand | sides  | border-left-width border-right-width border-left-style border-right-style border-left-color border-right-color
 border-inline-width | shorthand | pair   | border-left-width border-right-width
 border-inline-style | shorthand | pair   | border-left-style border-right-style
 border-inline-color | shorthand | pair   | border-left-color border-right-color

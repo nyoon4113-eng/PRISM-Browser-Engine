@@ -2026,3 +2026,18 @@ fn letter_units_are_measured_in_the_elements_font() {
     assert_eq!(rect(&dom, &page, "#a")[2..], [160.0, 40.0]);
     assert_eq!(rect(&dom, &page, "#b")[2], 20.0);
 }
+
+#[test]
+fn both_logical_sides_take_one_border() {
+    // `border-block` and `border-inline` name two opposite sides at once.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0}div{width:50px;height:10px}</style>\
+         <div id=a style='border-block:3px solid red'></div>\
+         <div id=b style='border-inline:2px solid'></div>\
+         <div id=c style='border:1px solid;border-block:none'></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [50.0, 16.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [54.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [52.0, 10.0]);
+}
