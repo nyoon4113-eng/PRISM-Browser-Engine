@@ -580,3 +580,31 @@ fn merging_keeps_each_priority_and_range() {
     assert!(events.iter().any(|e| e.priority == Now && e.items == 2));
     assert_eq!(sorted(&log), (0..5).collect::<Vec<_>>());
 }
+
+#[test]
+fn one_thread_runs_every_beam_on_the_caller() {
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let seen = threads.clone();
+    let (mut k, log) = kind(1.0, false, Duration::ZERO);
+    let logged = k.run.clone();
+    k.run = Arc::new(move |items| {
+        seen.lock().unwrap().push(std::thread::current().id());
+        logged(items);
+    });
+    let small = Policy {
+        beam_ns: 1.0,
+        max_split: 8,
+        ..WHOLE
+    };
+    let mut router = Router::with(vec![k], small, &Topology::one_thread());
+    assert_eq!(router.lanes().len(), 2, "one CPU lane and the GPU lane");
+    router.submit(Beam::new(0, Background, 0..10));
+    router.submit(Beam::new(0, Now, 10..100));
+    let events = ran(&mut router);
+    assert!(events.len() > 1, "the work was split into beams");
+    assert_eq!(sorted(&log), (0..100).collect::<Vec<_>>());
+    let me = std::thread::current().id();
+    assert!(threads.lock().unwrap().iter().all(|&t| t == me));
+    // Visible work runs before background work.
+    assert_eq!(log.lock().unwrap()[0].start, 10);
+}

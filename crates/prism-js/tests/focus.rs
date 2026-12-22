@@ -26,7 +26,7 @@ const DEPTH: usize = 2000;
 
 /// Focus makes machine code only on x86-64 Linux.
 fn ran(runs: u64) -> bool {
-    runs > 0 || !cfg!(all(target_arch = "x86_64", target_os = "linux"))
+    runs > 0 || !cfg!(all(feature = "jit", target_arch = "x86_64", target_os = "linux"))
 }
 
 /// Ray (and so Focus) on and off print the same; returns the output and

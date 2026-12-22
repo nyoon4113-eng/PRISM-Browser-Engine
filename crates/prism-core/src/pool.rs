@@ -190,7 +190,8 @@ impl Pool {
             trace,
             epoch: Instant::now(),
         });
-        let threads = (0..cores.len()).map(|me| {
+        let workers = if topology.threads { cores.len() } else { 0 };
+        let threads = (0..workers).map(|me| {
             let shared = shared.clone();
             let thread = std::thread::Builder::new().name(format!("prism-lane-{me}"));
             thread
@@ -241,9 +242,19 @@ impl Pool {
         self.shared.failures.load(Acquire)
     }
 
-    /// Blocks until every queued beam has run.
+    /// Blocks until every queued beam has run. With no worker threads,
+    /// runs them here, on the calling thread, best priority first.
     pub fn wait(&self) {
         let s = &self.shared;
+        if self.threads.is_empty() {
+            while let Some((me, task)) = (0..s.lanes.len()).find_map(|me| {
+                let rule = &LANE_RULES[s.lanes[me].core.class as usize];
+                s.find(me, rule).map(|(task, _)| (me, task))
+            }) {
+                s.run(me, task, false);
+            }
+            return;
+        }
         let mut guard = lock(&s.sleep);
         while s.pending.load(Acquire) > 0 {
             guard = s.idle.wait(guard).unwrap_or_else(|e| e.into_inner());

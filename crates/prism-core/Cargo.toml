@@ -6,6 +6,15 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["threads", "windows-tuning"]
+# Worker threads for beams. Without it the router runs every beam on the
+# calling thread, for hosts with no threads (like WebAssembly) or with a
+# thread pool of their own.
+threads = []
+# P-core and E-core detection, pinning and EcoQoS on Windows.
+windows-tuning = []
+
 [[bench]]
 name = "spread"
 harness = false
