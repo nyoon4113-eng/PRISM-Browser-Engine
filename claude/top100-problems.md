@@ -9,6 +9,12 @@ The check: Chrome (headless, 1280 by 800, JavaScript off, on CI's Ubuntu fonts) 
 the same saved page; an element agrees when its top and height are within 2px, and a page matches
 when 90% of its elements agree.
 
+## Are the fixes general?
+
+Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,053 at step 10bb). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
+
+Two entries are closer to copying Chrome than to following a spec, and are marked so: 10bc (a scrolling grid item gives nothing to a min-content size) and 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu).
+
 ## CSS that PRISM did not read
 
 When PRISM cannot read a value it drops the whole declaration, and an earlier rule's value wins.
@@ -69,7 +75,7 @@ moves everything after it.
 | The body's `overflow` clipped the body and stopped its margins collapsing; browsers give it to the window (10ax) | Wikipedia | `prism-layout/src/tree.rs` |
 | A `<wbr>` was an empty box, not a place to break a line (10az) | T-Online, Ubuntu, hCaptcha | `tree.rs` |
 | An absolute block after text or a button was placed in the line, not below it (10bb) | NIST | `inline.rs` (static position), `prism-css/src/style.rs` (`was_inline`) |
-| A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
+| A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc, Chrome's behavior) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
@@ -93,7 +99,7 @@ CSS or the unloaded-image rules, not its file.
 |---|---|
 | `system-ui` is Noto Sans in Chrome on Ubuntu (10i) | `prism-text/src/unix.rs` |
 | Monospace is DejaVu Sans Mono, and Arial, Helvetica, Times, Courier fall back to Liberation (10n) | `prism-text/src/fonts.rs` |
-| `cursive` and `fantasy` are the serif font in Chrome on Ubuntu (10bd) | `prism-text/src/unix.rs` |
+| `cursive` and `fantasy` are the serif font in Chrome on Ubuntu (10bd, Chrome's choice) | `prism-text/src/unix.rs` |
 
 A probe page laid out in Chrome on CI checked 59 family names one by one: PRISM picks Chrome's font for each. `@font-face` rules with `src: local(Arial)` (the size-adjusted "Fallback" faces many pages have) do not load in CI's Chrome, so PRISM's ignoring them agrees.
 
