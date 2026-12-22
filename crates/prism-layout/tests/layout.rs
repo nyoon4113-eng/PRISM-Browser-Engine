@@ -1721,3 +1721,30 @@ fn a_subgrid_takes_its_parents_columns() {
     assert_eq!(rect(&dom, &page, "#b"), [300.0, 0.0, 100.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#c"), [400.0, 0.0, 200.0, 10.0]);
 }
+
+#[test]
+fn a_line_clamp_counts_lines_through_nested_blocks() {
+    // Unity's cards: `line-clamp` on a box whose text is in a `<div><p>`.
+    // The clamp counts the lines of its whole formatting context, and the
+    // boxes around the last line end with it; what follows is laid out
+    // but adds nothing. A box with its own formatting context keeps its
+    // lines to itself.
+    let clamp =
+        "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>p{{margin:5px 0}}.c{{{clamp}}}</style>\
+             <div class=c id=a><div id=a1 style='padding:2px 0'>\
+             <p>a<br>b</p><p id=a2>c<br>d</p><p>e</p></div><p id=a3>f<br>g</p></div>\
+             <div class=c id=b><div style='overflow:hidden'>a<br>b<br>c<br>d</div>e</div>"
+        ),
+        false,
+    );
+    // 2 of padding, 5 of margin, two lines, 5 of margin, the third line
+    // and 2 of padding.
+    assert_eq!(rect(&dom, &page, "#a")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#a1")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#a2")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#a3")[1..], [49.0, 800.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b")[3], 50.0);
+}

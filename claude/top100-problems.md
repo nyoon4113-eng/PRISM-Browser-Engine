@@ -77,6 +77,7 @@ moves everything after it.
 | An absolute block after text or a button was placed in the line, not below it (10bb) | NIST | `inline.rs` (static position), `prism-css/src/style.rs` (`was_inline`) |
 | A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc, Chrome's behavior) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
 | `grid-template-columns: subgrid` was not read; items of a subgrid stacked in one column (10bf) | workers.dev (23 pages use `subgrid`) | `prism-css/src/grid.rs`, `prism-layout/src/grid.rs` (`subgrid`) |
+| `-webkit-line-clamp` counted only the box's own lines, not those of blocks inside it (10bg) | Unity (`<div class="line-clamp-4"><div><p>`) | `prism-layout/src/block.rs` (`cut_lines`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

@@ -14,8 +14,8 @@
 
 use crate::inline;
 use crate::layout::{
-    Collapse, Cx, Fit, Out, View, contribution, definite_height, percent_base, relayout, set_width,
-    used_height,
+    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, relayout,
+    set_width, used_height,
 };
 use crate::style::{Align, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
@@ -500,6 +500,11 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
             content = content.max(fl.bottom() - by - cy0);
         }
     }
+    if s.line_clamp > 0
+        && let Some(bottom) = cut_lines(cx, v, b, &mut Some(s.line_clamp))
+    {
+        content = bottom - cy0;
+    }
     let h = used_height(cx, v, b, content);
     let o = v.set(b);
     o.h = h;
@@ -509,6 +514,50 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     o.baseline = baseline;
     o.last_baseline = last_baseline;
     content
+}
+
+/// `-webkit-line-clamp` through nested blocks: `left` more lines of `b`'s
+/// formatting context show, and the boxes around the last one end with
+/// it. Gives where `b`'s content ends then, if that line is inside `b`.
+/// What comes after moves up but is not shown, and Chrome gives each block
+/// of it one line at most: `left` is `None` there.
+fn cut_lines(cx: &Cx, v: &mut View, b: u32, left: &mut Option<u32>) -> Option<f32> {
+    if cx.has(b, IFC) {
+        let Some(Extra::Lines(_, Some(lines))) = v.get(b).extra.as_deref() else {
+            return None;
+        };
+        let shown = lines.lines.iter().filter(|l| l.h > 0.0);
+        let n = left.unwrap_or(1);
+        if let Some(last) = shown.clone().nth(n as usize - 1) {
+            *left = None;
+            return Some(last.y + last.h);
+        }
+        *left = left.map(|n| n - shown.count() as u32);
+        return None;
+    }
+    let mut end = None;
+    let mut lift = 0.0;
+    for c in cx.boxes.children(b) {
+        if cx.has(c, ABS) {
+            v.set(c).static_pos[1] -= lift;
+            continue;
+        }
+        v.set(c).y -= lift;
+        if cx.kind(c) != Kind::Block || cx.has(c, BFC) {
+            continue;
+        }
+        let before = *left;
+        if let Some(bottom) = cut_lines(cx, v, c, left) {
+            let h = used_height(cx, v, c, bottom - v.get(c).content_y());
+            let o = v.set(c);
+            lift += o.h - h;
+            o.h = h;
+            if before.is_some() {
+                end = Some(o.y + h);
+            }
+        }
+    }
+    end
 }
 
 /// Places box `c` in the `room` that floats leave it on a line whose
