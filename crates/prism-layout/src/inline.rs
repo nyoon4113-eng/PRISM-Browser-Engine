@@ -16,7 +16,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, set_width,
     sides, used_height,
 };
-use crate::style::{BoxStyle, LEFT, LineHeight, Size, VAlign};
+use crate::style::{BoxStyle, Display, LEFT, LineHeight, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
 use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
 use prism_css::kw;
@@ -1484,8 +1484,21 @@ impl LineBuilder<'_> {
                     grow(v, c, self.b, bx + xs[j], y, 0.0, m.a + m.d, true);
                 }
                 Seg::Abs(c) => {
+                    // A box that would be a block in the flow sits where a
+                    // block would: below the line, when the line holds
+                    // something before it.
+                    let cs = cx.style(c);
+                    let block = !cs.inline && cs.display != Display::Inline && !cs.css.was_inline();
+                    let after = items[..j].iter().any(|it| match it.seg {
+                        Seg::Piece(_) => it.w > 0.0,
+                        Seg::Atomic(_) | Seg::Break(_) => true,
+                        _ => false,
+                    });
                     let o = v.set(c);
-                    o.static_pos = [bx + xs[j], line_y];
+                    o.static_pos = match block && after {
+                        true => [out.content_x(), line_y + height],
+                        false => [bx + xs[j], line_y],
+                    };
                     o.lp = self.b;
                 }
                 _ => {}

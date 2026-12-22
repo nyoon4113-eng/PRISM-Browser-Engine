@@ -33,6 +33,9 @@ pub struct ComputedStyle {
     /// `Option`, so the three share eight bytes in every record.
     word: u8,
     word_scale: u32,
+    /// Taken out of the flow from an inline-level `display`, which a
+    /// static position still follows. In the same eight bytes as `word`.
+    was_inline: bool,
 }
 
 /// [`ComputedStyle`]'s word when its font size comes from no size word.
@@ -63,6 +66,12 @@ impl ComputedStyle {
 
     fn set_font_word(&mut self, word: Option<(u8, u32)>) {
         (self.word, self.word_scale) = word.unwrap_or((NO_WORD, 0));
+    }
+
+    /// Whether the box was inline-level before being taken out of the
+    /// flow (an absolute `span`): its static position stays on its line.
+    pub fn was_inline(&self) -> bool {
+        self.was_inline
     }
 
     pub fn get(&self, prop: Prop) -> &Value {
@@ -120,6 +129,7 @@ impl ComputedStyle {
             customs: None,
             word: NO_WORD,
             word_scale: 0,
+            was_inline: false,
         };
         let cx = Cx {
             parent: &specified,
@@ -140,6 +150,7 @@ impl ComputedStyle {
             customs: None,
             word: MEDIUM,
             word_scale: 1f32.to_bits(),
+            was_inline: false,
         };
         style.fix_up(false, false);
         style
@@ -297,6 +308,7 @@ impl ComputedStyle {
                     CONTENTS if root => BLOCK,
                     d => d,
                 };
+                self.was_inline = out_of_flow && block != *d;
                 self.values[Display as usize] = Value::Keyword(block);
             }
         }

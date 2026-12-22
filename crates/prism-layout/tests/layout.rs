@@ -1665,3 +1665,20 @@ fn grid_lines_take_a_calc_of_numbers() {
     );
     assert_eq!(rect(&dom, &page, "#a")[1], 20.0);
 }
+
+#[test]
+fn an_absolute_block_after_text_starts_below_its_line() {
+    // NIST's mega menu: an absolute `div` after the menu's button, with
+    // `top: auto`, sits below the button's line, as a block would. An
+    // absolute `span` stays on the line.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative'>text<div id=a style='position:absolute'>x</div>\
+             <span id=b style='position:absolute'>y</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#a")[0], 0.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
+}
