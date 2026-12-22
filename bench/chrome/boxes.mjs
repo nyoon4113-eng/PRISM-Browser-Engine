@@ -9,8 +9,8 @@
 //
 // For each <name>.html it writes <name>.chrome.txt: one `tag top height`
 // line per element, in page order. Pages open at 1280x800, as in
-// prism-tier1, with the network blocked and scripts off, so Chrome draws
-// what PRISM draws. With TREE=1 it also writes <name>.tree.txt, which
+// prism-tier1, with the network blocked and scripts off, a mouse, and
+// scrollbars that take no room, so Chrome draws what PRISM draws. With TREE=1 it also writes <name>.tree.txt, which
 // says more about each element, for bench/top100/causes.mjs: the line
 // number of its parent (-1 for none), its display and position, and its
 // id and classes. Set CHROME to Chrome's path if it isn't
@@ -27,15 +27,29 @@ if (!folder) {
   process.exit(2);
 }
 
+// PRISM tells pages it has a mouse, as a desktop browser does. Chrome with
+// no window says it has none, which turns off `@media (hover: hover)` rules.
+const mouse = 'primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4';
+
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME ?? '/usr/bin/google-chrome',
   headless: true,
-  args: ['--hide-scrollbars', '--force-device-scale-factor=1'],
+  args: ['--hide-scrollbars', '--force-device-scale-factor=1', `--blink-settings=${mouse}`],
 });
 try {
   for (const file of readdirSync(folder).filter((f) => f.endsWith('.html')).sort()) {
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
+    // PRISM's scrollbars take no room. `--hide-scrollbars` alone still leaves
+    // room for them where a page asks for `scrollbar-gutter: stable`.
+    const session = await page.createCDPSession();
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+      scrollbarType: 'overlay',
+    });
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
     let opened = false;

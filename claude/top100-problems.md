@@ -144,6 +144,8 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | Shapes inside an `<svg>` ignored CSS: `transform`, `translate`, `rotate`, `scale`, `transform-box` and `display: none` (10bq) | `prism-layout/src/svg.rs` (`Ctx::transform`, `hidden`), `tree.rs` (`shapes`) |
 | Chrome loads the pictures a page holds as `data:` URLs; the check gave PRISM no sizes for them (10bs) | `bench/tier1/src/pictures.rs` |
 | Chrome was measured before it had given up on a page's blocked web fonts, so Snapchat matched in some runs only (10ci) | `bench/chrome/boxes.mjs` |
+| Chrome said it had no mouse, so `@media (hover: hover)` and `(pointer: fine)` rules were off; PRISM says it has one (10cj) | `bench/chrome/boxes.mjs` |
+| Chrome kept 15px for scrollbars it never drew, where a page asks for `scrollbar-gutter: stable`; PRISM's scrollbars take no room (10ck) | `bench/chrome/boxes.mjs` |
 
 ## Limits to keep in mind
 
@@ -162,10 +164,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | `data:` images, which Chrome loads and the check gives PRISM no size for | Apple, Amazon | not a layout fault |
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
-| `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
 | Right-to-left pages get inline sides the wrong way round | | inline sides are read as left and right |
 | `zoom` with a number, a language picker and the hero | WordPress.com | 42% |
 | `@font-face` with `local()`, `size-adjust` and `ascent-override` | Forter | 52%; the styler reads no `@font-face` |
-| `scrollbar-gutter: stable` | ui.com | PRISM's scrollbars take no room, so leaving it out is right by the spec; Nathan's call |
-| `hover: hover` rules: PRISM says there is a mouse, headless Chrome does not | GitHub, Ubuntu, Tumblr | against a Chrome with a mouse 92 match; Nathan's call |
