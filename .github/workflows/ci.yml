@@ -128,7 +128,7 @@ jobs:
       - name: Install callgrind and the fonts the text stage uses
         run: sudo apt-get update -q && sudo apt-get install -yq valgrind fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
       - name: Get the scores the check job measured
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: scores
       - name: Fetch the html5lib tree-construction tests
@@ -143,7 +143,7 @@ jobs:
         run: target/release/prism-tier1 "$PAGE"
       - name: Count each Tier 1 stage's instructions
         run: bench/tier1/count.sh target/release/prism-tier1 "$PAGE"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Time Chrome's style and layout of the same page
@@ -209,7 +209,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Install the fonts the pages fall back to and a software GPU

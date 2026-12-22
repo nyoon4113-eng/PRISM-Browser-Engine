@@ -8,3 +8,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # CI's score check pins its compiler, so its instruction counts stay
+      # comparable. It is raised by hand, together with the baseline.
+      - dependency-name: dtolnay/rust-toolchain
