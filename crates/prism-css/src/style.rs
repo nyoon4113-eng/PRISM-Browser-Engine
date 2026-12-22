@@ -57,6 +57,7 @@ static INITIAL_RARE: LazyLock<Arc<Rare>> = LazyLock::new(|| {
         parent: &specified,
         parent_font_size: 16.0,
         font_size: 16.0,
+        line_height: 0.0,
         root_font_size: 16.0,
         viewport: (0.0, 0.0),
         container: (f32::NAN, f32::NAN),
@@ -164,6 +165,16 @@ impl ComputedStyle {
         }
     }
 
+    /// The line height in pixels, for `lh`. `normal` depends on the font,
+    /// which styles do not know: 1.15 is that of Arial and Times.
+    fn line_height_px(&self) -> f32 {
+        match self.line_height() {
+            Value::Number(n) => n * self.font_size_px(),
+            Value::Px(px) => *px,
+            _ => 1.15 * self.font_size_px(),
+        }
+    }
+
     fn color_value(&self) -> Color {
         match self.color() {
             Value::Color(c) => *c,
@@ -193,6 +204,7 @@ impl ComputedStyle {
             parent: &specified,
             parent_font_size: 16.0,
             font_size: 16.0,
+            line_height: 0.0,
             root_font_size: 16.0,
             viewport: env.viewport,
             container: (f32::NAN, f32::NAN),
@@ -229,6 +241,7 @@ impl ComputedStyle {
             parent,
             parent_font_size: parent.font_size_px(),
             font_size: parent.font_size_px(),
+            line_height: parent.line_height_px(),
             root_font_size: env.root_font_size,
             viewport: env.viewport,
             container,
@@ -286,6 +299,7 @@ impl ComputedStyle {
             match prop {
                 Prop::FontSize => cx.font_size = style.font_size_px(),
                 Prop::Color => cx.color = style.color_value(),
+                Prop::LineHeight => cx.line_height = style.line_height_px(),
                 // `match-parent` takes the parent's alignment, with start
                 // and end turned into sides (text runs left to right
                 // until PRISM knows other directions).

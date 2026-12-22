@@ -194,6 +194,13 @@ fn values_are_read_and_written_back() {
         ),
         ("width: clamp(1px, 50%)", "width", ""),
         (
+            "width: round(up, 10vw, 1px)",
+            "width",
+            "round(up, 10vw, 1px)",
+        ),
+        ("width: round(1px)", "width", ""),
+        ("width: 2lh", "width", "2lh"),
+        (
             "width: min(151px, max(calc(27vh - 123px), 78px))",
             "width",
             "min(151px, max(-123px + 27vh, 78px))",
@@ -1136,4 +1143,28 @@ fn small_large_dynamic_and_container_units_are_viewport_units() {
     assert_eq!(get(&dom, &styler, "b", "width"), "50px");
     // `lh` is a line height, not a viewport unit; PRISM does not read it.
     assert_eq!(get(&dom, &styler, "b", "margin-top"), "0px");
+}
+
+#[test]
+fn lengths_round_to_steps_and_count_line_heights() {
+    // Apple's footer links pad themselves out to 24px: `max(round(up,
+    // calc(24px - 1lh) / 2, 1px), 0px)`.
+    let width = |value: &str| {
+        let html = format!("<p style='font-size: 12px; line-height: 17px; width: {value}'>x</p>");
+        let (dom, styler) = page(&html);
+        get(&dom, &styler, "p", "width")
+    };
+    assert_eq!(
+        width("max(round(up, calc(24px - 1lh) / 2, 1px), 0px)"),
+        "4px"
+    );
+    assert_eq!(width("round(1.24em, 1px)"), "15px");
+    assert_eq!(width("round(down, 109px, 10px)"), "100px");
+    assert_eq!(width("round(to-zero, 109px, 10px)"), "100px");
+    assert_eq!(width("round(up, 100px, 10px)"), "100px");
+    assert_eq!(width("mod(105px, 20px)"), "5px");
+    assert_eq!(width("rem(105px, 20px)"), "5px");
+    assert_eq!(width("calc(2lh + 1px)"), "35px");
+    // A step of zero gives no number, which counts as zero.
+    assert_eq!(width("round(5px, 0px)"), "0px");
 }

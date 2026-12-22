@@ -47,6 +47,7 @@ moves everything after it.
 | Grid lines could not be a `calc()` (`grid-row-start: calc(11 + var(--rows))`) (10ba) | SharePoint | `prism-css/src/grid.rs` (`line`), `values.rs` (`calc_integer`) |
 | `all: unset` (10aw) | Roku (16 pages use `all:`) | `prism-css/src/sheet.rs` |
 | `text-box`, `text-box-trim` and `text-box-edge` were unknown (10bo) | Fastly, GitHub, Sentry (13 pages) | `properties.txt`, `shorthand.rs`, `prism-layout/src/inline.rs` (`trims`, `text_edges`) |
+| `round()`, `mod()`, `rem()` and the `lh` unit (10bt) | CNN, Apple (10 pages use `round()`, 25 `lh`) | `prism-css/src/values.rs` (`strategy`, `Math::fold`), `style.rs` (`line_height_px`) |
 
 ## Cascade
 

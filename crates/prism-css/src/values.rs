@@ -44,11 +44,13 @@ pub enum Unit {
     Cqb,
     Cqmin,
     Cqmax,
+    /// The element's own line height.
+    Lh,
 }
 
 /// Every unit in the order of [`Unit`], with its name and how many pixels
 /// one of it is. Units that depend on the page (em, vw...) have 0 here.
-const UNITS: [(Unit, &str, f32); 22] = [
+const UNITS: [(Unit, &str, f32); 23] = [
     (Unit::Percent, "%", 0.0),
     (Unit::Px, "px", 1.0),
     (Unit::Cm, "cm", 96.0 / 2.54),
@@ -71,6 +73,7 @@ const UNITS: [(Unit, &str, f32); 22] = [
     (Unit::Cqb, "cqb", 0.0),
     (Unit::Cqmin, "cqmin", 0.0),
     (Unit::Cqmax, "cqmax", 0.0),
+    (Unit::Lh, "lh", 0.0),
 ];
 
 impl Unit {
@@ -140,12 +143,12 @@ pub const GENERIC_FAMILIES: [&str; 7] = [
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sum {
     /// Amounts in the order of [`Unit`]; the last slot is plain numbers.
-    pub amounts: [f32; 23],
+    pub amounts: [f32; 24],
     /// Which slots were written, one bit each.
     pub used: u32,
 }
 
-const NUMBER: usize = 22;
+const NUMBER: usize = 23;
 
 /// One CSS value, specified or computed.
 #[derive(Debug, Clone, PartialEq)]
@@ -1036,6 +1039,9 @@ pub(crate) struct Cx<'a> {
     pub parent_font_size: f32,
     /// This element's font size, once it is known.
     pub font_size: f32,
+    /// This element's line height for `lh`, its parent's until it is
+    /// known.
+    pub line_height: f32,
     /// The root element's font size, for `rem`.
     pub root_font_size: f32,
     /// The size of the window, for `vw` and `vh`.
@@ -1063,6 +1069,7 @@ impl Cx<'_> {
         match unit {
             Unit::Em => em,
             Unit::Rem => self.root_font_size,
+            Unit::Lh => self.line_height,
             // Without fonts yet, an x and a 0 are taken to be half an em.
             Unit::Ex | Unit::Ch => em / 2.0,
             Unit::Vw => w / 100.0,
@@ -1427,26 +1434,62 @@ fn is_calc(name: &str) -> bool {
     name.eq_ignore_ascii_case("calc")
 }
 
-/// The names of the comparison functions, in the order of [`Math::kind`].
-const MATH: [&str; 3] = ["min", "max", "clamp"];
+/// The names of the functions, and how each starts as CSS writes it, in
+/// the order of [`Math::kind`].
+const MATH: [(&str, &str); 10] = [
+    ("min", "min("),
+    ("max", "max("),
+    ("clamp", "clamp("),
+    ("", "calc("),
+    ("round", "round("),
+    ("", "round(up, "),
+    ("", "round(down, "),
+    ("", "round(to-zero, "),
+    ("mod", "mod("),
+    ("rem", "rem("),
+];
 const MIN: u8 = 0;
 const MAX: u8 = 1;
 const CLAMP: u8 = 2;
 /// Not a function of its own: a `calc()` that adds one of the others to
 /// lengths in another unit, like `calc(clamp(24px, 4vw, 96px) - 8px)`.
 const SUM: u8 = 3;
+/// `round()`, to the nearest step; then up, down and toward zero.
+const ROUND: u8 = 4;
+const REM: u8 = 9;
 
 fn math_kind(name: &str) -> Option<u8> {
     MATH.iter()
-        .position(|m| m.eq_ignore_ascii_case(name))
+        .position(|m| m.0.eq_ignore_ascii_case(name))
         .map(|k| k as u8)
 }
 
-/// A `min()`, `max()` or `clamp()` of lengths, each a `calc()` sum or
-/// another of these functions.
+/// `kind`, or for a [`ROUND`] with a strategy before its lengths, the kind
+/// that rounds that way.
+fn strategy(kind: u8, inner: &mut Input) -> Option<u8> {
+    if kind != ROUND {
+        return Some(kind);
+    }
+    let Some(way) = inner.try_keyword(&["nearest", "up", "down", "to-zero"]) else {
+        return Some(kind);
+    };
+    (inner.next() == Some(&Tok::Comma)).then_some(ROUND + way)
+}
+
+/// How many arguments a function takes.
+fn count_ok(kind: u8, count: usize) -> bool {
+    match kind {
+        CLAMP => count == 3,
+        ROUND..=REM => count == 2,
+        _ => count > 0,
+    }
+}
+
+/// A `min()`, `max()` or `clamp()` of lengths, or one of the functions
+/// that round, each argument a `calc()` sum or another of these.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Math {
-    /// [`MIN`], [`MAX`], [`CLAMP`] or [`SUM`].
+    /// [`MIN`], [`MAX`], [`CLAMP`], [`SUM`] or one from [`ROUND`] to [`REM`].
     pub kind: u8,
     pub args: Vec<Arg>,
 }
@@ -1500,7 +1543,7 @@ impl Math {
         let args: Vec<String> = self.args.iter().map(Arg::css).collect();
         match self.kind {
             SUM => format!("calc({})", args.join(" + ")),
-            k => format!("{}({})", MATH[k as usize], args.join(", ")),
+            k => format!("{}{})", MATH[k as usize].1, args.join(", ")),
         }
     }
 
@@ -1510,6 +1553,25 @@ impl Math {
             SUM => n.sum(),
             MIN => n.fold(f32::INFINITY, f32::min),
             MAX => n.fold(f32::NEG_INFINITY, f32::max),
+            ROUND..=REM => {
+                let (a, step) = (n.next().unwrap_or(0.0), n.next().unwrap_or(0.0));
+                let steps = a / step;
+                // A hair off a whole number of steps is that many.
+                let whole = steps.round();
+                let near = (steps - whole).abs() < 1e-4;
+                match (self.kind - ROUND, near) {
+                    // Not a number, which CSS makes zero.
+                    _ if step == 0.0 => 0.0,
+                    (0..=3, true) => step * whole,
+                    (0, _) => step * (steps + 0.5).floor(),
+                    (1, _) => step * steps.ceil(),
+                    (2, _) => step * steps.floor(),
+                    (3, _) => step * steps.trunc(),
+                    (_, true) => 0.0,
+                    (4, _) => a - step * steps.floor(),
+                    _ => a - step * steps.trunc(),
+                }
+            }
             _ => {
                 let (lo, v, hi) = (
                     n.next().unwrap_or(0.0),
@@ -1546,6 +1608,8 @@ impl Math {
         let (lo, hi) = match (self.kind, i) {
             (MIN, _) => (neg, others().map(|j| fixed(j, inf)).fold(inf, f32::min)),
             (MAX, _) => (others().map(|j| fixed(j, neg)).fold(neg, f32::max), inf),
+            // Not rounded: the percentage is known only in layout.
+            (ROUND..=REM, _) => (neg, inf),
             // clamp(a, b, c) is max(a, min(b, c)).
             (_, 0) => (fixed(1, inf).min(fixed(2, inf)), inf),
             (_, 1) => (fixed(0, neg), fixed(2, inf)),
@@ -1761,6 +1825,7 @@ fn inner_terms(input: &mut Input, percent: bool) -> Option<Vec<Arg>> {
 /// (and percentages, with `percent`): `calc()` sums, or functions like
 /// it whose arguments are in more than one unit.
 fn math(kind: u8, inner: &mut Input, percent: bool) -> Option<Math> {
+    let kind = strategy(kind, inner)?;
     let mut args = Vec::new();
     loop {
         let nested = inner.attempt(|i| match i.next()? {
@@ -1793,11 +1858,7 @@ fn math(kind: u8, inner: &mut Input, percent: bool) -> Option<Math> {
             return None;
         }
     }
-    let count_ok = match kind {
-        CLAMP => args.len() == 3,
-        _ => !args.is_empty(),
-    };
-    count_ok.then_some(Math { kind, args })
+    count_ok(kind, args.len()).then_some(Math { kind, args })
 }
 
 /// Reads the inside of `calc()`: sums and products of numbers and lengths.
@@ -1864,6 +1925,7 @@ fn calc_value(input: &mut Input) -> Option<Sum> {
 /// only possible when its arguments are all in one unit, like `max(0px,
 /// 30px)` once `var()`s are filled in.
 fn math_in_calc(kind: u8, inner: &mut Input) -> Option<Sum> {
+    let kind = strategy(kind, inner)?;
     let mut args = Vec::new();
     loop {
         args.push(calc_sum(inner)?);
@@ -1874,7 +1936,7 @@ fn math_in_calc(kind: u8, inner: &mut Input) -> Option<Sum> {
             return None;
         }
     }
-    if kind == CLAMP && args.len() != 3 {
+    if !count_ok(kind, args.len()) {
         return None;
     }
     let used = args[0].used;
