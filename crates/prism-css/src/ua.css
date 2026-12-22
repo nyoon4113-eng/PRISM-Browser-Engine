@@ -102,6 +102,7 @@ input, textarea, select {
 }
 input { padding: 1px 2px; border: 2px inset #767676; }
 input[type="search" i] { box-sizing: border-box; }
+input[type="image" i] { display: inline-block; padding: 0; border: none; }
 input[type="button" i], input[type="submit" i], input[type="reset" i] {
   padding: 1px 6px;
   border: 2px outset #767676;

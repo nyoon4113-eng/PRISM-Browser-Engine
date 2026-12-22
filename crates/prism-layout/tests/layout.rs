@@ -1895,3 +1895,26 @@ fn auto_fit_fits_tracks_with_no_least_size() {
     );
     assert_eq!(rect(&dom, &page, "#c"), [220.0, 0.0, 100.0, 10.0]);
 }
+
+#[test]
+fn an_image_button_is_a_picture_with_a_label() {
+    // DuckDNS's sign-in buttons: an `<input type=image>` whose picture did
+    // not load shows its label after a 16px icon and wraps it, as an
+    // `<img>` does, with no border or padding of its own.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<input id=a type=image src=x.png title='aa bb'>\
+             <div><input id=b type=IMAGE src=x.png title='aaa bbb' style='width:40px'></div>\
+             <input id=c type=image src=x.png>"
+        ),
+        false,
+    );
+    let em = |n: f32| 16.0 + n * 13.333;
+    let width = |sel| rect(&dom, &page, sel)[2];
+    assert!((width("#a") - em(5.0)).abs() < 0.1);
+    // The icon, then a word a line below it.
+    assert_eq!(width("#b"), 40.0);
+    assert!(rect(&dom, &page, "#b")[3] > 40.0);
+    // With no label of its own it says "Submit".
+    assert!((width("#c") - em(6.0)).abs() < 0.1);
+}

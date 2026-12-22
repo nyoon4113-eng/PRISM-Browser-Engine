@@ -487,8 +487,10 @@ impl Builder<'_> {
         if name == "embed" && ["src", "type"].iter().all(|a| dom.attr(node, a).is_none()) {
             return;
         }
-        if name == "img" && !self.images.contains_key(&node) {
-            self.unloaded_image(node, style, parent);
+        // `<input type=image>` is a picture too, with a button's label.
+        let button = name == "input" && is_type(dom, node, "image");
+        if (name == "img" || button) && !self.images.contains_key(&node) {
+            self.unloaded_image(node, button, style, parent);
             return;
         }
         if let Some(natural) = replaced(dom, node, name, self.images.get(&node)) {
@@ -652,11 +654,13 @@ impl Builder<'_> {
     /// in a line, of its alt text after a 16px icon, or empty when it
     /// represents nothing (an empty `alt`, or no picture at all); in a
     /// line its own sizes no longer apply.
-    fn unloaded_image(&mut self, node: NodeId, style: Arc<BoxStyle>, parent: u32) {
+    fn unloaded_image(&mut self, node: NodeId, button: bool, style: Arc<BoxStyle>, parent: u32) {
         let dom = self.dom;
+        let label = || button.then(|| dom.attr(node, "value").unwrap_or("Submit"));
         let alt = dom
             .attr(node, "alt")
             .or_else(|| dom.attr(node, "title"))
+            .or_else(label)
             .unwrap_or("");
         let set = |s: Size| s != Size::Auto;
         let sized = set(style.width) && set(style.height)
@@ -1103,8 +1107,12 @@ fn text_of(dom: &Dom, node: NodeId) -> String {
 
 /// Whether an input is a check box or a radio button.
 fn is_check(dom: &Dom, node: NodeId) -> bool {
+    is_type(dom, node, "checkbox") || is_type(dom, node, "radio")
+}
+
+fn is_type(dom: &Dom, node: NodeId, kind: &str) -> bool {
     dom.attr(node, "type")
-        .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
+        .is_some_and(|t| t.eq_ignore_ascii_case(kind))
 }
 
 /// A list marker's text, like "• " or "3. ".

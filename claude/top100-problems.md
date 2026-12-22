@@ -100,6 +100,7 @@ context; percentages of sizes that are not known.
 | An `<svg>` with a `viewBox` and no size had no ratio (10x) | Intuit | `tree.rs`, `flex.rs` |
 | An unloaded image with `alt=""` and an `auto` side took 150px; Chrome makes it 20px (10av) | bit.ly, Intuit, SharePoint | `tree.rs` (`unloaded_image`) |
 | `max-width: 100%` let an unloaded image shrink its container, as a loaded one does; Chrome keeps its set width, no side shorter than the 20px icon, and the icon's bottom as its baseline (10bi, Chrome's behavior) | wordpress.org, duckdns | `tree.rs` (`UNLOADED`), `layout.rs` |
+| `<input type=image>` was a text field 20 letters wide, not a picture with a label (10bm) | duckdns | `prism-layout/src/tree.rs` (`unloaded_image`), `prism-css/src/ua.css` |
 
 **Watch for:** Chrome loaded few images in the saved pages, so an image's size usually comes from
 CSS or the unloaded-image rules, not its file.
@@ -141,7 +142,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | Images Chrome loaded and PRISM did not | duckdns, wordpress.org, Apple | not a layout fault |
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
-| `subgrid` rows, a subgrid's own gap, and its items counting toward the parent's tracks | workers.dev | columns read (10bf) |
+| A subgrid's items counting toward its parent's columns | workers.dev | rows done (10bl) |
 | `text-box-trim` | Sentry | needs a longhand, and memory is near the limit |
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
