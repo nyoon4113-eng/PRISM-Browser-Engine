@@ -1410,6 +1410,19 @@ fn number(input: &mut Input) -> Option<Value> {
     })
 }
 
+/// A `calc()` of plain numbers, as the whole number it rounds to: grid
+/// lines take one, like `calc(11 + var(--rows))`.
+pub(crate) fn calc_integer(input: &mut Input) -> Option<i32> {
+    input.attempt(|input| match input.next()? {
+        Tok::Function(name) if is_calc(name) => {
+            let sum = calc(&mut input.block())?;
+            let n = sum.amounts[NUMBER].round();
+            (sum.is_number() && n.is_finite()).then_some(n as i32)
+        }
+        _ => None,
+    })
+}
+
 fn is_calc(name: &str) -> bool {
     name.eq_ignore_ascii_case("calc")
 }

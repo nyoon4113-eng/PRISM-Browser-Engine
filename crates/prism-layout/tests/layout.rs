@@ -1652,3 +1652,16 @@ fn a_wbr_is_a_break_and_no_box() {
     let node = select(&dom, "wbr")[0];
     assert!(page.rect(node).is_none());
 }
+
+#[test]
+fn grid_lines_take_a_calc_of_numbers() {
+    // SharePoint's plan cards: `grid-row-start: calc(11 + var(--rows))`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-rows:repeat(3, 10px)'>\
+             <div id=a style='grid-row-start:calc(1 + 2)'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 20.0);
+}

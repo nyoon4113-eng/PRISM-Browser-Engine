@@ -239,6 +239,10 @@ pub(crate) fn line(input: &mut Input) -> Option<Value> {
                 Some(Tok::Number { value, int: true }) if number.is_none() => {
                     number = Some(*value as i32);
                 }
+                Some(Tok::Function(_)) if number.is_none() => {
+                    number = Some(crate::values::calc_integer(input)?);
+                    continue;
+                }
                 Some(Tok::Ident(word))
                     if name.is_none() && !is_wide(word) && !is_grid_word(word) =>
                 {
