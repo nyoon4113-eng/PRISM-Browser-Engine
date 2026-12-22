@@ -17,7 +17,7 @@ use crate::layout::{
     Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, relayout,
     set_width, used_height,
 };
-use crate::style::{Align, LEFT, RIGHT, Size};
+use crate::style::{Align, BoxStyle, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
 
 /// The floats of one block formatting context, as margin boxes in the
@@ -88,12 +88,14 @@ impl Floats {
             .any(|f| f.y0 < y1 && f.y1 > y0 && f.x0 < r && f.x1 > l)
     }
 
-    /// Places a float with a margin box `w` by `h` as high as it can go,
-    /// at or below `y`, between `l` and `r`. Gives its margin box's
-    /// top-left corner.
-    pub fn place(&mut self, side: u8, w: f32, h: f32, y: f32, l: f32, r: f32) -> (f32, f32) {
-        // A float is never higher than an earlier one, and never beside an
-        // earlier float of its side that cleared... CSS 2 9.5.1.
+    /// Places a float of style `s` with a margin box `w` by `h` as high as
+    /// it can go, at or below `y`, between `l` and `r`. Gives its margin
+    /// box's top-left corner.
+    pub fn place(&mut self, s: &BoxStyle, w: f32, h: f32, y: f32, l: f32, r: f32) -> (f32, f32) {
+        // A float is never higher than an earlier one (CSS 2 9.5.1), nor
+        // than the bottom of those it clears.
+        let side = s.float;
+        let y = y.max(self.clear(s.clear));
         let mut y = self.list.iter().map(|f| f.y0).fold(y, f32::max);
         loop {
             let (bl, br) = self.band(y, y + h, l, r);
@@ -360,7 +362,7 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
                 Some((fl, bx, by)) => {
                     let l = *bx + cx0;
                     let (fx, fy) = fl.place(
-                        d.style.float,
+                        &d.style,
                         co.outer_w(),
                         co.outer_h(),
                         *by + cy0 + here,

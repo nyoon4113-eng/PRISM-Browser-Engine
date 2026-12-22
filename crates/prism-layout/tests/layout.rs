@@ -1817,3 +1817,43 @@ fn content_visibility_auto_shows_boxes_within_one_and_a_half_windows() {
     assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
     assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
 }
+
+#[test]
+fn a_word_too_long_beside_a_float_goes_below_it() {
+    // A broken picture's icon is a 16px float before its `alt` text. In a
+    // 40px box, "aaa" does not fit in the 24px beside it.
+    let at = |css: &str, html: &str| {
+        let html = format!(
+            "{BASE}<style>i{{float:left;width:16px;height:16px}}</style>\
+             <div style='width:40px;overflow:hidden;{css}'>{html}</div>"
+        );
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")
+    };
+    let word = "<i></i><span id=a>aaa</span>";
+    assert_eq!(at("", word)[..2], [0.0, 16.0]);
+    // Words that may break anywhere stay while one letter fits...
+    assert_eq!(at("overflow-wrap:anywhere", word)[1], 0.0);
+    assert_eq!(at("overflow-wrap:anywhere;width:24px", word)[1], 16.0);
+    // ...and so do text that does not wrap and a line with text before
+    // the float.
+    assert_eq!(at("white-space:nowrap", word)[..2], [16.0, 0.0]);
+    assert_eq!(at("", "b<i></i><span id=a>aaa</span>")[1], 0.0);
+}
+
+#[test]
+fn a_float_goes_below_the_floats_it_clears() {
+    // Wikipedia's footer: a second left float with `clear: left`.
+    for start in ["", "a"] {
+        let (dom, page) = lay_out(
+            &format!(
+                "{BASE}<style>i{{float:left;width:50px;height:30px}}</style>\
+                 <div style='overflow:hidden'>{start}<i></i><i id=a style='clear:left'></i>\
+                 <i id=b style='float:right;clear:right'></i></div>"
+            ),
+            false,
+        );
+        assert_eq!(rect(&dom, &page, "#a")[..2], [0.0, 30.0], "{start:?}");
+        assert_eq!(rect(&dom, &page, "#b")[..2], [750.0, 30.0], "{start:?}");
+    }
+}

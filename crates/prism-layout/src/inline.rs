@@ -476,6 +476,10 @@ fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
     }
 }
 
+/// How much wider than its line text may be and still fit: Chrome's
+/// smallest unit of length, 1/64px.
+const FIT: f32 = 1.0 / 64.0 + 1e-4;
+
 /// Step 3: breaks the paragraph into lines and places everything on them.
 /// With floats, `bx` and `by` say where `b`'s border box is among them.
 /// Returns the height of the content.
@@ -577,14 +581,19 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         let l = *bx + x0;
                         let used = line_w - items.last().map_or(0.0, |it| it.hang);
                         // On this line if it fits beside what is there, else below it.
-                        let y = if co.outer_w() <= avail - used + 0.01 {
-                            lb.y
-                        } else {
-                            lb.y + strut
-                        };
-                        let side = cx.style(c).float;
-                        let (fx, fy) =
-                            fl.place(side, co.outer_w(), co.outer_h(), *by + y0 + y, l, l + width);
+                        let fits = co.outer_w() <= avail - used + FIT;
+                        let empty = !items
+                            .iter()
+                            .any(|it| matches!(it.seg, Seg::Piece(_) | Seg::Atomic(_)));
+                        let y = if fits || empty { lb.y } else { lb.y + strut };
+                        let (fx, fy) = fl.place(
+                            cx.style(c),
+                            co.outer_w(),
+                            co.outer_h(),
+                            *by + y0 + y,
+                            l,
+                            l + width,
+                        );
                         let o = v.set(c);
                         o.x = fx - *bx + co.margin[3];
                         o.y = fy - *by + co.margin[0];
@@ -635,7 +644,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         // Lines end until what is left fits: a long word moved to a line of
         // its own may still be too wide for it.
         let whole = matches!(seg, Seg::Break(_) | Seg::Block(_));
-        while !whole && line_w - items.last().map_or(0.0, |it| it.hang) > avail + 0.01 {
+        while !whole && line_w - items.last().map_or(0.0, |it| it.hang) > avail + FIT {
             match last_break(cx, p, &items, s.space.wrap) {
                 Some(at) => {
                     // Break at the last chance; the rest starts the next line.
@@ -646,21 +655,21 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                     continue;
                 }
                 _ => {
-                    // Floats beside an empty line leave too little room:
-                    // go below them. A float or out-of-flow box placed in
-                    // this line takes none of it, but Chrome only goes
-                    // below such a float when it leaves no room at all,
-                    // and not when the words may break anywhere.
-                    let placed_here = items
-                        .iter()
-                        .any(|it| matches!(it.seg, Seg::Float(_) | Seg::Abs(_)));
+                    // Floats beside a line leave too little room for what
+                    // comes first on it: go below them. Letters that may
+                    // break anywhere stay while one of them fits; text that
+                    // does not wrap stays, as does a line that has text
+                    // before a float in it.
+                    let text = items.iter().position(|it| matches!(it.seg, Seg::Piece(_)));
+                    let letter =
+                        text.and_then(|t| p.shaped.glyphs.get(items[t].glyphs.start as usize));
+                    let stays = !s.space.wrap
+                        || s.break_anywhere && letter.is_some_and(|g| g.advance <= avail + FIT)
+                        || text.is_some_and(|t| {
+                            items[t..].iter().any(|it| matches!(it.seg, Seg::Float(_)))
+                        });
                     if let Some((fl, _, by)) = floats.as_ref()
-                        && (!placed_here || avail < 1.0)
-                        && items.iter().all(|it| match it.seg {
-                            Seg::Piece(_) | Seg::Open(_) | Seg::Close(_) => true,
-                            Seg::Float(_) | Seg::Abs(_) => !s.break_anywhere,
-                            _ => false,
-                        })
+                        && !stays
                         && let Some(next) = fl.next_y(*by + y0 + lb.y)
                         && avail < width
                     {
@@ -682,7 +691,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         line_w = items.iter().map(|it| it.w).sum();
                         (left, avail) = room(lb.y, &floats);
                         cut_any = true;
-                        if line_w <= avail + 0.01 {
+                        if line_w <= avail + FIT {
                             break;
                         }
                     }
@@ -948,7 +957,7 @@ fn emergency(
 ) -> Option<(usize, Option<(Item, Item)>)> {
     let mut w = 0.0;
     for (j, it) in items.iter().enumerate() {
-        if w + it.w <= avail + 0.01 {
+        if w + it.w <= avail + FIT {
             w += it.w;
             continue;
         }
@@ -963,7 +972,7 @@ fn emergency(
         let mut cw = 0.0;
         while cut < it.glyphs.end {
             let g = p.shaped.glyphs[cut as usize].advance;
-            if w + cw + g > avail + 0.01 && (cut > it.glyphs.start || j > 0) {
+            if w + cw + g > avail + FIT && (cut > it.glyphs.start || j > 0) {
                 break;
             }
             cw += g;

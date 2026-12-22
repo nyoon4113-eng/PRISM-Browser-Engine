@@ -81,6 +81,9 @@ moves everything after it.
 | A long last word, moved to a line of its own, was not broken by `overflow-wrap`; nor was a word ending in a kept newline (10bh) | T-Online, NIST, Guardian | `prism-layout/src/inline.rs` (`finish`) |
 | `overflow-wrap: anywhere` and `word-break: break-word` did not make the min-content width one letter wide (10bh) | Telekom, Shopify | `inline.rs` (`intrinsic`), `style.rs` (`break_min`) |
 | `content-visibility: auto` boxes were shown only within half a window of the window; Chrome looks one and a half windows past it (10bj) | Telekom (20 pages use it) | `prism-layout/src/lib.rs` (`near_window`) |
+| A word that did not fit beside a float at the start of its line stayed there; Chrome starts the line below the float (10bk; replaces 10ap) | Discord, Apache, b-cdn, Windows, flickr, Zoom, Office, Ubuntu, Guardian: the icon of every broken picture is such a float | `inline.rs` (`finish`) |
+| `clear` on a float was ignored (10bk) | Wikipedia | `prism-layout/src/block.rs` (`Floats::place`) |
+| Text 1/64px wider than its line did not fit; Chrome allows its smallest unit (10bk) | nginx.org | `inline.rs` (`FIT`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
