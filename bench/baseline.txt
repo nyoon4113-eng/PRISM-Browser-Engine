@@ -4,30 +4,30 @@
 
 # Correctness: tests passed. Must not drop.
 score chrome.pages.match 7
-score css.wpt.pass 3007
+score css.wpt.pass 3275
 score layout.CSS2/normal-flow.pass 14
-score layout.css-align.pass 91
-score layout.css-flexbox.pass 1439
-score layout.css-grid.pass 2222
+score layout.css-align.pass 95
+score layout.css-flexbox.pass 1440
+score layout.css-grid.pass 2229
 score layout.css-position.pass 44
-score layout.css-sizing.pass 846
+score layout.css-sizing.pass 849
 # table-minmax.html has a <table> inside <xmp>, which the old HTML reader
 # counted as a passing test and the spec reads as text, as Chrome does
 # (16 tables, not 17), so css-tables lost one test there.
 score layout.css-tables.pass 307
-score layout.wpt.pass 4963
+score layout.wpt.pass 4978
 score html5lib.pass 1967
 score htmlcheck.agree 19992
 # Random pages laid out by PRISM and by Chrome (bench/layout-check).
-score layoutcheck.agree 8024
-score layoutcheck.block.agree 1676
-score layoutcheck.flex.agree 1560
-score layoutcheck.grid.agree 1508
-score layoutcheck.table.agree 1689
-score layoutcheck.position.agree 1591
+score layoutcheck.agree 8340
+score layoutcheck.block.agree 1716
+score layoutcheck.flex.agree 1622
+score layoutcheck.grid.agree 1596
+score layoutcheck.table.agree 1753
+score layoutcheck.position.agree 1653
 # The 100 most visited sites' saved home pages (bench/top100): pages where
 # 90% of elements sit within 2 px of Chrome's top and height.
-score top100.match 17
+score top100.match 91
 # Random styled pages whose computed styles match Chrome's (bench/css-check).
 score csscheck.agree 9966
 score csscheck.props.agree 3830997

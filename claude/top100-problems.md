@@ -164,3 +164,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
 | Right-to-left pages get inline sides the wrong way round | | inline sides are read as left and right |
+| `zoom` with a number, a language picker and the hero | WordPress.com | 42% |
+| `@font-face` with `local()`, `size-adjust` and `ascent-override` | Forter | 52%; the styler reads no `@font-face` |
+| `scrollbar-gutter: stable` | ui.com | PRISM's scrollbars take no room, so leaving it out is right by the spec; Nathan's call |
+| `hover: hover` rules: PRISM says there is a mouse, headless Chrome does not | GitHub, Ubuntu, Tumblr | against a Chrome with a mouse 92 match; Nathan's call |
