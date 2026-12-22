@@ -12,7 +12,7 @@ prism-css = { path = "../prism-css" }
 prism-image = { path = "../prism-image" }
 prism-paint = { path = "../prism-paint" }
 prism-text = { path = "../prism-text" }
-vello = "0.5"
+vello = "0.12"
 # Draws tiles on the processor where that is faster (see src/cpu.rs).
 # Pinned: this is the release that shares vello 0.5's shape and colour
 # types, so the same painter draws for both.
