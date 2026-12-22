@@ -93,7 +93,9 @@ border-left-color   | no  | currentcolor | color
 box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
 text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
-white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
+white-space-collapse | yes | collapse    | keywords collapse preserve preserve-breaks preserve-spaces break-spaces
+text-wrap-mode      | yes | wrap         | keywords wrap nowrap
+text-wrap-style     | yes | auto         | keywords auto balance stable pretty
 visibility          | yes | visible      | keywords visible hidden collapse
 overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
 overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
@@ -211,6 +213,8 @@ container           | shorthand | container | container-name container-type
 text-box            | shorthand | text-box | text-box-trim text-box-edge
 columns             | shorthand | any    | column-width column-count
 list-style          | shorthand | list-style | list-style-type list-style-position
+white-space         | shorthand | white-space | white-space-collapse text-wrap-mode
+text-wrap           | shorthand | any    | text-wrap-mode text-wrap-style
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end

@@ -97,7 +97,8 @@ fn main() {
     for (name, split, words) in &shorts {
         let wanted = match *split {
             "box4" => 4,
-            "pair" | "slash" | "place" | "container" | "list-style" | "text-box" => 2,
+            "pair" | "slash" | "place" | "container" | "list-style" | "text-box"
+            | "white-space" => 2,
             "side" | "flex" => 3,
             "border" => 12,
             "sides" => 6,

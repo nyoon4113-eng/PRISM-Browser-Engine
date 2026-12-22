@@ -640,13 +640,13 @@ impl BoxStyle {
         };
         let size = |v: &Value| Size::from(v, Size::Auto, &SIZE_WORDS);
         let max = |v: &Value| Size::from(v, Size::None, &SIZE_WORDS);
-        let ws = kw(c.white_space());
         let space = {
-            use kw::white_space as w;
+            use kw::white_space_collapse as w;
+            let kept = kw(c.white_space_collapse());
             Space {
-                collapse: matches!(ws, w::NORMAL | w::NOWRAP | w::PRE_LINE),
-                join_lines: matches!(ws, w::NORMAL | w::NOWRAP),
-                wrap: !matches!(ws, w::NOWRAP | w::PRE),
+                collapse: matches!(kept, w::COLLAPSE | w::PRESERVE_BREAKS),
+                join_lines: matches!(kept, w::COLLAPSE | w::PRESERVE_SPACES),
+                wrap: kw(c.text_wrap_mode()) == kw::text_wrap_mode::WRAP,
             }
         };
         let families = match c.font_family() {

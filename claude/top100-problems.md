@@ -52,6 +52,7 @@ moves everything after it.
 | `ch` and `ex` were half an em whatever the font, and `lh` guessed at a normal line (10bw) | GitHub, Shopify, Centinel (37 pages use `ch`) | `prism-css/src/values.rs` (`Fonts`), `prism-layout/src/text.rs` (`ShaperFonts`) |
 | `border-block` and `border-inline` were unread (10bx) | stripe, github | `prism-css/src/shorthand.rs` (`Split::Sides`), `prism-css/properties.txt` |
 | `contain` was unread, and a flex item with no baseline did not line up by its bottom edge (10by) | github (24 of the pages use it) | `prism-layout/src/{style,tree,layout,flex}.rs`, `prism-paint/src/list.rs` |
+| `text-wrap` was unread, so it could not undo a parent's `white-space: nowrap` (10bz) | shopify, mozilla (48 of the pages use it) | `prism-css/src/shorthand.rs` (`white_space`), `prism-css/properties.txt` |
 
 ## Cascade
 
@@ -157,5 +158,4 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | A subgrid's items counting toward its parent's columns | workers.dev | rows done (10bl) |
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
-| `text-wrap: balance` and `pretty` | | read, lines not balanced |
 | Right-to-left pages get inline sides the wrong way round | | inline sides are read as left and right |

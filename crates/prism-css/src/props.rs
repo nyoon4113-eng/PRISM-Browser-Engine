@@ -45,6 +45,9 @@ pub(crate) enum Split {
     /// `list-style`: a position, a marker type and an image, in any order;
     /// a `none` is the type's or the image's, whichever is not given.
     ListStyle,
+    /// `white-space`: one word for what becomes of spaces and whether
+    /// lines wrap, or the two longhands' words in either order.
+    WhiteSpace,
     /// `text-box`: which ends to trim and to what, in either order;
     /// both ends when only the second is given.
     TextBox,

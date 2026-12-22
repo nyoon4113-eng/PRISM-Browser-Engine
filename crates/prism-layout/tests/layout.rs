@@ -2081,3 +2081,21 @@ fn containment_holds_fixed_boxes() {
     assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
     assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
 }
+
+#[test]
+fn text_wrap_lets_lines_wrap_again() {
+    // Shopify's menus: `white-space: nowrap` on the menu, `text-wrap:
+    // pretty` on the notes in it, which wrap.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:10px}div{width:50px}</style>\
+         <div style='white-space:nowrap'><p id=a style='margin:0;text-wrap:pretty'>aaa bbb</p>\
+         <p id=b style='margin:0'>aaa bbb</p></div>\
+         <div id=c style='text-wrap:nowrap'>aaa bbb</div>\
+         <div style='text-wrap:nowrap'><div id=d style='white-space:normal'>aaa bbb</div></div>\
+         <div id=e style='white-space:pre-line'>a\nb</div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    let heights = ["#a", "#b", "#c", "#d", "#e"].map(height);
+    assert_eq!(heights, [20.0, 10.0, 10.0, 20.0, 20.0]);
+}

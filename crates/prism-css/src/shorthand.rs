@@ -36,6 +36,7 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         }
         Split::Side | Split::Any => any_order(sh.longhands, input)?,
         Split::ListStyle => list_style(sh, input)?,
+        Split::WhiteSpace => white_space(sh, input)?,
         Split::TextBox if input.try_keyword(&["normal"]).is_some() => {
             sh.longhands.iter().map(|p| p.initial().clone()).collect()
         }
@@ -409,6 +410,39 @@ fn end_for(start: &Value) -> Value {
     }
 }
 
+/// The words of `white-space` for a pair of `white-space-collapse` and
+/// `text-wrap-mode`.
+const WHITE_SPACE: [(&str, u8, u8); 5] = {
+    use kw::{text_wrap_mode as wrap, white_space_collapse as collapse};
+    [
+        ("normal", collapse::COLLAPSE, wrap::WRAP),
+        ("nowrap", collapse::COLLAPSE, wrap::NOWRAP),
+        ("pre", collapse::PRESERVE, wrap::NOWRAP),
+        ("pre-wrap", collapse::PRESERVE, wrap::WRAP),
+        ("pre-line", collapse::PRESERVE_BREAKS, wrap::WRAP),
+    ]
+};
+
+fn white_space(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    // `nowrap` is also a word of `text-wrap-mode`, and means the same.
+    let words = WHITE_SPACE.map(|w| w.0);
+    match input.try_keyword(&words) {
+        Some(i) => {
+            let (_, collapse, wrap) = WHITE_SPACE[i as usize];
+            // `nowrap preserve` is the longhands' words again.
+            let more = match collapse == 0 && wrap != 0 {
+                true => sh.longhands[0].info().ty.parse(input),
+                false => None,
+            };
+            Some(vec![
+                more.unwrap_or(Value::Keyword(collapse)),
+                Value::Keyword(wrap),
+            ])
+        }
+        None => any_order(sh.longhands, input),
+    }
+}
+
 /// Joins longhand values (in the order of `sh.longhands`) into the
 /// shorthand's value as CSS text, or `None` if one value cannot say it,
 /// like `border` with different sides. `computed` says whether the
@@ -438,6 +472,16 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             match parts.is_empty() {
                 true => text(0),
                 false => parts.join(" "),
+            }
+        }
+        Split::WhiteSpace => {
+            let found = WHITE_SPACE
+                .iter()
+                .find(|w| (0..2).all(|i| *values[i] == Value::Keyword([w.1, w.2][i])));
+            match found {
+                Some(w) => w.0.to_owned(),
+                None if same_initial(1) => text(0),
+                None => format!("{} {}", text(0), text(1)),
             }
         }
         Split::TextBox => match (same_initial(0), same_initial(1)) {
