@@ -1988,3 +1988,22 @@ fn flexible_tracks_take_no_share_of_a_min_content_size() {
     // A plain `1fr` has an `auto` minimum: its item's longest word.
     assert_eq!(width("1fr 1fr"), 50.0);
 }
+
+#[test]
+fn text_with_no_line_height_keeps_its_baseline() {
+    // Ubuntu's logo rows: `line-height: 0` around inline blocks with
+    // negative margins. The letters of the text inside still give the
+    // block a baseline, 0.3em below the middle of its empty line.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:0}\
+         b{display:block;height:60px;width:30px}</style>\
+         <div id=a><span style='display:inline-block;margin:-16px 0'><b>x</b></span></div>\
+         <div id=b><span style='display:inline-block;margin:-16px 0'>\
+         <b style='font-size:0'>x</b></span></div>",
+        false,
+    );
+    // From the line's middle, where the block starts, to its bottom margin.
+    assert_eq!(rect(&dom, &page, "#a")[3], 44.0);
+    // Text of no size gives none, so both margins pull.
+    assert_eq!(rect(&dom, &page, "#b")[3], 28.0);
+}

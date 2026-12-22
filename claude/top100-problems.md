@@ -89,6 +89,7 @@ moves everything after it.
 | `repeat(auto-fit, minmax(0, 1fr))` made one column; and the gaps of collapsed tracks still took room (10bl) | Telekom, YouTube | `prism-layout/src/grid.rs` (`auto_repeat`, `size_tracks`) |
 | Flexible grid tracks took their items' widths into the grid's min-content size; they take nothing (10bp) | amazonaws; 277 of the 10,000 random pages | `prism-layout/src/grid.rs` (`size_tracks`) |
 | A size container (`container-type`) was as wide as its content; its content must count for nothing (10bp) | amazonaws, Sentry | `prism-layout/src/layout.rs` (`size_container`) |
+| Text with `line-height: 0` was taken for an empty line, with no baseline (10br) | Ubuntu, Amazon Video | `prism-layout/src/inline.rs` (`finish`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

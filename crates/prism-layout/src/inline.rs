@@ -839,7 +839,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let baseline = lines.lines.first().map_or(f32::NAN, |l| l.y + l.baseline);
     let last_baseline = lines.lines.last().map_or(f32::NAN, |l| l.y + l.baseline);
-    let empty = lines.lines.iter().all(|l| l.h == 0.0);
+    // Lines with nothing on them count for nothing; text with no line height
+    // is still there, and has a baseline, unless its font has no size.
+    let bare = |l: &Line| {
+        let frags = &lines.frags[l.frags.start as usize..l.frags.end as usize];
+        l.h == 0.0
+            && !frags
+                .iter()
+                .any(|f| f.h > 0.0 && matches!(f.kind, FragKind::Text { .. }))
+    };
+    let empty = lines.lines.iter().all(bare);
     let height = definite_height(cx, v, b);
     let no_height = (out.fixed_h.is_nan() && height.is_none()) || height == Some(0.0);
     let through = empty
