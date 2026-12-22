@@ -323,6 +323,18 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
                 chunk += piece.width;
                 line += piece.width;
                 hang = piece.space;
+                if cx.style(p.run_box[piece.run as usize]).break_min {
+                    // Any letter may end the line, so the widest one is all
+                    // the room it needs.
+                    let glyphs = &p.shaped.glyphs;
+                    let glyphs = &glyphs[piece.glyphs.start as usize..piece.glyphs.end as usize];
+                    let letters = glyphs.chunk_by(|a, b| a.cluster == b.cluster);
+                    let widest = letters
+                        .map(|l| l.iter().map(|g| g.advance).sum())
+                        .fold(0.0, f32::max);
+                    min = min.max(chunk - piece.width).max(widest);
+                    chunk = 0.0;
+                }
                 match piece_break(cx, p, i) {
                     Break::No => {}
                     Break::Allowed => {
@@ -620,8 +632,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             Seg::Block(_) => force = true,
         }
         i += 1;
-        let visible = line_w - items.last().map_or(0.0, |it| it.hang);
-        if visible > avail + 0.01 && !force {
+        // Lines end until what is left fits: a long word moved to a line of
+        // its own may still be too wide for it.
+        let whole = matches!(seg, Seg::Break(_) | Seg::Block(_));
+        while !whole && line_w - items.last().map_or(0.0, |it| it.hang) > avail + 0.01 {
             match last_break(cx, p, &items, s.space.wrap) {
                 Some(at) => {
                     // Break at the last chance; the rest starts the next line.
@@ -675,6 +689,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                     if cut_any {
                         continue;
                     }
+                    break;
                 }
             }
         }

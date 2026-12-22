@@ -78,6 +78,8 @@ moves everything after it.
 | A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc, Chrome's behavior) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
 | `grid-template-columns: subgrid` was not read; items of a subgrid stacked in one column (10bf) | workers.dev (23 pages use `subgrid`) | `prism-css/src/grid.rs`, `prism-layout/src/grid.rs` (`subgrid`) |
 | `-webkit-line-clamp` counted only the box's own lines, not those of blocks inside it (10bg) | Unity (`<div class="line-clamp-4"><div><p>`) | `prism-layout/src/block.rs` (`cut_lines`) |
+| A long last word, moved to a line of its own, was not broken by `overflow-wrap`; nor was a word ending in a kept newline (10bh) | T-Online, NIST, Guardian | `prism-layout/src/inline.rs` (`finish`) |
+| `overflow-wrap: anywhere` and `word-break: break-word` did not make the min-content width one letter wide (10bh) | Telekom, Shopify | `inline.rs` (`intrinsic`), `style.rs` (`break_min`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

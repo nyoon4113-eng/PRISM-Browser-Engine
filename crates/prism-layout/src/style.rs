@@ -462,6 +462,9 @@ pub struct BoxStyle {
     /// `overflow-wrap: anywhere` or `break-word`, or `word-break:
     /// break-word`: a word too long for its line may break anywhere.
     pub break_anywhere: bool,
+    /// Those breaks count toward its min-content width too: not for
+    /// `overflow-wrap: break-word` (CSS Text 3, section 5.4).
+    pub break_min: bool,
     /// `word-break: break-all`.
     pub break_all: bool,
     /// `word-break: keep-all`.
@@ -772,6 +775,8 @@ impl BoxStyle {
             // breaks nowhere, whatever `word-break` and `overflow-wrap` say.
             break_anywhere: space.wrap
                 && (ow != kw::overflow_wrap::NORMAL || wb == kw::word_break::BREAK_WORD),
+            break_min: space.wrap
+                && (ow == kw::overflow_wrap::ANYWHERE || wb == kw::word_break::BREAK_WORD),
             break_all: space.wrap && wb == kw::word_break::BREAK_ALL,
             keep_all: wb == kw::word_break::KEEP_ALL,
             list_style_type: kw(c.list_style_type()),

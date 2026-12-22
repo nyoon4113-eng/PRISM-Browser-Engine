@@ -1748,3 +1748,33 @@ fn a_line_clamp_counts_lines_through_nested_blocks() {
     assert_eq!(rect(&dom, &page, "#a3")[1..], [49.0, 800.0, 10.0]);
     assert_eq!(rect(&dom, &page, "#b")[3], 50.0);
 }
+
+#[test]
+fn a_long_last_word_on_its_own_line_still_breaks() {
+    // "aa" ends the first line; the 7-letter word after it is too long for
+    // the next one as well. It used to stay whole when nothing followed it.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:50px;overflow-wrap:break-word'>aa bbbbbbb</div>\
+             <div id=b style='width:50px;white-space:pre-wrap'>aaa bbb\nc</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 30.0);
+    // A word that ends in a kept newline wraps like any other.
+    assert_eq!(rect(&dom, &page, "#b")[3], 30.0);
+}
+
+#[test]
+fn breaking_anywhere_makes_min_content_one_letter_wide() {
+    // CSS Text 3 section 5.4: `anywhere` (and `word-break: break-word`)
+    // breaks count toward the min-content width; `break-word` ones do not.
+    let width = |wrap: &str| {
+        let html = format!("{BASE}<div id=a style='width:min-content;{wrap}'>aaaa bb</div>");
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")[2]
+    };
+    assert_eq!(width("overflow-wrap:anywhere"), 10.0);
+    assert_eq!(width("word-break:break-word"), 10.0);
+    assert_eq!(width("overflow-wrap:break-word"), 40.0);
+}
