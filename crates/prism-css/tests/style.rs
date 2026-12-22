@@ -1141,9 +1141,9 @@ fn small_large_dynamic_and_container_units_are_viewport_units() {
     assert_eq!(get(&dom, &styler, "a", "max-width"), "100px");
     assert_eq!(get(&dom, &styler, "b", "height"), "428px");
     assert_eq!(get(&dom, &styler, "b", "width"), "50px");
-    // `lh` is a line height, not a viewport unit: 1.15 times the font size
-    // when it is `normal`.
-    assert_eq!(get(&dom, &styler, "b", "margin-top"), "36.8px");
+    // `lh` is a line height, not a viewport unit. A `normal` one is the
+    // font's: 18px at 16px, as in Times, when the styler has no fonts.
+    assert_eq!(get(&dom, &styler, "b", "margin-top"), "36px");
 }
 
 #[test]
