@@ -31,7 +31,7 @@ fn run_warm(src: &str, ray: bool, fuel: u64, warm_up: u32) -> (String, u64) {
 /// Did Ray run? Ray makes machine code only on x86-64 Linux; elsewhere
 /// every script runs in Glow, and these tests only check the output.
 fn ran(runs: u64) -> bool {
-    runs > 0 || !cfg!(all(target_arch = "x86_64", target_os = "linux"))
+    runs > 0 || !cfg!(all(feature = "jit", target_arch = "x86_64", target_os = "linux"))
 }
 
 /// Ray on and off print the same; returns the output.

@@ -6,6 +6,13 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["jit"]
+# Ray and Focus, which write machine code at run time (x86-64 Linux and
+# Windows only). Without it every function runs in Glow, for hosts that
+# must not make code at run time.
+jit = []
+
 [[bench]]
 name = "glow"
 harness = false

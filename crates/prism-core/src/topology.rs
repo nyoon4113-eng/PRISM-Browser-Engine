@@ -38,12 +38,18 @@ pub struct Core {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
     pub cores: Vec<Core>,
+    /// Whether the router may start worker threads. Without them every
+    /// beam runs on the thread that waits for it.
+    pub threads: bool,
 }
 
 impl Topology {
     /// Reads the real cores. On Windows this finds P-cores and E-cores;
     /// elsewhere every core counts as a P-core.
     pub fn detect() -> Self {
+        if !cfg!(feature = "threads") {
+            return Self::one_thread();
+        }
         let found = from_cpu_sets(&platform::cpu_sets());
         if found.cores.is_empty() {
             let n = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -61,6 +67,17 @@ impl Topology {
         });
         Self {
             cores: cores.collect(),
+            threads: true,
+        }
+    }
+
+    /// One core and no worker threads: every beam runs on the thread that
+    /// waits for it. For hosts with no threads (like WebAssembly), or with
+    /// a thread pool of their own.
+    pub fn one_thread() -> Self {
+        Self {
+            threads: false,
+            ..Self::with_classes(&[CoreClass::Performance])
         }
     }
 }
@@ -106,6 +123,7 @@ fn from_cpu_sets(bytes: &[u8]) -> Topology {
     });
     Topology {
         cores: cores.collect(),
+        threads: true,
     }
 }
 

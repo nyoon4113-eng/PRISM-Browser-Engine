@@ -395,6 +395,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether this is `display: none`, so nothing below it shows and
+    /// nothing below it is styled.
+    pub fn hides_subtree(&self) -> bool {
+        *self.get(Prop::Display) == Value::Keyword(kw::display::NONE)
+    }
+
     /// Whether children of this box are flex or grid items, which are
     /// always block-level.
     fn lays_out_items(&self) -> bool {

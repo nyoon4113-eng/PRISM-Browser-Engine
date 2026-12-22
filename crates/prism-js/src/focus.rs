@@ -143,7 +143,7 @@ fn dst(i: &Inst) -> Option<i64> {
 fn build(vm: &Engine, f: &Func, busy: &mut Vec<*const Func>) -> Option<Focus> {
     use Op::*;
     let (params, consts) = (f.params as usize, f.consts.len());
-    if !cfg!(all(target_arch = "x86_64", target_os = "linux"))
+    if !cfg!(all(feature = "jit", target_arch = "x86_64", target_os = "linux"))
         || params > MAX_PARAMS
         || !f.handlers.is_empty()
     {

@@ -828,9 +828,11 @@ fn editing_a_style_element_restyles_the_page() {
     assert_eq!(get(&dom, &styler, "p", "width"), "2px");
     dom.take_changes();
 
-    // A class on the `<style>` element leaves its sheet as it was.
+    // A class on the `<style>` element leaves its sheet as it was, and
+    // the element is inside `<head>`, which is `display: none`, so
+    // nothing is styled at all.
     dom.set_attr(by_id(&dom, "css"), "class", "x");
-    assert_eq!(styler.restyle(&mut dom).styled, 1);
+    assert_eq!(styler.restyle(&mut dom).styled, 0);
     // A sheet for print only takes its rules away.
     dom.set_attr(by_id(&dom, "css"), "media", "print");
     styler.restyle(&mut dom);
@@ -1254,5 +1256,44 @@ fn clip_path_shapes_are_read_by_their_grammar() {
         ("rect(0 1% auto)", "none"),
     ] {
         assert_eq!(read(given), computed, "{given}");
+    }
+}
+
+#[test]
+fn nothing_inside_display_none_is_styled() {
+    let html = "<style>.off { display: none } b { color: red }</style>\
+                <div id=box class=off><p id=in>a <b id=deep>b</b></p></div><p id=out>c</p>";
+    for beams in [false, true] {
+        let mut dom = Dom::from_html(html);
+        let mut styler = Styler::new(beams);
+        styler.style_page(&mut dom);
+        let (b, inner, deep) = (by_id(&dom, "box"), by_id(&dom, "in"), by_id(&dom, "deep"));
+        assert_eq!(get(&dom, &styler, "box", "display"), "none");
+        assert_eq!(get(&dom, &styler, "out", "display"), "block");
+        assert!(dom.descendants(b).all(|n| dom.style(n).is_none()));
+        // Asked for, as by `getComputedStyle`, it is worked out then.
+        assert_eq!(get(&dom, &styler, "in", "display"), "block");
+        assert_eq!(get(&dom, &styler, "deep", "color"), "rgb(255, 0, 0)");
+        assert!(dom.style(inner).is_none());
+
+        // Shown: the whole subtree is styled.
+        dom.take_changes();
+        dom.set_attr(b, "class", "on");
+        styler.restyle(&mut dom);
+        assert_eq!(get(&dom, &styler, "in", "display"), "block");
+        assert_eq!(get(&dom, &styler, "deep", "color"), "rgb(255, 0, 0)");
+        assert!(dom.descendants(b).all(|n| dom.style(n).is_some()));
+
+        // Hidden again: no old style stays behind below it.
+        dom.take_changes();
+        dom.set_attr(b, "class", "off");
+        styler.restyle(&mut dom);
+        assert!(dom.descendants(b).all(|n| dom.style(n).is_none()));
+
+        // A change inside it stays unstyled.
+        dom.take_changes();
+        dom.set_attr(deep, "class", "x");
+        assert_eq!(styler.restyle(&mut dom).styled, 0);
+        assert!(dom.style(deep).is_none());
     }
 }

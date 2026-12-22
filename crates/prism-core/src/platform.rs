@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Windows calls the router and Calibrate need. On other systems the
-//! router's calls do nothing, and [`power`] reads what Linux offers.
+//! The Windows calls the router and Calibrate need. On other systems, or
+//! without the `windows-tuning` feature, the router's calls do nothing,
+//! and [`power`] reads what Linux offers.
 
 pub use imp::{cpu_sets, pin, power, set_eco};
 
@@ -15,7 +16,7 @@ pub struct Power {
     pub idle: Option<std::time::Duration>,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "windows-tuning"))]
 mod imp {
     use std::ffi::c_void;
     use std::ptr::null_mut;
@@ -147,7 +148,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, feature = "windows-tuning")))]
 mod imp {
     pub fn cpu_sets() -> Vec<u8> {
         Vec::new()
