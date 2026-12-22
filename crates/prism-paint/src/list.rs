@@ -9,7 +9,9 @@ use crate::color::{Rgba, rgba};
 use crate::motion::{self, Matrix, Motion, union};
 use prism_css::{Value, kw};
 use prism_dom::Dom;
-use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
+use prism_layout::{
+    ABS, BoxData, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped,
+};
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
@@ -111,6 +113,7 @@ impl DisplayList {
                 ..DisplayList::default()
             },
             canvas_from: NONE,
+            lined: lined(page),
         };
         if page.boxes.is_empty() {
             return b.list;
@@ -296,6 +299,9 @@ struct Builder<'a> {
     /// The box whose background became the canvas's, so it is not painted
     /// again.
     canvas_from: u32,
+    /// For each box, the nearest of it and the boxes above that may draw a
+    /// line under, over or through its text, or [`NONE`].
+    lined: Vec<u32>,
 }
 
 impl Builder<'_> {
@@ -405,7 +411,7 @@ impl Builder<'_> {
             return None;
         }
         let o = &self.page.out[b as usize];
-        let at = |i: usize| along(&sides[i], if i % 2 == 0 { o.h } else { o.w });
+        let at = |i: usize| along(&sides[i], if i.is_multiple_of(2) { o.h } else { o.w });
         let [top, right, bottom, left] = [at(0), at(1), at(2), at(3)];
         Some([
             o.page[0] + left,
@@ -682,7 +688,7 @@ impl Builder<'_> {
     fn decorations(&self, b: u32, t: &Text, w: f32, out: &mut Vec<Item>) {
         use kw::text_decoration_line::{LINE_THROUGH, OVERLINE, UNDERLINE};
         let boxes = &self.page.boxes;
-        let mut up = b;
+        let mut up = self.lined[b as usize];
         let mut seen = std::ptr::null();
         while up != NONE && up != 0 {
             let d = boxes.get(up);
@@ -712,13 +718,37 @@ impl Builder<'_> {
                     }
                 }
             }
-            let atomic = d.is_inline_level() && !matches!(d.kind, Kind::Inline | Kind::Text);
-            if d.has(ABS | FLOAT) || atomic {
+            if keeps_lines(d) {
                 break;
             }
             up = d.parent;
         }
     }
+}
+
+/// Whether a box does not get the lines of the boxes above it.
+fn keeps_lines(d: &BoxData) -> bool {
+    d.has(ABS | FLOAT) || d.is_inline_level() && !matches!(d.kind, Kind::Inline | Kind::Text)
+}
+
+/// [`Builder::lined`], worked out once from the top down, so that each piece
+/// of text need not look through all the boxes above it.
+fn lined(page: &Page) -> Vec<u32> {
+    let mut lined: Vec<u32> = Vec::with_capacity(page.boxes.len());
+    for b in 0..page.boxes.len() as u32 {
+        let d = page.boxes.get(b);
+        lined.push(if b == 0 {
+            NONE
+        } else if keyword(d.style.css.text_decoration_line()) != 0 {
+            b
+        } else if keeps_lines(d) || d.parent == NONE {
+            NONE
+        } else {
+            // A parent that comes later is not worked out yet: look there.
+            lined.get(d.parent as usize).copied().unwrap_or(d.parent)
+        });
+    }
+    lined
 }
 
 /// A text fragment being painted.

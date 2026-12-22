@@ -597,3 +597,26 @@ fn perspective_sizes_boxes_by_their_depth() {
     assert_eq!(rect("translateZ(20px)")[2], 60.0);
     assert_eq!(rect("translateZ(20px) perspective(100px)")[2], 60.0);
 }
+
+#[test]
+fn text_takes_the_lines_of_the_boxes_around_it() {
+    // How many lines are drawn, each one a fill under `x`.
+    let lines = |inside: &str| {
+        let p = Painted::new(&format!("{BASE}<div style='color:green'>{inside}</div>"));
+        p.fills(GREEN).len()
+    };
+    assert_eq!(lines("x"), 0);
+    assert_eq!(lines("<u><b><i>x</i></b></u>"), 1);
+    assert_eq!(lines("<u><b><s>x</s></b></u>"), 2);
+    assert_eq!(lines("<u><p><i>x</i></p></u>"), 1);
+    // Boxes out of the flow, and inline blocks, are not underlined.
+    assert_eq!(lines("<u><b style='float:left'>x</b></u>"), 0);
+    assert_eq!(
+        lines("<u><b style='display:inline-block'><i>x</i></b></u>"),
+        0
+    );
+    assert_eq!(
+        lines("<u><b style='display:inline-block'><s>x</s></b></u>"),
+        1
+    );
+}
