@@ -23,6 +23,7 @@ use crate::style::{BoxStyle, Size};
 use crate::text::Shaper;
 use crate::tree::{
     ABS, Boxes, CHECK, CONTAINED, FIELD, FLOAT, IFC, Kind, NO_RATIO, NONE, RATIO_ONLY, TEXT_SIZED,
+    UNLOADED,
 };
 use crate::{block, flex, grid, inline, table, vertical};
 use prism_core::Map;
@@ -419,6 +420,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 top + (lh - (m.ascent + m.descent)) / 2.0 + m.ascent
             } else if d.has(CHECK) {
                 h
+            } else if d.has(UNLOADED) && d.style.height == Size::Auto {
+                // The bottom of the icon that Chrome puts in it.
+                out.content_y() + d.natural[1]
             } else {
                 f32::NAN
             };
@@ -787,8 +791,14 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
         Some((r, _)) => (Some(r), [0.0; 2]),
         None => (natural, [0.0; 2]),
     };
-    let to_h = |w: f32, r: f32| ((w + ox) / r - oy).max(0.0);
-    let to_w = |h: f32, r: f32| ((h + oy) * r - ox).max(0.0);
+    // An unloaded image keeps room for its icon, unless the other side is
+    // too short to show it.
+    let least = |side: f32| match d.has(UNLOADED) && side >= nw {
+        true => nw,
+        false => 0.0,
+    };
+    let to_h = |w: f32, r: f32| ((w + ox) / r - oy).max(least(w));
+    let to_w = |h: f32, r: f32| ((h + oy) * r - ox).max(least(h));
     // What `stretch` gives on each axis: the containing block less the
     // box's margins, borders and padding (none if the block is not sized).
     let m = sides(cx, b, cbw)
@@ -942,7 +952,7 @@ pub fn contribution(cx: &Cx, v: &View, b: u32, max: bool) -> f32 {
     // A replaced box, like an image, takes a percentage `width` or
     // `max-width` as a percentage of zero when asking for its least room,
     // so `max-width: 100%` lets it shrink (CSS Sizing 3, section 5.2.2).
-    let zero_pct = !max && cx.kind(b) == Kind::Replaced;
+    let zero_pct = !max && cx.kind(b) == Kind::Replaced && !cx.has(b, UNLOADED);
     let content = match s.width {
         Size::Lp(lp) if !lp.has_pct() || zero_pct => {
             if s.border_box {

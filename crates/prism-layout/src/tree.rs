@@ -85,6 +85,11 @@ pub const RATIO_ONLY: u16 = 4096;
 /// sizes (zero for `none`); what is inside is still laid out, as Chrome
 /// does when a page asks where it is.
 pub const CONTAINED: u16 = 8192;
+/// An image that did not load, with no `alt` text and a set size. Chrome
+/// lays out a box holding its 20px icon in its place, so a side that comes
+/// from the ratio is never shorter than that, and a percentage does not
+/// let it shrink as it does a loaded image.
+pub const UNLOADED: u16 = 16384;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -661,7 +666,7 @@ impl Builder<'_> {
             // not known) is Chrome's 20px, with no ratio between the two.
             let b = self.add(Kind::Replaced, Some(node), style, parent);
             self.boxes.list[b as usize].natural = [20.0; 2];
-            self.boxes.list[b as usize].flags |= NO_RATIO;
+            self.boxes.list[b as usize].flags |= NO_RATIO | UNLOADED;
             self.flag_out_of_flow(b);
             return;
         }

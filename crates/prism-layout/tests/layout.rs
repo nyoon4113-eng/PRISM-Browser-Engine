@@ -1778,3 +1778,28 @@ fn breaking_anywhere_makes_min_content_one_letter_wide() {
     assert_eq!(width("word-break:break-word"), 10.0);
     assert_eq!(width("overflow-wrap:break-word"), 40.0);
 }
+
+#[test]
+fn a_percentage_does_not_shrink_an_unloaded_image() {
+    // wordpress.org's showcase: `max-width: 100%` images 2660px wide by
+    // their attributes, in a column of items that shrink to fit. A loaded
+    // image lets its item shrink to the column; Chrome lays out an
+    // unloaded one as a box of that width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>img{{max-width:100%;height:auto;display:block}}\
+             .c{{display:flex;flex-direction:column;align-items:flex-start;width:300px}}</style>\
+             <div class=c><div id=a><img src=x.png alt='' width=900 height=90></div></div>\
+             <div class=c><div id=b><img data-w=900 data-h=90 alt='' width=900 height=90></div></div>\
+             <img id=c src=x.png alt='' width=900 height=9>\
+             <div id=d>x<img src=x.png alt='' width=90 height=50 style='display:inline'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [900.0, 90.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [300.0, 30.0]);
+    // Its ratio makes it no shorter than the icon, and in a line its
+    // baseline is the icon's bottom, 20px down.
+    assert_eq!(rect(&dom, &page, "#c")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#d")[3], 50.0);
+}

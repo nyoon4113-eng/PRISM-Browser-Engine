@@ -93,6 +93,7 @@ context; percentages of sizes that are not known.
 | A video or frame with nothing loaded kept a 2:1 ratio; Chrome gives it none (10w) | Zoom | `tree.rs`, `layout.rs` |
 | An `<svg>` with a `viewBox` and no size had no ratio (10x) | Intuit | `tree.rs`, `flex.rs` |
 | An unloaded image with `alt=""` and an `auto` side took 150px; Chrome makes it 20px (10av) | bit.ly, Intuit, SharePoint | `tree.rs` (`unloaded_image`) |
+| `max-width: 100%` let an unloaded image shrink its container, as a loaded one does; Chrome keeps its set width, no side shorter than the 20px icon, and the icon's bottom as its baseline (10bi, Chrome's behavior) | wordpress.org, duckdns | `tree.rs` (`UNLOADED`), `layout.rs` |
 
 **Watch for:** Chrome loaded few images in the saved pages, so an image's size usually comes from
 CSS or the unloaded-image rules, not its file.
