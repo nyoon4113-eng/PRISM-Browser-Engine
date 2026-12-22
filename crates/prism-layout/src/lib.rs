@@ -145,8 +145,8 @@ fn containers(dom: &Dom, styler: &Styler, page: &Page) -> Vec<(NodeId, Container
 }
 
 /// Adds to `shown` the elements with `content-visibility: auto` that
-/// `page` sized as if empty but put within half a window of the window,
-/// the margin Chrome looks at; says whether it added any.
+/// `page` sized as if empty but put within one and a half windows of the
+/// window, the margin Chrome looks at; says whether it added any.
 fn near_window(page: &Page, shown: &mut prism_core::Set<NodeId>) -> bool {
     let [w, h] = page.viewport;
     let mut added = false;
@@ -161,7 +161,7 @@ fn near_window(page: &Page, shown: &mut prism_core::Set<NodeId>) -> bool {
         let Some([x, y, bw, bh]) = page.rect(node) else {
             continue;
         };
-        let near = x < 1.5 * w && x + bw > -0.5 * w && y < 1.5 * h && y + bh > -0.5 * h;
+        let near = x <= 2.5 * w && x + bw >= -1.5 * w && y <= 2.5 * h && y + bh >= -1.5 * h;
         if near && shown.insert(node) {
             added = true;
         }
@@ -354,7 +354,7 @@ impl Layout {
     ///
     /// As in Chrome, every box with `content-visibility: auto` starts off
     /// screen, sized as if empty; those that this layout puts near the
-    /// window (within half its size of it) are shown, and the page is laid
+    /// window (within 1.5 times its size) are shown, and the page is laid
     /// out once more with them at their full size.
     pub fn layout(&mut self, dom: &Dom, styler: &Styler, viewport: [f32; 2]) -> (Page, Report) {
         let mut shown = prism_core::Set::default();

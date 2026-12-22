@@ -80,6 +80,7 @@ moves everything after it.
 | `-webkit-line-clamp` counted only the box's own lines, not those of blocks inside it (10bg) | Unity (`<div class="line-clamp-4"><div><p>`) | `prism-layout/src/block.rs` (`cut_lines`) |
 | A long last word, moved to a line of its own, was not broken by `overflow-wrap`; nor was a word ending in a kept newline (10bh) | T-Online, NIST, Guardian | `prism-layout/src/inline.rs` (`finish`) |
 | `overflow-wrap: anywhere` and `word-break: break-word` did not make the min-content width one letter wide (10bh) | Telekom, Shopify | `inline.rs` (`intrinsic`), `style.rs` (`break_min`) |
+| `content-visibility: auto` boxes were shown only within half a window of the window; Chrome looks one and a half windows past it (10bj) | Telekom (20 pages use it) | `prism-layout/src/lib.rs` (`near_window`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

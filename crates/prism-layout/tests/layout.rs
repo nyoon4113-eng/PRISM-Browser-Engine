@@ -1803,3 +1803,17 @@ fn a_percentage_does_not_shrink_an_unloaded_image() {
     assert_eq!(rect(&dom, &page, "#c")[3], 20.0);
     assert_eq!(rect(&dom, &page, "#d")[3], 50.0);
 }
+
+#[test]
+fn content_visibility_auto_shows_boxes_within_one_and_a_half_windows() {
+    // Chrome looks 150% of the window past each of its edges: in this
+    // 600px-tall window, to 1500px.
+    let part = "<div style='position:absolute;top:";
+    let html = format!(
+        "{BASE}{part}1450px'><div id=a style='content-visibility:auto'>a</div></div>\
+         {part}1550px'><div id=b style='content-visibility:auto'>b</div></div>"
+    );
+    let (dom, page) = lay_out(&html, false);
+    assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
+}
