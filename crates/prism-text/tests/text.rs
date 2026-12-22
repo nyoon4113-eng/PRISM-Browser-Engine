@@ -201,3 +201,36 @@ fn spaces_and_digits_come_from_the_first_listed_font_that_has_them() {
     assert!(family_at(&shaped, 2).to_lowercase().contains("emoji"));
     assert!(family_at(&shaped, 3).to_lowercase().contains("emoji"));
 }
+
+#[test]
+fn a_space_sits_closer_to_some_letters() {
+    // Arial (and Liberation Sans, made to its sizes) kerns a space before
+    // A, T and Y. Words are shaped alone, but this must not be lost, in
+    // one box or across two.
+    let run = |range| Run {
+        range,
+        font: Font {
+            families: Arc::from([Family::Named("Arial".into())]),
+            ..font(100.0)
+        },
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaper = TextShaper::default();
+    let width = |text: &str, runs: &[Run]| -> f32 {
+        let shaped = shaper.shape(text, runs, false);
+        shaped.pieces.iter().map(|p| p.width).sum()
+    };
+    let family = family_at(&shaper.shape("A", &[run(0..1)], false), 0);
+    if !family.contains("arial") && !family.contains("liberation sans") {
+        return; // A computer without either.
+    }
+    let apart = width("a ", &[run(0..2)]) + width("A", &[run(0..1)]);
+    let one = width("a A", &[run(0..3)]);
+    assert!((apart - one - 5.5).abs() < 0.2, "{apart} and {one}");
+    assert_eq!(width("a A", &[run(0..2), run(2..3)]), one);
+    let plain = width("a ", &[run(0..2)]) + width("b", &[run(0..1)]);
+    assert_eq!(width("a b", &[run(0..3)]), plain);
+}

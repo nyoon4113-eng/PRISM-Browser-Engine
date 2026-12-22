@@ -91,6 +91,7 @@ moves everything after it.
 | Flexible grid tracks took their items' widths into the grid's min-content size; they take nothing (10bp) | amazonaws; 277 of the 10,000 random pages | `prism-layout/src/grid.rs` (`size_tracks`) |
 | A size container (`container-type`) was as wide as its content; its content must count for nothing (10bp) | amazonaws, Sentry | `prism-layout/src/layout.rs` (`size_container`) |
 | Text with `line-height: 0` was taken for an empty line, with no baseline (10br) | Ubuntu, Amazon Video | `prism-layout/src/inline.rs` (`finish`) |
+| Kerning between a space and the next word was lost, so Arial text with " A", " T" or " Y" ran up to 0.055em wide at each (10bu) | Apple; any page in Arial or Helvetica | `prism-text/src/shape.rs` (`space_kern`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting

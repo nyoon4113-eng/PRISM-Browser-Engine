@@ -16,6 +16,7 @@ use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 /// A shaping plan, with the direction, script and ligature setting it is for.
@@ -37,6 +38,9 @@ pub(crate) struct Face {
     /// Which ASCII letters it has, one bit each, so the common case needs
     /// no lookup in the font's tables.
     ascii: u128,
+    /// How much nearer a space brings the ASCII letter after it, in font
+    /// units; `i32::MIN` until it is asked for (see [`Face::space_kern`]).
+    space_kerns: [AtomicI32; 128],
     /// Shaping plans made so far: which of the font's lookups apply to a
     /// direction and script. Making one reads the font's tables, so they
     /// are kept, as HarfBuzz's plan cache does.
@@ -72,8 +76,26 @@ impl Face {
             scale,
             space,
             ascii,
+            space_kerns: std::array::from_fn(|_| AtomicI32::new(i32::MIN)),
             plans: Mutex::default(),
         })
+    }
+
+    /// What kerning adds to the advance of a space before `next`, in font
+    /// units: Arial's letters A, T and Y sit closer to one. Words are
+    /// shaped alone, so this is all of the next word that one can feel.
+    pub fn space_kern(&self, next: char, work_out: impl FnOnce(&Face) -> i32) -> i32 {
+        let Some(kept) = self.space_kerns.get(next as usize) else {
+            return 0;
+        };
+        match kept.load(Relaxed) {
+            i32::MIN => {
+                let kern = work_out(self);
+                kept.store(kern, Relaxed);
+                kern
+            }
+            kern => kern,
+        }
     }
 
     /// The plan for shaping text in `direction` and `script`, with
