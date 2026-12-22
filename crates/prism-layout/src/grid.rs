@@ -710,6 +710,10 @@ struct Ask {
     /// Its min-content and max-content contributions.
     min: f32,
     max: f32,
+    /// It scrolls along the axis and its minimum is `auto`: under a
+    /// min-content constraint it asks only its minimum contribution, as
+    /// in Chrome.
+    scrolls: bool,
 }
 
 /// What each item asks of the columns it spans. `base` is the width
@@ -725,9 +729,16 @@ fn col_asks(cx: &Cx, v: &View, areas: &[Area], defs: &[Def], gap: f32, base: f32
                 least: least(cx, a.item, 0, min, room_of(defs, a.col, a.cols, gap, base)),
                 min,
                 max: contribution(cx, v, a.item, true),
+                scrolls: scrolls_with_auto_min(cx, a.item, 0),
             }
         })
         .collect()
+}
+
+fn scrolls_with_auto_min(cx: &Cx, item: u32, axis: usize) -> bool {
+    let s = cx.style(item);
+    let min = [s.min_width, s.min_height][axis];
+    s.scrolls[axis] && min == Size::Auto
 }
 
 /// What the tracks `at..at + span` allow an item's automatic minimum: the
@@ -856,6 +867,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                 match room {
                     _ if !auto => min_ask,
                     Room::Definite(_) => a.least,
+                    // A box that scrolls asks no more than its minimum
+                    // contribution of a min-content size.
+                    Room::MinContent if a.scrolls => a.least,
                     // Under a content constraint, the item's content size
                     // held to a fixed most, but never below its minimum
                     // contribution.
@@ -1349,6 +1363,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32) {
                 least: least(cx, a.item, 1, h, room),
                 min: h,
                 max: h,
+                scrolls: scrolls_with_auto_min(cx, a.item, 1),
             }
         })
         .collect();

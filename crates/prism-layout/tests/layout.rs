@@ -1682,3 +1682,24 @@ fn an_absolute_block_after_text_starts_below_its_line() {
     assert_eq!(rect(&dom, &page, "#a")[0], 0.0);
     assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
 }
+
+#[test]
+fn a_scrolling_grid_item_asks_nothing_of_a_min_content_size() {
+    // T-Online's hero slider: a grid whose item hides its overflow holds a
+    // row of full-width slides. Chrome gives such an item no min-content
+    // contribution, so the slider takes its column's width, not the
+    // slides' widths added up.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:min-content'><div style='display:grid'>\
+             <div style='overflow:hidden'>xxxxxxxx</div></div></div>\
+             <div style='display:grid;width:100px'><div id=b><div style='display:grid'>\
+             <div style='overflow:hidden'><div style='display:flex'>\
+             <div style='flex:0 0 100%'>xxxxxxxx</div><div style='flex:0 0 100%'>xxxxxxxx</div>\
+             </div></div></div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 0.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 100.0);
+}

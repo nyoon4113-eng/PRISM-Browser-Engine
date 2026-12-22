@@ -69,6 +69,7 @@ moves everything after it.
 | The body's `overflow` clipped the body and stopped its margins collapsing; browsers give it to the window (10ax) | Wikipedia | `prism-layout/src/tree.rs` |
 | A `<wbr>` was an empty box, not a place to break a line (10az) | T-Online, Ubuntu, hCaptcha | `tree.rs` |
 | An absolute block after text or a button was placed in the line, not below it (10bb) | NIST | `inline.rs` (static position), `prism-css/src/style.rs` (`was_inline`) |
+| A grid item with `overflow: hidden` gave its whole content's min-content width to the grid's min-content size; Chrome gives it none (10bc) | T-Online's slider | `prism-layout/src/grid.rs` (`size_tracks`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
