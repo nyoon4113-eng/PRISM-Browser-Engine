@@ -66,3 +66,9 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
         .filter(|&n| dom.kind(n) == NodeKind::Element && list.iter().any(|s| s.matches(n, dom)))
         .collect()
 }
+
+/// Whether a media query list, like a `<source>`'s `media`, holds for a
+/// window `width` by `height` pixels.
+pub fn media_query_holds(text: &str, [width, height]: [f32; 2]) -> bool {
+    media::media_holds(text, media::Window { width, height })
+}

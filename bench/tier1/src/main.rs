@@ -23,6 +23,8 @@
 //! from Chrome when `BOXES` is set, so the two files show where PRISM's
 //! page first runs taller or shorter than Chrome's.
 
+mod pictures;
+
 use prism_css::Styler;
 use prism_dom::{Dom, NodeKind};
 use prism_layout::{Layout, Page};
@@ -161,6 +163,7 @@ fn main() {
         // their containers' sizes.
         let mut layout = Layout::new(false);
         layout.set_shaper(Arc::new(TextShaper::new(fonts.clone())));
+        layout.set_images(pictures::inline_pictures(&dom, VIEWPORT));
         let page = layout.layout_styled(&mut dom, &mut styler, VIEWPORT).0;
         std::fs::write(out, boxes(&dom, &page)).unwrap_or_else(|e| panic!("{out}: {e}"));
         return;

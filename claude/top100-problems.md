@@ -129,6 +129,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | Chrome's rectangles move with `transform`; PRISM gave layout boxes (10e) | `prism-paint/src/lib.rs` (`client_rect`) |
 | Shapes inside an `<svg>` have rectangles in Chrome; PRISM gave none (10f) | `prism-layout/src/svg.rs` (`shape_rect`) |
 | Shapes inside an `<svg>` ignored CSS: `transform`, `translate`, `rotate`, `scale`, `transform-box` and `display: none` (10bq) | `prism-layout/src/svg.rs` (`Ctx::transform`, `hidden`), `tree.rs` (`shapes`) |
+| Chrome loads the pictures a page holds as `data:` URLs; the check gave PRISM no sizes for them (10bs) | `bench/tier1/src/pictures.rs` |
 
 ## Limits to keep in mind
 
