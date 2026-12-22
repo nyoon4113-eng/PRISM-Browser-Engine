@@ -55,6 +55,7 @@ moves everything after it.
 | `text-wrap` was unread, so it could not undo a parent's `white-space: nowrap` (10bz) | shopify, mozilla (48 of the pages use it) | `prism-css/src/shorthand.rs` (`white_space`), `prism-css/properties.txt` |
 | `clip-path` was unread, so `@supports (clip-path: ...)` was false (10cb) | mozilla (72 of the pages use it) | `prism-css/src/values.rs` (`clip`), `prism-paint/src/list.rs` (`clip_path`). Only `inset()` clips so far |
 | `calc()` in the `rotate` and `scale` properties (10ce) | shopify | `prism-css/src/anim.rs` |
+| `perspective()` had no effect (10cf) | shopify | `prism-css/src/anim.rs` (`transform`). Boxes turned about x or y are still drawn flat |
 
 ## Cascade
 

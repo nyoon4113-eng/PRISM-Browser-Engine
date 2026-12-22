@@ -265,6 +265,7 @@ const FUNCS: [(&str, u8, u8, Arg); 22] = [
     ("matrix", 6, 6, Arg::Number),
     // 3D functions, flattened onto the page as Chrome draws them with no
     // `perspective`: depth is dropped and a turn about x or y squeezes.
+    // With one, depth makes what is level with the page larger or smaller.
     ("translate3d", 3, 3, Arg::Length),
     ("translatez", 1, 1, Arg::Length),
     ("scale3d", 3, 3, Arg::Number),
@@ -293,13 +294,37 @@ pub(crate) fn transform(input: &mut Input) -> Option<Value> {
         return Some(Value::Keyword(0));
     }
     let mut funcs = Vec::new();
+    // Where a `perspective()` is and how far off it sees the page from.
+    let mut eye = None;
+    let mut depth = 0.0;
     while let Some(Tok::Function(_)) = input.peek() {
-        funcs.push(func(input)?);
+        let (f, z) = func(input)?;
+        match z {
+            Depth::Eye(d) => (eye, depth) = (Some((funcs.len(), d)), 0.0),
+            Depth::Moved(z) => depth += z,
+        }
+        funcs.push(f);
+    }
+    // What stays level with the page only looks smaller or larger: a box
+    // 10px back, seen from 50px, is 50/60 as big.
+    if let Some((at, d)) = eye
+        && depth < d
+    {
+        let size = d / (d - depth);
+        funcs[at] = Func::Scale(size, size);
     }
     (!funcs.is_empty()).then(|| Value::Transform(funcs.into()))
 }
 
-fn func(input: &mut Input) -> Option<Func> {
+/// What a transform function does out of the page.
+enum Depth {
+    /// `perspective()`: the page is seen from this many pixels away.
+    Eye(f32),
+    /// It moves toward the viewer by this many pixels.
+    Moved(f32),
+}
+
+fn func(input: &mut Input) -> Option<(Func, Depth)> {
     input.attempt(|input| {
         let Some(Tok::Function(name)) = input.next() else {
             return None;
@@ -344,7 +369,18 @@ fn func(input: &mut Input) -> Option<Func> {
             _ => 0.0,
         };
         let zero = || Value::Length(0.0, crate::Unit::Px);
-        Some(match name.as_str() {
+        // Depths in pixels; other units count for nothing.
+        let deep = |i: usize| match got.get(i) {
+            Some(Value::Length(n, crate::Unit::Px)) => *n,
+            _ => 0.0,
+        };
+        let depth = match name.as_str() {
+            "perspective" if deep(0) > 0.0 => Depth::Eye(deep(0).max(1.0)),
+            "translatez" => Depth::Moved(deep(0)),
+            "translate3d" => Depth::Moved(deep(2)),
+            _ => Depth::Moved(0.0),
+        };
+        let flat = match name.as_str() {
             "translate" => {
                 Func::Translate(got[0].clone(), got.get(1).cloned().unwrap_or_else(zero))
             }
@@ -358,7 +394,8 @@ fn func(input: &mut Input) -> Option<Func> {
             "skewx" => Func::Skew(n(0), 0.0),
             "skewy" => Func::Skew(0.0, n(0)),
             "translate3d" => Func::Translate(got[0].clone(), got[1].clone()),
-            "translatez" | "perspective" => Func::Translate(zero(), zero()),
+            "translatez" => Func::Translate(zero(), zero()),
+            "perspective" => Func::Scale(1.0, 1.0),
             "scale3d" => Func::Scale(n(0), n(1)),
             "scalez" => Func::Scale(1.0, 1.0),
             "rotatez" => Func::Rotate(n(0)),
@@ -367,7 +404,8 @@ fn func(input: &mut Input) -> Option<Func> {
             "rotate3d" => flat_turn([n(0), n(1), n(2)], n(3)),
             "matrix3d" => Func::Matrix([n(0), n(1), n(4), n(5), n(12), n(13)]),
             _ => Func::Matrix(std::array::from_fn(n)),
-        })
+        };
+        Some((flat, depth))
     })
 }
 

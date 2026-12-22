@@ -576,3 +576,24 @@ fn rotate_and_scale_take_calc() {
     same("rotate:calc(-1*30deg - 10deg)", "rotate:-40deg");
     same("scale:calc(1/2) 3", "scale:0.5 3");
 }
+
+#[test]
+fn perspective_sizes_boxes_by_their_depth() {
+    let rect = |transform: &str| {
+        let mut dom = Dom::from_html(&format!(
+            "<style>body{{margin:0}}div{{width:60px;height:20px;transform:{transform}}}</style><div></div>"
+        ));
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+        let r = client_rect(&dom, &page, select(&dom, "div")[0]).unwrap();
+        r.map(|n| (n * 100.0).round() / 100.0)
+    };
+    // Shopify's side cards: 10px back, seen from 50px: 50/60 the size.
+    let card = rect("perspective(50px) translate3d(-50%,0,-10px)");
+    assert_eq!(card, [-20.0, 1.67, 50.0, 16.67]);
+    assert_eq!(rect("perspective(100px) translateZ(20px)")[2], 75.0);
+    // Depth needs a perspective, and before it.
+    assert_eq!(rect("translateZ(20px)")[2], 60.0);
+    assert_eq!(rect("translateZ(20px) perspective(100px)")[2], 60.0);
+}
