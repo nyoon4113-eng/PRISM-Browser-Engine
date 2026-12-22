@@ -9,7 +9,7 @@
 //! slowest sheet and not for the sum of all of them. Sheets that import
 //! others take another round for each level.
 
-use crate::{Doc, Engine};
+use crate::Engine;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
 use prism_net::{Fetcher, Resource, Url, resolve, text};
@@ -93,26 +93,10 @@ impl Engine {
         Some(words.join(" ")).filter(|t| !t.is_empty())
     }
 
-    /// The link at this point of the page, in CSS pixels from its top left,
-    /// with the page scrolled down by `scroll`: where it leads.
-    pub fn link_at(&mut self, x: f32, y: f32, scroll: f32) -> Option<Url> {
-        let mut doc = self.doc.borrow_mut();
-        doc.lay_out();
-        let Doc {
-            dom, page, base, ..
-        } = &*doc;
-        let page = page.as_ref()?;
-        let mut at = page.node_at(x, y, scroll);
-        while let Some(n) = at {
-            if dom.kind(n) == NodeKind::Element
-                && dom.name(n) == "a"
-                && let Some(href) = dom.attr(n, "href")
-            {
-                return resolve(base.as_ref()?, href);
-            }
-            at = dom.parent(n);
-        }
-        None
+    /// The whole address of a link on this page, if the page may lead
+    /// there.
+    pub fn resolve(&self, link: &str) -> Option<Url> {
+        resolve(self.doc.borrow().base.as_ref()?, link)
     }
 }
 

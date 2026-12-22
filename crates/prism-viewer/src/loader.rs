@@ -11,8 +11,9 @@ use prism_gpu::Msg;
 use prism_net::{Fetcher, Url};
 use prism_text::TextShaper;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 enum Job {
     /// Open this page, or say how to open one.
@@ -106,10 +107,29 @@ fn run(rx: &Receiver<Job>, to: &Sender<Msg>, viewport: [f32; 2], title: &dyn Fn(
     let net = Fetcher::new();
     // The pages opened so far; the last one is showing.
     let mut history: Vec<Url> = Vec::new();
-    while let Ok(job) = rx.recv() {
+    // The page's clock starts when it opens.
+    let mut opened = Instant::now();
+    loop {
+        // Sleep until told something, or until a timer of the page is due.
+        let now = opened.elapsed().as_secs_f64() * 1000.0;
+        let job = match engine.next_tick() {
+            Some(due) => {
+                let wait = Duration::from_secs_f64((due - now).clamp(1.0, 60_000.0) / 1000.0);
+                rx.recv_timeout(wait)
+            }
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let job = match job {
+            Ok(job) => Some(job),
+            Err(RecvTimeoutError::Timeout) => {
+                engine.tick(opened.elapsed().as_secs_f64() * 1000.0);
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         // Only the newest page and size matter.
         let mut open = None;
-        for job in std::iter::once(job).chain(rx.try_iter()) {
+        for job in job.into_iter().chain(rx.try_iter()) {
             match job {
                 Job::Open(url) => {
                     history.extend(url);
@@ -123,7 +143,8 @@ fn run(rx: &Receiver<Job>, to: &Sender<Msg>, viewport: [f32; 2], title: &dyn Fn(
                     }
                 }
                 Job::Click(x, y, scroll) => {
-                    let Some(url) = engine.link_at(x, y, scroll) else {
+                    let link = engine.click(x, y, scroll);
+                    let Some(url) = link.and_then(|l| engine.resolve(&l)) else {
                         continue;
                     };
                     // A link to a part of this page only scrolls to it.
@@ -144,10 +165,16 @@ fn run(rx: &Receiver<Job>, to: &Sender<Msg>, viewport: [f32; 2], title: &dyn Fn(
             }
         }
         let shown = match open {
-            Some(url) => show(&mut engine, &net, url, to, title),
-            None if engine.is_open() => draw(&mut engine, to),
+            Some(url) => {
+                opened = Instant::now();
+                show(&mut engine, &net, url, to, title)
+            }
+            None if engine.is_open() && engine.changed() => draw(&mut engine, to),
             None => Ok(()),
         };
+        for line in engine.take_console() {
+            println!("{line}");
+        }
         if shown.is_err() {
             return;
         }
@@ -174,9 +201,6 @@ fn show(
     title(format!("Opening {url}"));
     if let Err(e) = engine.open(net, &url) {
         engine.load(&message("Could not open the page", &format!("{url}: {e}")));
-    }
-    for line in engine.take_console() {
-        println!("{line}");
     }
     let name = engine.title().unwrap_or_else(|| url.to_string());
     title(format!("{name} - PRISM"));

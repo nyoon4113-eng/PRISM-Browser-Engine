@@ -49,6 +49,50 @@ use std::sync::Arc;
 pub trait Script {
     /// Runs one script. A script that fails gives its error as text.
     fn run(&mut self, source: &str) -> Result<(), String>;
+
+    /// Something happened on the page. Returns whether the usual thing may
+    /// follow. An engine without events lets everything through.
+    fn event(&mut self, _event: &Event) -> bool {
+        true
+    }
+
+    /// It is now `now` milliseconds since the page opened: runs the timers
+    /// that are due.
+    fn tick(&mut self, _now: f64) {}
+
+    /// When the next timer is due, if there is one.
+    fn next_tick(&self) -> Option<f64> {
+        None
+    }
+
+    /// The page has come this far: `interactive` once it is read, and
+    /// `complete` once everything it needs is here.
+    fn ready(&mut self, _state: &'static str) {}
+}
+
+/// Something that happened, for the page's listeners.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// Its name, like `click`.
+    pub kind: &'static str,
+    /// The node it happened at, by its row in the Tiny DOM, or `None` for
+    /// the window.
+    pub node: Option<u32>,
+    /// Whether the nodes around that one hear of it too.
+    pub bubbles: bool,
+    /// Where the mouse was in the window, in CSS pixels.
+    pub mouse: Option<[f32; 2]>,
+}
+
+impl Event {
+    fn new(kind: &'static str, node: Option<u32>, bubbles: bool) -> Event {
+        Event {
+            kind,
+            node,
+            bubbles,
+            mouse: None,
+        }
+    }
 }
 
 /// Makes the script engine for a page. Every page gets a new one, so
@@ -222,6 +266,90 @@ impl Engine {
                 self.doc.borrow_mut().console.push(e);
             }
         }
+        if let Some(script) = &mut self.script {
+            script.ready("interactive");
+            let document = Dom::ROOT.index() as u32;
+            script.event(&Event::new("DOMContentLoaded", Some(document), true));
+            script.ready("complete");
+            script.event(&Event::new("load", None, false));
+        }
+    }
+
+    /// Runs the page's timers that are due. `now` is the time in
+    /// milliseconds since the page opened.
+    pub fn tick(&mut self, now: f64) {
+        if let Some(script) = &mut self.script {
+            script.tick(now);
+        }
+    }
+
+    /// When [`Engine::tick`] has something to do next, on its clock.
+    pub fn next_tick(&self) -> Option<f64> {
+        self.script.as_ref()?.next_tick()
+    }
+
+    /// Whether the page or the window changed since the last frame.
+    pub fn changed(&self) -> bool {
+        let doc = self.doc.borrow();
+        doc.page.is_none() || doc.dom.changed()
+    }
+
+    /// The mouse was clicked at this point of the page, in CSS pixels from
+    /// its top left, with the page scrolled down by `scroll`. The page's
+    /// listeners hear of it first; then, unless they said no, the usual
+    /// thing happens: a `<summary>` opens or closes, a checkbox is ticked,
+    /// and a link's address is given, for the caller to open.
+    pub fn click(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
+        let node = {
+            let mut doc = self.doc.borrow_mut();
+            doc.lay_out();
+            let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+            // Text is part of the element it is in.
+            std::iter::successors(Some(hit), |&n| doc.dom.parent(n))
+                .find(|&n| doc.dom.kind(n) == NodeKind::Element)?
+        };
+        if let Some(script) = &mut self.script {
+            for kind in ["mousedown", "mouseup", "click"] {
+                let mut event = Event::new(kind, Some(node.index() as u32), true);
+                event.mouse = Some([x, y - scroll]);
+                if !script.event(&event) && kind == "click" {
+                    return None;
+                }
+            }
+        }
+        let dom = &mut self.doc.borrow_mut().dom;
+        let mut at = Some(node);
+        while let Some(n) = at {
+            let up = dom.parent(n);
+            let toggle = |dom: &mut Dom, n: NodeId, name: &str| match dom.attr(n, name) {
+                Some(_) => dom.remove_attr(n, name),
+                None => dom.set_attr(n, name, ""),
+            };
+            match dom.name(n) {
+                "a" => {
+                    if let Some(link) = dom.attr(n, "href") {
+                        return Some(link.to_owned());
+                    }
+                }
+                "summary" => {
+                    if let Some(details) = up.filter(|&p| dom.name(p) == "details") {
+                        toggle(dom, details, "open");
+                    }
+                    return None;
+                }
+                "input" if dom.attr(n, "disabled").is_none() => {
+                    let kind = dom.attr(n, "type").unwrap_or("");
+                    if kind.eq_ignore_ascii_case("checkbox") {
+                        toggle(dom, n, "checked");
+                    }
+                    return None;
+                }
+                "button" => return None,
+                _ => {}
+            }
+            at = up;
+        }
+        None
     }
 
     /// Runs a script on the open page, with the globals its earlier

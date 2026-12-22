@@ -585,6 +585,11 @@ impl Dom {
         }
     }
 
+    /// Whether anything changed since [`Dom::take_changes`] was last called.
+    pub fn changed(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
     /// Returns the nodes changed since the last call, in the order they
     /// first changed, and clears every flag.
     pub fn take_changes(&mut self) -> Vec<NodeId> {
