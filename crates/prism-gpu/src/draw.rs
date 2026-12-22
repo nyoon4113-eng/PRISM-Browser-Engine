@@ -15,7 +15,10 @@ use prism_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke};
-use vello::peniko::{Blob, BrushRef, Color, Extend, Fill, Font, Gradient, Image, ImageFormat, Mix};
+use vello::peniko::{
+    Blob, BrushRef, Color, Extend, Fill, FontData, Gradient, ImageAlphaType, ImageBrush, ImageData,
+    ImageFormat, Mix,
+};
 use vello::{Glyph, Scene};
 
 /// Where a [`Painter`] draws: a vello [`Scene`], which the graphics card
@@ -47,11 +50,11 @@ pub trait Canvas {
     /// Draws `glyphs` of `font` at `size`, filled with `color`.
     fn glyphs(
         &mut self,
-        font: &Font,
+        font: &FontData,
         size: f32,
         to: Affine,
         color: Color,
-        glyphs: impl Iterator<Item = Glyph>,
+        glyphs: impl Iterator<Item = Glyph> + Clone,
     );
 }
 
@@ -72,13 +75,13 @@ impl Canvas for Scene {
     }
 
     fn clip(&mut self, to: Affine, shape: &impl Shape) {
-        self.push_layer(Mix::Clip, 1.0, to, shape);
+        self.push_clip_layer(Fill::NonZero, to, shape);
     }
 
     fn fade(&mut self, alpha: f32, to: Affine, clip: Option<Rect>) {
         // A layer of everything, when it does not clip.
         let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
-        self.push_layer(Mix::Normal, alpha, to, &clip.unwrap_or(all));
+        self.push_layer(Fill::NonZero, Mix::Normal, alpha, to, &clip.unwrap_or(all));
     }
 
     fn pop(&mut self) {
@@ -91,11 +94,11 @@ impl Canvas for Scene {
 
     fn glyphs(
         &mut self,
-        font: &Font,
+        font: &FontData,
         size: f32,
         to: Affine,
         color: Color,
-        glyphs: impl Iterator<Item = Glyph>,
+        glyphs: impl Iterator<Item = Glyph> + Clone,
     ) {
         self.draw_glyphs(font)
             .font_size(size)
@@ -111,10 +114,10 @@ impl Canvas for Scene {
 #[derive(Clone)]
 pub struct Painter {
     fonts: Arc<FontDb>,
-    loaded: HashMap<u32, Option<Font>>,
+    loaded: HashMap<u32, Option<FontData>>,
     /// Decoded pictures, by their display-list key, kept from one frame to
     /// the next so each is uploaded once.
-    images: HashMap<u64, Image>,
+    images: HashMap<u64, ImageData>,
     /// The groups whose layers are open, whether each opened one, and
     /// where each one's items are drawn.
     open: Vec<(u32, bool, Affine)>,
@@ -244,16 +247,22 @@ impl Painter {
 
     /// The picture named `key`, made ready for vello the first time it is
     /// drawn. Its pixels are shared, not copied, when it is drawn again.
-    fn image(&mut self, key: u64, picture: &prism_image::Picture) -> Image {
+    fn image(&mut self, key: u64, picture: &prism_image::Picture) -> ImageBrush {
         // Pages rarely use many pictures; start again if one does.
         if self.images.len() > 512 {
             self.images.clear();
         }
         let image = self.images.entry(key).or_insert_with(|| {
             let pixels = Blob::from(picture.pixels.clone());
-            Image::new(pixels, ImageFormat::Rgba8, picture.width, picture.height)
+            ImageData {
+                data: pixels,
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                width: picture.width,
+                height: picture.height,
+            }
         });
-        image.clone()
+        ImageBrush::new(image.clone())
     }
 
     /// Closes the open layers that are not around `group` and opens the
@@ -307,13 +316,13 @@ impl Painter {
         }
     }
 
-    fn font(&mut self, key: u32) -> Option<&Font> {
+    fn font(&mut self, key: u32) -> Option<&FontData> {
         let fonts = &self.fonts;
         self.loaded
             .entry(key)
             .or_insert_with(|| {
                 let (data, index) = fonts.data(key)?;
-                Some(Font::new(Blob::new(Arc::new(data)), index))
+                Some(FontData::new(Blob::new(Arc::new(data)), index))
             })
             .as_ref()
     }

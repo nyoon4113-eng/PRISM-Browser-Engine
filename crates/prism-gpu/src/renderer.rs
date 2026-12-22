@@ -15,7 +15,7 @@ use prism_text::FontDb;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use vello::kurbo::{Affine, Rect};
-use vello::peniko::{Color, Mix};
+use vello::peniko::{Color, Fill};
 use vello::wgpu::{self, Texture, TextureFormat, TextureView};
 use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 
@@ -475,7 +475,7 @@ impl Renderer {
                 * Affine::translate((-x, -y));
             let clip = Rect::new(cell[0], cell[1], cell[0] + side, cell[1] + side);
             self.scene
-                .push_layer(Mix::Clip, 1.0, Affine::IDENTITY, &clip);
+                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip);
             let place = Place {
                 to,
                 scroll: 0.0,

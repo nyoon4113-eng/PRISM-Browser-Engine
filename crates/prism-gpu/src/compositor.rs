@@ -78,6 +78,7 @@ impl Compositor {
             height: size[1].max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
+            color_space: Default::default(),
             alpha_mode: caps.alpha_modes[0],
             view_formats: match plain == format {
                 true => vec![],
@@ -196,20 +197,21 @@ impl Screen {
 
     /// Draws a frame and shows it, when the screen's refresh comes.
     fn frame(&mut self, scroll: f32) -> Option<crate::Drawn> {
+        use wgpu::CurrentSurfaceTexture as Now;
         let frame = match self.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+            Now::Success(frame) | Now::Suboptimal(frame) => frame,
+            Now::Outdated | Now::Lost => {
                 self.surface.configure(&self.gpu.device, &self.config);
                 return None;
             }
-            Err(_) => return None,
+            Now::Timeout | Now::Occluded | Now::Validation => return None,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.plain),
             ..Default::default()
         });
         let drawn = self.renderer.draw(&self.gpu, &view, scroll);
-        frame.present();
+        self.gpu.queue.present(frame);
         Some(drawn)
     }
 }
