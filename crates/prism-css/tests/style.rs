@@ -1187,3 +1187,28 @@ fn nth_child_counts_only_the_elements_after_of() {
     assert_eq!(get(&dom, &styler, "r", "height"), "3px");
     assert_eq!(get(&dom, &styler, "y", "height"), "auto");
 }
+
+#[test]
+fn a_source_gives_its_image_a_size() {
+    // Mozilla's tiles: the wide window's file has another shape.
+    let mut dom = Dom::from_html(
+        "<picture id=p>\
+         <source media='(max-width: 10px)' srcset=a.png width=1 height=1>\
+         <source type=text/x srcset=b.png width=2 height=2>\
+         <source id=s srcset=c.png width=1400 height=700>\
+         <source srcset=d.png width=3 height=3>\
+         <img id=a src=e.png width=1400 height=1120></picture>\
+         <picture><source srcset=c.png><img id=b src=e.png width=5 height=6></picture>",
+    );
+    let mut styler = Styler::new(false);
+    styler.style_page(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "aspect-ratio"), "auto 1400 / 700");
+    assert_eq!(get(&dom, &styler, "a", "height"), "700px");
+    // A source with no size leaves the image its own.
+    assert_eq!(get(&dom, &styler, "b", "height"), "6px");
+    // The source changes: so does the image.
+    dom.take_changes();
+    dom.set_attr(by_id(&dom, "s"), "height", "300");
+    styler.restyle(&mut dom);
+    assert_eq!(get(&dom, &styler, "a", "height"), "300px");
+}

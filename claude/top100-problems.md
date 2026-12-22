@@ -114,6 +114,7 @@ context; percentages of sizes that are not known.
 | An unloaded image with `alt=""` and an `auto` side took 150px; Chrome makes it 20px (10av) | bit.ly, Intuit, SharePoint | `tree.rs` (`unloaded_image`) |
 | `max-width: 100%` let an unloaded image shrink its container, as a loaded one does; Chrome keeps its set width, no side shorter than the 20px icon, and the icon's bottom as its baseline (10bi, Chrome's behavior) | wordpress.org, duckdns | `tree.rs` (`UNLOADED`), `layout.rs` |
 | `<input type=image>` was a text field 20 letters wide, not a picture with a label (10bm) | duckdns | `prism-layout/src/tree.rs` (`unloaded_image`), `prism-css/src/ua.css` |
+| An image in a `<picture>` took its size from its own attributes, not from the `<source>` in use (10cc) | mozilla, cnn | `prism-css/src/hints.rs` (`picture_source`) |
 
 **Watch for:** Chrome loaded few images in the saved pages, so an image's size usually comes from
 CSS or the unloaded-image rules, not its file.

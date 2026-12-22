@@ -403,6 +403,14 @@ impl Styler {
                         .filter(|&c| matches!(dom.name(c), "td" | "th"));
                     seeds.extend(cells.map(|c| (c, false)));
                 }
+                // A `<source>` may give the image beside it its size.
+                let picture = match dom.name(n) {
+                    "picture" => Some(n),
+                    "source" => dom.parent(n),
+                    _ => None,
+                };
+                let images = picture.into_iter().flat_map(|p| elements(dom, p));
+                seeds.extend(images.filter(|&c| dom.name(c) == "img").map(|c| (c, false)));
                 let names = st.cascade.outer_names(n, dom, &mut Names::default());
                 let old = st.outer.get(&(n.index() as u32));
                 let old = old.map_or(&[][..], |names| names);
@@ -917,7 +925,11 @@ impl State {
             matched.retain(|n| holds(n, false));
             pseudos.retain(|n| holds(n, true));
         }
-        let hints = hints::of(dom, el, &self.hint_atoms);
+        let hints = {
+            let (width, height) = self.env.viewport;
+            let window = crate::media::Window { width, height };
+            hints::of(dom, el, &self.hint_atoms, window)
+        };
         let hint_decls = match hints.as_str() {
             "" => Declarations(Vec::new()),
             text => Declarations::parse(text),
