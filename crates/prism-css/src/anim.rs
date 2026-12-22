@@ -14,7 +14,7 @@ use crate::props::Prop;
 use crate::sheet::{Decl, declarations};
 use crate::style::ComputedStyle;
 use crate::tokens::Tok;
-use crate::values::{Cx, Input, Type, Value, degrees, length, num};
+use crate::values::{Cx, Input, Type, Value, calc_degrees, calc_number, degrees, length, num};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -324,7 +324,7 @@ fn func(input: &mut Input) -> Option<Func> {
                 Arg::Angle => match args.next()? {
                     Tok::Number { value, .. } if *value == 0.0 => Value::Number(0.0),
                     Tok::Function(f) if f.eq_ignore_ascii_case("calc") => {
-                        Value::Number(crate::values::calc_degrees(&mut args.block())?)
+                        Value::Number(calc_degrees(&mut args.block())?)
                     }
                     tok => Value::Number(degrees(tok)?),
                 },
@@ -411,6 +411,9 @@ pub(crate) fn rotate(input: &mut Input) -> Option<Value> {
                 axis = [*value, y, z];
             }
             Tok::Number { value, .. } if *value == 0.0 => angle = Some(0.0),
+            Tok::Function(name) if name.eq_ignore_ascii_case("calc") => {
+                angle = Some(calc_degrees(&mut input.block())?);
+            }
             tok => angle = Some(degrees(tok)?),
         }
     }
@@ -424,13 +427,15 @@ pub(crate) fn scale(input: &mut Input) -> Option<Value> {
         return Some(Value::Keyword(0));
     }
     let mut got = Vec::new();
-    while let Some(tok) = input.peek() {
+    while let Some(tok) = input.next() {
         got.push(match tok {
             Tok::Number { value, .. } => *value,
             Tok::Percent(p) => p / 100.0,
+            Tok::Function(name) if name.eq_ignore_ascii_case("calc") => {
+                calc_number(&mut input.block())?
+            }
             _ => return None,
         });
-        input.next();
     }
     match got[..] {
         [x] => Some(Value::Transform([Func::Scale(x, x)].into())),

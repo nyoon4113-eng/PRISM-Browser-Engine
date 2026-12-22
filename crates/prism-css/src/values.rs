@@ -1514,6 +1514,12 @@ pub(crate) fn calc_degrees(input: &mut Input) -> Option<f32> {
     (input.at_end() && angle && deg.is_finite()).then_some(deg)
 }
 
+/// The inside of a `calc()` of plain numbers.
+pub(crate) fn calc_number(input: &mut Input) -> Option<f32> {
+    let (n, angle) = angle_sum(input)?;
+    (input.at_end() && !angle && n.is_finite()).then_some(n)
+}
+
 /// A sum of angles or of numbers: its amount and whether it is an angle.
 fn angle_sum(input: &mut Input) -> Option<(f32, bool)> {
     let (mut total, angle) = angle_product(input)?;

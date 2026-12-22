@@ -555,3 +555,24 @@ fn clip_path_inset_cuts_a_box_down() {
     assert!(!supports("inset()"));
     assert!(!supports("wobble(3px)"));
 }
+
+#[test]
+fn rotate_and_scale_take_calc() {
+    let same = |calc: &str, plain: &str| {
+        let at = |style: &str| {
+            let mut dom = Dom::from_html(&format!(
+                "<style>body{{margin:0}}div{{--n:1;width:60px;height:20px;{style}}}</style><div></div>"
+            ));
+            let mut styler = Styler::new(false);
+            styler.style_page(&mut dom);
+            let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+            client_rect(&dom, &page, select(&dom, "div")[0]).unwrap()
+        };
+        assert_eq!(at(calc), at(plain), "{calc}");
+        assert_ne!(at(calc), at(""), "{calc}");
+    };
+    // Shopify's ring of tiles, each turned by its number.
+    same("rotate:calc(var(--n)*40deg)", "rotate:40deg");
+    same("rotate:calc(-1*30deg - 10deg)", "rotate:-40deg");
+    same("scale:calc(1/2) 3", "scale:0.5 3");
+}
