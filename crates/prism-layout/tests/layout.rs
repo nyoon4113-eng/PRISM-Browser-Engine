@@ -276,8 +276,8 @@ fn floats_push_text() {
 fn text_goes_below_a_float_that_leaves_no_room() {
     // NIST's flag: an image 16px wide that did not load shows a 16px icon
     // floated left and then its alt text, which has no room beside the
-    // icon and so starts below it, as in Chrome. With room beside the
-    // icon (b), a word too wide stays beside it.
+    // icon and so starts below it, as in Chrome; so does a word too wide
+    // for the room there is (b).
     let (dom, page) = lay_out(
         &format!(
             "{BASE}<div id=a style='width:16px'><div style='float:left;width:16px;height:16px'></div>xx yy</div>\
@@ -286,7 +286,7 @@ fn text_goes_below_a_float_that_leaves_no_room() {
         false,
     );
     assert_eq!(rect(&dom, &page, "#a")[3], 36.0);
-    assert_eq!(rect(&dom, &page, "#b")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 26.0);
 }
 
 #[test]
@@ -1501,13 +1501,13 @@ fn sticky_boxes_stick_with_the_page_at_the_top() {
 
 #[test]
 fn content_visibility_auto_sizes_boxes_off_screen_as_if_empty() {
-    // In a 600px window, boxes start within 900px of the top count as near
-    // it. Section a starts at 850px, so it is shown; b and c, below the
+    // In a 600px window, boxes start within 1500px of the top count as near
+    // it. Section a starts at 1450px, so it is shown; b and c, below the
     // 500px a would take if it were empty, keep their intrinsic sizes (200
     // and none), though what is inside them is still laid out.
     let (dom, page) = lay_out(
         &format!(
-            "{BASE}<div style='height:850px'></div>\
+            "{BASE}<div style='height:1450px'></div>\
              <section id=a style='content-visibility:auto;contain-intrinsic-size:10px 500px'>\
              <div style='height:100px'></div></section>\
              <section id=b style='content-visibility:auto;contain-intrinsic-size:auto 200px'>\
@@ -1517,10 +1517,10 @@ fn content_visibility_auto_sizes_boxes_off_screen_as_if_empty() {
         false,
     );
     let [a, b, c, inside] = ["#a", "#b", "#c", "#in"].map(|s| rect(&dom, &page, s));
-    assert_eq!((a[1], a[3]), (850.0, 100.0));
-    assert_eq!((b[1], b[3]), (950.0, 200.0));
-    assert_eq!((c[1], c[3]), (1150.0, 0.0));
-    assert_eq!((inside[1], inside[3]), (1150.0, 100.0));
+    assert_eq!((a[1], a[3]), (1450.0, 100.0));
+    assert_eq!((b[1], b[3]), (1550.0, 200.0));
+    assert_eq!((c[1], c[3]), (1750.0, 0.0));
+    assert_eq!((inside[1], inside[3]), (1750.0, 100.0));
 }
 
 #[test]

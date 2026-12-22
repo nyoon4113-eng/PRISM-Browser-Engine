@@ -129,8 +129,7 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
   needs an old one folded in (10ao folded `contain-intrinsic-width` and `-height` into one and
   dropped `text-wrap`).
 - **Tried and dropped** (each lost more pages than it gained): sizing unloaded images from their
-  `width` and `height` attributes; putting alt text below the broken-image icon whenever its first
-  word does not fit; clipping alt boxes; making `pointer` and `hover` media queries say `none`
+  `width` and `height` attributes; clipping alt boxes; making `pointer` and `hover` media queries say `none`
   (helps Tumblr and Opera, but contradicts the test `media_queries_test_the_window`; Nathan's call).
 
 ## Still wrong
