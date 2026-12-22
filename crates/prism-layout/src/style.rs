@@ -411,6 +411,9 @@ pub struct BoxStyle {
     /// `column-count` (0 for `auto`) and `column-width` (NaN for `auto`):
     /// a block that sets either lays its children out in columns.
     pub columns: (u32, f32),
+    /// A size container (`container-type`): 1 when its content counts for
+    /// nothing in its width, 2 in its height too.
+    pub container: u8,
     /// `text-box-trim`: bit 1 cuts the room above the first line's text,
     /// bit 2 the room below the last one's.
     pub text_trim: u8,
@@ -656,6 +659,11 @@ impl BoxStyle {
                     _ => f32::NAN,
                 },
             ),
+            container: match kw(c.container_type()) {
+                kw::container_type::INLINE_SIZE => 1,
+                kw::container_type::SIZE => 2,
+                _ => 0,
+            },
             text_trim: kw(c.text_box_trim()),
             text_edge: kw(c.text_box_edge()),
             content_visibility: match c.content_visibility() {
@@ -847,6 +855,7 @@ impl BoxStyle {
             list_item: false,
             line_clamp: 0,
             columns: (0, f32::NAN),
+            container: 0,
             text_trim: 0,
             content_visibility: 0,
             intrinsic_size: [f32::NAN; 2],

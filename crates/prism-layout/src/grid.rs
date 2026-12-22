@@ -1066,7 +1066,10 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                     }
                 }
             }
-            _ => {
+            // Under a min-content constraint flexible tracks stay at their
+            // minimums (CSS Grid 12.7).
+            Room::MinContent => 0.0,
+            Room::MaxContent => {
                 let mut unit = 0.0f32;
                 // A track's own size asks base / factor, with factors below
                 // 1 counting as 1 (CSS Grid 12.7.1).
@@ -1079,14 +1082,9 @@ fn size_tracks(defs: &[Def], asks: &[Ask], room: Room, gap: f32, stretch: bool) 
                     if sum <= 0.0 {
                         continue;
                     }
-                    let ask = if room == Room::MaxContent {
-                        a.max
-                    } else {
-                        a.min
-                    };
                     let rest: f32 = span.filter(|&i| !flexible(i)).map(|i| base[i]).sum::<f32>()
                         + gap * (a.span - 1) as f32;
-                    unit = unit.max((ask - rest) / sum.max(1.0));
+                    unit = unit.max((a.max - rest) / sum.max(1.0));
                 }
                 unit
             }

@@ -777,6 +777,7 @@ impl Builder<'_> {
         if s.clips
             || flow_root
             || s.inline
+            || s.container > 0
             || data.parent == 0
             || matches!(
                 data.kind,

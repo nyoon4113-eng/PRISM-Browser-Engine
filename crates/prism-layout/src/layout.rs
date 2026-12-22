@@ -341,8 +341,11 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) {
         Some(w) if d.kind != Kind::Replaced => (min.max(w), min.max(w)),
         _ => (min, max),
     };
-    // A box sized as if empty asks for the width of its `contain-intrinsic-size`.
-    let (min, max) = match d.has(CONTAINED) {
+    // A box sized as if empty asks for the width of its
+    // `contain-intrinsic-size`; so does a size container, whose content's
+    // styles may depend on that width (CSS Conditional 5, section 4.1).
+    let contained = d.has(CONTAINED) || size_container(cx, b) > 0;
+    let (min, max) = match contained {
         true => {
             let w = Some(d.style.intrinsic_size[0])
                 .filter(|w| !w.is_nan())
@@ -641,7 +644,8 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
         return out.fixed_h;
     }
     // A box sized as if empty is as tall as its `contain-intrinsic-size` says.
-    let content = match cx.has(b, CONTAINED) {
+    let contained = cx.has(b, CONTAINED) || size_container(cx, b) == 2;
+    let content = match contained {
         true => Some(cx.style(b).intrinsic_size[1])
             .filter(|h| !h.is_nan())
             .unwrap_or(0.0),
@@ -657,6 +661,14 @@ pub fn used_height(cx: &Cx, v: &View, b: u32, content: f32) -> f32 {
         h
     };
     clamp_height(cx, v, b, h, content) + bp
+}
+
+/// [`BoxStyle::container`] of a box it applies to: not a part of a table.
+fn size_container(cx: &Cx, b: u32) -> u8 {
+    match cx.kind(b) {
+        Kind::Block | Kind::Flex | Kind::Grid => cx.style(b).container,
+        _ => 0,
+    }
 }
 
 /// Applies `min-height` and `max-height` to content height `h`, where

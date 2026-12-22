@@ -1949,3 +1949,42 @@ fn text_box_trim_cuts_a_box_to_its_text() {
     // An inline box loses only its own height, not its line's.
     assert_eq!(height("#e"), 8.0);
 }
+
+#[test]
+fn a_size_containers_content_adds_nothing_to_its_width() {
+    // AWS's menu panels: `container-type: inline-size` in a row of flex
+    // items. Their content must not widen them, as its styles may depend
+    // on that width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;width:300px'>\
+             <div id=a style='container-type:inline-size;padding:2px'>aaaa</div>\
+             <div id=b style='container-type:inline-size;flex:1'>bbbb</div></div>\
+             <div id=c style='container-type:size'><p style='margin:5px 0'>c</p></div>\
+             <div id=d style='container-type:inline-size'><p style='margin:5px 0'>d</p></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 4.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 296.0);
+    // `size` counts nothing in the height either; both keep margins in.
+    assert_eq!(rect(&dom, &page, "#c")[3], 0.0);
+    assert_eq!(rect(&dom, &page, "#d")[3], 20.0);
+}
+
+#[test]
+fn flexible_tracks_take_no_share_of_a_min_content_size() {
+    // CSS Grid 12.7: under a min-content constraint the flex fraction is
+    // zero, so `minmax(0, 1fr)` columns ask for nothing.
+    let width = |tracks: &str| {
+        let html = format!(
+            "{BASE}<div id=a style='width:min-content;display:grid;grid-template-columns:{tracks}'>\
+             <b>aaaa bb</b><b>a</b></div>"
+        );
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")[2]
+    };
+    assert_eq!(width("minmax(0,1fr) minmax(0,1fr)"), 0.0);
+    // A plain `1fr` has an `auto` minimum: its item's longest word.
+    assert_eq!(width("1fr 1fr"), 50.0);
+}

@@ -87,6 +87,8 @@ moves everything after it.
 | Text 1/64px wider than its line did not fit; Chrome allows its smallest unit (10bk) | nginx.org | `inline.rs` (`FIT`) |
 | `grid-template-rows: subgrid` was read but laid out as rows of its own; a subgrid's own gap was ignored (10bl) | Telekom, hCaptcha, Stripe, Shopify, publicnode (16 pages use it) | `prism-layout/src/grid.rs` (`subgrid_asks`, `taken`) |
 | `repeat(auto-fit, minmax(0, 1fr))` made one column; and the gaps of collapsed tracks still took room (10bl) | Telekom, YouTube | `prism-layout/src/grid.rs` (`auto_repeat`, `size_tracks`) |
+| Flexible grid tracks took their items' widths into the grid's min-content size; they take nothing (10bp) | amazonaws; 277 of the 10,000 random pages | `prism-layout/src/grid.rs` (`size_tracks`) |
+| A size container (`container-type`) was as wide as its content; its content must count for nothing (10bp) | amazonaws, Sentry | `prism-layout/src/layout.rs` (`size_container`) |
 
 **Watch for:** anonymous boxes (made for loose text or for blocks inside inlines) copying a style
 they should not; margins that should collapse through a box that PRISM treats as a new formatting
@@ -144,7 +146,6 @@ This machine lacks Noto Sans, so local counts run lower than CI (68 locally, 73 
 | A `position: fixed` list with `height: 100%` is 60px in Chrome, 800px in PRISM | Amazon Video | open |
 | `grid-row` spans with `:nth-child` placement | SharePoint | open |
 | A subgrid's items counting toward its parent's columns | workers.dev | rows done (10bl) |
-| `text-box-trim` | Sentry | needs a longhand, and memory is near the limit |
 | `pointer: fine` media queries | Tumblr | see above |
 | Line heights of the page's own web fonts | amazonaws, Fastly | fonts |
 | `text-wrap: balance` and `pretty` | | read, lines not balanced |
