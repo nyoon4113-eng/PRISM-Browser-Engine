@@ -11,9 +11,9 @@ when 90% of its elements agree.
 
 ## Are the fixes general?
 
-Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,340 at step 10bp). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
+Each fix is a CSS feature or a rule of how Chrome lays out, written from the CSS specs and checked on Chrome itself (small probe pages run in Chrome on CI), not tuned to a page. None looks at a site's name, class or URL. The Chrome layout checker, which compares PRISM with Chrome on 10,000 random generated pages that have nothing to do with the 100 sites, is the guard: it was 8,024 on main, and it has only gone up on this branch (8,340 since step 10bp). A fix that raises the top-100 count but lowers the checker is called out here and in the log.
 
-Two entries are closer to copying Chrome than to following a spec, and are marked so: 10bc (a scrolling grid item gives nothing to a min-content size) and 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu).
+Three entries are closer to copying Chrome than to following a spec, and are marked so: 10ca (which lines `text-wrap: balance` and `pretty` even out; CSS leaves that to the browser, so the rules come from Chrome's lines for 400 random paragraphs), 10bc (a scrolling grid item gives nothing to a min-content size) and 10bd (`cursive` and `fantasy` in the serif font, a choice of Chrome on Ubuntu).
 
 ## CSS that PRISM did not read
 
@@ -53,7 +53,7 @@ moves everything after it.
 | `border-block` and `border-inline` were unread (10bx) | stripe, github | `prism-css/src/shorthand.rs` (`Split::Sides`), `prism-css/properties.txt` |
 | `contain` was unread, and a flex item with no baseline did not line up by its bottom edge (10by) | github (24 of the pages use it) | `prism-layout/src/{style,tree,layout,flex}.rs`, `prism-paint/src/list.rs` |
 | `text-wrap` was unread, so it could not undo a parent's `white-space: nowrap` (10bz) | shopify, mozilla (48 of the pages use it) | `prism-css/src/shorthand.rs` (`white_space`), `prism-css/properties.txt` |
-| `clip-path` was unread, so `@supports (clip-path: ...)` was false (10cb) | mozilla (72 of the pages use it) | `prism-css/src/values.rs` (`clip`), `prism-paint/src/list.rs` (`clip_path`). Only `inset()` clips so far |
+| `clip-path` was unread, so `@supports (clip-path: ...)` was false (10cb, 10ch) | mozilla (72 of the pages use it) | `prism-css/src/shapes.rs`, `prism-paint/src/list.rs` (`clip_path`). Only `inset()`, `rect()` and `xywh()` clip so far, with square corners |
 | `calc()` in the `rotate` and `scale` properties (10ce) | shopify | `prism-css/src/anim.rs` |
 | `perspective()` had no effect (10cf) | shopify | `prism-css/src/anim.rs` (`transform`). Boxes turned about x or y are still drawn flat |
 

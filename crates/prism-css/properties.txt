@@ -234,6 +234,7 @@ text-decoration     | shorthand | any    | text-decoration-line text-decoration-
 animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state
 
 # Older names that pages still use.
+-webkit-clip-path   | alias | clip-path
 grid-gap            | alias | gap
 grid-row-gap        | alias | row-gap
 grid-column-gap     | alias | column-gap

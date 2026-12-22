@@ -1212,3 +1212,47 @@ fn a_source_gives_its_image_a_size() {
     styler.restyle(&mut dom);
     assert_eq!(get(&dom, &styler, "a", "height"), "300px");
 }
+
+#[test]
+fn clip_path_shapes_are_read_by_their_grammar() {
+    let read = |clip: &str| {
+        let mut dom = Dom::from_html("<p id=a></p>");
+        dom.set_attr(
+            by_id(&dom, "a"),
+            "style",
+            &format!("font-size:20px;clip-path:{clip}"),
+        );
+        let mut styler = Styler::new(false);
+        styler.style_page(&mut dom);
+        get(&dom, &styler, "a", "clip-path")
+    };
+    for (given, computed) in [
+        ("inset(1em 0 round 0 1px)", "inset(20px 0px round 0px 1px)"),
+        ("rect(0 1% auto 1em)", "inset(0px 99% 0% 20px)"),
+        (
+            "xywh(0 1% 2px 1em)",
+            "inset(1% calc(100% - 2px) calc(99% - 20px) 0px)",
+        ),
+        ("circle(closest-side at top right)", "circle(at right top)"),
+        ("ellipse(1em 5% at 10%)", "ellipse(20px 5% at 10% center)"),
+        (
+            "polygon(evenodd, 1em 2px, 3% 0)",
+            "polygon(evenodd, 20px 2px, 3% 0px)",
+        ),
+        ("path('M1,2h3z')", "path(\"M 1 2 h 3 Z\")"),
+        (
+            "shape(from 0 0, arc to 1em 2px of 5% small cw)",
+            "shape(from 0px 0px, arc to 20px 2px of 5% cw)",
+        ),
+        ("border-box circle()", "circle()"),
+        // Broken shapes are not read.
+        ("circle(-1px)", "none"),
+        ("polygon(1px)", "none"),
+        ("path('h 3')", "none"),
+        ("path('M0 0, L1 1')", "none"),
+        ("shape(from 0 0)", "none"),
+        ("rect(0 1% auto)", "none"),
+    ] {
+        assert_eq!(read(given), computed, "{given}");
+    }
+}

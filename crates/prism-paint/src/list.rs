@@ -400,13 +400,11 @@ impl Builder<'_> {
         (None, Some(Arc::new(motion)))
     }
 
-    /// What a `clip-path: inset()` leaves of box `b`. Other shapes do not
+    /// What a rectangular `clip-path` leaves of box `b`. Other shapes do not
     /// clip yet.
     fn clip_path(&self, b: u32) -> Option<[f32; 4]> {
         let d = self.page.boxes.get(b);
-        let Value::List(sides) = d.style.css.clip_path() else {
-            return None;
-        };
+        let sides = prism_css::clip_inset(d.style.css.clip_path())?;
         if d.kind == Kind::Inline {
             return None;
         }
