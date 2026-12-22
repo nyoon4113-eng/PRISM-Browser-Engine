@@ -24,6 +24,7 @@ mod inline;
 mod layout;
 mod place;
 mod style;
+mod svg;
 mod table;
 mod text;
 mod tree;
@@ -35,17 +36,18 @@ pub use grid::{Area, GridData};
 pub use inline::{Frag, FragKind, Line, Lines, Para, Seg};
 pub use layout::{Extra, Out};
 pub use style::{Align, BoxStyle, Display, Lp, Position, Size, VAlign};
+pub use svg::shape_rect;
 pub use table::{CellAt, TableData};
-pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
+pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper, ShaperFonts};
 use tree::BLOCK_IN_INLINE;
-pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE};
+pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE, SKIPPED};
 
 use layout::{Cx, View};
 use prism_core::{
     Beam, Core, CoreClass, Kind as JobKind, Mode, Policy, Priority, Router, Timings, Topology,
     balanced_groups,
 };
-use prism_css::Styler;
+use prism_css::{Container, Prop, Styler, Value, kw};
 use prism_dom::{Dom, NodeId};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, RwLock};
@@ -111,6 +113,60 @@ impl Page {
             .map(|o| o.page[1] + o.h)
             .fold(self.viewport[1], f32::max)
     }
+}
+
+/// The elements of `page` with a `container-type`, with their names and
+/// content boxes.
+fn containers(dom: &Dom, styler: &Styler, page: &Page) -> Vec<(NodeId, Container)> {
+    let mut found = Vec::new();
+    for (b, o) in page.out.iter().enumerate() {
+        let Some(node) = page.boxes.get(b as u32).node else {
+            continue;
+        };
+        if page.boxes.of(node) != Some(b as u32) {
+            continue;
+        }
+        let Some(style) = styler.style_of(dom, node) else {
+            continue;
+        };
+        let height = match style.get(Prop::ContainerType) {
+            Value::Keyword(kw::container_type::SIZE) => o.content_h(),
+            Value::Keyword(kw::container_type::INLINE_SIZE) => f32::NAN,
+            _ => continue,
+        };
+        let name = match style.get(Prop::ContainerName) {
+            Value::Ident(name) => Some(name.clone()),
+            _ => None,
+        };
+        let size = [o.content_w(), height];
+        found.push((node, Container { name, size }));
+    }
+    found
+}
+
+/// Adds to `shown` the elements with `content-visibility: auto` that
+/// `page` sized as if empty but put within one and a half windows of the
+/// window, the margin Chrome looks at; says whether it added any.
+fn near_window(page: &Page, shown: &mut prism_core::Set<NodeId>) -> bool {
+    let [w, h] = page.viewport;
+    let mut added = false;
+    for b in 0..page.boxes.len() as u32 {
+        let d = page.boxes.get(b);
+        if d.style.content_visibility != 1 || !d.has(tree::CONTAINED) {
+            continue;
+        }
+        let Some(node) = d.node else {
+            continue;
+        };
+        let Some([x, y, bw, bh]) = page.rect(node) else {
+            continue;
+        };
+        let near = x <= 2.5 * w && x + bw >= -1.5 * w && y <= 2.5 * h && y + bh >= -1.5 * h;
+        if near && shown.insert(node) {
+            added = true;
+        }
+    }
+    added
 }
 
 /// The smallest rectangle (x, y, width, height) holding both.
@@ -295,8 +351,31 @@ impl Layout {
     }
 
     /// Lays out a styled page in a window `viewport` wide and high.
+    ///
+    /// As in Chrome, every box with `content-visibility: auto` starts off
+    /// screen, sized as if empty; those that this layout puts near the
+    /// window (within 1.5 times its size) are shown, and the page is laid
+    /// out once more with them at their full size.
     pub fn layout(&mut self, dom: &Dom, styler: &Styler, viewport: [f32; 2]) -> (Page, Report) {
-        let boxes = Boxes::build(dom, styler, &self.images);
+        let mut shown = prism_core::Set::default();
+        let laid = self.pass(dom, styler, viewport, &shown);
+        if !near_window(&laid.0, &mut shown) {
+            return laid;
+        }
+        self.pass(dom, styler, viewport, &shown)
+    }
+
+    /// One layout of the page, with the `content-visibility: auto` boxes
+    /// of elements outside `shown` sized as if empty.
+    fn pass(
+        &mut self,
+        dom: &Dom,
+        styler: &Styler,
+        viewport: [f32; 2],
+        shown: &prism_core::Set<NodeId>,
+    ) -> (Page, Report) {
+        let mut boxes = Boxes::build(dom, styler, &self.images);
+        boxes.contain(shown);
         let n = boxes.len();
         let mut out = vec![Out::default(); n];
         out[0].w = viewport[0];
@@ -343,6 +422,30 @@ impl Layout {
         let mut st = self.write();
         st.shaper = None;
         (std::mem::take(&mut st.page), report)
+    }
+
+    /// Lays out a page, and when its sheets have `@container` rules, gives
+    /// the styler the sizes of the containers it found, restyles the page
+    /// and lays it out again, until the sizes stay put (at most twice
+    /// more). Chrome styles and lays out in turns the same way.
+    pub fn layout_styled(
+        &mut self,
+        dom: &mut Dom,
+        styler: &mut Styler,
+        viewport: [f32; 2],
+    ) -> (Page, Report) {
+        let mut laid = self.layout(dom, styler, viewport);
+        if !styler.has_container_rules() {
+            return laid;
+        }
+        for _ in 0..2 {
+            if !styler.set_containers(containers(dom, styler, &laid.0)) {
+                break;
+            }
+            styler.restyle_all(dom);
+            laid = self.layout(dom, styler, viewport);
+        }
+        laid
     }
 
     /// The passes on beams. The top of the tree, where the boxes with big

@@ -24,8 +24,8 @@ use crate::anim;
 use crate::bloom::{self, Bloom};
 use crate::props::{COUNT, Prop};
 use crate::selector::{ELEMENT, Selector};
-use crate::sheet::{Decl, Decls, Sheet, UNLAYERED};
-use crate::values::Value;
+use crate::sheet::{Decl, Decls, Query, Sheet, UNLAYERED};
+use crate::values::{Value, Wide};
 use crate::vars::Custom;
 use prism_core::{Map, Set};
 use prism_dom::{Atom, Dom, NodeId, NodeKind};
@@ -44,6 +44,8 @@ struct Entry {
     /// specificity, then rule order, so one number sorts matches into
     /// cascade order.
     key: u64,
+    /// The `@container` condition the rule is under, if any.
+    container: Option<Arc<Query>>,
 }
 
 /// What the rules make of one name on the page (see [`Cascade::name`]).
@@ -98,6 +100,11 @@ pub(crate) struct Cascade {
     pub structural: bool,
     /// The `@keyframes` rules by name; a later rule of a name wins.
     pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
+    /// The custom properties `@property` rules register.
+    pub registered: crate::vars::Registered,
+    /// Whether some rule is under `@container`, or some sheet uses
+    /// container units: either way styles need the sizes of containers.
+    pub has_container: bool,
 }
 
 impl Cascade {
@@ -117,6 +124,10 @@ impl Cascade {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
             }
+            c.has_container |= sheet.container_units;
+            for (name, initial, inherits) in sheet.properties {
+                c.registered.insert(name, initial, inherits);
+            }
             for rule in sheet.rules {
                 let rank = match rule.layer {
                     UNLAYERED => TOP,
@@ -128,6 +139,10 @@ impl Cascade {
                         let key =
                             u64::from(rank) << 56 | u64::from(selector.packed()) << 32 | order;
                         c.add(selector, rule.decls.clone(), author, key);
+                        if let Some(q) = &rule.container {
+                            c.has_container = true;
+                            c.entries.last_mut().expect("just added").container = Some(q.clone());
+                        }
                     }
                 }
             }
@@ -174,7 +189,13 @@ impl Cascade {
             one_name,
             structural,
             key,
+            container: None,
         });
+    }
+
+    /// The `@container` condition of rule `n`, if it has one.
+    pub fn container_of(&self, n: u32) -> Option<&Query> {
+        self.entries[n as usize].container.as_deref()
     }
 
     /// The rules that match `el`, in cascade order (later ones win).
@@ -249,10 +270,15 @@ impl Cascade {
         let mut values: [Option<&Value>; COUNT] = [None; COUNT];
         let mut levels = [0u16; COUNT];
         let mut customs = Vec::new();
+        let mut reverted = false;
         let mut put = |decl: &'a Decl, level: u16| {
-            if let Value::Custom(c) = &decl.value {
-                customs.push((level, &**c));
-                return;
+            match &decl.value {
+                Value::Custom(c) => {
+                    customs.push((level, &**c));
+                    return;
+                }
+                Value::Wide(Wide::Revert) => reverted = true,
+                _ => {}
             }
             let p = decl.prop as usize;
             if level >= levels[p] {
@@ -260,8 +286,9 @@ impl Cascade {
                 values[p] = Some(&decl.value);
             }
         };
+        // Hints come before every author rule, those in layers too.
         for decl in hints {
-            put(decl, level(true, false, false, TOP));
+            put(decl, level(true, false, false, 0));
         }
         for &n in matched {
             let e = &self.entries[n as usize];
@@ -275,10 +302,32 @@ impl Cascade {
         for decl in inline {
             put(decl, level(true, true, decl.important, TOP));
         }
+        if reverted {
+            self.revert(matched, &mut values, &levels);
+        }
         // Weakest first, in order within a level, so the last one of a
         // name wins.
         customs.sort_by_key(|c| c.0);
         (values, customs.into_iter().map(|c| c.1).collect())
+    }
+
+    /// Puts the browser sheet's value where an author's `revert` won, or
+    /// none where that sheet sets nothing (CSS Cascade 4, section 7.3.3).
+    fn revert<'a>(&'a self, matched: &[u32], values: &mut [Option<&'a Value>], levels: &[u16]) {
+        for p in 0..values.len() {
+            // Levels 2 to 5 are the author's (see `level`).
+            if values[p] != Some(&Value::Wide(Wide::Revert)) || !(2..6).contains(&(levels[p] >> 8))
+            {
+                continue;
+            }
+            values[p] = matched
+                .iter()
+                .map(|&n| &self.entries[n as usize])
+                .filter(|e| !e.author)
+                .flat_map(|e| e.decls.get())
+                .rfind(|d| d.prop as usize == p && !d.important)
+                .map(|d| &d.value);
+        }
     }
 
     /// Which box rule `n` styles: [`ELEMENT`], or a pseudo-element's.

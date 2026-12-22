@@ -153,6 +153,8 @@ impl Shaper for TextShaper {
             descent: (m.descent * size).round(),
             line_gap: (m.line_gap * size).round(),
             x_height: m.x_height * size,
+            cap_height: m.cap_height * size,
+            zero_width: m.zero_width * size,
         })
     }
 }
@@ -211,6 +213,9 @@ struct Seg {
     run: usize,
     face: u32,
     level: u8,
+    /// The letter after it, when it is in the same font: kerning goes on
+    /// into the next box.
+    next: Option<char>,
 }
 
 fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Option<Shaped> {
@@ -227,16 +232,18 @@ fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Opt
             Some((f, faces)) if same_font(f, &run.font) => faces.clone(),
             _ => db.faces_for(&run.font),
         };
-        for seg in segments(db, &faces, text, r, run, &levels)? {
-            shape_seg(
-                db.face(seg.face)?,
-                words,
-                text,
-                run,
-                &seg,
-                &breaks,
-                &mut out,
-            );
+        let mut segs = segments(db, &faces, text, r, run, &levels)?;
+        for i in 0..segs.len() {
+            let same = match segs.get(i + 1) {
+                Some(next) => next.face == segs[i].face && next.level == segs[i].level,
+                None => runs.get(r + 1).is_some_and(|next| next.font == run.font),
+            };
+            if same {
+                segs[i].next = text[segs[i].range.end..].chars().next();
+            }
+        }
+        for seg in &segs {
+            shape_seg(db.face(seg.face)?, words, text, run, seg, &breaks, &mut out);
         }
         last = Some((&run.font, faces));
     }
@@ -314,13 +321,21 @@ fn segments(
         let neutral = matches!(s, Script::Common | Script::Inherited | Script::Unknown);
         // Spaces, punctuation and marks stay in the font before them when
         // it has them, so a word in a fallback font is not cut at its
-        // spaces.
+        // spaces. After one of the style's own fonts, they take the first
+        // of those that has them, as in Chrome: with a color emoji font
+        // named before `sans-serif`, spaces and digits are the emoji
+        // font's.
         let current = segs.last().filter(|seg| seg.range.end == at);
         let face = match current {
             Some(seg)
                 if !emoji
                     && neutral
-                    && (joins(ch) || ch.is_control() || db.covers(seg.face, ch)) =>
+                    && (joins(ch)
+                        || ch.is_control()
+                        || (db.covers(seg.face, ch)
+                            && (!faces.contains(&seg.face)
+                                || faces.iter().find(|&&f| db.covers(f, ch))
+                                    == Some(&seg.face)))) =>
             {
                 seg.face
             }
@@ -339,6 +354,7 @@ fn segments(
                 run: r,
                 face,
                 level,
+                next: None,
             });
             script = None;
         }
@@ -423,6 +439,15 @@ thread_local! {
     static BUFFER: std::cell::Cell<Option<UnicodeBuffer>> = const { std::cell::Cell::new(None) };
 }
 
+/// What kerning adds to a space before `next`, in font units.
+fn space_kern(face: &Face, next: char) -> i32 {
+    let advance = |text: &str| {
+        let glyphs: Vec<WordGlyph> = shape_range(face, text, 0..text.len(), false, true);
+        glyphs.first().map_or(0, |g| g.advance)
+    };
+    advance(&format!(" {next}")) - advance(" ")
+}
+
 /// Splits left-to-right text into words: letters and the spaces after them.
 fn split_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let bytes = text.as_bytes();
@@ -455,26 +480,37 @@ fn shape_seg(
     let ligatures = run.letter_spacing == 0.0;
     // Glyphs with clusters from the start of `text`.
     let mut shaped: Vec<WordGlyph> = Vec::new();
-    let mut add = |glyphs: &[WordGlyph], at: usize| {
+    let add = |shaped: &mut Vec<WordGlyph>, glyphs: &[WordGlyph], at: usize| {
         shaped.extend(glyphs.iter().map(|&g| WordGlyph {
             cluster: g.cluster + at as u32,
             ..g
         }));
     };
     if rtl {
-        add(
-            &shape_range::<Vec<_>>(face, text, start..end, true, ligatures),
-            start,
-        );
+        let glyphs: Vec<_> = shape_range(face, text, start..end, true, ligatures);
+        add(&mut shaped, &glyphs, start);
     } else {
+        // Every word but the last ends in a space, which the next one's
+        // first letter may sit closer to.
+        let kern = |shaped: &mut Vec<WordGlyph>, next: Option<char>| {
+            if let (Some(space), Some(next)) = (shaped.last_mut(), next) {
+                space.advance += face.space_kern(next, |f| space_kern(f, next));
+            }
+        };
         for (i, word) in split_words(&text[start..end]) {
             let at = start + i;
+            if i > 0 {
+                kern(&mut shaped, word.chars().next());
+            }
             if word.len() <= LONGEST_WORD {
-                add(&words.get(face, seg.face, ligatures, word), at);
+                add(&mut shaped, &words.get(face, seg.face, ligatures, word), at);
             } else {
                 let glyphs: Vec<_> = shape_range(face, text, at..at + word.len(), false, ligatures);
-                add(&glyphs, at);
+                add(&mut shaped, &glyphs, at);
             }
+        }
+        if text[start..end].ends_with(' ') {
+            kern(&mut shaped, seg.next);
         }
     }
 

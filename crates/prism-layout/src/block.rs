@@ -14,9 +14,10 @@
 
 use crate::inline;
 use crate::layout::{
-    Collapse, Cx, Fit, Out, View, contribution, definite_height, relayout, set_width, used_height,
+    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, relayout,
+    set_width, used_height,
 };
-use crate::style::{Align, LEFT, RIGHT, Size};
+use crate::style::{Align, BoxStyle, LEFT, RIGHT, Size};
 use crate::tree::{ABS, BFC, FLOAT, FLOATS, FLOATY, IFC, Kind};
 
 /// The floats of one block formatting context, as margin boxes in the
@@ -87,12 +88,14 @@ impl Floats {
             .any(|f| f.y0 < y1 && f.y1 > y0 && f.x0 < r && f.x1 > l)
     }
 
-    /// Places a float with a margin box `w` by `h` as high as it can go,
-    /// at or below `y`, between `l` and `r`. Gives its margin box's
-    /// top-left corner.
-    pub fn place(&mut self, side: u8, w: f32, h: f32, y: f32, l: f32, r: f32) -> (f32, f32) {
-        // A float is never higher than an earlier one, and never beside an
-        // earlier float of its side that cleared... CSS 2 9.5.1.
+    /// Places a float of style `s` with a margin box `w` by `h` as high as
+    /// it can go, at or below `y`, between `l` and `r`. Gives its margin
+    /// box's top-left corner.
+    pub fn place(&mut self, s: &BoxStyle, w: f32, h: f32, y: f32, l: f32, r: f32) -> (f32, f32) {
+        // A float is never higher than an earlier one (CSS 2 9.5.1), nor
+        // than the bottom of those it clears.
+        let side = s.float;
+        let y = y.max(self.clear(s.clear));
         let mut y = self.list.iter().map(|f| f.y0).fold(y, f32::max);
         loop {
             let (bl, br) = self.band(y, y + h, l, r);
@@ -151,7 +154,9 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
 pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let out = v.get(b);
     let cbw = out.content_w();
-    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    // In columns, the children are as wide as a column.
+    let cbw = columns(cx, b, cbw).map_or(cbw, |(_, w, _)| w);
+    let cbh = percent_base(cx, v, b);
     let mut kids = Vec::new();
     cx.kids(b, false, &mut kids);
     for c in kids {
@@ -163,6 +168,88 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
         };
         set_width(cx, v, c, cbw, cbh, fit);
     }
+}
+
+/// How a block with `column-count` or `column-width` splits its content
+/// box `width` wide: how many columns, how wide each is, and the gap
+/// between them (CSS Multi-column 3). `None` for one column.
+pub(crate) fn columns(cx: &Cx, b: u32, width: f32) -> Option<(usize, f32, f32)> {
+    let s = cx.style(b);
+    let (count, col_w) = s.columns;
+    if (count <= 1 && col_w.is_nan()) || cx.kind(b) != Kind::Block {
+        return None;
+    }
+    let gap = s.column_gap.map_or(s.font_size, |g| g.of(width));
+    let n = match (count, col_w.is_nan()) {
+        (c, true) => c as f32,
+        (0, false) => ((width + gap) / (col_w + gap)).floor().max(1.0),
+        (c, false) => ((width + gap) / (col_w + gap)).floor().clamp(1.0, c as f32),
+    };
+    let w = ((width - (n - 1.0) * gap) / n).max(0.0);
+    (n > 1.0).then_some((n as usize, w, gap))
+}
+
+/// Moves `b`'s stacked children into `n` columns `step` apart, breaking
+/// only between children, so the tallest column is as short as it can
+/// be. Gives the content height: the tallest column.
+fn balance(cx: &Cx, v: &mut View, b: u32, n: usize, step: f32) -> f32 {
+    let top0 = v.get(b).content_y();
+    let kids: Vec<u32> = cx
+        .boxes
+        .children(b)
+        .filter(|&c| !cx.has(c, ABS | FLOAT) && !matches!(cx.kind(c), Kind::Text | Kind::Marker))
+        .collect();
+    let spans: Vec<(f32, f32)> = kids
+        .iter()
+        .map(|&c| {
+            let o = v.get(c);
+            (o.y - top0, o.y - top0 + o.h)
+        })
+        .collect();
+    if spans.is_empty() {
+        return 0.0;
+    }
+    let starts = column_starts(&spans, n);
+    let mut tallest = 0.0f32;
+    for (col, &s) in starts.iter().enumerate() {
+        let end = starts.get(col + 1).copied().unwrap_or(spans.len());
+        let lift = spans[s].0 - spans[0].0;
+        for &k in &kids[s..end] {
+            let o = v.set(k);
+            o.x += col as f32 * step;
+            o.y -= lift;
+        }
+        tallest = tallest.max(spans[end - 1].1 - spans[s].0);
+    }
+    spans[0].0.max(0.0) + tallest
+}
+
+/// Where each of at most `n` columns starts among `spans` (tops and
+/// bottoms, in order), so that the tallest column is as short as it can
+/// be when breaking only between spans.
+pub(crate) fn column_starts(spans: &[(f32, f32)], n: usize) -> Vec<usize> {
+    // How many columns the spans take with columns at most `h` tall.
+    let starts = |h: f32| {
+        let mut starts = vec![0];
+        for i in 1..spans.len() {
+            let s = *starts.last().expect("one at least");
+            if spans[i].1 - spans[s].0 > h + 0.01 {
+                starts.push(i);
+            }
+        }
+        starts
+    };
+    let mut tries: Vec<f32> = (0..spans.len())
+        .flat_map(|s| spans[s..].iter().map(move |e| e.1 - spans[s].0))
+        .filter(|h| *h >= 0.0)
+        .collect();
+    tries.sort_by(f32::total_cmp);
+    let h = tries
+        .iter()
+        .copied()
+        .find(|&h| starts(h).len() <= n)
+        .unwrap_or(spans[spans.len() - 1].1 - spans[0].0);
+    starts(h)
 }
 
 /// Step 3: stacks the children and works out the height. The root of a
@@ -177,6 +264,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, floats: Option<(&mut Floats, f32, f
             stack(cx, v, b, Some((&mut fl, x, y)))
         }
         None => stack(cx, v, b, None),
+    };
+    // A box of lines put its lines in columns already.
+    let content = match columns(cx, b, v.get(b).content_w()) {
+        Some((n, w, gap)) if !cx.has(b, IFC) => {
+            let content = balance(cx, v, b, n, w + gap);
+            let h = crate::layout::used_height(cx, v, b, content);
+            v.set(b).h = h;
+            content
+        }
+        _ => content,
     };
     v.set(b).natural_h = content;
     let out = v.get(b);
@@ -265,7 +362,7 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
                 Some((fl, bx, by)) => {
                     let l = *bx + cx0;
                     let (fx, fy) = fl.place(
-                        d.style.float,
+                        &d.style,
                         co.outer_w(),
                         co.outer_h(),
                         *by + cy0 + here,
@@ -405,6 +502,11 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
             content = content.max(fl.bottom() - by - cy0);
         }
     }
+    if s.line_clamp > 0
+        && let Some(bottom) = cut_lines(cx, v, b, &mut Some(s.line_clamp))
+    {
+        content = bottom - cy0;
+    }
     let h = used_height(cx, v, b, content);
     let o = v.set(b);
     o.h = h;
@@ -414,6 +516,50 @@ fn stack(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f32, f3
     o.baseline = baseline;
     o.last_baseline = last_baseline;
     content
+}
+
+/// `-webkit-line-clamp` through nested blocks: `left` more lines of `b`'s
+/// formatting context show, and the boxes around the last one end with
+/// it. Gives where `b`'s content ends then, if that line is inside `b`.
+/// What comes after moves up but is not shown, and Chrome gives each block
+/// of it one line at most: `left` is `None` there.
+fn cut_lines(cx: &Cx, v: &mut View, b: u32, left: &mut Option<u32>) -> Option<f32> {
+    if cx.has(b, IFC) {
+        let Some(Extra::Lines(_, Some(lines))) = v.get(b).extra.as_deref() else {
+            return None;
+        };
+        let shown = lines.lines.iter().filter(|l| l.h > 0.0);
+        let n = left.unwrap_or(1);
+        if let Some(last) = shown.clone().nth(n as usize - 1) {
+            *left = None;
+            return Some(last.y + last.h);
+        }
+        *left = left.map(|n| n - shown.count() as u32);
+        return None;
+    }
+    let mut end = None;
+    let mut lift = 0.0;
+    for c in cx.boxes.children(b) {
+        if cx.has(c, ABS) {
+            v.set(c).static_pos[1] -= lift;
+            continue;
+        }
+        v.set(c).y -= lift;
+        if cx.kind(c) != Kind::Block || cx.has(c, BFC) {
+            continue;
+        }
+        let before = *left;
+        if let Some(bottom) = cut_lines(cx, v, c, left) {
+            let h = used_height(cx, v, c, bottom - v.get(c).content_y());
+            let o = v.set(c);
+            lift += o.h - h;
+            o.h = h;
+            if before.is_some() {
+                end = Some(o.y + h);
+            }
+        }
+    }
+    end
 }
 
 /// Places box `c` in the `room` that floats leave it on a line whose

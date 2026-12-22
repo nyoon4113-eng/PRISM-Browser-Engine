@@ -13,12 +13,12 @@
 
 use crate::block::Floats;
 use crate::layout::{
-    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, set_width, sides,
-    used_height,
+    Collapse, Cx, Extra, Fit, Out, View, contribution, definite_height, percent_base, set_width,
+    sides, used_height,
 };
-use crate::style::{BoxStyle, LEFT, LineHeight, Size, VAlign};
+use crate::style::{BoxStyle, Display, EvenLines, LEFT, LineHeight, Lp, Size, VAlign};
 use crate::text::{Break, Metrics, Run, Shaped};
-use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, Kind, NONE};
+use crate::tree::{ABS, BFC, BLOCK_IN_INLINE, FLOAT, IFC, Kind, NONE};
 use prism_css::kw;
 use std::ops::Range;
 use std::sync::Arc;
@@ -323,6 +323,18 @@ pub fn intrinsic(cx: &Cx, v: &mut View, b: u32) -> (f32, f32) {
                 chunk += piece.width;
                 line += piece.width;
                 hang = piece.space;
+                if cx.style(p.run_box[piece.run as usize]).break_min {
+                    // Any letter may end the line, so the widest one is all
+                    // the room it needs.
+                    let glyphs = &p.shaped.glyphs;
+                    let glyphs = &glyphs[piece.glyphs.start as usize..piece.glyphs.end as usize];
+                    let letters = glyphs.chunk_by(|a, b| a.cluster == b.cluster);
+                    let widest = letters
+                        .map(|l| l.iter().map(|g| g.advance).sum())
+                        .fold(0.0, f32::max);
+                    min = min.max(chunk - piece.width).max(widest);
+                    chunk = 0.0;
+                }
                 match piece_break(cx, p, i) {
                     Break::No => {}
                     Break::Allowed => {
@@ -393,8 +405,10 @@ pub fn size_children(cx: &Cx, v: &mut View, b: u32) {
     let e = para(cx, v, b);
     let p = para_of(&e);
     let out = v.get(b);
+    // In columns, lines are as wide as a column.
     let cbw = out.content_w();
-    let cbh = definite_height(cx, v, b).unwrap_or(f32::NAN);
+    let cbw = crate::block::columns(cx, b, cbw).map_or(cbw, |(_, w, _)| w);
+    let cbh = percent_base(cx, v, b);
     for &s in &p.segs {
         match s {
             Seg::Open(c) => {
@@ -462,6 +476,57 @@ fn metrics_of(cx: &Cx, s: &BoxStyle) -> BoxMetrics {
     }
 }
 
+/// Which ends of `b`'s lines `text-box-trim` cuts: its own, and those of
+/// the blocks it is the first (bit 1) or last (bit 2) one in, with no
+/// padding or border between (CSS Inline 3, section 5.1).
+fn trims(cx: &Cx, b: u32) -> u8 {
+    let mut found = 0;
+    for (bit, side) in [(1, 0), (2, 2)] {
+        let mut c = b;
+        loop {
+            let s = cx.style(c);
+            found |= s.text_trim & bit;
+            let p = cx.boxes.get(c).parent;
+            // A box's own edges stand between its line and the boxes
+            // around it, but not between the line and it.
+            let edge = s.padding[side] != Lp::ZERO || s.border[side] != 0.0;
+            if found & bit != 0 || edge || c == 0 || cx.kind(p) != Kind::Block || cx.has(p, IFC) {
+                break;
+            }
+            let mut flow = cx.boxes.children(p).filter(|&k| {
+                !cx.has(k, ABS | FLOAT) && !matches!(cx.kind(k), Kind::Marker | Kind::Text)
+            });
+            let end = if bit == 1 { flow.next() } else { flow.last() };
+            if end != Some(c) {
+                break;
+            }
+            c = p;
+        }
+    }
+    found
+}
+
+/// How far above and below the baseline `text-box-edge` cuts text in style
+/// `s` to.
+fn text_edges(cx: &Cx, s: &BoxStyle) -> (f32, f32) {
+    use kw::text_box_edge::*;
+    let m = cx.shaper.metrics(&s.font);
+    let over = match s.text_edge {
+        CAP_TEXT | CAP_ALPHABETIC => m.cap_height,
+        EX_TEXT | EX_ALPHABETIC => m.x_height,
+        _ => m.ascent,
+    };
+    let under = match s.text_edge {
+        CAP_ALPHABETIC | EX_ALPHABETIC | TEXT_ALPHABETIC => 0.0,
+        _ => m.descent,
+    };
+    (over, under)
+}
+
+/// How much wider than its line text may be and still fit: Chrome's
+/// smallest unit of length, 1/64px.
+const FIT: f32 = 1.0 / 64.0 + 1e-4;
+
 /// Step 3: breaks the paragraph into lines and places everything on them.
 /// With floats, `bx` and `by` say where `b`'s border box is among them.
 /// Returns the height of the content.
@@ -471,7 +536,8 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let s = cx.style(b);
     let out = v.get(b).clone();
     let (x0, y0) = (out.content_x(), out.content_y());
-    let width = out.content_w();
+    let columns = crate::block::columns(cx, b, out.content_w());
+    let width = columns.map_or(out.content_w(), |(_, w, _)| w);
     let root = metrics_of(cx, s);
     let strut = root.line_height;
     let mut lb = LineBuilder {
@@ -483,6 +549,9 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         y: 0.0,
         open: Vec::new(),
         first: true,
+        trail: None,
+        lead: None,
+        top_collapses: !cx.has(b, BFC) && out.padding[0] + out.border[0] == 0.0,
         root,
         face_metrics: p
             .shaped
@@ -512,6 +581,12 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     let (mut left, mut avail) = room(0.0, &floats);
     let mut line_w = if lb.first { indent } else { 0.0 };
     let mut done_floats: Vec<u32> = Vec::new();
+    // Where evened-out lines end, last first. Floats leave lines as they are.
+    let mut ends = match floats.as_ref() {
+        _ if s.even_lines == EvenLines::No || columns.is_some() => Vec::new(),
+        Some((fl, _, by)) if fl.next_y(by + y0).is_some() => Vec::new(),
+        _ => even_lines(cx, v, p, s, width, indent),
+    };
     while i < segs.len() {
         let seg = segs[i];
         let mut force = false;
@@ -559,14 +634,19 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         let l = *bx + x0;
                         let used = line_w - items.last().map_or(0.0, |it| it.hang);
                         // On this line if it fits beside what is there, else below it.
-                        let y = if co.outer_w() <= avail - used + 0.01 {
-                            lb.y
-                        } else {
-                            lb.y + strut
-                        };
-                        let side = cx.style(c).float;
-                        let (fx, fy) =
-                            fl.place(side, co.outer_w(), co.outer_h(), *by + y0 + y, l, l + width);
+                        let fits = co.outer_w() <= avail - used + FIT;
+                        let empty = !items
+                            .iter()
+                            .any(|it| matches!(it.seg, Seg::Piece(_) | Seg::Atomic(_)));
+                        let y = if fits || empty { lb.y } else { lb.y + strut };
+                        let (fx, fy) = fl.place(
+                            cx.style(c),
+                            co.outer_w(),
+                            co.outer_h(),
+                            *by + y0 + y,
+                            l,
+                            l + width,
+                        );
                         let o = v.set(c);
                         o.x = fx - *bx + co.margin[3];
                         o.y = fy - *by + co.margin[0];
@@ -614,8 +694,10 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
             Seg::Block(_) => force = true,
         }
         i += 1;
-        let visible = line_w - items.last().map_or(0.0, |it| it.hang);
-        if visible > avail + 0.01 && !force {
+        // Lines end until what is left fits: a long word moved to a line of
+        // its own may still be too wide for it.
+        let whole = matches!(seg, Seg::Break(_) | Seg::Block(_));
+        while !whole && line_w - items.last().map_or(0.0, |it| it.hang) > avail + FIT {
             match last_break(cx, p, &items, s.space.wrap) {
                 Some(at) => {
                     // Break at the last chance; the rest starts the next line.
@@ -626,12 +708,21 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                     continue;
                 }
                 _ => {
-                    // Floats beside an empty line leave too little room:
-                    // go below them.
+                    // Floats beside a line leave too little room for what
+                    // comes first on it: go below them. Letters that may
+                    // break anywhere stay while one of them fits; text that
+                    // does not wrap stays, as does a line that has text
+                    // before a float in it.
+                    let text = items.iter().position(|it| matches!(it.seg, Seg::Piece(_)));
+                    let letter =
+                        text.and_then(|t| p.shaped.glyphs.get(items[t].glyphs.start as usize));
+                    let stays = !s.space.wrap
+                        || s.break_anywhere && letter.is_some_and(|g| g.advance <= avail + FIT)
+                        || text.is_some_and(|t| {
+                            items[t..].iter().any(|it| matches!(it.seg, Seg::Float(_)))
+                        });
                     if let Some((fl, _, by)) = floats.as_ref()
-                        && items.iter().all(|it| {
-                            matches!(it.seg, Seg::Piece(_) | Seg::Open(_) | Seg::Close(_))
-                        })
+                        && !stays
                         && let Some(next) = fl.next_y(*by + y0 + lb.y)
                         && avail < width
                     {
@@ -653,14 +744,24 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
                         line_w = items.iter().map(|it| it.w).sum();
                         (left, avail) = room(lb.y, &floats);
                         cut_any = true;
-                        if line_w <= avail + 0.01 {
+                        if line_w <= avail + FIT {
                             break;
                         }
                     }
                     if cut_any {
                         continue;
                     }
+                    break;
                 }
+            }
+        }
+        if ends.last() == Some(&i) {
+            ends.pop();
+            if !force && !items.is_empty() {
+                lb.line(v, &items, left, avail, false, &mut floats, indent);
+                items.clear();
+                (left, avail) = room(lb.y, &floats);
+                line_w = 0.0;
             }
         }
         if force {
@@ -678,7 +779,55 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let mut lines = lb.lines;
     let content = lines.lines.last().map_or(0.0, |l| l.y + l.h - y0).max(lb.y);
-    let mut content = content;
+    let content = match columns {
+        Some((n, w, gap)) if lines.lines.len() > 1 => {
+            balance_lines(cx, v, b, &mut lines, n, w + gap, y0)
+        }
+        _ => content,
+    };
+    // `-webkit-line-clamp`: the box ends with its last line that counts.
+    let content = match s.line_clamp {
+        0 => content,
+        n => lines
+            .lines
+            .iter()
+            .filter(|l| l.h > 0.0)
+            .nth(n as usize - 1)
+            .map_or(content, |l| l.y + l.h - y0),
+    };
+    // `text-box-trim` cuts the room above the first line's text and below
+    // the last one's.
+    let trim = match cx.boxes.trims {
+        true => trims(cx, b),
+        false => 0,
+    };
+    let (over, under) = match trim {
+        0 => (0.0, 0.0),
+        _ => text_edges(cx, s),
+    };
+    let (mut content, mut cut) = (content, 0.0);
+    if trim & 2 != 0
+        && let Some(last) = lines.lines.iter().rfind(|l| l.h > 0.0)
+    {
+        content -= last.h - last.baseline - under;
+    }
+    if trim & 1 != 0
+        && let Some(first) = lines.lines.iter().find(|l| l.h > 0.0)
+    {
+        cut = first.baseline - over;
+        content -= cut;
+    }
+    // A last block's bottom margin joins the paragraph's when it may.
+    let (trail, lead) = (lb.trail, lb.lead);
+    let bottom_collapses = trail.is_some()
+        && !cx.has(b, BFC)
+        && out.padding[2] + out.border[2] == 0.0
+        && out.fixed_h.is_nan()
+        && definite_height(cx, v, b).is_none();
+    let mut content = match trail {
+        Some(t) if !bottom_collapses => content + t.value(),
+        _ => content,
+    };
     if cx.has(b, BFC) {
         if let Some((fl, _, by)) = floats.as_ref()
             && cx.has(b, crate::tree::FLOATS)
@@ -695,7 +844,7 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let h = used_height(cx, v, b, content);
     // `align-content` moves the lines down in a taller box.
-    let dy = crate::block::content_shift(cx, b, h - out.bp()[1], content);
+    let dy = crate::block::content_shift(cx, b, h - out.bp()[1], content) - cut;
     if dy != 0.0 {
         lines.lines.iter_mut().for_each(|l| l.y += dy);
         for f in &mut lines.frags {
@@ -705,7 +854,16 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     }
     let baseline = lines.lines.first().map_or(f32::NAN, |l| l.y + l.baseline);
     let last_baseline = lines.lines.last().map_or(f32::NAN, |l| l.y + l.baseline);
-    let empty = lines.lines.iter().all(|l| l.h == 0.0);
+    // Lines with nothing on them count for nothing; text with no line height
+    // is still there, and has a baseline, unless its font has no size.
+    let bare = |l: &Line| {
+        let frags = &lines.frags[l.frags.start as usize..l.frags.end as usize];
+        l.h == 0.0
+            && !frags
+                .iter()
+                .any(|f| f.h > 0.0 && matches!(f.kind, FragKind::Text { .. }))
+    };
+    let empty = lines.lines.iter().all(bare);
     let height = definite_height(cx, v, b);
     let no_height = (out.fixed_h.is_nan() && height.is_none()) || height == Some(0.0);
     let through = empty
@@ -722,8 +880,11 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
     o.h = h;
     o.baseline = if empty { f32::NAN } else { baseline };
     o.last_baseline = if empty { f32::NAN } else { last_baseline };
-    o.mt = Collapse::of(o.margin[0]);
+    o.mt = Collapse::of(o.margin[0]).join(lead.unwrap_or_default());
     o.mb = Collapse::of(o.margin[2]);
+    if bottom_collapses && let Some(t) = trail {
+        o.mb = o.mb.join(t);
+    }
     o.through = through;
     if through {
         o.mb = o.mt.join(o.mb);
@@ -745,6 +906,76 @@ pub fn finish(cx: &Cx, v: &mut View, b: u32, mut floats: Option<(&mut Floats, f3
         shift_placed(cx, v, b, b, dy);
     }
     content
+}
+
+/// Moves `b`'s lines into `n` columns `step` apart, so the tallest is as
+/// short as it can be, with what is on them. Gives the content height.
+fn balance_lines(
+    cx: &Cx,
+    v: &mut View,
+    b: u32,
+    lines: &mut Lines,
+    n: usize,
+    step: f32,
+    y0: f32,
+) -> f32 {
+    let spans: Vec<(f32, f32)> = lines
+        .lines
+        .iter()
+        .map(|l| (l.y - y0, l.y - y0 + l.h))
+        .collect();
+    let starts = crate::block::column_starts(&spans, n);
+    // Each line's column and how far it rises.
+    let mut moves = vec![(0.0f32, 0.0f32); spans.len()];
+    let mut tallest = 0.0f32;
+    for (col, &first) in starts.iter().enumerate() {
+        let end = starts.get(col + 1).copied().unwrap_or(spans.len());
+        let lift = spans[first].0 - spans[0].0;
+        for m in &mut moves[first..end] {
+            *m = (col as f32 * step, lift);
+        }
+        tallest = tallest.max(spans[end - 1].1 - spans[first].0);
+    }
+    for (line, &(dx, lift)) in lines.lines.iter_mut().zip(&moves) {
+        line.y -= lift;
+        for f in &mut lines.frags[line.frags.start as usize..line.frags.end as usize] {
+            f.x += dx;
+            f.y -= lift;
+            f.baseline -= lift;
+        }
+    }
+    // Boxes placed in the lines go with the line they start on.
+    let tops: Vec<f32> = spans.iter().map(|s| s.0 + y0).collect();
+    let line_of = |y: f32| tops.iter().rposition(|&t| t <= y + 0.01).unwrap_or(0);
+    move_placed(cx, v, b, b, &|y| moves[line_of(y)]);
+    spans[0].0.max(0.0) + tallest
+}
+
+/// Moves every box in `under` that `b`'s lines placed by what `by` gives
+/// for its top: across, and up.
+fn move_placed(cx: &Cx, v: &mut View, b: u32, under: u32, by: &dyn Fn(f32) -> (f32, f32)) {
+    let kids: Vec<u32> = cx.boxes.children(under).collect();
+    for c in kids {
+        if cx.kind(c) == Kind::Marker {
+            continue;
+        }
+        if v.get(c).lp == b {
+            let abs = cx.has(c, ABS);
+            let o = v.set(c);
+            let y = if abs { o.static_pos[1] } else { o.y };
+            let (dx, lift) = by(y);
+            if abs {
+                o.static_pos[0] += dx;
+                o.static_pos[1] -= lift;
+            } else {
+                o.x += dx;
+                o.y -= lift;
+            }
+        }
+        if cx.kind(c) == Kind::Inline {
+            move_placed(cx, v, b, c, by);
+        }
+    }
 }
 
 /// Moves down by `dy` every box in `under` that `b`'s lines placed, which
@@ -777,6 +1008,138 @@ fn clone_para(e: &Extra) -> Para {
         segs: p.segs.clone(),
         run_box: p.run_box.clone(),
     }
+}
+
+/// Some segments no line may break inside, for [`even_lines`].
+struct Chunk {
+    /// The segment after its last.
+    end: usize,
+    /// How wide everything up to its end is, and the space at its end.
+    upto: f32,
+    hang: f32,
+}
+
+/// `text-wrap: balance` and `pretty`: the segments that lines end before,
+/// last first, or none if lines simply fill up. These are Chrome's rules,
+/// found by comparing its lines for some 400 random paragraphs.
+fn even_lines(cx: &Cx, v: &View, p: &Para, s: &BoxStyle, width: f32, indent: f32) -> Vec<usize> {
+    let skip =
+        !s.space.wrap || s.line_clamp > 0 || p.segs.iter().any(|seg| matches!(seg, Seg::Float(_)));
+    let mut ends = Vec::new();
+    if skip {
+        return ends;
+    }
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let (mut upto, mut hang) = (indent, 0.0);
+    let mut may_break = false;
+    for (i, &seg) in p.segs.iter().enumerate() {
+        // A line may break before this segment, unless a box ends with it.
+        let atomic = matches!(seg, Seg::Atomic(_));
+        if (may_break && !matches!(seg, Seg::Close(_))) || (atomic && i > 0) {
+            chunks.push(Chunk { end: i, upto, hang });
+            may_break = false;
+        }
+        let mut last = i + 1 == p.segs.len();
+        match seg {
+            Seg::Piece(k) => {
+                let piece = &p.shaped.pieces[k as usize];
+                upto += piece.width;
+                hang = piece.space;
+                match piece_break(cx, p, k) {
+                    Break::No => may_break = false,
+                    Break::Allowed => may_break = true,
+                    Break::Mandatory => last = true,
+                }
+            }
+            Seg::Open(c) | Seg::Close(c) => {
+                let (l, r) = edges(v, c);
+                let w = if matches!(seg, Seg::Open(_)) { l } else { r };
+                upto += w;
+                if w != 0.0 {
+                    hang = 0.0;
+                }
+            }
+            Seg::Atomic(c) => {
+                upto += v.get(c).outer_w();
+                (hang, may_break) = (0.0, true);
+            }
+            Seg::Break(_) | Seg::Block(_) => last = true,
+            Seg::Float(_) | Seg::Abs(_) => {}
+        }
+        if last {
+            let end = i + 1;
+            chunks.push(Chunk { end, upto, hang });
+            even_paragraph(&chunks, s.even_lines, width, &mut ends);
+            if s.even_lines == EvenLines::All {
+                // Chrome balances only the text before the first `<br>`.
+                break;
+            }
+            chunks.clear();
+            (upto, hang, may_break) = (0.0, 0.0, false);
+        }
+    }
+    ends.reverse();
+    ends
+}
+
+/// The same for one run of text with no forced break in it: adds where its
+/// lines end, but for the last.
+fn even_paragraph(chunks: &[Chunk], which: EvenLines, width: f32, ends: &mut Vec<usize>) {
+    let n = chunks.len();
+    // How long a line of chunks `a..b` is.
+    let long = |a: usize, b: usize| {
+        let from = if a == 0 { 0.0 } else { chunks[a - 1].upto };
+        chunks[b - 1].upto - from - chunks[b - 1].hang
+    };
+    let fits = |a: usize, b: usize| long(a, b) <= width + FIT;
+    // The chunk each line starts with when every line is filled.
+    let mut full = vec![0];
+    for i in 1..n {
+        if !fits(full[full.len() - 1], i + 1) {
+            full.push(i);
+        }
+    }
+    let last = full[full.len() - 1];
+    let from = match which {
+        EvenLines::All if (2..=6).contains(&full.len()) => 0,
+        // One word under a third of the line: give it company.
+        EvenLines::Last if full.len() > 1 && last + 1 == n && long(last, n) < width / 3.0 => {
+            full.len().saturating_sub(4)
+        }
+        _ => return,
+    };
+    let first = full[from];
+    // The best way to fill lines up to each chunk: how bad it is (the sum
+    // of the squares of the room left over) and where its last line starts.
+    let mut best: Vec<(f32, usize)> = vec![(f32::INFINITY, 0); n + 1];
+    best[first] = (0.0, first);
+    for end in first + 1..=n {
+        let free = end == n && which == EvenLines::Last;
+        for start in (first..end).rev() {
+            if !fits(start, end) {
+                break;
+            }
+            if free && start + 1 == n {
+                continue;
+            }
+            let left = if free { 0.0 } else { width - long(start, end) };
+            let bad = best[start].0 + left * left;
+            if bad <= best[end].0 {
+                best[end] = (bad, start);
+            }
+        }
+    }
+    if !best[n].0.is_finite() {
+        return;
+    }
+    let mut lines = Vec::new();
+    let mut at = best[n].1;
+    while at > first {
+        lines.push(chunks[at - 1].end);
+        at = best[at].1;
+    }
+    ends.extend(full[1..=from].iter().map(|&i| chunks[i - 1].end));
+    ends.extend(lines.into_iter().rev());
 }
 
 /// The last place before its end where a line holding `items` may break:
@@ -819,7 +1182,7 @@ fn emergency(
 ) -> Option<(usize, Option<(Item, Item)>)> {
     let mut w = 0.0;
     for (j, it) in items.iter().enumerate() {
-        if w + it.w <= avail + 0.01 {
+        if w + it.w <= avail + FIT {
             w += it.w;
             continue;
         }
@@ -834,7 +1197,7 @@ fn emergency(
         let mut cw = 0.0;
         while cut < it.glyphs.end {
             let g = p.shaped.glyphs[cut as usize].advance;
-            if w + cw + g > avail + 0.01 && (cut > it.glyphs.start || j > 0) {
+            if w + cw + g > avail + FIT && (cut > it.glyphs.start || j > 0) {
                 break;
             }
             cw += g;
@@ -875,6 +1238,15 @@ struct LineBuilder<'a> {
     /// Inline boxes still open from earlier lines.
     open: Vec<u32>,
     first: bool,
+    /// The bottom margin of a block in the lines, not yet added to `y`:
+    /// it collapses with the next block's top margin, or with the
+    /// paragraph's bottom one if nothing with height comes after.
+    trail: Option<Collapse>,
+    /// The top margin of a block that comes before anything with height,
+    /// which joins the paragraph's own when it may.
+    lead: Option<Collapse>,
+    /// Whether the paragraph's top margin joins its first block's.
+    top_collapses: bool,
     root: BoxMetrics,
     /// Whether the shaper knows the metrics of the fonts the glyphs use,
     /// so lines may grow to fit them.
@@ -906,11 +1278,30 @@ impl LineBuilder<'_> {
     fn block(&mut self, v: &mut View, c: u32) {
         let out = v.get(self.b).clone();
         let co = v.get(c).clone();
+        // Its margins collapse with those of a block just before it, and
+        // with the paragraph's when nothing with height is in between, as
+        // they would between blocks in a block.
+        let before = self.y == 0.0 && self.lines.lines.iter().all(|l| l.h == 0.0);
+        let mt = match self.trail.take() {
+            Some(t) => t.join(co.mt),
+            None => co.mt,
+        };
+        let gap = if before && self.top_collapses {
+            self.lead = Some(self.lead.unwrap_or_default().join(mt));
+            0.0
+        } else {
+            mt.value()
+        };
         let o = v.set(c);
         o.x = out.content_x() + co.margin[3];
-        o.y = out.content_y() + self.y + co.margin[0];
+        o.y = out.content_y() + self.y + gap;
         o.lp = self.b;
-        self.y += co.outer_h();
+        if co.through {
+            self.trail = Some(mt.join(co.mb));
+        } else {
+            self.y += gap + co.h;
+            self.trail = Some(co.mb);
+        }
         self.first = false;
     }
 
@@ -1157,6 +1548,11 @@ impl LineBuilder<'_> {
         }
         let height = bottom - top;
         let baseline = -top;
+        if height > 0.0
+            && let Some(t) = self.trail.take()
+        {
+            self.y += t.value();
+        }
         let line_y = y0 + self.y;
         // Horizontal: widths, then alignment.
         let total: f32 = items.iter().map(|it| it.w).sum::<f32>()
@@ -1270,8 +1666,18 @@ impl LineBuilder<'_> {
                 lo = x;
                 hi = x;
             }
-            let fy = base_y + sh - m.a - o.padding[0] - o.border[0];
-            let fh = m.a + m.d + o.padding[0] + o.padding[2] + o.border[0] + o.border[2];
+            // `text-box-trim` on the box itself cuts its content area.
+            let cs = self.cx.style(c);
+            let (over, under) = match cs.text_trim {
+                0 => (m.a, m.d),
+                t => {
+                    let (over, under) = text_edges(self.cx, cs);
+                    let pick = |bit, cut, whole| if t & bit != 0 { cut } else { whole };
+                    (pick(1, over, m.a), pick(2, under, m.d))
+                }
+            };
+            let fy = base_y + sh - over - o.padding[0] - o.border[0];
+            let fh = over + under + o.padding[0] + o.padding[2] + o.border[0] + o.border[2];
             self.lines.frags.push(Frag {
                 kind: FragKind::Inline {
                     b: c,
@@ -1284,7 +1690,17 @@ impl LineBuilder<'_> {
                 h: fh,
                 baseline: base_y + sh,
             });
-            grow(v, c, self.b, bx + lo, fy, hi - lo, fh, open_at.is_some());
+            // A piece with nothing in it, and no padding or border to
+            // show, adds nothing to the box's rectangle when the box has
+            // other pieces: browsers leave it out (Chrome's culled inline
+            // boxes), as before a block inside the box.
+            let bare = hi <= lo && o.padding[1] + o.padding[3] + o.border[1] + o.border[3] == 0.0;
+            let started = v.get(c).lp == self.b && open_at.is_none();
+            if !(bare && started) {
+                // An earlier bare piece gives way to this one.
+                let afresh = open_at.is_some() || (started && v.get(c).w == 0.0 && hi > lo);
+                grow(v, c, self.b, bx + lo, fy, hi - lo, fh, afresh);
+            }
         }
         for (j, it) in items.iter().enumerate() {
             match it.seg {
@@ -1327,8 +1743,21 @@ impl LineBuilder<'_> {
                     grow(v, c, self.b, bx + xs[j], y, 0.0, m.a + m.d, true);
                 }
                 Seg::Abs(c) => {
+                    // A box that would be a block in the flow sits where a
+                    // block would: below the line, when the line holds
+                    // something before it.
+                    let cs = cx.style(c);
+                    let block = !cs.inline && cs.display != Display::Inline && !cs.css.was_inline();
+                    let after = items[..j].iter().any(|it| match it.seg {
+                        Seg::Piece(_) => it.w > 0.0,
+                        Seg::Atomic(_) | Seg::Break(_) => true,
+                        _ => false,
+                    });
                     let o = v.set(c);
-                    o.static_pos = [bx + xs[j], line_y];
+                    o.static_pos = match block && after {
+                        true => [out.content_x(), line_y + height],
+                        false => [bx + xs[j], line_y],
+                    };
                     o.lp = self.b;
                 }
                 _ => {}

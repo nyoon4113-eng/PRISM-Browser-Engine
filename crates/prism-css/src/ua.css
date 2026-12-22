@@ -86,8 +86,39 @@ fieldset {
   padding: 0.35em 0.75em 0.625em;
 }
 
-input[type="checkbox" i] { margin: 3px 3px 3px 4px; }
-input[type="radio" i] { margin: 3px 3px 0 5px; }
+/* Fields, text areas and lists of choices use the small font Chrome uses
+   for controls, with Chrome's padding and borders. */
+input, textarea, select {
+  font-size: 13.333px;
+  font-family: sans-serif;
+  font-weight: normal;
+  font-style: normal;
+  line-height: normal;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-transform: none;
+  text-indent: 0;
+  text-align: start;
+}
+input { padding: 1px 2px; border: 2px inset #767676; }
+input[type="search" i] { box-sizing: border-box; }
+input[type="image" i] { display: inline-block; padding: 0; border: none; }
+input[type="button" i], input[type="submit" i], input[type="reset" i] {
+  padding: 1px 6px;
+  border: 2px outset #767676;
+  box-sizing: border-box;
+  text-align: center;
+}
+textarea {
+  font-family: monospace;
+  padding: 2px;
+  border: 1px solid #767676;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+select { border: 1px solid #767676; box-sizing: border-box; }
+input[type="checkbox" i] { margin: 3px 3px 3px 4px; padding: 0; border: none; box-sizing: border-box; }
+input[type="radio" i] { margin: 3px 3px 0 5px; padding: 0; border: none; box-sizing: border-box; }
 
 /* Buttons lay out their own content, in the small font Chrome uses for
    controls. */

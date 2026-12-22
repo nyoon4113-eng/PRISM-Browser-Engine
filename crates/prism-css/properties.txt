@@ -5,8 +5,12 @@
 # Aliases:    name | alias                 | the property it is another name for
 #
 # The build script (build.rs) turns this table into Rust code, so adding a
-# property is one new row. Rows are worked out in this order, so font-size
-# and color come first: em units and currentcolor in later rows need them.
+# property is one new row. Rows are worked out in this order, so font-size,
+# color, the font and line-height come first: later rows need them for em, ch
+# and lh units and currentcolor.
+# The rows from grid-template-columns on must not be inherited: they are the
+# rare ones, kept in a block that elements which set none of them share, so
+# a new one there costs next to no memory (see COMMON in src/style.rs).
 #
 # Value types (see src/values.rs):
 #   keywords a b c            one of the listed words
@@ -26,6 +30,11 @@
 #                             a number; percent takes 50% as 0.5, and 0to1
 #                             keeps the computed value between 0 and 1
 #   spacing                   one or two lengths, like `border-spacing`
+#   intrinsic                 a width and maybe a height, each `none`, a
+#                             length, or `auto` before either
+#                             (`contain-intrinsic-size`)
+#   clip                      none, `inset()` or another shape or box
+#                             (`clip-path`)
 #   tracks, auto-tracks       grid tracks, with or without line names
 #                             and repeat()
 #   grid-line                 where a grid item starts or ends
@@ -34,6 +43,8 @@
 #   time [min0]               a time, like 2s or 150ms
 #   easing                    linear, ease, cubic-bezier(), steps() and so on
 #   transform                 none, or functions like rotate(45deg)
+#   translate, rotate, scale  the one-move properties: `0 -50%`, `45deg`,
+#                             `2 1.5`, or none
 #   origin                    one or two of left, center, right, top, bottom,
 #                             lengths and percentages
 #   names                     none, or a @keyframes rule's name
@@ -48,7 +59,11 @@
 
 font-size           | yes | medium       | font-size
 color               | yes | black        | color
-display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none
+font-family         | yes | serif        | font-family
+font-weight         | yes | normal       | font-weight
+font-style          | yes | normal       | font-style
+line-height         | yes | normal       | line-height
+display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none -webkit-box -webkit-inline-box
 position            | no  | static       | keywords static relative absolute fixed sticky
 width               | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
 height              | no  | auto         | length min0 percent auto min-content max-content fit-content stretch -webkit-fill-available=stretch -moz-available=stretch
@@ -79,12 +94,10 @@ border-bottom-color | no  | currentcolor | color
 border-left-color   | no  | currentcolor | color
 box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
-font-family         | yes | serif        | font-family
-font-weight         | yes | normal       | font-weight
-font-style          | yes | normal       | font-style
-line-height         | yes | normal       | line-height
 text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
-white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
+white-space-collapse | yes | collapse    | keywords collapse preserve preserve-breaks preserve-spaces break-spaces
+text-wrap-mode      | yes | wrap         | keywords wrap nowrap
+text-wrap-style     | yes | auto         | keywords auto balance stable pretty
 visibility          | yes | visible      | keywords visible hidden collapse
 overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
 overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
@@ -104,6 +117,7 @@ word-spacing        | yes | normal       | length percent normal
 text-transform      | yes | none         | keywords none capitalize uppercase lowercase full-width full-size-kana
 overflow-wrap       | yes | normal       | keywords normal break-word anywhere
 word-break          | yes | normal       | keywords normal break-all keep-all break-word
+text-box-edge       | yes | auto         | keywords auto text cap+text cap+alphabetic ex+text ex+alphabetic text+alphabetic text+text=text
 list-style-type     | yes | disc         | counter disc circle square decimal decimal-leading-zero lower-roman upper-roman lower-greek lower-latin upper-latin lower-alpha upper-alpha armenian georgian disclosure-open disclosure-closed none
 list-style-position | yes | outside      | keywords outside inside
 content             | no  | normal       | content
@@ -141,7 +155,22 @@ grid-row-end        | no  | auto         | grid-line
 grid-column-start   | no  | auto         | grid-line
 grid-column-end     | no  | auto         | grid-line
 transform           | no  | none         | transform
+translate           | no  | none         | translate
+rotate              | no  | none         | rotate
+scale               | no  | none         | scale
+container-type      | no  | normal       | keywords normal size inline-size
+container-name      | no  | none         | names
+-webkit-box-orient  | no  | horizontal   | keywords horizontal vertical inline-axis block-axis
+-webkit-line-clamp  | no  | none         | integer none
+column-count        | no  | auto         | integer auto
+column-width        | no  | auto         | length min0 auto
+contain             | no  | none         | flags none strict content size inline-size layout style paint
+text-box-trim       | no  | none         | keywords none trim-start trim-end trim-both
+content-visibility  | no  | visible      | keywords visible auto hidden
+contain-intrinsic-size | no | none     | intrinsic
+clip-path           | no  | none         | clip
 transform-origin    | no  | 50% 50%      | origin
+transform-box       | no  | view-box     | keywords content-box border-box fill-box stroke-box view-box
 animation-name      | no  | none         | list names
 animation-duration  | no  | 0s           | list time min0
 animation-timing-function | no | ease    | list easing
@@ -174,7 +203,21 @@ inset-block         | shorthand | pair   | top bottom
 border-block-width  | shorthand | pair   | border-top-width border-bottom-width
 border-block-style  | shorthand | pair   | border-top-style border-bottom-style
 border-block-color  | shorthand | pair   | border-top-color border-bottom-color
+margin-inline       | shorthand | pair   | margin-left margin-right
+padding-inline      | shorthand | pair   | padding-left padding-right
+inset-inline        | shorthand | pair   | left right
+border-block        | shorthand | sides  | border-top-width border-bottom-width border-top-style border-bottom-style border-top-color border-bottom-color
+border-inline       | shorthand | sides  | border-left-width border-right-width border-left-style border-right-style border-left-color border-right-color
+border-inline-width | shorthand | pair   | border-left-width border-right-width
+border-inline-style | shorthand | pair   | border-left-style border-right-style
+border-inline-color | shorthand | pair   | border-left-color border-right-color
 flex                | shorthand | flex   | flex-grow flex-shrink flex-basis
+container           | shorthand | container | container-name container-type
+text-box            | shorthand | text-box | text-box-trim text-box-edge
+columns             | shorthand | any    | column-width column-count
+list-style          | shorthand | list-style | list-style-type list-style-position
+white-space         | shorthand | white-space | white-space-collapse text-wrap-mode
+text-wrap           | shorthand | any    | text-wrap-mode text-wrap-style
 flex-flow           | shorthand | any    | flex-direction flex-wrap
 gap                 | shorthand | pair   | row-gap column-gap
 grid-row            | shorthand | slash  | grid-row-start grid-row-end
@@ -191,6 +234,7 @@ text-decoration     | shorthand | any    | text-decoration-line text-decoration-
 animation           | shorthand | animation | animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state
 
 # Older names that pages still use.
+-webkit-clip-path   | alias | clip-path
 grid-gap            | alias | gap
 grid-row-gap        | alias | row-gap
 grid-column-gap     | alias | column-gap
@@ -198,11 +242,34 @@ word-wrap           | alias | overflow-wrap
 -webkit-transform   | alias | transform
 -webkit-transform-origin | alias | transform-origin
 -webkit-animation   | alias | animation
+-webkit-align-items | alias | align-items
+-webkit-align-content | alias | align-content
+-webkit-align-self  | alias | align-self
+-webkit-flex        | alias | flex
+-webkit-flex-basis  | alias | flex-basis
+-webkit-flex-direction | alias | flex-direction
+-webkit-flex-flow   | alias | flex-flow
+-webkit-flex-grow   | alias | flex-grow
+-webkit-flex-shrink | alias | flex-shrink
+-webkit-flex-wrap   | alias | flex-wrap
+-webkit-justify-content | alias | justify-content
+-webkit-order       | alias | order
+-webkit-box-sizing  | alias | box-sizing
+-webkit-animation-name | alias | animation-name
+-webkit-animation-duration | alias | animation-duration
+-webkit-animation-delay | alias | animation-delay
+-webkit-animation-fill-mode | alias | animation-fill-mode
+-webkit-animation-timing-function | alias | animation-timing-function
+-webkit-animation-iteration-count | alias | animation-iteration-count
+-webkit-animation-direction | alias | animation-direction
+-webkit-animation-play-state | alias | animation-play-state
 
 # Flow-relative names. PRISM lays text out in horizontal lines only, so the
-# block axis is always top to bottom and inline sizes are widths. (Inline
-# sides depend on `direction`, so margin-inline-start and the like are not
-# here yet.)
+# block axis is always top to bottom and inline sizes are widths. Inline
+# sides depend on `direction`; they are read as left-to-right ones (start
+# is left), which is what nearly every page has, and right-to-left pages
+# get their inline sides the wrong way round for now. (The inline
+# shorthands are with the other shorthands above.)
 inline-size         | alias | width
 block-size          | alias | height
 min-inline-size     | alias | min-width
@@ -223,3 +290,17 @@ border-block-start-style | alias | border-top-style
 border-block-end-style | alias | border-bottom-style
 border-block-start-color | alias | border-top-color
 border-block-end-color | alias | border-bottom-color
+margin-inline-start | alias | margin-left
+margin-inline-end   | alias | margin-right
+padding-inline-start | alias | padding-left
+padding-inline-end  | alias | padding-right
+inset-inline-start  | alias | left
+inset-inline-end    | alias | right
+border-inline-start | alias | border-left
+border-inline-end   | alias | border-right
+border-inline-start-width | alias | border-left-width
+border-inline-end-width | alias | border-right-width
+border-inline-start-style | alias | border-left-style
+border-inline-end-style | alias | border-right-style
+border-inline-start-color | alias | border-left-color
+border-inline-end-color | alias | border-right-color

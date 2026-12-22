@@ -175,3 +175,62 @@ fn words_shaped_again_come_out_the_same() {
         assert_ne!(g.id, 0);
     }
 }
+
+/// With a color emoji font named before `sans-serif` (Snapchat's
+/// `"Noto Color Emoji", sans-serif`), Chrome draws the letters in the
+/// sans-serif font but takes spaces and digits from the emoji font, which
+/// has them first. The emoji font is Noto Color Emoji, which CI installs on
+/// Linux.
+#[cfg(not(windows))]
+#[test]
+fn spaces_and_digits_come_from_the_first_listed_font_that_has_them() {
+    let text = "Hi 1";
+    let run = Run {
+        range: 0..text.len(),
+        font: Font {
+            families: Arc::from([Family::Named("Noto Color Emoji".into()), Family::Generic(1)]),
+            ..font(16.0)
+        },
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaped = TextShaper::default().shape(text, &[run], false);
+    assert!(!family_at(&shaped, 0).to_lowercase().contains("emoji"));
+    assert!(family_at(&shaped, 2).to_lowercase().contains("emoji"));
+    assert!(family_at(&shaped, 3).to_lowercase().contains("emoji"));
+}
+
+#[test]
+fn a_space_sits_closer_to_some_letters() {
+    // Arial (and Liberation Sans, made to its sizes) kerns a space before
+    // A, T and Y. Words are shaped alone, but this must not be lost, in
+    // one box or across two.
+    let run = |range| Run {
+        range,
+        font: Font {
+            families: Arc::from([Family::Named("Arial".into())]),
+            ..font(100.0)
+        },
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        break_all: false,
+        keep_all: false,
+    };
+    let shaper = TextShaper::default();
+    let width = |text: &str, runs: &[Run]| -> f32 {
+        let shaped = shaper.shape(text, runs, false);
+        shaped.pieces.iter().map(|p| p.width).sum()
+    };
+    let family = family_at(&shaper.shape("A", &[run(0..1)], false), 0);
+    if !family.contains("arial") && !family.contains("liberation sans") {
+        return; // A computer without either.
+    }
+    let apart = width("a ", &[run(0..2)]) + width("A", &[run(0..1)]);
+    let one = width("a A", &[run(0..3)]);
+    assert!((apart - one - 5.5).abs() < 0.2, "{apart} and {one}");
+    assert_eq!(width("a A", &[run(0..2), run(2..3)]), one);
+    let plain = width("a ", &[run(0..2)]) + width("b", &[run(0..1)]);
+    assert_eq!(width("a b", &[run(0..3)]), plain);
+}

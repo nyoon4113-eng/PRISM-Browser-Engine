@@ -35,6 +35,7 @@ mod lexer;
 mod media;
 mod props;
 mod selector;
+mod shapes;
 mod sheet;
 mod shorthand;
 mod style;
@@ -47,10 +48,11 @@ pub use anim::{Animation, Easing, Frames, Func, Jump, Keyframe};
 pub use color::Color;
 pub use grid::{Areas, Breadth, Grid, Line, Repeat, Size, Track};
 pub use props::{COUNT, Prop, kw};
+pub use shapes::clip_inset;
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
-pub use styler::{Pseudos, Report, Styler};
-pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide};
+pub use styler::{Container, Pseudos, Report, Styler};
+pub use values::{Family, FontSizes, Fonts, SAFE, UNSAFE, Unit, Value, Wide, intrinsic_sides};
 pub use vars::Customs;
 
 use prism_dom::{Dom, NodeId, NodeKind};
@@ -65,4 +67,10 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
     dom.descendants(Dom::ROOT)
         .filter(|&n| dom.kind(n) == NodeKind::Element && list.iter().any(|s| s.matches(n, dom)))
         .collect()
+}
+
+/// Whether a media query list, like a `<source>`'s `media`, holds for a
+/// window `width` by `height` pixels.
+pub fn media_query_holds(text: &str, [width, height]: [f32; 2]) -> bool {
+    media::media_holds(text, media::Window { width, height })
 }

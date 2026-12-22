@@ -273,6 +273,97 @@ fn floats_push_text() {
 }
 
 #[test]
+fn text_goes_below_a_float_that_leaves_no_room() {
+    // NIST's flag: an image 16px wide that did not load shows a 16px icon
+    // floated left and then its alt text, which has no room beside the
+    // icon and so starts below it, as in Chrome; so does a word too wide
+    // for the room there is (b).
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:16px'><div style='float:left;width:16px;height:16px'></div>xx yy</div>\
+             <div id=b style='width:40px'><div style='float:left;width:16px;height:16px'></div>xxxxxxxxxx</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 36.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 26.0);
+}
+
+#[test]
+fn a_box_holding_text_takes_no_aspect_ratio() {
+    // Android's hero: a 3:1 box holds an absolute picture, spaces, and a
+    // block. The spaces go in a box of their own, which must not be 3:1
+    // too and push the block down.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:300px;aspect-ratio:3/1;position:relative'> \
+             <div style='position:absolute;inset:0'></div> <div id=b style='height:100%'></div> </div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#b"), [0.0, 0.0, 300.0, 100.0]);
+}
+
+#[test]
+fn calc_takes_min_max_and_clamp_of_mixed_units() {
+    // Triplink's `calc(var(--gutter) - var(--frame-inset))`, the gutter
+    // being `clamp(24px, 4vw, 96px)`: 4vw of 800px is 32px, less 8px.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:400px'>\
+             <div style='padding-left:calc(clamp(24px, 4vw, 96px) - 8px)'><p id=a></p></div>\
+             <div id=b style='width:calc(min(100px, 50%) + 10px)'></div>\
+             <div id=c style='width:calc(100% - 2 * max(10px, 5%))'></div>\
+             <div id=m style='height:50px'></div>\
+             <div id=d style='margin-top:calc(clamp(10px, 5%, 30px) * -1)'>x</div>\
+             <div id=e style='box-sizing:border-box;width:200px;aspect-ratio:2;padding:5%;border:1px solid'></div></div>"
+        ),
+        false,
+    );
+    // -1 times clamp(10px, 20px, 30px): #d starts 20px above #m's end.
+    let m = rect(&dom, &page, "#m");
+    assert_eq!(rect(&dom, &page, "#d")[1], m[1] + m[3] - 20.0);
+    // A border-box ratio counts the padding, 5% of the 400px block.
+    assert_eq!(rect(&dom, &page, "#e")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#a")[0], 24.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 110.0);
+    assert_eq!(rect(&dom, &page, "#c")[2], 360.0);
+}
+
+#[test]
+fn lines_go_into_columns() {
+    // Wikipedia's language list: inline blocks in a list with
+    // `column-width`. Four one-item lines make two columns of two.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>li {{ display: inline-block; width: 90px }}</style>\
+             <ul id=u style='column-count:2;column-gap:0;width:200px;margin:0;padding:0'>\
+             <li id=a>a</li><li>b</li><li id=c>c</li><li id=d>d</li></ul>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#u")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#a")[..2], [0.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#c")[..2], [100.0, 0.0]);
+    assert_eq!(rect(&dom, &page, "#d")[..2], [100.0, 10.0]);
+}
+
+#[test]
+fn an_unloaded_image_with_empty_alt_and_no_known_height_is_20px() {
+    // Bitly's card pictures: `alt=""`, `width: 100%; height: 100%` in a
+    // box of unknown height. Chrome makes them 20px tall, not 150px.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:300px'><img id=a src=x.png alt='' \
+             style='display:block;width:100%;height:100%'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 300.0, 20.0]);
+}
+
+#[test]
 fn absolute_and_relative() {
     let (dom, page) = lay_out(
         &format!(
@@ -948,6 +1039,8 @@ impl prism_layout::Shaper for TallX {
             descent: size,
             line_gap: 0.0,
             x_height: size / 2.0,
+            cap_height: size,
+            zero_width: size,
         })
     }
 }
@@ -987,8 +1080,27 @@ fn check_boxes_and_radio_buttons_are_small_squares() {
     assert_eq!([cw, ch], [13.0, 13.0]);
     let [_, _, rw, rh] = rect(&dom, &page, "#r");
     assert_eq!([rw, rh], [13.0, 13.0]);
-    // A text field is as tall as Chrome's.
-    assert_eq!(rect(&dom, &page, "#t")[3], 21.0);
+    // A text field is one line of its 13.333px font (as tall as the font
+    // here) inside 1px padding and a 2px border, as in Chrome.
+    assert_eq!(rect(&dom, &page, "#t")[3], 13.333 + 6.0);
+}
+
+#[test]
+fn fields_and_text_areas_are_sized_by_their_font_not_a_ratio() {
+    // A wider field or text area is no taller; a text area is `rows`
+    // lines of its font inside 2px padding and a 1px border; a field set
+    // to a 22px line is 22px inside its padding and border.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<input id=a style='width:100%'><textarea id=b style='width:100%' rows=3></textarea>\
+             <textarea id=c></textarea><input id=d style='line-height:22px;padding:0;border:0'>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 13.333 + 6.0);
+    assert!((rect(&dom, &page, "#b")[3] - (3.0 * 13.333 + 6.0)).abs() < 0.01);
+    assert!((rect(&dom, &page, "#c")[3] - (2.0 * 13.333 + 6.0)).abs() < 0.01);
+    assert_eq!(rect(&dom, &page, "#d")[3], 22.0);
 }
 
 #[test]
@@ -1018,13 +1130,16 @@ fn odd_leading_goes_below_the_letters() {
 fn fields_and_check_boxes_sit_on_the_line_like_chrome() {
     // A check box's baseline is its border's bottom, so only its 3px
     // bottom margin hangs below: 3 + 13 above and 3 below the baseline.
-    // A field's baseline is its text's, 6px above its bottom.
+    // A field's baseline is its text's: its 13.333px line sits inside 1px
+    // padding and a 2px border, so the field reaches 3px plus the line's
+    // descent below the baseline, and its line reaches higher than the
+    // div's own.
     let (dom, page) = lay_out(
         &format!("{BASE}<div id=c><input type=checkbox></div><div id=f><input></div>"),
         false,
     );
     assert_eq!(rect(&dom, &page, "#c")[3], 19.0);
-    assert_eq!(rect(&dom, &page, "#f")[3], 21.0);
+    assert!((rect(&dom, &page, "#f")[3] - (13.333 + 6.0)).abs() < 0.01);
 }
 
 #[test]
@@ -1189,4 +1304,848 @@ fn before_and_after_make_boxes() {
     assert_eq!(rect(&dom, &page, "#t")[2], 10.0);
     // A block `::before` takes a line of its own.
     assert_eq!(rect(&dom, &page, "#b")[3], 20.0);
+}
+
+#[test]
+fn percentages_look_through_anonymous_blocks() {
+    // The inline span sits in an anonymous block after the first div;
+    // the div inside it takes half of the outer div's height, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:200px'><div>x</div><span><div id=p style='height:50%'></div></span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#p")[3], 100.0);
+}
+
+#[test]
+fn text_that_may_not_wrap_ignores_break_all() {
+    // Twenty 10px letters in a 100px box: `white-space: pre` keeps them on
+    // one line even with `word-break: break-all` and `overflow-wrap`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:100px;white-space:pre;word-break:break-all'>aaaaaaaaaaaaaaaaaaaa</div>\
+             <div id=b style='width:100px;white-space:nowrap;overflow-wrap:anywhere'>aaaaaaaaaaaaaaaaaaaa</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 10.0);
+}
+
+#[test]
+fn a_closed_details_lays_out_its_contents_with_no_height() {
+    // The details is only as tall as its summary, and its contents are
+    // laid out below the summary, as Chrome lays them out out of sight.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<details id=d><p id=p style=margin:0>xx</p><summary id=s>yy</summary></details><div id=after>zz</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#d")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#s")[1], 0.0);
+    assert_eq!(rect(&dom, &page, "#p")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#p")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#after")[1], 10.0);
+}
+
+#[test]
+fn an_inline_leaves_out_its_empty_piece_before_a_block() {
+    // The link opens at the end of the line with x on it, but nothing of it
+    // shows there: its rectangle starts at the block, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div>x <a id=a><div>y</div>z</a></div>"),
+        false,
+    );
+    let r = rect(&dom, &page, "#a");
+    assert_eq!((r[1], r[3]), (10.0, 20.0));
+}
+
+#[test]
+fn a_percentage_height_that_cannot_resolve_leaves_room_for_the_ratio() {
+    // Neither parent has a set height, so `height: 100%` acts as `auto`
+    // and the aspect ratio gives the height: half of the 200px width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:200px'><div id=a style='aspect-ratio:2/1;height:100%'></div></div>\
+             <div style='display:grid;width:200px'><div id=b style='aspect-ratio:2/1;height:100%'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 100.0);
+}
+
+#[test]
+fn container_rules_use_the_size_layout_gives_the_container() {
+    // The rule asks for a container at least 300px wide: the 400px one
+    // passes, the 200px one does not.
+    let html = format!(
+        "{BASE}<style>.c {{ container-type: inline-size }}\
+         @container (min-width: 300px) {{ p {{ height: 50px }} }}</style>\
+         <div class=c style='width:400px'><p id=a></p></div>\
+         <div class=c style='width:200px'><p id=b></p></div>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout_styled(&mut dom, &mut styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[3], 50.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
+}
+
+#[test]
+fn container_units_use_the_nearest_container() {
+    // Ubuntu's hero: `height: calc(768 * 100cqw / 1232)` in a container
+    // 1232px wide is 768px. Container units go by the nearest container
+    // above (the 200px one for #b, not #b's own), and by the window where
+    // there is none (#c: 10cqw of 800px).
+    let html = format!(
+        "{BASE}<style>.c {{ container-type: inline-size }} p {{ margin: 0 }}\
+         #a {{ height: calc(768 * 100cqw / 1232) }} #b {{ height: 50cqi; width: 50% }}\
+         #c {{ height: 10cqw }}</style>\
+         <div class=c style='width:1232px'><p id=a></p></div>\
+         <div class=c style='width:400px'><div class=c style='width:200px'>\
+         <p id=b class=c></p></div></div><p id=c></p>"
+    );
+    let mut dom = Dom::from_html(&html);
+    let mut styler = Styler::new(false);
+    styler.set_viewport(800.0, 600.0);
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout_styled(&mut dom, &mut styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[3], 768.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 100.0);
+    assert_eq!(rect(&dom, &page, "#c")[3], 80.0);
+}
+
+#[test]
+fn margins_of_blocks_in_a_link_collapse_as_in_a_block() {
+    // #a's paragraph comes last in the link, so its bottom margin joins
+    // #a's own, as in #b, where it sits in the block itself. In #c it
+    // comes first too, so its top margin joins #c's as well.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>p{{margin:5px 0}}</style>\
+             <div id=a><a><span>t</span><p>d</p></a></div>\
+             <div id=b><span>t</span><p>d</p></div>\
+             <div id=c><a><p>d</p></a></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 25.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 30.0);
+    let c = rect(&dom, &page, "#c");
+    assert_eq!((c[1], c[3]), (60.0, 10.0));
+}
+
+#[test]
+fn min_max_and_clamp_hold_a_percentage_between_lengths() {
+    // In a 400px box: 74% is 296px, held under 250px; 10% is 40px, held
+    // over 100px; clamp keeps 50% (200px) between 50px and 150px. Lengths
+    // alone are worked out at once: max(1em, 30px) is 30px at 10px text.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='width:400px'>\
+             <p id=a style='margin:0;width:min(74%, 250px)'></p>\
+             <p id=b style='margin:0;width:max(10%, 100px)'></p>\
+             <p id=c style='margin:0;width:clamp(50px, 50%, 150px)'></p>\
+             <p id=d style='margin:0;width:max(1em, 30px)'></p>\
+             <p id=e style='margin:0;width:min(151px, max(calc(50vh - 200px), 78px))'></p></div>"
+        ),
+        false,
+    );
+    let w = |id: &str| rect(&dom, &page, id)[2];
+    // One inside another, as Baidu writes: in a 600px window, 50vh - 200px
+    // is 100px, over 78px and under 151px.
+    assert_eq!(
+        [w("#a"), w("#b"), w("#c"), w("#d"), w("#e")],
+        [250.0, 100.0, 150.0, 30.0, 100.0]
+    );
+}
+
+#[test]
+fn a_video_with_nothing_loaded_keeps_its_height_at_any_width() {
+    // 300 by 150 with nothing loaded, but no aspect ratio: wider, it stays
+    // 150 tall, as in Chrome.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<video id=v style='width:600px;display:block'></video>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#v")[3], 150.0);
+}
+
+#[test]
+fn sticky_boxes_stick_with_the_page_at_the_top() {
+    // A 600px window. Baidu's bar is `top: 100%` in a parent as tall as
+    // the window, so it sits at the parent's bottom; a `bottom: 0` box
+    // below the window moves up to its bottom edge, but not above its
+    // parent's top; a `top: 0` box already in view stays.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:600px'><div style='height:100px'></div>\
+             <div id=a style='position:sticky;top:100%;height:40px'></div></div>\
+             <div style='height:300px'><div style='height:250px'></div>\
+             <div id=b style='position:sticky;bottom:0;height:20px'></div></div>\
+             <div style='height:30px;margin-top:200px'><div id=c style='position:sticky;bottom:0;height:10px'></div></div>\
+             <div id=d style='position:sticky;top:0;height:10px'></div>"
+        ),
+        false,
+    );
+    let y = |id: &str| rect(&dom, &page, id)[1];
+    assert_eq!(
+        [y("#a"), y("#b"), y("#c"), y("#d")],
+        [560.0, 600.0, 1100.0, 1130.0]
+    );
+}
+
+#[test]
+fn content_visibility_auto_sizes_boxes_off_screen_as_if_empty() {
+    // In a 600px window, boxes start within 1500px of the top count as near
+    // it. Section a starts at 1450px, so it is shown; b and c, below the
+    // 500px a would take if it were empty, keep their intrinsic sizes (200
+    // and none), though what is inside them is still laid out.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='height:1450px'></div>\
+             <section id=a style='content-visibility:auto;contain-intrinsic-size:10px 500px'>\
+             <div style='height:100px'></div></section>\
+             <section id=b style='content-visibility:auto;contain-intrinsic-size:auto 200px'>\
+             <div style='height:100px'></div></section>\
+             <section id=c style='content-visibility:auto'><div id=in style='height:100px'></div></section>"
+        ),
+        false,
+    );
+    let [a, b, c, inside] = ["#a", "#b", "#c", "#in"].map(|s| rect(&dom, &page, s));
+    assert_eq!((a[1], a[3]), (1450.0, 100.0));
+    assert_eq!((b[1], b[3]), (1550.0, 200.0));
+    assert_eq!((c[1], c[3]), (1750.0, 0.0));
+    assert_eq!((inside[1], inside[3]), (1750.0, 100.0));
+}
+
+#[test]
+fn a_text_field_stretches_across_its_grid_area() {
+    // Gandi's search box: a grid 72px tall, the input spanning both of its
+    // columns, fills the area as Chrome does; a check box and an image keep
+    // their own size.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-columns:200px 100px;height:72px'>\
+             <input id=a style='grid-column:1/span 2;padding:0;border:0'></div>\
+             <div style='display:grid;height:72px'><input id=b type=checkbox></div>"
+        ),
+        false,
+    );
+    let a = rect(&dom, &page, "#a");
+    assert_eq!((a[2], a[3]), (300.0, 72.0));
+    assert!(rect(&dom, &page, "#b")[3] < 20.0);
+}
+
+#[test]
+fn an_svg_takes_its_aspect_ratio_from_its_view_box() {
+    // 40 by 20 in its viewBox, so 10px tall makes it 20px wide; in a row
+    // 19px tall, `height: 100%` makes it 38px wide, also when the row is
+    // measured for its parent's width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<svg id=a viewBox='0 0 40 20' style='height:10px;display:block'></svg>\
+             <div style='display:flex'><div style='display:flex;height:19px'>\
+             <svg id=b viewBox='0 0 40 20' style='height:100%'></svg></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 20.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 38.0);
+}
+
+#[test]
+fn a_clamped_box_is_as_tall_as_its_first_lines() {
+    // Six 10px lines of 40px-wide words in a 45px box: clamped to two, the
+    // box is 20px tall; with a row orient, nothing is cut.
+    let words = "aaaa aaaa aaaa aaaa aaaa aaaa";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<p id=a style='margin:0;width:45px;display:-webkit-box;-webkit-box-orient:vertical;\
+             -webkit-line-clamp:2;overflow:hidden'>{words}</p>\
+             <p id=b style='margin:0;width:45px;-webkit-line-clamp:2'>{words}</p>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 60.0);
+}
+
+#[test]
+fn a_list_in_columns_balances_its_items() {
+    // Seven 20px items in three 100px columns: three, three and one, so
+    // the list is 60px tall and the fourth item tops the second column.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>li{{height:20px}}</style>\
+             <ul id=u style='margin:0;padding:0;list-style:none;width:300px;column-count:3;column-gap:0'>\
+             <li>a<li>b<li>c<li id=d>d<li>e<li>f<li id=g>g</ul>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#u")[3], 60.0);
+    assert_eq!(rect(&dom, &page, "#d")[..3], [100.0, 0.0, 100.0]);
+    assert_eq!(rect(&dom, &page, "#g")[..2], [200.0, 0.0]);
+}
+
+#[test]
+fn a_zero_percent_flex_basis_in_an_unsized_column_is_the_content() {
+    // `flex: 1` is a basis of 0%: of a column with no set height, that is
+    // no size, so the item is as tall as what is in it.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=c style='display:flex;flex-direction:column'>\
+             <div id=i style='flex:1;min-height:0'><div style='height:44px'></div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#i")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#c")[3], 44.0);
+}
+
+#[test]
+fn the_body_overflow_goes_to_the_window() {
+    // Wikipedia's body is `overflow-x:hidden`. That goes to the window, so
+    // the body's top margin still collapses with its first child's.
+    let (dom, page) = lay_out(
+        "<style>body{margin:4px 0;overflow-x:hidden}</style><main><div id=a style='margin-top:40px;height:10px'></div></main>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "body")[1], 40.0);
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    // With the root's own `overflow` set, the body's stays its own.
+    let (dom, page) = lay_out(
+        "<style>html{overflow:hidden}body{margin:4px 0;overflow-x:hidden}</style><div id=a style='margin-top:40px;height:10px'></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "body")[1], 4.0);
+    assert_eq!(rect(&dom, &page, "#a")[1], 44.0);
+}
+
+#[test]
+fn calc_with_a_function_takes_a_bracketed_count() {
+    // Amazon Video's card width: `calc((Max(100vw, 0px) - 72px * 2 -
+    // (5 - 1) * 24px) / 5)`, where `(5 - 1)` is a number. The window is
+    // 800px wide.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='height:calc((Max(100vw, 0px) - 72px * 2 - (5 - 1) * 24px) / 5)'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], (800.0 - 144.0 - 96.0) / 5.0);
+}
+
+#[test]
+fn a_wbr_is_a_break_and_no_box() {
+    // T-Online's kickers: `Meinung|<wbr>Tagesanbruch`. A line may break at
+    // the `<wbr>`, which has no box of its own.
+    let (dom, page) = lay_out(
+        &format!("{BASE}<div style='width:0'><span id=s>aaaa<wbr>bbbb</span></div>"),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#s")[3], 20.0);
+    let node = select(&dom, "wbr")[0];
+    assert!(page.rect(node).is_none());
+}
+
+#[test]
+fn grid_lines_take_a_calc_of_numbers() {
+    // SharePoint's plan cards: `grid-row-start: calc(11 + var(--rows))`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;grid-template-rows:repeat(3, 10px)'>\
+             <div id=a style='grid-row-start:calc(1 + 2)'></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 20.0);
+}
+
+#[test]
+fn an_absolute_block_after_text_starts_below_its_line() {
+    // NIST's mega menu: an absolute `div` after the menu's button, with
+    // `top: auto`, sits below the button's line, as a block would. An
+    // absolute `span` stays on the line.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='position:relative'>text<div id=a style='position:absolute'>x</div>\
+             <span id=b style='position:absolute'>y</span></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 10.0);
+    assert_eq!(rect(&dom, &page, "#a")[0], 0.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
+}
+
+#[test]
+fn a_scrolling_grid_item_asks_nothing_of_a_min_content_size() {
+    // T-Online's hero slider: a grid whose item hides its overflow holds a
+    // row of full-width slides. Chrome gives such an item no min-content
+    // contribution, so the slider takes its column's width, not the
+    // slides' widths added up.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:min-content'><div style='display:grid'>\
+             <div style='overflow:hidden'>xxxxxxxx</div></div></div>\
+             <div style='display:grid;width:100px'><div id=b><div style='display:grid'>\
+             <div style='overflow:hidden'><div style='display:flex'>\
+             <div style='flex:0 0 100%'>xxxxxxxx</div><div style='flex:0 0 100%'>xxxxxxxx</div>\
+             </div></div></div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 0.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 100.0);
+}
+
+#[test]
+fn a_subgrid_takes_its_parents_columns() {
+    // workers.dev's table header: a row that spans all three columns of
+    // `1fr 212px 264px` and lays its cells in them with `grid-template-
+    // columns: subgrid`.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:600px;grid-template-columns:1fr 100px 200px'>\
+             <div style='grid-column:1 / -1;display:grid;grid-template-columns:subgrid'>\
+             <div id=a>a</div><div id=b>b</div><div id=c>c</div></div></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a"), [0.0, 0.0, 300.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b"), [300.0, 0.0, 100.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#c"), [400.0, 0.0, 200.0, 10.0]);
+}
+
+#[test]
+fn a_line_clamp_counts_lines_through_nested_blocks() {
+    // Unity's cards: `line-clamp` on a box whose text is in a `<div><p>`.
+    // The clamp counts the lines of its whole formatting context, and the
+    // boxes around the last line end with it; what follows is laid out
+    // but adds nothing. A box with its own formatting context keeps its
+    // lines to itself.
+    let clamp =
+        "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>p{{margin:5px 0}}.c{{{clamp}}}</style>\
+             <div class=c id=a><div id=a1 style='padding:2px 0'>\
+             <p>a<br>b</p><p id=a2>c<br>d</p><p>e</p></div><p id=a3>f<br>g</p></div>\
+             <div class=c id=b><div style='overflow:hidden'>a<br>b<br>c<br>d</div>e</div>"
+        ),
+        false,
+    );
+    // 2 of padding, 5 of margin, two lines, 5 of margin, the third line
+    // and 2 of padding.
+    assert_eq!(rect(&dom, &page, "#a")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#a1")[3], 44.0);
+    assert_eq!(rect(&dom, &page, "#a2")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#a3")[1..], [49.0, 800.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#b")[3], 50.0);
+}
+
+#[test]
+fn a_long_last_word_on_its_own_line_still_breaks() {
+    // "aa" ends the first line; the 7-letter word after it is too long for
+    // the next one as well. It used to stay whole when nothing followed it.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=a style='width:50px;overflow-wrap:break-word'>aa bbbbbbb</div>\
+             <div id=b style='width:50px;white-space:pre-wrap'>aaa bbb\nc</div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[3], 30.0);
+    // A word that ends in a kept newline wraps like any other.
+    assert_eq!(rect(&dom, &page, "#b")[3], 30.0);
+}
+
+#[test]
+fn breaking_anywhere_makes_min_content_one_letter_wide() {
+    // CSS Text 3 section 5.4: `anywhere` (and `word-break: break-word`)
+    // breaks count toward the min-content width; `break-word` ones do not.
+    let width = |wrap: &str| {
+        let html = format!("{BASE}<div id=a style='width:min-content;{wrap}'>aaaa bb</div>");
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")[2]
+    };
+    assert_eq!(width("overflow-wrap:anywhere"), 10.0);
+    assert_eq!(width("word-break:break-word"), 10.0);
+    assert_eq!(width("overflow-wrap:break-word"), 40.0);
+}
+
+#[test]
+fn a_percentage_does_not_shrink_an_unloaded_image() {
+    // wordpress.org's showcase: `max-width: 100%` images 2660px wide by
+    // their attributes, in a column of items that shrink to fit. A loaded
+    // image lets its item shrink to the column; Chrome lays out an
+    // unloaded one as a box of that width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<style>img{{max-width:100%;height:auto;display:block}}\
+             .c{{display:flex;flex-direction:column;align-items:flex-start;width:300px}}</style>\
+             <div class=c><div id=a><img src=x.png alt='' width=900 height=90></div></div>\
+             <div class=c><div id=b><img data-w=900 data-h=90 alt='' width=900 height=90></div></div>\
+             <img id=c src=x.png alt='' width=900 height=9>\
+             <div id=d>x<img src=x.png alt='' width=90 height=50 style='display:inline'></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [900.0, 90.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [300.0, 30.0]);
+    // Its ratio makes it no shorter than the icon, and in a line its
+    // baseline is the icon's bottom, 20px down.
+    assert_eq!(rect(&dom, &page, "#c")[3], 20.0);
+    assert_eq!(rect(&dom, &page, "#d")[3], 50.0);
+}
+
+#[test]
+fn content_visibility_auto_shows_boxes_within_one_and_a_half_windows() {
+    // Chrome looks 150% of the window past each of its edges: in this
+    // 600px-tall window, to 1500px.
+    let part = "<div style='position:absolute;top:";
+    let html = format!(
+        "{BASE}{part}1450px'><div id=a style='content-visibility:auto'>a</div></div>\
+         {part}1550px'><div id=b style='content-visibility:auto'>b</div></div>"
+    );
+    let (dom, page) = lay_out(&html, false);
+    assert_eq!(rect(&dom, &page, "#a")[3], 10.0);
+    assert_eq!(rect(&dom, &page, "#b")[3], 0.0);
+}
+
+#[test]
+fn a_word_too_long_beside_a_float_goes_below_it() {
+    // A broken picture's icon is a 16px float before its `alt` text. In a
+    // 40px box, "aaa" does not fit in the 24px beside it.
+    let at = |css: &str, html: &str| {
+        let html = format!(
+            "{BASE}<style>i{{float:left;width:16px;height:16px}}</style>\
+             <div style='width:40px;overflow:hidden;{css}'>{html}</div>"
+        );
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")
+    };
+    let word = "<i></i><span id=a>aaa</span>";
+    assert_eq!(at("", word)[..2], [0.0, 16.0]);
+    // Words that may break anywhere stay while one letter fits...
+    assert_eq!(at("overflow-wrap:anywhere", word)[1], 0.0);
+    assert_eq!(at("overflow-wrap:anywhere;width:24px", word)[1], 16.0);
+    // ...and so do text that does not wrap and a line with text before
+    // the float.
+    assert_eq!(at("white-space:nowrap", word)[..2], [16.0, 0.0]);
+    assert_eq!(at("", "b<i></i><span id=a>aaa</span>")[1], 0.0);
+}
+
+#[test]
+fn a_float_goes_below_the_floats_it_clears() {
+    // Wikipedia's footer: a second left float with `clear: left`.
+    for start in ["", "a"] {
+        let (dom, page) = lay_out(
+            &format!(
+                "{BASE}<style>i{{float:left;width:50px;height:30px}}</style>\
+                 <div style='overflow:hidden'>{start}<i></i><i id=a style='clear:left'></i>\
+                 <i id=b style='float:right;clear:right'></i></div>"
+            ),
+            false,
+        );
+        assert_eq!(rect(&dom, &page, "#a")[..2], [0.0, 30.0], "{start:?}");
+        assert_eq!(rect(&dom, &page, "#b")[..2], [750.0, 30.0], "{start:?}");
+    }
+}
+
+#[test]
+fn a_subgrids_items_size_its_parents_rows() {
+    // Telekom's footer: columns of a title and a list, each `grid-row:
+    // span 2; grid-template-rows: subgrid`, so the titles share a row and
+    // the lists start level, below the tallest title.
+    let sub = "display:grid;grid-row:span 2;grid-template-rows:subgrid";
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div id=g style='display:grid;width:400px;align-items:start;\
+             grid-template:auto 1fr / 1fr 1fr;gap:10px'>\
+             <div id=a style='{sub};padding:3px 0 5px'><div>a</div><div id=a2>b<br>c</div></div>\
+             <div id=b style='{sub};row-gap:4px'><div>a<br>b<br>c</div><div id=b2>d</div></div></div>"
+        ),
+        false,
+    );
+    // The first row holds 30px and half of the 6px that b's narrower gap
+    // gives back; the second one 20px and a's padding.
+    assert_eq!(rect(&dom, &page, "#g")[3], 62.0);
+    assert_eq!(rect(&dom, &page, "#a")[3], 62.0);
+    assert_eq!(rect(&dom, &page, "#a2")[1], 37.0);
+    assert_eq!(rect(&dom, &page, "#b2")[1], 34.0);
+}
+
+#[test]
+fn auto_fit_fits_tracks_with_no_least_size() {
+    // `minmax(0, 1fr)` tracks count as 1px when working out how many fit,
+    // and the empty ones collapse, their gaps too: three equal columns.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:grid;width:320px;gap:10px;\
+             grid-template-columns:repeat(auto-fit,minmax(0,1fr))'>\
+             <b>a</b><b>b</b><b id=c>c</b></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#c"), [220.0, 0.0, 100.0, 10.0]);
+}
+
+#[test]
+fn an_image_button_is_a_picture_with_a_label() {
+    // DuckDNS's sign-in buttons: an `<input type=image>` whose picture did
+    // not load shows its label after a 16px icon and wraps it, as an
+    // `<img>` does, with no border or padding of its own.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<input id=a type=image src=x.png title='aa bb'>\
+             <div><input id=b type=IMAGE src=x.png title='aaa bbb' style='width:40px'></div>\
+             <input id=c type=image src=x.png>"
+        ),
+        false,
+    );
+    let em = |n: f32| 16.0 + n * 13.333;
+    let width = |sel| rect(&dom, &page, sel)[2];
+    assert!((width("#a") - em(5.0)).abs() < 0.1);
+    // The icon, then a word a line below it.
+    assert_eq!(width("#b"), 40.0);
+    assert!(rect(&dom, &page, "#b")[3] > 40.0);
+    // With no label of its own it says "Submit".
+    assert!((width("#c") - em(6.0)).abs() < 0.1);
+}
+
+#[test]
+fn text_box_trim_cuts_a_box_to_its_text() {
+    // Fastly's, GitHub's and Sentry's labels: `text-box: trim-both cap
+    // alphabetic` leaves only the letters' height. The test font's letters
+    // are 0.8em above the baseline and 0.2em below it, in 30px lines.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:30px}p{margin:0}\
+         .t{text-box:trim-both cap alphabetic}</style>\
+         <div id=a class=t>a</div>\
+         <div id=b class=t><p id=b1>a</p><p id=b2>b</p></div>\
+         <div id=c class=t style='padding:1px'><p style='padding-top:2px'>a</p></div>\
+         <div id=d style='text-box:trim-start'>a</div>\
+         <div>x<span id=e class=t>a</span></div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    assert_eq!(height("#a"), 8.0);
+    // Blocks inside pass it on to their first and last lines...
+    assert_eq!(
+        [height("#b"), height("#b1"), height("#b2")],
+        [38.0, 20.0, 18.0]
+    );
+    // ...unless an edge stands between: only the end is cut here.
+    assert_eq!(height("#c"), 22.0);
+    // One end, to the font's own top.
+    assert_eq!(height("#d"), 20.0);
+    // An inline box loses only its own height, not its line's.
+    assert_eq!(height("#e"), 8.0);
+}
+
+#[test]
+fn a_size_containers_content_adds_nothing_to_its_width() {
+    // AWS's menu panels: `container-type: inline-size` in a row of flex
+    // items. Their content must not widen them, as its styles may depend
+    // on that width.
+    let (dom, page) = lay_out(
+        &format!(
+            "{BASE}<div style='display:flex;width:300px'>\
+             <div id=a style='container-type:inline-size;padding:2px'>aaaa</div>\
+             <div id=b style='container-type:inline-size;flex:1'>bbbb</div></div>\
+             <div id=c style='container-type:size'><p style='margin:5px 0'>c</p></div>\
+             <div id=d style='container-type:inline-size'><p style='margin:5px 0'>d</p></div>"
+        ),
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2], 4.0);
+    assert_eq!(rect(&dom, &page, "#b")[2], 296.0);
+    // `size` counts nothing in the height either; both keep margins in.
+    assert_eq!(rect(&dom, &page, "#c")[3], 0.0);
+    assert_eq!(rect(&dom, &page, "#d")[3], 20.0);
+}
+
+#[test]
+fn flexible_tracks_take_no_share_of_a_min_content_size() {
+    // CSS Grid 12.7: under a min-content constraint the flex fraction is
+    // zero, so `minmax(0, 1fr)` columns ask for nothing.
+    let width = |tracks: &str| {
+        let html = format!(
+            "{BASE}<div id=a style='width:min-content;display:grid;grid-template-columns:{tracks}'>\
+             <b>aaaa bb</b><b>a</b></div>"
+        );
+        let (dom, page) = lay_out(&html, false);
+        rect(&dom, &page, "#a")[2]
+    };
+    assert_eq!(width("minmax(0,1fr) minmax(0,1fr)"), 0.0);
+    // A plain `1fr` has an `auto` minimum: its item's longest word.
+    assert_eq!(width("1fr 1fr"), 50.0);
+}
+
+#[test]
+fn text_with_no_line_height_keeps_its_baseline() {
+    // Ubuntu's logo rows: `line-height: 0` around inline blocks with
+    // negative margins. The letters of the text inside still give the
+    // block a baseline, 0.3em below the middle of its empty line.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:0}\
+         b{display:block;height:60px;width:30px}</style>\
+         <div id=a><span style='display:inline-block;margin:-16px 0'><b>x</b></span></div>\
+         <div id=b><span style='display:inline-block;margin:-16px 0'>\
+         <b style='font-size:0'>x</b></span></div>",
+        false,
+    );
+    // From the line's middle, where the block starts, to its bottom margin.
+    assert_eq!(rect(&dom, &page, "#a")[3], 44.0);
+    // Text of no size gives none, so both margins pull.
+    assert_eq!(rect(&dom, &page, "#b")[3], 28.0);
+}
+
+#[test]
+fn letter_units_are_measured_in_the_elements_font() {
+    // GitHub's headline is `max-width: 16ch`. The test font's 0 is 1em wide
+    // and its x 0.8em high; a normal line is 1em.
+    let mut dom = Dom::from_html(
+        "<div id=a style='font-size:10px;width:16ch;height:5ex'></div>\
+         <div id=b style='font-size:10px;width:2lh;height:1px'></div>",
+    );
+    let mut styler = Styler::new(false);
+    styler.set_fonts(std::sync::Arc::new(prism_layout::ShaperFonts(
+        std::sync::Arc::new(prism_layout::Fixed),
+    )));
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[2..], [160.0, 40.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2], 20.0);
+}
+
+#[test]
+fn both_logical_sides_take_one_border() {
+    // `border-block` and `border-inline` name two opposite sides at once.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0}div{width:50px;height:10px}</style>\
+         <div id=a style='border-block:3px solid red'></div>\
+         <div id=b style='border-inline:2px solid'></div>\
+         <div id=c style='border:1px solid;border-block:none'></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[2..], [50.0, 16.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2..], [54.0, 10.0]);
+    assert_eq!(rect(&dom, &page, "#c")[2..], [52.0, 10.0]);
+}
+
+#[test]
+fn containment_keeps_a_boxs_content_in() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:20px}\
+         p{margin:14px 0}</style>\
+         <div id=layout style='contain:layout'><p>x</p></div>\
+         <div id=paint style='contain:paint'><p>x</p></div>\
+         <div id=strict style='contain:strict'><p>x</p></div>\
+         <div id=style style='contain:style'><p>x</p></div>\
+         <span style='contain:layout'>y</span>\
+         <div id=flex style='display:flex;align-items:baseline'>\
+         <i style='contain:layout;height:30px'>x</i><b id=b>y</b></div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    // Layout and paint containment hold the margins of what is inside.
+    assert_eq!(height("#layout"), 48.0);
+    assert_eq!(height("#paint"), 48.0);
+    // Size containment (part of `strict`) counts the content for nothing.
+    assert_eq!(height("#strict"), 0.0);
+    assert_eq!(height("#style"), 20.0);
+    // The item has no baseline, so the text beside it sits on its bottom
+    // edge: 30px less the 13px from the top of a line to its baseline.
+    let top = rect(&dom, &page, "#b")[1] - rect(&dom, &page, "#flex")[1];
+    assert!(top > 10.0, "{top}");
+}
+
+#[test]
+fn containment_holds_fixed_boxes() {
+    let (dom, page) = lay_out(
+        "<style>body{margin:0}i{position:fixed;top:0;height:5px;width:5px}</style>\
+         <div style='height:40px'></div>\
+         <div style='contain:layout'><i id=a></i></div>\
+         <div style='contain:size'><i id=b></i></div>",
+        false,
+    );
+    assert_eq!(rect(&dom, &page, "#a")[1], 40.0);
+    assert_eq!(rect(&dom, &page, "#b")[1], 0.0);
+}
+
+#[test]
+fn text_wrap_lets_lines_wrap_again() {
+    // Shopify's menus: `white-space: nowrap` on the menu, `text-wrap:
+    // pretty` on the notes in it, which wrap.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px;line-height:10px}div{width:50px}</style>\
+         <div style='white-space:nowrap'><p id=a style='margin:0;text-wrap:pretty'>aaa bbb</p>\
+         <p id=b style='margin:0'>aaa bbb</p></div>\
+         <div id=c style='text-wrap:nowrap'>aaa bbb</div>\
+         <div style='text-wrap:nowrap'><div id=d style='white-space:normal'>aaa bbb</div></div>\
+         <div id=e style='white-space:pre-line'>a\nb</div>",
+        false,
+    );
+    let height = |sel| rect(&dom, &page, sel)[3];
+    let heights = ["#a", "#b", "#c", "#d", "#e"].map(height);
+    assert_eq!(heights, [20.0, 10.0, 10.0, 20.0, 20.0]);
+}
+
+#[test]
+fn text_wrap_evens_out_lines() {
+    // Each word is one 10px letter wide per letter; a line holds nine.
+    let lay = |wrap: &str, text: &str| {
+        let words: String = text
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| format!("<i id=w{i}>{w}</i> "))
+            .collect();
+        let (dom, page) = lay_out(
+            &format!(
+                "<style>body{{margin:0;font-size:10px;line-height:10px;width:90px}}\
+                 p{{margin:0}}</style><p style='text-wrap:{wrap}'>{words}</p>"
+            ),
+            false,
+        );
+        let line = |i| rect(&dom, &page, &format!("#w{i}"))[1] / 10.0;
+        (0..text.split(' ').count()).map(line).collect::<Vec<_>>()
+    };
+    // Filled lines leave one word over.
+    assert_eq!(lay("wrap", "aa bb cc dd"), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lay("balance", "aa bb cc dd"), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(lay("pretty", "aa bb cc dd"), [0.0, 0.0, 1.0, 1.0]);
+    // `pretty` leaves a last line of two words or a long word alone.
+    assert_eq!(lay("pretty", "aa bb cc dddd"), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lay("balance", "aa bb cc dddd"), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_subgrids_items_size_its_parents_columns() {
+    // Mozilla's article list: each row is a subgrid in a subgrid, and the
+    // columns are as wide as the widest cell of any row.
+    let (dom, page) = lay_out(
+        "<style>body{margin:0;font-size:10px}\
+         .s{display:grid;grid-template-columns:subgrid;grid-column:1/-1}</style>\
+         <div style='display:grid;grid-template-columns:max-content max-content 1fr;width:300px'>\
+         <div class=s><div class=s style='padding-left:7px'><i id=a>aa</i><i id=b>bbbbb</i><i>c</i></div></div>\
+         <div class=s><i>aaaa</i><i>bb</i><i id=c>c</i></div></div>",
+        false,
+    );
+    let across = |sel| {
+        let [x, _, w, _] = rect(&dom, &page, sel);
+        [x, w]
+    };
+    // 40px for `aaaa`, not the 27px of the padded `aa`.
+    assert_eq!(across("#a"), [7.0, 33.0]);
+    assert_eq!(across("#b"), [40.0, 50.0]);
+    assert_eq!(across("#c"), [90.0, 210.0]);
 }

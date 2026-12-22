@@ -27,6 +27,6 @@ mod motion;
 mod tiles;
 
 pub use color::Rgba;
-pub use list::{DisplayList, Group, Item, ItemKind, PlacedGlyph, intersect};
+pub use list::{DisplayList, Group, Item, ItemKind, PlacedGlyph, client_rect, intersect};
 pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
 pub use tiles::{TILE, Tiles};

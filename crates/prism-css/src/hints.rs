@@ -14,7 +14,8 @@
 //! like a `style=""` attribute. Most elements have none, and then the text
 //! stays empty and nothing is allocated.
 
-use prism_dom::{Atom, Dom, NodeId};
+use crate::media::{Window, media_holds};
+use prism_dom::{Atom, Dom, NodeId, NodeKind};
 use std::fmt::Write;
 
 /// The kinds of element that take hints.
@@ -118,7 +119,7 @@ fn bit(atom: Atom) -> u64 {
 }
 
 /// The hints of element `el`, as CSS declarations.
-pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
+pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms, window: Window) -> String {
     let mut out = String::new();
     let tag = dom.name_atom(el);
     if atoms.tag_bits & bit(tag) == 0 {
@@ -153,7 +154,11 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
         }
     }
     match kind {
-        Kind::Media | Kind::Frame => return embedded(attrs(el), kind == Kind::Media),
+        Kind::Media => {
+            let from = picture_source(dom, el, window).unwrap_or(el);
+            return embedded(attrs(from), true);
+        }
+        Kind::Frame => return embedded(attrs(el), false),
         Kind::Svg => return svg(attrs(el)),
         _ => {}
     }
@@ -202,6 +207,26 @@ pub fn of(dom: &Dom, el: NodeId, atoms: &Atoms) -> String {
         }
     }
     out
+}
+
+/// The `<source>` that gives an image in a `<picture>` its file, if it
+/// also gives its size: the first before the image whose `media` holds
+/// (HTML, "dimension attribute source").
+fn picture_source(dom: &Dom, img: NodeId, window: Window) -> Option<NodeId> {
+    let picture = dom.parent(img).filter(|&p| dom.name(p) == "picture")?;
+    let chosen = dom
+        .children(picture)
+        .take_while(|&n| n != img)
+        .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "source")
+        .filter(|&n| dom.attr(n, "srcset").is_some_and(|s| !s.trim().is_empty()))
+        .find(|&n| {
+            let media = dom.attr(n, "media");
+            let kind = dom.attr(n, "type").unwrap_or("").trim();
+            media.is_none_or(|m| media_holds(m, window))
+                && (kind.is_empty() || kind.starts_with("image/"))
+        })?;
+    let sized = |a| dom.attr(chosen, a).is_some();
+    (dom.name(img) == "img" && (sized("width") || sized("height"))).then_some(chosen)
 }
 
 /// The hints of an image, video or frame: `width` and `height` map to

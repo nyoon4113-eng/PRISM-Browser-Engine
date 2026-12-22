@@ -20,7 +20,7 @@
 use prism_css::Styler;
 use prism_dom::Dom;
 use prism_gpu::{Gpu, Renderer, read_pixels, wgpu};
-use prism_layout::Layout;
+use prism_layout::{Layout, ShaperFonts};
 use prism_paint::DisplayList;
 use prism_text::{FontDb, TextShaper};
 use std::path::PathBuf;
@@ -103,7 +103,9 @@ fn run(
     let view = a.size.map(|n| n as f32);
     let mut styler = Styler::new(a.beams);
     let mut layout = Layout::new(a.beams);
-    layout.set_shaper(Arc::new(TextShaper::default()));
+    let shaper = Arc::new(TextShaper::default());
+    styler.set_fonts(Arc::new(ShaperFonts(shaper.clone())));
+    layout.set_shaper(shaper);
     let mut t = Times::default();
 
     let start = Instant::now();

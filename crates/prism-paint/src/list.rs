@@ -9,7 +9,9 @@ use crate::color::{Rgba, rgba};
 use crate::motion::{self, Matrix, Motion, union};
 use prism_css::{Value, kw};
 use prism_dom::Dom;
-use prism_layout::{ABS, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped};
+use prism_layout::{
+    ABS, BoxData, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped,
+};
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
@@ -111,6 +113,7 @@ impl DisplayList {
                 ..DisplayList::default()
             },
             canvas_from: NONE,
+            lined: lined(page),
         };
         if page.boxes.is_empty() {
             return b.list;
@@ -296,6 +299,9 @@ struct Builder<'a> {
     /// The box whose background became the canvas's, so it is not painted
     /// again.
     canvas_from: u32,
+    /// For each box, the nearest of it and the boxes above that may draw a
+    /// line under, over or through its text, or [`NONE`].
+    lined: Vec<u32>,
 }
 
 impl Builder<'_> {
@@ -336,7 +342,8 @@ impl Builder<'_> {
         let item = d.parent != NONE && matches!(boxes.get(d.parent).kind, Kind::Flex | Kind::Grid);
         if opacity(css.opacity()) < 1.0
             || position == Position::Fixed
-            || (d.kind != Kind::Inline && (!css.transform_funcs().is_empty() || animated(css)))
+            || *css.clip_path() != Value::Keyword(0)
+            || (d.kind != Kind::Inline && (css.has_transform() || animated(css)))
             || (z.is_some() && (position != Position::Static || item))
         {
             Role::Context(z.unwrap_or(0))
@@ -372,27 +379,16 @@ impl Builder<'_> {
     fn motion(&self, b: u32) -> (Option<Matrix>, Option<Arc<Motion>>) {
         let d = self.page.boxes.get(b);
         let css = &d.style.css;
-        let funcs = css.transform_funcs();
+        let funcs = css.all_transform_funcs();
         if d.kind == Kind::Inline || (funcs.is_empty() && !animated(css)) {
             return (None, None);
         }
         let o = &self.page.out[b as usize];
         let rect = [o.page[0], o.page[1], o.w, o.h];
-        let origin = match css.transform_origin() {
-            Value::List(xy) if xy.len() >= 2 => {
-                let at = |v: &Value, whole: f32| match v {
-                    Value::Px(n) => *n,
-                    Value::Percent(p) => p * whole / 100.0,
-                    Value::PxPercent(n, p) => n + p * whole / 100.0,
-                    _ => whole / 2.0,
-                };
-                [rect[0] + at(&xy[0], rect[2]), rect[1] + at(&xy[1], rect[3])]
-            }
-            _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
-        };
+        let origin = origin(css, rect);
         let animations = css.animations();
         if animations.is_empty() {
-            return (Some(motion::transform_matrix(funcs, rect, origin)), None);
+            return (Some(motion::transform_matrix(&funcs, rect, origin)), None);
         }
         let motion = Motion {
             rect,
@@ -402,6 +398,25 @@ impl Builder<'_> {
             animations,
         };
         (None, Some(Arc::new(motion)))
+    }
+
+    /// What a rectangular `clip-path` leaves of box `b`. Other shapes do not
+    /// clip yet.
+    fn clip_path(&self, b: u32) -> Option<[f32; 4]> {
+        let d = self.page.boxes.get(b);
+        let sides = prism_css::clip_inset(d.style.css.clip_path())?;
+        if d.kind == Kind::Inline {
+            return None;
+        }
+        let o = &self.page.out[b as usize];
+        let at = |i: usize| along(&sides[i], if i.is_multiple_of(2) { o.h } else { o.w });
+        let [top, right, bottom, left] = [at(0), at(1), at(2), at(3)];
+        Some([
+            o.page[0] + left,
+            o.page[1] + top,
+            (o.w - left - right).max(0.0),
+            (o.h - top - bottom).max(0.0),
+        ])
     }
 
     /// Paints `b` as the root of `layer`: its background and border first,
@@ -416,7 +431,8 @@ impl Builder<'_> {
         let page = self.page;
         let d = page.boxes.get(b);
         let o = &page.out[b as usize];
-        let group = if d.style.clips && d.kind != Kind::Inline {
+        let clips = d.style.clips || d.style.contains_paint;
+        let group = if clips && d.kind != Kind::Inline {
             let clip = [
                 o.page[0] + o.border[3],
                 o.page[1] + o.border[0],
@@ -435,8 +451,10 @@ impl Builder<'_> {
             self.lines(b, para, lines, group, &mut layer.inlines);
         }
         for c in page.boxes.children(b) {
-            // Text is drawn with its paragraph's lines.
-            if !matches!(page.boxes.get(c).kind, Kind::Text | Kind::Break) {
+            // Text is drawn with its paragraph's lines; a closed details'
+            // contents are not drawn.
+            let cd = page.boxes.get(c);
+            if !matches!(cd.kind, Kind::Text | Kind::Break) && !cd.has(prism_layout::SKIPPED) {
                 self.child(c, layer, group);
             }
         }
@@ -449,13 +467,16 @@ impl Builder<'_> {
                 let alpha = opacity(d.style.css.opacity());
                 let fixed = d.style.position == Position::Fixed;
                 let (transform, motion) = self.motion(c);
-                let group = match alpha < 1.0 || fixed || transform.is_some() || motion.is_some() {
+                let clip = self.clip_path(c);
+                let plain = alpha >= 1.0 && !fixed && clip.is_none();
+                let group = match !plain || transform.is_some() || motion.is_some() {
                     true => self.group(Group {
                         parent: group,
                         opacity: alpha,
                         fixed,
                         transform,
                         motion,
+                        clip,
                         ..Group::default()
                     }),
                     false => group,
@@ -665,7 +686,7 @@ impl Builder<'_> {
     fn decorations(&self, b: u32, t: &Text, w: f32, out: &mut Vec<Item>) {
         use kw::text_decoration_line::{LINE_THROUGH, OVERLINE, UNDERLINE};
         let boxes = &self.page.boxes;
-        let mut up = b;
+        let mut up = self.lined[b as usize];
         let mut seen = std::ptr::null();
         while up != NONE && up != 0 {
             let d = boxes.get(up);
@@ -695,13 +716,37 @@ impl Builder<'_> {
                     }
                 }
             }
-            let atomic = d.is_inline_level() && !matches!(d.kind, Kind::Inline | Kind::Text);
-            if d.has(ABS | FLOAT) || atomic {
+            if keeps_lines(d) {
                 break;
             }
             up = d.parent;
         }
     }
+}
+
+/// Whether a box does not get the lines of the boxes above it.
+fn keeps_lines(d: &BoxData) -> bool {
+    d.has(ABS | FLOAT) || d.is_inline_level() && !matches!(d.kind, Kind::Inline | Kind::Text)
+}
+
+/// [`Builder::lined`], worked out once from the top down, so that each piece
+/// of text need not look through all the boxes above it.
+fn lined(page: &Page) -> Vec<u32> {
+    let mut lined: Vec<u32> = Vec::with_capacity(page.boxes.len());
+    for b in 0..page.boxes.len() as u32 {
+        let d = page.boxes.get(b);
+        lined.push(if b == 0 {
+            NONE
+        } else if keyword(d.style.css.text_decoration_line()) != 0 {
+            b
+        } else if keeps_lines(d) || d.parent == NONE {
+            NONE
+        } else {
+            // A parent that comes later is not worked out yet: look there.
+            lined.get(d.parent as usize).copied().unwrap_or(d.parent)
+        });
+    }
+    lined
 }
 
 /// A text fragment being painted.
@@ -730,7 +775,73 @@ fn keyword(v: &Value) -> u8 {
     }
 }
 
-/// Whether an element names a `@keyframes` rule that exists.
+/// A computed length or percentage of `whole`; half of it for anything else.
+fn along(v: &Value, whole: f32) -> f32 {
+    match v {
+        Value::Px(n) => *n,
+        Value::Percent(p) => p * whole / 100.0,
+        Value::PxPercent(n, p) => n + p * whole / 100.0,
+        _ => whole / 2.0,
+    }
+}
+
+/// Where a box at `rect` on the page turns and stretches around: its
+/// `transform-origin`.
+fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
+    match css.transform_origin() {
+        Value::List(xy) if xy.len() >= 2 => [
+            rect[0] + along(&xy[0], rect[2]),
+            rect[1] + along(&xy[1], rect[3]),
+        ],
+        _ => [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0],
+    }
+}
+
+/// The border box of `node` as `getBoundingClientRect` gives it in a
+/// browser (plus the scroll): its box on the page, moved by its own
+/// `transform` and those of the boxes around it, as they stand when the
+/// page's animations start. A shape inside an svg has the rectangle of its
+/// outline. `None` if it has no box.
+pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f32; 4]> {
+    // The matrix of a style's transforms on a box, as its animations start.
+    let moved = |css: &prism_css::ComputedStyle, rect: [f32; 4], origin: [f32; 2]| {
+        Motion {
+            rect,
+            origin,
+            opacity: 1.0,
+            transform: css.all_transform_funcs().to_vec(),
+            animations: css.animations(),
+        }
+        .at(0.0)
+        .1
+    };
+    let shape = |css: &prism_css::ComputedStyle, view: [f32; 4]| {
+        let origin = match css.default_transform_origin() {
+            true => [view[0], view[1]],
+            false => origin(css, view),
+        };
+        moved(css, view, origin)
+    };
+    let rect = page
+        .rect(node)
+        .or_else(|| prism_layout::shape_rect(dom, page, node, &shape))?;
+    let mut m = motion::IDENTITY;
+    let mut at = Some(node);
+    while let Some(n) = at {
+        if let Some(b) = page.boxes.of(n) {
+            let d = page.boxes.get(b);
+            let css = &d.style.css;
+            if d.kind != Kind::Inline && (css.has_transform() || animated(css)) {
+                let o = &page.out[b as usize];
+                let r = [o.page[0], o.page[1], o.w, o.h];
+                m = motion::multiply(moved(css, r, origin(css, r)), m);
+            }
+        }
+        at = dom.parent(n);
+    }
+    Some(motion::bounds(m, rect))
+}
+
 fn animated(css: &prism_css::ComputedStyle) -> bool {
     match css.animation_name() {
         Value::List(names) => names.iter().any(|n| matches!(n, Value::Frames(_))),

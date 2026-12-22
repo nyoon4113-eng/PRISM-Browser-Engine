@@ -56,6 +56,7 @@ impl Color {
                     "rgb" | "rgba" => Color::Rgba(rgb(&mut args)?),
                     "hsl" | "hsla" => Color::Rgba(hsl(&mut args)?),
                     "hwb" => Color::Rgba(hwb(&mut args)?),
+                    "color-mix" => mix(&mut args)?,
                     "color" => {
                         let Tok::Ident(name) = args.next()? else {
                             return None;
@@ -110,6 +111,76 @@ impl Color {
             }
         }
     }
+}
+
+/// The inside of `color-mix(in <space>, <color> [<percentage>], <color>
+/// [<percentage>])`. Colors in sRGB are mixed in sRGB whatever the space
+/// named, which is close enough for layout; with `currentcolor` or a
+/// color in another space, the color with more weight stands for the mix.
+fn mix(args: &mut Input) -> Option<Color> {
+    let in_space = args.try_keyword(&["in"]).is_some();
+    let Some(Tok::Ident(_)) = args.next() else {
+        return None;
+    };
+    // A hue interpolation method may follow a polar space.
+    if args
+        .try_keyword(&["shorter", "longer", "increasing", "decreasing"])
+        .is_some()
+        && args.try_keyword(&["hue"]).is_none()
+    {
+        return None;
+    }
+    if !in_space || args.next() != Some(&Tok::Comma) {
+        return None;
+    }
+    let side = |args: &mut Input| -> Option<(Color, Option<f32>)> {
+        let pct = |args: &mut Input| {
+            args.attempt(|a| match a.next()? {
+                Tok::Percent(p) if (0.0..=100.0).contains(p) => Some(*p),
+                _ => None,
+            })
+        };
+        let before = pct(args);
+        let color = Color::parse(args)?;
+        Some((color, before.or_else(|| pct(args))))
+    };
+    let (a, pa) = side(args)?;
+    if args.next() != Some(&Tok::Comma) {
+        return None;
+    }
+    let (b, pb) = side(args)?;
+    let (pa, pb) = match (pa, pb) {
+        (None, None) => (50.0, 50.0),
+        (Some(p), None) => (p, 100.0 - p),
+        (None, Some(p)) => (100.0 - p, p),
+        (Some(p), Some(q)) => (p, q),
+    };
+    let total = pa + pb;
+    if total <= 0.0 {
+        return None;
+    }
+    let rgba = |c: Color| match c.resolve(Color::Current) {
+        Color::Rgba(v) => Some(v.map(f32::from)),
+        _ => None,
+    };
+    let (Some(x), Some(y)) = (rgba(a), rgba(b)) else {
+        return Some(if pa >= pb { a } else { b });
+    };
+    // Mixed with alpha premultiplied, then scaled by the total when the
+    // percentages add up to less than 100%.
+    let (wa, wb) = (pa / total, pb / total);
+    let alpha = x[3] * wa + y[3] * wb;
+    let mut out = [0u8; 4];
+    for i in 0..3 {
+        let v = if alpha > 0.0 {
+            (x[i] * x[3] * wa + y[i] * y[3] * wb) / alpha
+        } else {
+            0.0
+        };
+        out[i] = v.round().clamp(0.0, 255.0) as u8;
+    }
+    out[3] = (alpha * total.min(100.0) / 100.0).round().clamp(0.0, 255.0) as u8;
+    Some(Color::Rgba(out))
 }
 
 /// An alpha byte as a fraction: two decimals if they are enough to get the

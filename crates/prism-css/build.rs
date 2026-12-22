@@ -97,9 +97,11 @@ fn main() {
     for (name, split, words) in &shorts {
         let wanted = match *split {
             "box4" => 4,
-            "pair" | "slash" | "place" => 2,
+            "pair" | "slash" | "place" | "container" | "list-style" | "text-box"
+            | "white-space" => 2,
             "side" | "flex" => 3,
             "border" => 12,
+            "sides" => 6,
             "font" => 5,
             "background" => 1,
             "animation" => 8,
@@ -132,13 +134,8 @@ fn main() {
 
     out += "/// Finds a longhand or shorthand by its lowercase name.\n";
     out += "pub(crate) fn lookup(name: &str) -> Option<Name> {\n    Some(match name {\n";
-    for prop in &props {
-        writeln!(
-            out,
-            "        {:?} => Name::Long(Prop::{prop}),",
-            kebab(prop)
-        )
-        .unwrap();
+    for (long, prop) in longs.iter().zip(&props) {
+        writeln!(out, "        {:?} => Name::Long(Prop::{prop}),", long.name).unwrap();
     }
     for (i, (name, ..)) in shorts.iter().enumerate() {
         writeln!(out, "        {name:?} => Name::Short(&SHORTHANDS[{i}]),").unwrap();
@@ -152,9 +149,9 @@ fn main() {
     for (long, prop) in longs.iter().zip(&props) {
         writeln!(
             out,
-            "    /// The computed `{}`.\n    pub fn {}(&self) -> &Value {{\n        &self.values[Prop::{prop} as usize]\n    }}",
+            "    /// The computed `{}`.\n    pub fn {}(&self) -> &Value {{\n        self.get(Prop::{prop})\n    }}",
             long.name,
-            long.name.replace('-', "_")
+            long.name.trim_start_matches('-').replace('-', "_")
         )
         .unwrap();
     }
@@ -183,7 +180,7 @@ fn main() {
             out,
             "    /// Keywords of `{}`.\n    pub mod {} {{",
             long.name,
-            long.name.replace('-', "_")
+            long.name.trim_start_matches('-').replace('-', "_")
         )
         .unwrap();
         for (i, word) in words.iter().enumerate() {
@@ -259,14 +256,15 @@ fn value_type(words: &[&str]) -> String {
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
         | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "areas"
-        | "easing" | "transform" | "origin" | "names" | "count" | "ratio" | "content" => {
+        | "easing" | "transform" | "translate" | "rotate" | "scale" | "origin" | "names"
+        | "count" | "ratio" | "clip" | "content" | "intrinsic" => {
             format!("Type::{}", camel(words[0]))
         }
         other => panic!("unknown value type {other}"),
     }
 }
 
-/// `margin-top` → `MarginTop`.
+/// `margin-top` → `MarginTop`, and `-webkit-line-clamp` → `WebkitLineClamp`.
 fn camel(name: &str) -> String {
     name.split('-')
         .map(|part| {
@@ -275,18 +273,6 @@ fn camel(name: &str) -> String {
                 .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
         })
         .collect()
-}
-
-/// `MarginTop` → `margin-top`.
-fn kebab(camel: &str) -> String {
-    let mut out = String::new();
-    for c in camel.chars() {
-        if c.is_uppercase() && !out.is_empty() {
-            out.push('-');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
 }
 
 fn list(items: &[String], prefix: &str) -> String {

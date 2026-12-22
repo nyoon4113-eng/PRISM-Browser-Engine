@@ -51,9 +51,43 @@ pub struct Custom {
 
 /// An element's custom properties, sorted by name, with every `var()`
 /// in them already replaced. Names are shared, so a child that adds one
-/// property copies its parent's list without copying every name.
+/// property copies its parent's list without copying every name. The
+/// flag says whether one of them is registered as not inherited, so its
+/// children must leave it out.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Customs(Vec<(Arc<str>, Arc<[Tok]>)>);
+pub struct Customs(Vec<(Arc<str>, Arc<[Tok]>)>, bool);
+
+/// A registered property's initial value, if it has one, and whether it
+/// is inherited.
+type Registration = (Option<Arc<[Tok]>>, bool);
+
+/// The custom properties `@property` rules register: each one's initial
+/// value, if it has one, and whether it is inherited.
+#[derive(Debug, Default)]
+pub struct Registered {
+    /// Each name's initial value and whether it is inherited.
+    map: prism_core::Map<Box<str>, Registration>,
+    /// Whether some registered property is not inherited.
+    local: bool,
+}
+
+impl Registered {
+    /// Registers `name`; a later rule for a name wins.
+    pub(crate) fn insert(&mut self, name: Box<str>, initial: Option<Arc<[Tok]>>, inherits: bool) {
+        self.local |= !inherits;
+        self.map.insert(name, (initial, inherits));
+    }
+
+    /// The initial value of `name`, if it is registered with one.
+    fn initial(&self, name: &str) -> Option<&Arc<[Tok]>> {
+        self.map.get(name)?.0.as_ref()
+    }
+
+    /// Whether `name` is registered as not inherited.
+    fn local(&self, name: &str) -> bool {
+        self.local && self.map.get(name).is_some_and(|r| !r.1)
+    }
+}
 
 // Tokens never hold NaN (the tokenizer reads only finite numbers).
 impl Eq for Customs {}
@@ -79,11 +113,18 @@ impl Customs {
     pub(crate) fn compute(
         parent: Option<&Arc<Customs>>,
         declared: &[&Custom],
+        reg: &Registered,
     ) -> Option<Arc<Customs>> {
-        if declared.is_empty() {
+        // Properties registered as not inherited start at their initial
+        // value on every element, so they are not copied down.
+        let parent_local = parent.is_some_and(|p| p.1);
+        if declared.is_empty() && !parent_local {
             return parent.cloned();
         }
         let mut raw = parent.map(|p| (**p).clone()).unwrap_or_default();
+        if parent_local {
+            raw.0.retain(|(n, _)| !reg.local(n));
+        }
         for c in declared {
             let toks = match wide_word(&c.toks) {
                 Some("inherit" | "unset") => parent.and_then(|p| p.get(&c.name)).cloned(),
@@ -98,13 +139,14 @@ impl Customs {
             .iter()
             .map(|c| {
                 let toks = raw.get(&c.name);
-                toks.and_then(|t| substitute(t, &raw, 0).map(Arc::from))
+                toks.and_then(|t| substitute(t, &raw, reg, 0).map(Arc::from))
             })
             .collect();
         let mut done = raw;
         for (c, toks) in declared.iter().zip(fixed) {
             done.set(&c.name, toks);
         }
+        done.1 = reg.local && done.0.iter().any(|(n, _)| reg.local(n));
         (!done.0.is_empty()).then(|| Arc::new(done))
     }
 }
@@ -115,20 +157,33 @@ fn wide_word(toks: &[Tok]) -> Option<&'static str> {
     let (Some(Tok::Ident(w)), None) = (words.next(), words.next()) else {
         return None;
     };
-    ["inherit", "initial", "unset"]
+    crate::values::Wide::WORDS
         .into_iter()
         .find(|k| w.eq_ignore_ascii_case(k))
 }
 
-/// Whether the tokens use `var()`.
+/// Whether the tokens use `var()` or `env()`, which are filled in when
+/// styles are computed.
 pub(crate) fn has_var(toks: &[Tok]) -> bool {
-    toks.iter()
-        .any(|t| matches!(t, Tok::Function(f) if f.eq_ignore_ascii_case("var")))
+    toks.iter().any(|t| {
+        matches!(t, Tok::Function(f) if f.eq_ignore_ascii_case("var") || f.eq_ignore_ascii_case("env"))
+    })
+}
+
+/// The environment variables a desktop window has, all zero: no notch,
+/// rounded corner or on-screen keyboard takes room from the page.
+fn env_known(name: &str) -> bool {
+    const SIDES: [&str; 6] = ["top", "right", "bottom", "left", "width", "height"];
+    let side = |prefix: &str, n: usize| {
+        name.strip_prefix(prefix)
+            .is_some_and(|s| SIDES[..n].contains(&s))
+    };
+    side("safe-area-inset-", 4) || side("safe-area-max-inset-", 4) || side("keyboard-inset-", 6)
 }
 
 /// The tokens with every `var()` replaced, or `None` if one names a
 /// missing property and has no fallback, or the names loop.
-fn substitute(toks: &[Tok], customs: &Customs, depth: u8) -> Option<Vec<Tok>> {
+fn substitute(toks: &[Tok], customs: &Customs, reg: &Registered, depth: u8) -> Option<Vec<Tok>> {
     if depth > DEEPEST {
         return None;
     }
@@ -151,16 +206,35 @@ fn substitute(toks: &[Tok], customs: &Customs, depth: u8) -> Option<Vec<Tok>> {
             if !name.starts_with("--") {
                 return None;
             }
-            let found = match (customs.get(name), parts.next()) {
-                (Some(value), _) => substitute(value, customs, depth + 1)?,
-                (None, Some(fallback)) => substitute(fallback, customs, depth + 1)?,
+            let value = customs.get(name).or_else(|| reg.initial(name));
+            let found = match (value, parts.next()) {
+                (Some(value), _) => substitute(value, customs, reg, depth + 1)?,
+                (None, Some(fallback)) => substitute(fallback, customs, reg, depth + 1)?,
                 (None, None) => return None,
             };
             out.extend(found);
+        } else if f.eq_ignore_ascii_case("env") {
+            // `env(name, fallback)`: zero for the variables a window has,
+            // else the fallback.
+            let mut parts = inner.splitn(2, |t| matches!(t, Tok::Comma));
+            let mut head = parts.next()?.iter().filter(|t| !matches!(t, Tok::Space));
+            let (Some(Tok::Ident(name)), None) = (head.next(), head.next()) else {
+                return None;
+            };
+            match (env_known(name), parts.next()) {
+                (true, _) => out.push(Tok::Dimension {
+                    value: 0.0,
+                    unit: "px".into(),
+                }),
+                (false, Some(fallback)) => {
+                    out.extend(substitute(fallback, customs, reg, depth + 1)?)
+                }
+                (false, None) => return None,
+            }
         } else {
             // A var() can sit inside another function, like calc().
             out.push(tok.clone());
-            out.extend(substitute(inner, customs, depth)?);
+            out.extend(substitute(inner, customs, reg, depth)?);
             out.push(Tok::Close);
         }
         i += len + 2;
@@ -211,13 +285,16 @@ pub(crate) fn to_text(toks: &[Tok]) -> String {
 /// Reads a pending value for `prop` now that the element's custom
 /// properties are known: `None` if it doesn't read, which acts as
 /// `unset`.
-pub(crate) fn resolve(p: &Pending, prop: Prop, customs: Option<&Customs>) -> Option<Value> {
+pub(crate) fn resolve(
+    p: &Pending,
+    prop: Prop,
+    customs: Option<&Customs>,
+    reg: &Registered,
+) -> Option<Value> {
     let empty = Customs::default();
-    let toks = substitute(&p.toks, customs.unwrap_or(&empty), 0)?;
+    let toks = substitute(&p.toks, customs.unwrap_or(&empty), reg, 0)?;
     if let Some(word) = wide_word(&toks) {
-        let at = ["inherit", "initial", "unset"]
-            .iter()
-            .position(|w| *w == word)?;
+        let at = crate::values::Wide::WORDS.iter().position(|w| *w == word)?;
         return Some(Value::Wide(crate::values::Wide::ALL[at]));
     }
     let mut input = Input::new(&toks);
@@ -245,7 +322,7 @@ mod tests {
     #[test]
     fn var_takes_the_property_or_the_fallback() {
         let c = customs(&[("--a", "5px")]);
-        let swap = |text: &str| substitute(&tokenize(text), &c, 0);
+        let swap = |text: &str| substitute(&tokenize(text), &c, &Registered::default(), 0);
         assert_eq!(swap("var(--a)"), Some(tokenize("5px")));
         assert_eq!(swap("var(--b, 7px)"), Some(tokenize(" 7px")));
         assert_eq!(swap("var(--b)"), None);
@@ -264,7 +341,7 @@ mod tests {
             decl("--b", "var(--a)"),
             decl("--c", "1"),
         );
-        let out = Customs::compute(None, &[&a, &b, &c]).expect("--c stays");
+        let out = Customs::compute(None, &[&a, &b, &c], &Registered::default()).expect("--c stays");
         assert!(out.get("--a").is_none() && out.get("--b").is_none());
         assert!(out.get("--c").is_some());
     }

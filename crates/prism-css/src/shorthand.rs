@@ -6,7 +6,7 @@
 //! longhands, and joining longhand values back into one.
 
 use crate::grid::{self, AutoFlow, Grid, Line};
-use crate::props::{Shorthand, Split};
+use crate::props::{Shorthand, Split, kw};
 use crate::tokens::Tok;
 use crate::values::{Input, Unit, Value};
 
@@ -35,11 +35,33 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
             pick.iter().map(|&i| got[i].clone()).collect()
         }
         Split::Side | Split::Any => any_order(sh.longhands, input)?,
+        Split::ListStyle => list_style(sh, input)?,
+        Split::WhiteSpace => white_space(sh, input)?,
+        Split::TextBox if input.try_keyword(&["normal"]).is_some() => {
+            sh.longhands.iter().map(|p| p.initial().clone()).collect()
+        }
+        Split::TextBox => {
+            let both = Value::Keyword(kw::text_box_trim::TRIM_BOTH);
+            let parsed = |p: usize, input: &mut Input| sh.longhands[p].info().ty.parse(input);
+            let edge = parsed(1, input);
+            let trim = parsed(0, input);
+            let edge = edge.or_else(|| parsed(1, input));
+            if edge.is_none() && trim.is_none() {
+                return None;
+            }
+            let auto = || sh.longhands[1].initial().clone();
+            vec![trim.unwrap_or(both), edge.unwrap_or_else(auto)]
+        }
         Split::Border => {
             // The longhands go widths, styles, colors; read one of each.
             let parts = [sh.longhands[0], sh.longhands[4], sh.longhands[8]];
             let side = any_order(&parts, input)?;
             side.iter().flat_map(|v| [v, v, v, v]).cloned().collect()
+        }
+        Split::Sides => {
+            let parts = [sh.longhands[0], sh.longhands[2], sh.longhands[4]];
+            let side = any_order(&parts, input)?;
+            side.iter().flat_map(|v| [v, v]).cloned().collect()
         }
         Split::Flex => flex(sh, input)?,
         Split::Font => font(sh, input)?,
@@ -84,6 +106,17 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
         }
         Split::Template => grid::template(input)?.into(),
         Split::Grid => grid_values(sh, input)?,
+        Split::Container => {
+            let name = sh.longhands[0].info().ty.parse(input)?;
+            let kind = match input.peek() {
+                Some(Tok::Delim('/')) => {
+                    input.next();
+                    sh.longhands[1].info().ty.parse(input)?
+                }
+                _ => sh.longhands[1].initial().clone(),
+            };
+            vec![name, kind]
+        }
         Split::Slash => {
             let ty = &sh.longhands[0].info().ty;
             let start = ty.parse(input)?;
@@ -102,6 +135,55 @@ pub(crate) fn expand(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
 
 /// Reads one value for each of `parts`, in any order, each at most once.
 /// Parts left out go back to their initial values.
+/// `list-style`: its type and position. An image (`none` or an image
+/// function) is read and let go, as PRISM draws no image markers.
+fn list_style(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    let (kind, place) = (sh.longhands[0], sh.longhands[1]);
+    let (mut ty, mut pos, mut image, mut nones) = (None, None, false, 0);
+    while !input.at_end() {
+        if input.try_keyword(&["none"]).is_some() {
+            nones += 1;
+            continue;
+        }
+        if pos.is_none()
+            && let Some(v) = place.info().ty.parse(input)
+        {
+            pos = Some(v);
+            continue;
+        }
+        let picture = matches!(input.peek(), Some(Tok::Url(_)))
+            || matches!(input.peek(), Some(Tok::Function(f)) if f.eq_ignore_ascii_case("url") || f.to_ascii_lowercase().ends_with("gradient"));
+        if !image && picture {
+            if let Some(Tok::Function(_)) = input.next() {
+                input.block();
+            }
+            image = true;
+            continue;
+        }
+        if ty.is_none()
+            && let Some(v) = kind.info().ty.parse(input)
+        {
+            ty = Some(v);
+            continue;
+        }
+        return None;
+    }
+    // Each `none` is the type's or the image's, whichever is missing.
+    let missing = usize::from(ty.is_none()) + usize::from(!image);
+    if nones > missing || (ty.is_none() && pos.is_none() && !image && nones == 0) {
+        return None;
+    }
+    let ty = match ty {
+        Some(v) => v,
+        None if nones > 0 => kind
+            .info()
+            .ty
+            .parse(&mut Input::new(&[Tok::Ident("none".into())]))?,
+        None => kind.initial().clone(),
+    };
+    Some(vec![ty, pos.unwrap_or_else(|| place.initial().clone())])
+}
+
 fn any_order(parts: &[crate::props::Prop], input: &mut Input) -> Option<Vec<Value>> {
     let mut got: Vec<Option<Value>> = vec![None; parts.len()];
     'read: while !input.at_end() {
@@ -227,8 +309,30 @@ fn font(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
     };
     let mut values: Vec<Value> = sh.longhands.iter().map(|p| p.initial().clone()).collect();
     let mut set = [false; 2];
-    for _ in 0..2 {
+    // Up to four of a style, a variant, a weight and a stretch, any of
+    // them `normal`. PRISM has no longhands for the variant and the
+    // stretch yet, so their words are read and let go.
+    const STRETCH: [&str; 8] = [
+        "ultra-condensed",
+        "extra-condensed",
+        "condensed",
+        "semi-condensed",
+        "semi-expanded",
+        "expanded",
+        "extra-expanded",
+        "ultra-expanded",
+    ];
+    let (mut variant, mut stretch) = (false, false);
+    for _ in 0..4 {
         if input.try_keyword(&["normal"]).is_some() {
+            continue;
+        }
+        if !variant && input.try_keyword(&["small-caps"]).is_some() {
+            variant = true;
+            continue;
+        }
+        if !stretch && input.try_keyword(&STRETCH).is_some() {
+            stretch = true;
             continue;
         }
         let read = [style, weight].iter().enumerate().find_map(|(i, prop)| {
@@ -306,6 +410,39 @@ fn end_for(start: &Value) -> Value {
     }
 }
 
+/// The words of `white-space` for a pair of `white-space-collapse` and
+/// `text-wrap-mode`.
+const WHITE_SPACE: [(&str, u8, u8); 5] = {
+    use kw::{text_wrap_mode as wrap, white_space_collapse as collapse};
+    [
+        ("normal", collapse::COLLAPSE, wrap::WRAP),
+        ("nowrap", collapse::COLLAPSE, wrap::NOWRAP),
+        ("pre", collapse::PRESERVE, wrap::NOWRAP),
+        ("pre-wrap", collapse::PRESERVE, wrap::WRAP),
+        ("pre-line", collapse::PRESERVE_BREAKS, wrap::WRAP),
+    ]
+};
+
+fn white_space(sh: &Shorthand, input: &mut Input) -> Option<Vec<Value>> {
+    // `nowrap` is also a word of `text-wrap-mode`, and means the same.
+    let words = WHITE_SPACE.map(|w| w.0);
+    match input.try_keyword(&words) {
+        Some(i) => {
+            let (_, collapse, wrap) = WHITE_SPACE[i as usize];
+            // `nowrap preserve` is the longhands' words again.
+            let more = match collapse == 0 && wrap != 0 {
+                true => sh.longhands[0].info().ty.parse(input),
+                false => None,
+            };
+            Some(vec![
+                more.unwrap_or(Value::Keyword(collapse)),
+                Value::Keyword(wrap),
+            ])
+        }
+        None => any_order(sh.longhands, input),
+    }
+}
+
 /// Joins longhand values (in the order of `sh.longhands`) into the
 /// shorthand's value as CSS text, or `None` if one value cannot say it,
 /// like `border` with different sides. `computed` says whether the
@@ -313,6 +450,7 @@ fn end_for(start: &Value) -> Value {
 pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Option<String> {
     let text = |i: usize| sh.longhands[i].info().ty.to_css(values[i]);
     let same = |a: usize, b: usize| values[a] == values[b];
+    let same_initial = |i: usize| values[i] == sh.longhands[i].initial();
     Some(match sh.split {
         Split::Box4 => {
             let count = match (same(3, 1), same(2, 0), same(1, 0)) {
@@ -326,7 +464,7 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
         Split::Pair if same(0, 1) => text(0),
         Split::Pair => format!("{} {}", text(0), text(1)),
         Split::Side => side_text(sh, values, 1, computed),
-        Split::Any => {
+        Split::Any | Split::ListStyle => {
             let parts: Vec<String> = (0..values.len())
                 .filter(|&i| values[i] != sh.longhands[i].initial())
                 .map(text)
@@ -336,6 +474,22 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
                 false => parts.join(" "),
             }
         }
+        Split::WhiteSpace => {
+            let found = WHITE_SPACE
+                .iter()
+                .find(|w| (0..2).all(|i| *values[i] == Value::Keyword([w.1, w.2][i])));
+            match found {
+                Some(w) => w.0.to_owned(),
+                None if same_initial(1) => text(0),
+                None => format!("{} {}", text(0), text(1)),
+            }
+        }
+        Split::TextBox => match (same_initial(0), same_initial(1)) {
+            (true, true) => "normal".to_owned(),
+            (_, true) => text(0),
+            _ if *values[0] == Value::Keyword(kw::text_box_trim::TRIM_BOTH) => text(1),
+            _ => format!("{} {}", text(0), text(1)),
+        },
         Split::Flex => (0..3).map(text).collect::<Vec<_>>().join(" "),
         Split::Font => {
             let mut parts: Vec<String> = (0..2)
@@ -361,8 +515,12 @@ pub(crate) fn serialize(sh: &Shorthand, values: &[&Value], computed: bool) -> Op
             }
         }
         Split::Template | Split::Grid => return None,
+        Split::Container if values[1] == sh.longhands[1].initial() => text(0),
+        Split::Container => format!("{} / {}", text(0), text(1)),
         Split::Slash if *values[1] == end_for(values[0]) => text(0),
         Split::Slash => format!("{} / {}", text(0), text(1)),
+        Split::Sides if (0..6).any(|i| values[i] != values[i - i % 2]) => return None,
+        Split::Sides => side_text(sh, values, 2, computed),
         Split::Border => {
             let sides_match = (0..12).all(|i| values[i] == values[i - i % 4]);
             if !sides_match {
