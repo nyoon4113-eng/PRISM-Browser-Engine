@@ -8,7 +8,7 @@ use crate::anim;
 use crate::color::Color;
 use crate::props::{COUNT, Name, Prop, kw, lookup};
 use crate::shorthand;
-use crate::values::{Cx, Family, Unit, Value, Wide, num};
+use crate::values::{Cx, Family, Fonts, Unit, Value, Wide, num};
 use crate::vars::{self, Custom, Customs};
 use prism_core::Map;
 use std::hash::{Hash, Hasher};
@@ -63,6 +63,8 @@ static INITIAL_RARE: LazyLock<Arc<Rare>> = LazyLock::new(|| {
         container: (f32::NAN, f32::NAN),
         color: Color::BLACK,
         keyframes: &Map::default(),
+        fonts: None,
+        face: (None, 400.0, false),
     };
     Arc::new(std::array::from_fn(|i| {
         let prop = Prop::ALL[COMMON + i];
@@ -92,6 +94,17 @@ pub(crate) struct Env {
     pub keyframes: Arc<Map<Box<str>, Arc<anim::Rule>>>,
     /// The custom properties the page's `@property` rules register.
     pub registered: Arc<vars::Registered>,
+    pub fonts: Option<AnyFonts>,
+}
+
+/// The fonts a styler was given.
+#[derive(Clone)]
+pub(crate) struct AnyFonts(pub Arc<dyn Fonts>);
+
+impl std::fmt::Debug for AnyFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnyFonts")
+    }
 }
 
 impl ComputedStyle {
@@ -165,14 +178,29 @@ impl ComputedStyle {
         }
     }
 
-    /// The line height in pixels, for `lh`. `normal` depends on the font,
-    /// which styles do not know: 1.15 is that of Arial and Times.
+    /// The line height in pixels, for `lh`; NaN for `normal`, which is the
+    /// font's.
     fn line_height_px(&self) -> f32 {
         match self.line_height() {
             Value::Number(n) => n * self.font_size_px(),
             Value::Px(px) => *px,
-            _ => 1.15 * self.font_size_px(),
+            _ => f32::NAN,
         }
+    }
+
+    /// The font, for units that depend on it.
+    fn face(&self) -> (Option<Arc<[Family]>>, f32, bool) {
+        let families = match self.font_family() {
+            Value::Families(list) => Some(list.clone()),
+            _ => None,
+        };
+        let weight = match self.font_weight() {
+            Value::Number(n) => *n,
+            _ => 400.0,
+        };
+        // The first of its words is `normal`.
+        let upright = Value::Keyword(0);
+        (families, weight, *self.font_style() != upright)
     }
 
     fn color_value(&self) -> Color {
@@ -210,6 +238,8 @@ impl ComputedStyle {
             container: (f32::NAN, f32::NAN),
             color: Color::BLACK,
             keyframes: &env.keyframes,
+            fonts: None,
+            face: (None, 400.0, false),
         };
         let mut style = ComputedStyle {
             values: std::array::from_fn(|i| {
@@ -247,6 +277,8 @@ impl ComputedStyle {
             container,
             color: parent.color_value(),
             keyframes: &env.keyframes,
+            fonts: env.fonts.as_ref().map(|f| &*f.0),
+            face: parent.face(),
         };
         let mut style = parent.clone();
         style.borrows_parent = false;
@@ -299,6 +331,7 @@ impl ComputedStyle {
             match prop {
                 Prop::FontSize => cx.font_size = style.font_size_px(),
                 Prop::Color => cx.color = style.color_value(),
+                Prop::FontStyle => cx.face = style.face(),
                 Prop::LineHeight => cx.line_height = style.line_height_px(),
                 // `match-parent` takes the parent's alignment, with start
                 // and end turned into sides (text runs left to right

@@ -1040,6 +1040,7 @@ impl prism_layout::Shaper for TallX {
             line_gap: 0.0,
             x_height: size / 2.0,
             cap_height: size,
+            zero_width: size,
         })
     }
 }
@@ -2006,4 +2007,22 @@ fn text_with_no_line_height_keeps_its_baseline() {
     assert_eq!(rect(&dom, &page, "#a")[3], 44.0);
     // Text of no size gives none, so both margins pull.
     assert_eq!(rect(&dom, &page, "#b")[3], 28.0);
+}
+
+#[test]
+fn letter_units_are_measured_in_the_elements_font() {
+    // GitHub's headline is `max-width: 16ch`. The test font's 0 is 1em wide
+    // and its x 0.8em high; a normal line is 1em.
+    let mut dom = Dom::from_html(
+        "<div id=a style='font-size:10px;width:16ch;height:5ex'></div>\
+         <div id=b style='font-size:10px;width:2lh;height:1px'></div>",
+    );
+    let mut styler = Styler::new(false);
+    styler.set_fonts(std::sync::Arc::new(prism_layout::ShaperFonts(
+        std::sync::Arc::new(prism_layout::Fixed),
+    )));
+    styler.style_page(&mut dom);
+    let (page, _) = Layout::new(false).layout(&dom, &styler, [800.0, 600.0]);
+    assert_eq!(rect(&dom, &page, "#a")[2..], [160.0, 40.0]);
+    assert_eq!(rect(&dom, &page, "#b")[2], 20.0);
 }

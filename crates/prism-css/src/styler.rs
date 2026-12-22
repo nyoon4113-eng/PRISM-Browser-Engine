@@ -245,6 +245,7 @@ impl Styler {
             viewport: (1280.0, 800.0),
             keyframes: Arc::default(),
             registered: Arc::default(),
+            fonts: None,
         };
         let shared = Arc::new(Shared {
             state: RwLock::new(State {
@@ -469,6 +470,12 @@ impl Styler {
     /// at the next [`Styler::style_page`].
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.write().env.viewport = (width, height);
+    }
+
+    /// Sets the fonts that `ex`, `ch` and `lh` lengths are measured in.
+    /// Takes effect at the next [`Styler::style_page`].
+    pub fn set_fonts(&mut self, fonts: Arc<dyn crate::Fonts>) {
+        self.write().env.fonts = Some(crate::style::AnyFonts(fonts));
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {

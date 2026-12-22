@@ -34,7 +34,7 @@ pub use glow::glow;
 
 use prism_css::Styler;
 use prism_dom::{Dom, NodeKind};
-use prism_layout::{Layout, Out, Page, Shaper};
+use prism_layout::{Layout, Out, Page, Shaper, ShaperFonts};
 use prism_paint::DisplayList;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -66,6 +66,7 @@ pub struct Parts {
 pub struct Engine {
     doc: Rc<RefCell<Doc>>,
     beams: bool,
+    shaper: Arc<dyn Shaper>,
     make_script: Option<ScriptMaker>,
     script: Option<Box<dyn Script>>,
 }
@@ -101,15 +102,22 @@ impl Doc {
     }
 }
 
+/// A styler that measures `ch` and the like in the fonts of `shaper`.
+fn styler(beams: bool, shaper: &Arc<dyn Shaper>) -> Styler {
+    let mut styler = Styler::new(beams);
+    styler.set_fonts(Arc::new(ShaperFonts(shaper.clone())));
+    styler
+}
+
 impl Engine {
     /// An engine with nothing open yet, for a window `viewport` wide and
     /// high in CSS pixels.
     pub fn new(parts: Parts, viewport: [f32; 2]) -> Engine {
         let mut layout = Layout::new(parts.beams);
-        layout.set_shaper(parts.shaper);
+        layout.set_shaper(parts.shaper.clone());
         let doc = Doc {
             dom: Dom::new(),
-            styler: Styler::new(parts.beams),
+            styler: styler(parts.beams, &parts.shaper),
             layout,
             viewport,
             page: None,
@@ -118,6 +126,7 @@ impl Engine {
         Engine {
             doc: Rc::new(RefCell::new(doc)),
             beams: parts.beams,
+            shaper: parts.shaper,
             make_script: parts.script,
             script: None,
         }
@@ -130,7 +139,7 @@ impl Engine {
         let sources = {
             let mut doc = self.doc.borrow_mut();
             doc.dom = Dom::from_html(html);
-            doc.styler = Styler::new(self.beams);
+            doc.styler = styler(self.beams, &self.shaper);
             doc.page = None;
             doc.console.clear();
             // With no script engine there is no need to look for scripts.

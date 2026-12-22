@@ -27,7 +27,7 @@ mod pictures;
 
 use prism_css::Styler;
 use prism_dom::{Dom, NodeKind};
-use prism_layout::{Layout, Page};
+use prism_layout::{Layout, Page, ShaperFonts};
 use prism_paint::{DisplayList, Tiles};
 use prism_text::{FontDb, TextShaper};
 use std::alloc::{GlobalAlloc, Layout as Shape, System};
@@ -158,11 +158,13 @@ fn main() {
         let out = args.get(i + 1).expect("--boxes needs a file");
         let mut dom = stage_html(&html);
         let mut styler = styler();
+        let shaper = Arc::new(TextShaper::new(fonts.clone()));
+        styler.set_fonts(Arc::new(ShaperFonts(shaper.clone())));
         stage_style(&mut styler, &mut dom);
         // As a browser shows the page: `@container` rules styled with
         // their containers' sizes.
         let mut layout = Layout::new(false);
-        layout.set_shaper(Arc::new(TextShaper::new(fonts.clone())));
+        layout.set_shaper(shaper);
         layout.set_images(pictures::inline_pictures(&dom, VIEWPORT));
         let page = layout.layout_styled(&mut dom, &mut styler, VIEWPORT).0;
         std::fs::write(out, boxes(&dom, &page)).unwrap_or_else(|e| panic!("{out}: {e}"));

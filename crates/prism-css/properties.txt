@@ -6,8 +6,8 @@
 #
 # The build script (build.rs) turns this table into Rust code, so adding a
 # property is one new row. Rows are worked out in this order, so font-size,
-# color and line-height come first: later rows need them for em and lh units
-# and currentcolor.
+# color, the font and line-height come first: later rows need them for em, ch
+# and lh units and currentcolor.
 # The rows from grid-template-columns on must not be inherited: they are the
 # rare ones, kept in a block that elements which set none of them share, so
 # a new one there costs next to no memory (see COMMON in src/style.rs).
@@ -57,6 +57,9 @@
 
 font-size           | yes | medium       | font-size
 color               | yes | black        | color
+font-family         | yes | serif        | font-family
+font-weight         | yes | normal       | font-weight
+font-style          | yes | normal       | font-style
 line-height         | yes | normal       | line-height
 display             | no  | inline       | display inline block run-in flow-root inline-block list-item inline+list-item flow-root+list-item inline+flow-root+list-item run-in+list-item table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column-group table-column table-caption flex inline-flex grid inline-grid ruby block+ruby run-in+ruby ruby-base ruby-text contents none -webkit-box -webkit-inline-box
 position            | no  | static       | keywords static relative absolute fixed sticky
@@ -89,9 +92,6 @@ border-bottom-color | no  | currentcolor | color
 border-left-color   | no  | currentcolor | color
 box-sizing          | no  | content-box  | keywords content-box border-box
 background-color    | no  | transparent  | color
-font-family         | yes | serif        | font-family
-font-weight         | yes | normal       | font-weight
-font-style          | yes | normal       | font-style
 text-align          | yes | start        | keywords start end left right center justify justify-all match-parent
 white-space         | yes | normal       | keywords normal pre nowrap pre-wrap pre-line break-spaces
 visibility          | yes | visible      | keywords visible hidden collapse

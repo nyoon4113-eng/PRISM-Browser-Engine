@@ -154,6 +154,7 @@ impl Shaper for TextShaper {
             line_gap: (m.line_gap * size).round(),
             x_height: m.x_height * size,
             cap_height: m.cap_height * size,
+            zero_width: m.zero_width * size,
         })
     }
 }

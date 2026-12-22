@@ -50,7 +50,7 @@ pub use props::{COUNT, Prop, kw};
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Container, Pseudos, Report, Styler};
-pub use values::{Family, SAFE, UNSAFE, Unit, Value, Wide, intrinsic_sides};
+pub use values::{Family, FontSizes, Fonts, SAFE, UNSAFE, Unit, Value, Wide, intrinsic_sides};
 pub use vars::Customs;
 
 use prism_dom::{Dom, NodeId, NodeKind};

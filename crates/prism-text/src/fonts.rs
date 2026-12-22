@@ -60,6 +60,12 @@ impl Face {
             cap_height: t
                 .capital_height()
                 .map_or(f32::from(t.ascender()) * scale, |x| f32::from(x) * scale),
+            zero_width: 0.5,
+        };
+        let zero = t.glyph_index('0').and_then(|g| t.glyph_hor_advance(g));
+        let metrics = Metrics {
+            zero_width: zero.map_or(0.5, |w| f32::from(w) * scale),
+            ..metrics
         };
         let space = t.glyph_index(' ').map_or((0, 0.25), |g| {
             let advance = t.glyph_hor_advance(g).unwrap_or(0);

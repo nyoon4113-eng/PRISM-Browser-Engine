@@ -1033,6 +1033,37 @@ fn fraction(input: &mut Input, min0: bool, percent: bool) -> Option<Value> {
     })
 }
 
+/// What styles need to know of fonts, for the units `ex`, `ch` and `lh`.
+/// Layout's shaper knows it (see [`crate::Styler::set_fonts`]).
+pub trait Fonts: Send + Sync {
+    /// The sizes of the first font of `families` that exists.
+    fn sizes(&self, families: &Arc<[Family]>, weight: f32, italic: bool) -> FontSizes;
+}
+
+/// A font's sizes, for a font size of 1.
+#[derive(Debug, Clone, Copy)]
+pub struct FontSizes {
+    /// The height of an x.
+    pub x: f32,
+    /// The width of a 0.
+    pub zero: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+}
+
+impl FontSizes {
+    /// With no fonts to ask, an x and a 0 are taken to be half an em, and
+    /// a line that of Arial and Times.
+    pub(crate) const UNKNOWN: FontSizes = FontSizes {
+        x: 0.5,
+        zero: 0.5,
+        ascent: 0.9,
+        descent: 0.22,
+        line_gap: 0.03,
+    };
+}
+
 /// What a computed value can depend on.
 pub(crate) struct Cx<'a> {
     pub parent: &'a ComputedStyle,
@@ -1040,7 +1071,7 @@ pub(crate) struct Cx<'a> {
     /// This element's font size, once it is known.
     pub font_size: f32,
     /// This element's line height for `lh`, its parent's until it is
-    /// known.
+    /// known; NaN for `normal`.
     pub line_height: f32,
     /// The root element's font size, for `rem`.
     pub root_font_size: f32,
@@ -1054,9 +1085,22 @@ pub(crate) struct Cx<'a> {
     pub color: Color,
     /// The page's `@keyframes` rules, by name.
     pub keyframes: &'a Map<Box<str>, Arc<anim::Rule>>,
+    pub fonts: Option<&'a dyn Fonts>,
+    /// The element's font: its families, weight and whether it slants. Its
+    /// parent's until they are known.
+    pub face: (Option<Arc<[Family]>>, f32, bool),
 }
 
 impl Cx<'_> {
+    pub(crate) fn font_sizes(&self) -> FontSizes {
+        match (self.fonts, &self.face) {
+            (Some(fonts), (Some(families), weight, italic)) => {
+                fonts.sizes(families, *weight, *italic)
+            }
+            _ => FontSizes::UNKNOWN,
+        }
+    }
+
     /// How many pixels one `unit` is. `for_font` is set while working out
     /// `font-size` itself, where `em` means the parent's font size.
     fn unit_px(&self, unit: Unit, for_font: bool) -> f32 {
@@ -1069,9 +1113,19 @@ impl Cx<'_> {
         match unit {
             Unit::Em => em,
             Unit::Rem => self.root_font_size,
-            Unit::Lh => self.line_height,
-            // Without fonts yet, an x and a 0 are taken to be half an em.
-            Unit::Ex | Unit::Ch => em / 2.0,
+            Unit::Lh => match self.line_height.is_nan() {
+                false => self.line_height,
+                // `normal`: the font's own, each part in whole pixels.
+                true => {
+                    let f = self.font_sizes();
+                    [f.ascent, f.descent, f.line_gap]
+                        .map(|n| (n * em).round())
+                        .iter()
+                        .sum()
+                }
+            },
+            Unit::Ex => em * self.font_sizes().x,
+            Unit::Ch => em * self.font_sizes().zero,
             Unit::Vw => w / 100.0,
             Unit::Vh => h / 100.0,
             Unit::Vmin => w.min(h) / 100.0,
