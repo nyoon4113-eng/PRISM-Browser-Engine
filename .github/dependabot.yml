@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # These share types, so they only build when raised together.
+      graphics:
+        patterns: [eframe, vello, vello_cpu, wgpu]
   - package-ecosystem: github-actions
     directory: /
     schedule:
