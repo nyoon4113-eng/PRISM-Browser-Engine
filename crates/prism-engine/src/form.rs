@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Forms: the text boxes a person can type in, and sending what they
-//! typed.
+//! Forms and buttons: the text boxes a person can type in, the things they
+//! can press, and sending what they typed.
 //!
 //! The engine keeps what was typed in each box's `value` and knows where
 //! the boxes are. The window around it draws the text and the cursor over
@@ -26,6 +26,19 @@ pub struct Field {
     pub value: String,
     /// The words an empty box shows.
     pub hint: String,
+}
+
+/// A link or a button on the page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Press {
+    /// Where it is on the page: x, y, width, height in CSS pixels.
+    pub rect: [f32; 4],
+    /// The words on it, or its label.
+    pub text: String,
+    /// Where a link leads, as written. Empty for a button.
+    pub link: String,
+    /// Pressing it sends a form.
+    pub sends: bool,
 }
 
 /// What a control's `type` attribute means, in small letters.
@@ -141,6 +154,44 @@ impl Engine {
                     hint: dom.attr(n, "placeholder").unwrap_or("").to_owned(),
                 })
             })
+            .collect()
+    }
+
+    /// The links and buttons on the page that show and have words, in the
+    /// page's order: the first `most` of them.
+    pub fn presses(&mut self, most: usize) -> Vec<Press> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let (dom, Some(page)) = (&doc.dom, doc.page.as_ref()) else {
+            return Vec::new();
+        };
+        let press = |n: NodeId| {
+            let name = dom.name(n);
+            let link = dom.attr(n, "href").filter(|_| name == "a");
+            let sends = sends(dom, n);
+            let button = sends || matches!(name, "button" | "summary");
+            if link.is_none() && !button {
+                return None;
+            }
+            let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let own = [words(&dom.text_content(n))].into_iter();
+            let named =
+                ["aria-label", "value", "title"].map(|a| words(dom.attr(n, a).unwrap_or("")));
+            let text = own.chain(named).find(|t| !t.is_empty())?;
+            let rect @ [x, y, w, h] = page.rect(n)?;
+            let top = page.node_at(x + w / 2.0, y + h / 2.0, 0.0)?;
+            let shows = std::iter::successors(Some(top), |&t| dom.parent(t)).any(|t| t == n);
+            shows.then(|| Press {
+                rect,
+                text,
+                link: link.unwrap_or("").to_owned(),
+                sends,
+            })
+        };
+        dom.descendants(Dom::ROOT)
+            .filter(|&n| dom.kind(n) == NodeKind::Element)
+            .filter_map(press)
+            .take(most)
             .collect()
     }
 

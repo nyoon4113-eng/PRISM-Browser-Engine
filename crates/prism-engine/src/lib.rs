@@ -37,7 +37,7 @@ mod glow;
 mod load;
 
 #[cfg(feature = "net")]
-pub use form::Field;
+pub use form::{Field, Press};
 #[cfg(feature = "js")]
 pub use glow::glow;
 

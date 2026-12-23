@@ -151,6 +151,9 @@ fn links_lead_on() {
         engine.link_at(20.0, y + 5.0, 0.0).as_deref(),
         Some("/next?q=1#x")
     );
+    let press = &engine.presses(9)[0];
+    let is = (press.text.as_str(), press.link.as_str(), press.sends);
+    assert_eq!(is, ("next page", "/next?q=1#x", false));
     assert_eq!(engine.link_at(300.0, y + 5.0, 0.0), None);
     let link = engine.click(20.0, y + 5.0, 0.0).expect("a link");
     let to = engine.resolve(&link);
@@ -187,6 +190,11 @@ fn a_form_is_filled_in_and_sent() {
         ("servo", "Search here")
     );
     assert_eq!(fields[1].value, "a b");
+
+    let presses = engine.presses(9);
+    let words: Vec<_> = presses.iter().map(|p| (p.text.as_str(), p.sends)).collect();
+    assert_eq!(words, [("Go", true), ("Stay", false)]);
+    assert_eq!(engine.presses(1).len(), 1);
 
     engine.type_in(q.node, "jay & co");
     assert_eq!(engine.fields()[0].value, "jay & co");
