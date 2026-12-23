@@ -238,8 +238,33 @@ impl Engine {
     /// Opens a page that came from `from`, if it has an address, fetching
     /// what it needs to show.
     fn start(&mut self, html: &str, from: Option<From>) {
+        #[cfg(feature = "net")]
+        let again = from.clone();
+        self.start_with(html, from, true);
+        // A page that waits for scripts PRISM does not run (modules, or ones
+        // other scripts add) shows nothing at all. What it has for browsers
+        // without JavaScript is better than that.
+        #[cfg(feature = "net")]
+        if again.is_some() && self.script.is_some() && self.is_empty() {
+            self.start_with(html, again, false);
+        }
+    }
+
+    /// Whether the page has no words and no pictures.
+    #[cfg(feature = "net")]
+    fn is_empty(&self) -> bool {
+        let pictures = |name| !prism_css::select(&self.doc.borrow().dom, name).is_empty();
+        self.text(1).is_empty() && !pictures("img, svg, canvas, input")
+    }
+
+    /// [`Engine::start`], with the page's scripts or without.
+    fn start_with(&mut self, html: &str, from: Option<From>, run: bool) {
         let window = Window(self.doc.clone());
-        let mut script = self.make_script.as_ref().map(|make| make(window));
+        let mut script = self
+            .make_script
+            .as_ref()
+            .filter(|_| run)
+            .map(|make| make(window));
         // Where scripts run, a page's `<noscript>` parts do not show.
         let mut dom = Dom::from_html_scripting(html, script.is_some());
         // A page whose scripts are beyond the script engine would be left

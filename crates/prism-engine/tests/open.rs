@@ -70,7 +70,12 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         ),
         "/broken" => (
             "text/html",
-            b"<!DOCTYPE html><script>a b</script><noscript>made without</noscript>",
+            b"<!DOCTYPE html>here<script>a b</script><noscript>made without</noscript>",
+        ),
+        "/empty" => (
+            "text/html",
+            b"<!DOCTYPE html><div id=app></div><script type=module>import 'x'</script>
+              <noscript>made without</noscript>",
         ),
         "/new.js" => ("text/javascript", b"class A {}"),
         "/note.txt" => ("text/plain", b"<b>plain</b>"),
@@ -248,5 +253,7 @@ fn a_page_beyond_the_script_engine_opens_without_scripts() {
     assert_eq!(words("/beyond"), "made by scripts\nmade without\n");
     assert_eq!(words("/beyond-file"), "made without\n");
     // A mistake is a mistake in every browser, and changes nothing.
-    assert_eq!(words("/broken"), "");
+    assert_eq!(words("/broken"), "here\n");
+    // Nothing would show at all: its scripts are of a kind that never ran.
+    assert_eq!(words("/empty"), "made without\n");
 }
