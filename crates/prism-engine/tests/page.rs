@@ -186,3 +186,106 @@ fn node_objects_are_freed_and_made_again() {
     );
     assert_eq!(out, ["600000 1 1"]);
 }
+
+#[test]
+fn a_click_reaches_the_listeners_around_it() {
+    let (mut engine, out) = open(
+        "<!DOCTYPE html><style>body{margin:0}button{display:block;width:90px;height:20px}</style>
+         <div id=d onclick='console.log(\"attribute\", this.id, event.type)'><button id=b>Go</button></div>
+         <a id=a href='/x'>link</a><details id=s><summary>more</summary>text</details>
+         <script>
+           var b = document.getElementById('b'), log = [];
+           const at = (name) => (e) => { log.push(name + (e.currentTarget === b ? '!' : '')) };
+           window.addEventListener('click', at('window down'), true);
+           document.addEventListener('click', at('document'));
+           b.addEventListener('click', at('button'));
+           b.addEventListener('click', at('once'), { once: true });
+           b.onclick = (e) => { log.push('on ' + e.clientX + ' ' + e.target.id); b.textContent = 'Clicked' };
+           const gone = at('gone'); b.addEventListener('click', gone); b.removeEventListener('click', gone);
+           b.addEventListener('click', () => { throw new Error('oops') });
+           window.addEventListener('load', () => console.log('load', document.readyState));
+           document.addEventListener('DOMContentLoaded', () => console.log('ready', document.readyState));
+         </script>",
+    );
+    assert_eq!(out, ["ready interactive", "load complete"]);
+    engine.frame();
+    assert!(!engine.changed());
+    assert_eq!(engine.click(10.0, 10.0, 0.0), None);
+    assert!(engine.changed());
+    engine.click(10.0, 10.0, 0.0);
+    engine
+        .run_script("console.log(log.join(', '), b.textContent)")
+        .expect("runs");
+    let out = engine.take_console();
+    assert_eq!(out.len(), 5, "{out:?}");
+    assert_eq!(out[0], "attribute d click");
+    // One listener failing does not stop the others.
+    assert!(out[1].contains("oops"), "{out:?}");
+    assert_eq!(
+        out[4],
+        "window down, on 10 b, button!, once!, document, \
+         window down, on 10 b, button!, document Clicked"
+    );
+}
+
+#[test]
+fn the_usual_thing_follows_unless_the_page_says_no() {
+    let (mut engine, _) = open(
+        "<!DOCTYPE html><style>body{margin:0}a,summary{display:block;height:20px}</style>
+         <a href='/x'>one</a><a id=n href='/y'>two</a><details id=s><summary>more</summary>text</details>
+         <script>document.getElementById('n').addEventListener('click', e => e.preventDefault())</script>",
+    );
+    assert_eq!(engine.click(5.0, 5.0, 0.0).as_deref(), Some("/x"));
+    assert_eq!(engine.click(5.0, 25.0, 0.0), None);
+    let open = "console.log(document.getElementById('s').open)";
+    for want in ["true", "false"] {
+        assert_eq!(engine.click(5.0, 45.0, 0.0), None);
+        engine.run_script(open).expect("runs");
+        assert_eq!(engine.take_console(), [want]);
+    }
+}
+
+#[test]
+fn timers_run_when_they_are_due() {
+    let (mut engine, _) = open(
+        "<p id=p>x</p><script>
+           let n = 0;
+           setTimeout((a, b) => console.log('later', a + b), 50, 1, 2);
+           setTimeout(() => console.log('first'), 10);
+           const stop = setTimeout(() => console.log('never'), 20);
+           clearTimeout(stop);
+           const each = setInterval(() => { n++; console.log('each', n); if (n === 2) clearInterval(each) }, 30);
+           requestAnimationFrame((t) => { console.log('frame', t > 0); document.getElementById('p').textContent = 'moved' });
+         </script>",
+    );
+    engine.frame();
+    assert_eq!(engine.next_tick(), Some(10.0));
+    engine.tick(5.0);
+    assert!(engine.take_console().is_empty() && !engine.changed());
+    engine.tick(20.0);
+    assert_eq!(engine.take_console(), ["first", "frame true"]);
+    assert!(engine.changed());
+    engine.tick(60.0);
+    assert_eq!(engine.take_console(), ["each 1", "later 3"]);
+    engine.tick(90.0);
+    assert_eq!(engine.take_console(), ["each 2"]);
+    assert_eq!(engine.next_tick(), None);
+}
+
+#[test]
+fn scripts_send_events_of_their_own() {
+    let out = run(
+        "<div id=a><b id=b></b></div>",
+        "const a = document.getElementById('a'), b = document.getElementById('b');
+         a.addEventListener('hello', (e) => { console.log(e.detail, e.target === b, e instanceof Event); e.preventDefault() });
+         console.log(b.dispatchEvent(new CustomEvent('hello', { bubbles: true, cancelable: true, detail: 7 })));
+         console.log(b.dispatchEvent(new Event('hello')));
+         a.addEventListener('click', (e) => console.log('clicked'));
+         b.addEventListener('click', (e) => e.stopPropagation()); a.click(); b.click();
+         try { Event('x') } catch (e) { console.log(e.name) }",
+    );
+    assert_eq!(
+        out,
+        ["7 true true", "false", "true", "clicked", "TypeError"]
+    );
+}

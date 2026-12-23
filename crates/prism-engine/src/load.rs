@@ -1,0 +1,484 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Opening a page by its address: the page, then the style sheets and
+//! scripts it needs before it can show, then its pictures.
+//!
+//! The files of each step are asked for together, so a page waits for its
+//! slowest sheet and not for the sum of all of them. Sheets that import
+//! others take another round for each level.
+
+use crate::Engine;
+use prism_dom::{Dom, NodeId, NodeKind};
+use prism_image::Picture;
+use prism_net::{Fetcher, Resource, Url, resolve, text};
+use std::collections::{HashMap, HashSet};
+
+/// How deep style sheets may import each other.
+const IMPORT_LEVELS: usize = 5;
+/// The most files a page may ask for in one step.
+const MAX_FILES: usize = 400;
+
+impl Engine {
+    /// Opens the page at `url`: fetches it with the style sheets and
+    /// scripts it names, and runs its scripts. Its pictures come later (see
+    /// [`Engine::load_pictures`]), so the page can show without them. When
+    /// it cannot be fetched, the page that was open stays, and the reason
+    /// is given.
+    pub fn open(&mut self, net: &Fetcher, url: &Url) -> Result<(), String> {
+        let page = net.get(url)?;
+        let html = as_html(&page);
+        self.start(&html, Some((net, page.url)));
+        Ok(())
+    }
+
+    /// Fetches the pictures the page shows that have not come yet. Returns
+    /// whether any did, so the page should be drawn again.
+    pub fn load_pictures(&mut self, net: &Fetcher) -> bool {
+        let mut doc = self.doc.borrow_mut();
+        let Some(base) = doc.base.clone() else {
+            return false;
+        };
+        doc.lay_out();
+        let mut wanted = doc.pictures.take_missing();
+        wanted.extend(doc.image_urls());
+        let seen = &mut HashSet::new();
+        wanted.retain(|u| !doc.pictures.knows(u) && seen.insert(u.clone()));
+        wanted.truncate(MAX_FILES);
+        let (names, urls): (Vec<String>, Vec<Url>) = wanted
+            .into_iter()
+            .filter_map(|name| resolve(&base, &name).map(|url| (name, url)))
+            .unzip();
+        let mut any = false;
+        for (name, got) in names.iter().zip(net.get_all(&urls)) {
+            // One that did not come is remembered too, and not asked again.
+            match got {
+                Some(got) => match decode(&got.bytes) {
+                    Some(picture) => doc.pictures.add(name, picture),
+                    None => doc.pictures.add_file(name, &got.bytes, &got.mime),
+                },
+                None => doc.pictures.add_file(name, &[], ""),
+            }
+            any = true;
+        }
+        if any {
+            doc.page = None;
+        }
+        any
+    }
+
+    /// The address of the open page, if it was opened by one.
+    pub fn url(&self) -> Option<Url> {
+        self.doc.borrow().url.clone()
+    }
+
+    /// How far down the page the part named `name` (`#name` in a link) is.
+    pub fn part_at(&mut self, name: &str) -> Option<f32> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+        let node = doc.dom.element_by_id(&name)?;
+        Some(doc.page.as_ref()?.rect(node)?[1])
+    }
+
+    /// The page's title.
+    pub fn title(&self) -> Option<String> {
+        let doc = self.doc.borrow();
+        let title = prism_css::select(&doc.dom, "head > title")
+            .first()
+            .copied()?;
+        let text = doc.dom.text_content(title);
+        let words: Vec<&str> = text.split_ascii_whitespace().collect();
+        Some(words.join(" ")).filter(|t| !t.is_empty())
+    }
+
+    /// The whole address of a link on this page, if the page may lead
+    /// there.
+    pub fn resolve(&self, link: &str) -> Option<Url> {
+        resolve(self.doc.borrow().base.as_ref()?, link)
+    }
+}
+
+/// The files a page needs before it can show, fetched for it.
+pub(crate) struct Files {
+    /// Where the page's links start from.
+    pub base: Url,
+    scripts: HashMap<String, String>,
+}
+
+impl Files {
+    /// Fetches the style sheets and scripts of `dom`, a page that came from
+    /// `url`. The sheets go into the page.
+    pub fn fetch(dom: &mut Dom, net: &Fetcher, url: &Url) -> Files {
+        let base = base_of(dom, url);
+        let mut sheets: Vec<(NodeId, Url)> = Vec::new();
+        let mut inline: Vec<NodeId> = Vec::new();
+        let mut scripts: Vec<(String, Url)> = Vec::new();
+        for n in dom.descendants(Dom::ROOT) {
+            if dom.kind(n) != NodeKind::Element {
+                continue;
+            }
+            match dom.name(n) {
+                "link" if is_sheet(dom, n) => {
+                    let href = dom.attr(n, "href").unwrap_or("");
+                    if let Some(url) = resolve(&base, href).filter(|_| !href.trim().is_empty()) {
+                        sheets.push((n, url));
+                    }
+                }
+                "style" if dom.text_content(n).contains("@import") => inline.push(n),
+                "script" => {
+                    if let Some(src) = dom.attr(n, "src")
+                        && let Some(url) = resolve(&base, src)
+                    {
+                        scripts.push((src.to_owned(), url));
+                    }
+                }
+                _ => {}
+            }
+        }
+        sheets.truncate(MAX_FILES);
+        scripts.truncate(MAX_FILES);
+        // Sheets and scripts together, then the sheets those import.
+        let first: Vec<Url> = sheets
+            .iter()
+            .map(|s| &s.1)
+            .chain(scripts.iter().map(|s| &s.1))
+            .cloned()
+            .collect();
+        let mut got = net.get_all(&first);
+        let came = got.split_off(sheets.len());
+        let mut css = Sheets::default();
+        for ((_, url), file) in sheets.iter().zip(got) {
+            css.add(url, file);
+        }
+        let own: Vec<(NodeId, String)> = inline
+            .into_iter()
+            .map(|n| (n, dom.text_content(n)))
+            .collect();
+        css.fetch_imports(net, &base, own.iter().map(|o| o.1.as_str()));
+        for (n, url) in sheets {
+            let whole = css.whole(&url, 0);
+            dom.set_loaded(n, &whole);
+        }
+        for (n, own) in own {
+            let whole = css.with_imports(&own, &base, 0);
+            dom.set_loaded(n, &whole);
+        }
+        let scripts = scripts
+            .into_iter()
+            .zip(came)
+            .filter_map(|((src, _), file)| {
+                let file = file?;
+                Some((src, text(&file.bytes, file.charset.as_deref())))
+            })
+            .collect();
+        Files { base, scripts }
+    }
+
+    /// The script at `src`, if it came.
+    pub fn script(&self, src: &str) -> Option<&String> {
+        self.scripts.get(src)
+    }
+}
+
+/// Where relative links on the page start from: its address, or what its
+/// first `<base href>` says.
+fn base_of(dom: &Dom, url: &Url) -> Url {
+    prism_css::select(dom, "base[href]")
+        .first()
+        .and_then(|&n| resolve(url, dom.attr(n, "href")?))
+        .unwrap_or_else(|| url.clone())
+}
+
+/// Whether a `<link>` is a style sheet that is in use.
+fn is_sheet(dom: &Dom, link: NodeId) -> bool {
+    let rel = dom.attr(link, "rel").unwrap_or("");
+    let has = |word: &str| {
+        rel.split_ascii_whitespace()
+            .any(|w| w.eq_ignore_ascii_case(word))
+    };
+    let css = dom.attr(link, "type").unwrap_or("").trim();
+    has("stylesheet")
+        && !has("alternate")
+        && dom.attr(link, "disabled").is_none()
+        && (css.is_empty() || css.eq_ignore_ascii_case("text/css"))
+}
+
+/// Style sheets by address, with the addresses inside them made whole.
+#[derive(Default)]
+struct Sheets(HashMap<String, (Url, String)>);
+
+impl Sheets {
+    fn add(&mut self, url: &Url, file: Option<Resource>) {
+        let (base, css) = match file {
+            // Servers name CSS as such; anything else is a mistake, like
+            // a "not found" page sent in its place.
+            Some(f) if f.mime.is_empty() || f.mime == "text/css" => {
+                let css = text(&f.bytes, f.charset.as_deref());
+                (f.url, css)
+            }
+            _ => (url.clone(), String::new()),
+        };
+        let css = whole_urls(&css, &base);
+        self.0.insert(url.to_string(), (base, css));
+    }
+
+    /// Fetches what the sheets here and the texts in `own` import, and what
+    /// those import in turn.
+    fn fetch_imports<'a>(&mut self, net: &Fetcher, base: &Url, own: impl Iterator<Item = &'a str>) {
+        let named = |css: &str, base: &Url| -> Vec<Url> {
+            let list = imports(css).0;
+            list.iter().filter_map(|i| resolve(base, &i.url)).collect()
+        };
+        let mut next: Vec<Url> = own.flat_map(|css| named(css, base)).collect();
+        next.extend(self.0.values().flat_map(|(base, css)| named(css, base)));
+        for _ in 0..IMPORT_LEVELS {
+            let mut seen = HashSet::new();
+            next.retain(|u| !self.0.contains_key(u.as_str()) && seen.insert(u.clone()));
+            next.truncate(MAX_FILES);
+            if next.is_empty() {
+                return;
+            }
+            let files = net.get_all(&next);
+            let mut deeper = Vec::new();
+            for (url, file) in next.iter().zip(files) {
+                self.add(url, file);
+                let (base, css) = &self.0[url.as_str()];
+                deeper.extend(named(css, base));
+            }
+            next = deeper;
+        }
+    }
+
+    /// The sheet at `url` with what it imports written in place.
+    fn whole(&self, url: &Url, level: usize) -> String {
+        match self.0.get(url.as_str()) {
+            Some((base, css)) => self.with_imports(css, base, level),
+            None => String::new(),
+        }
+    }
+
+    fn with_imports(&self, css: &str, base: &Url, level: usize) -> String {
+        let (list, rest) = imports(css);
+        let mut out = String::new();
+        for import in list.iter().filter(|_| level < IMPORT_LEVELS) {
+            let Some(url) = resolve(base, &import.url) else {
+                continue;
+            };
+            let inner = self.whole(&url, level + 1);
+            out.push_str(&match import.when.as_str() {
+                "" => inner,
+                when => format!("{when}{{{inner}}}"),
+            });
+            out.push('\n');
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// An `@import` rule: the sheet, and the rule its contents go inside.
+struct Import {
+    url: String,
+    when: String,
+}
+
+/// The `@import` rules at the start of a sheet, and the rest of it.
+fn imports(css: &str) -> (Vec<Import>, &str) {
+    let mut list = Vec::new();
+    let mut rest = css;
+    loop {
+        rest = rest.trim_start().trim_start_matches('\u{feff}');
+        if let Some(note) = rest.strip_prefix("/*") {
+            rest = note.split_once("*/").map_or("", |r| r.1);
+            continue;
+        }
+        let start = |word: &str| {
+            let head = rest.get(..word.len());
+            head.is_some_and(|h| h.eq_ignore_ascii_case(word))
+        };
+        if start("@charset") {
+            rest = rest.split_once(';').map_or("", |r| r.1);
+            continue;
+        }
+        if !start("@import") {
+            return (list, rest);
+        }
+        let rule = rest["@import".len()..].trim_start();
+        let (url, after) = match rule.get(..4) {
+            Some(u) if u.eq_ignore_ascii_case("url(") => {
+                let (inside, after) = rule[4..].split_once(')').unwrap_or((&rule[4..], ""));
+                (inside.trim().trim_matches(['"', '\'']), after)
+            }
+            _ => {
+                let quote = rule.chars().next().filter(|c| matches!(c, '"' | '\''));
+                quote
+                    .and_then(|q| rule[1..].split_once(q))
+                    .unwrap_or(("", rule))
+            }
+        };
+        let (when, after) = after.split_once(';').unwrap_or((after, ""));
+        list.push(Import {
+            url: url.to_owned(),
+            when: wrapper(when.trim()),
+        });
+        rest = after;
+    }
+}
+
+/// The rule for what follows the address in an `@import`: a layer, or a
+/// media query.
+fn wrapper(when: &str) -> String {
+    let lower = when.to_ascii_lowercase();
+    if when.is_empty() || lower.contains("supports(") {
+        return String::new();
+    }
+    if let Some(name) = lower
+        .strip_prefix("layer(")
+        .and_then(|r| r.split_once(')'))
+        .filter(|(_, more)| more.trim().is_empty())
+    {
+        return format!("@layer {}", &when["layer(".len()..][..name.0.len()]);
+    }
+    match lower.as_str() {
+        "layer" => "@layer".into(),
+        _ => format!("@media {when}"),
+    }
+}
+
+/// `css` with each `url(...)` in it made a whole address, as seen from
+/// `base`, the sheet's own.
+fn whole_urls(css: &str, base: &Url) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(at) = rest.find("url(") {
+        let (before, after) = rest.split_at(at + 4);
+        out.push_str(before);
+        let inner = after.trim_start();
+        let quote = inner.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (link, tail) = match quote {
+            Some(q) => match inner[1..].split_once(q) {
+                Some((link, tail)) => (link, tail.split_once(')').map_or("", |t| t.1)),
+                None => (inner, ""),
+            },
+            None => inner.split_once(')').unwrap_or((inner, "")),
+        };
+        let link = link.trim();
+        let whole = match link.starts_with("data:") || link.starts_with('#') || link.is_empty() {
+            true => None,
+            false => resolve(base, link).map(|u| u.to_string()),
+        };
+        let link = whole.as_deref().unwrap_or(link);
+        let q = quote.unwrap_or('"');
+        out.push(q);
+        out.push_str(link);
+        out.push(q);
+        out.push(')');
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A page to show for a file of any kind.
+fn as_html(file: &Resource) -> String {
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+    if file.mime.starts_with("image/") {
+        let from = file
+            .url
+            .as_str()
+            .replace('&', "&amp;")
+            .replace('"', "&quot;");
+        return format!("<!DOCTYPE html><body style='margin:0'><img src=\"{from}\">");
+    }
+    let body = text(&file.bytes, file.charset.as_deref());
+    match file.mime.as_str() {
+        "" | "text/html" | "application/xhtml+xml" => body,
+        m if m.starts_with("text/") || m.ends_with("json") || m.ends_with("xml") => {
+            let body = escape(&body);
+            format!("<!DOCTYPE html><pre style='white-space:pre-wrap'>{body}</pre>")
+        }
+        m => format!(
+            "<!DOCTYPE html><p>PRISM cannot show this kind of file yet: {}</p>",
+            escape(m)
+        ),
+    }
+}
+
+/// Decodes a JPEG or WebP picture; the other kinds are PRISM's own work.
+fn decode(bytes: &[u8]) -> Option<Picture> {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        use zune_jpeg::zune_core::{
+            bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+        };
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut file = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        file.decode_headers().ok()?;
+        let (w, h) = file.dimensions()?;
+        let mut picture = Picture::new(w as u32, h as u32)?;
+        file.decode_into(&mut picture.pixels).ok()?;
+        return Some(picture);
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        let mut file = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+        let (w, h) = file.dimensions();
+        let mut picture = Picture::new(w, h)?;
+        if file.has_alpha() {
+            file.read_image(&mut picture.pixels).ok()?;
+            return Some(picture);
+        }
+        let mut rgb = vec![0; w as usize * h as usize * 3];
+        file.read_image(&mut rgb).ok()?;
+        let pixels = picture.pixels.as_chunks_mut::<4>().0;
+        for (to, &[r, g, b]) in pixels.iter_mut().zip(rgb.as_chunks::<3>().0) {
+            *to = [r, g, b, 255];
+        }
+        return Some(picture);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_come_off_the_front() {
+        let css = "@charset 'x'; /* a */ @import url( \"a.css\" ) print; @IMPORT 'b.css';\
+                   @import 'c.css' layer(base); p{} @import 'late.css';";
+        let (list, rest) = imports(css);
+        let list: Vec<_> = list.iter().map(|i| (&*i.url, &*i.when)).collect();
+        assert_eq!(
+            list,
+            [
+                ("a.css", "@media print"),
+                ("b.css", ""),
+                ("c.css", "@layer base")
+            ]
+        );
+        assert_eq!(rest, "p{} @import 'late.css';");
+        for broken in ["@import", "@import url(", "@import 'x", "/*", "@import é;"] {
+            imports(broken);
+        }
+    }
+
+    #[test]
+    fn addresses_in_a_sheet_are_seen_from_the_sheet() {
+        let base = Url::parse("https://a.org/css/x.css").expect("reads");
+        let whole = |css| whole_urls(css, &base);
+        assert_eq!(
+            whole("p{background:url(../i.png) red}"),
+            "p{background:url(\"https://a.org/i.png\") red}"
+        );
+        assert_eq!(whole("url('b.png')"), "url('https://a.org/css/b.png')");
+        for same in [
+            "url(\"data:image/png;base64,A)B\")",
+            "url(\"#a\")",
+            "url(\"\")",
+        ] {
+            assert_eq!(whole(same), same);
+        }
+        assert_eq!(whole("url(file:///etc/x)"), "url(\"file:///etc/x\")");
+    }
+}

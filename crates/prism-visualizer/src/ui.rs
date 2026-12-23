@@ -359,7 +359,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         // Read the frame before the events, so all of its beams have arrived.
         let newest = *self.feed.frame.lock().unwrap_or_else(|e| e.into_inner());
         for e in self.feed.events.try_iter() {
@@ -375,25 +375,25 @@ impl eframe::App for App {
                 .fill(fill)
                 .inner_margin(Margin::symmetric(16, 10))
         };
-        egui::TopBottomPanel::top("top")
-            .exact_height(46.0)
+        egui::Panel::top("top")
+            .exact_size(46.0)
             .frame(frame(PANEL))
-            .show(ctx, |ui| self.top_bar(ui, now));
-        egui::SidePanel::right("side")
-            .exact_width(270.0)
+            .show(root, |ui| self.top_bar(ui, now));
+        egui::Panel::right("side")
+            .exact_size(270.0)
             .resizable(false)
             .frame(frame(PANEL))
-            .show(ctx, |ui| self.side(ui));
-        egui::TopBottomPanel::bottom("jobs")
-            .exact_height(190.0)
+            .show(root, |ui| self.side(ui));
+        egui::Panel::bottom("jobs")
+            .exact_size(190.0)
             .resizable(false)
             .frame(frame(PANEL))
-            .show(ctx, |ui| self.jobs(ui));
+            .show(root, |ui| self.jobs(ui));
         egui::CentralPanel::default()
             .frame(frame(BG))
-            .show(ctx, |ui| self.timeline(ui, now));
+            .show(root, |ui| self.timeline(ui, now));
         if self.frozen.is_none() {
-            ctx.request_repaint();
+            root.ctx().request_repaint();
         }
     }
 }

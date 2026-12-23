@@ -8,6 +8,7 @@
 
 use crate::convert;
 use crate::engine::{Engine, ErrKind, Throw};
+use crate::events;
 use crate::heap::*;
 use crate::host::{DOCUMENT, Layout};
 use crate::node;
@@ -33,6 +34,7 @@ pub(crate) enum Owner {
     ClassesProto,
     /// `el.style`
     StyleProto,
+    EventProto,
     Document,
 }
 
@@ -361,6 +363,24 @@ natives! {
     Document "createComment" 1 node::create_comment;
     Document "createDocumentFragment" 0 node::create_fragment;
     Global "getComputedStyle" 1 node::computed_style;
+    Global "Event" 1 events::new_event;
+    Global "CustomEvent" 1 events::new_event;
+    Global "addEventListener" 2 events::add_listener;
+    Global "removeEventListener" 2 events::remove_listener;
+    Global "dispatchEvent" 1 events::dispatch_event;
+    Global "setTimeout" 1 events::set_timeout;
+    Global "setInterval" 1 events::set_interval;
+    Global "clearTimeout" 0 events::clear_timer;
+    Global "clearInterval" 0 events::clear_timer;
+    Global "requestAnimationFrame" 1 events::next_frame;
+    Global "cancelAnimationFrame" 1 events::clear_timer;
+    NodeProto "addEventListener" 2 events::add_listener;
+    NodeProto "removeEventListener" 2 events::remove_listener;
+    NodeProto "dispatchEvent" 1 events::dispatch_event;
+    NodeProto "click" 0 events::click;
+    EventProto "preventDefault" 0 events::prevent_default;
+    EventProto "stopPropagation" 0 events::stop;
+    EventProto "stopImmediatePropagation" 0 events::stop_now;
 }
 
 fn arg(a: &[Value], i: usize) -> Value {
@@ -676,6 +696,7 @@ pub(crate) fn install(vm: &mut Engine) {
             Owner::NodeProto => i.node,
             Owner::ClassesProto => i.classes,
             Owner::StyleProto => i.style,
+            Owner::EventProto => i.event,
             Owner::Document => document,
         };
         let a = vm.heap.atom(native.name);
@@ -693,6 +714,7 @@ pub(crate) fn install(vm: &mut Engine) {
         ("Number", i.number),
         ("Boolean", i.boolean),
         ("Array", i.array),
+        ("Event", i.event),
     ];
     protos.extend(ERROR_NAMES.iter().zip(i.errors).map(|(n, p)| (*n, p)));
     for (name, proto) in protos {
@@ -706,6 +728,9 @@ pub(crate) fn install(vm: &mut Engine) {
             vm.heap.add_prop(p, A_MESSAGE, empty);
         }
     }
+    let custom = ctors.iter().find(|(n, _)| *n == "CustomEvent").expect("CustomEvent").1;
+    let event = vm.intr.event;
+    vm.heap.add_prop(custom.as_obj().expect("object"), A_PROTOTYPE, event);
     let number = ctors.iter().find(|(n, _)| *n == "Number").expect("Number").1;
     let consts = [
         (math, "PI", std::f64::consts::PI),

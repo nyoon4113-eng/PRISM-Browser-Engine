@@ -131,6 +131,8 @@ pub struct Dom {
     /// and system ids (or a processing instruction's data, as the first).
     foreign: Vec<(NodeId, Namespace)>,
     templates: Vec<(NodeId, NodeId)>,
+    /// What was fetched for an element, like a `<link>`'s style sheet.
+    loaded: Vec<(NodeId, Box<str>)>,
     doctype_ids: Vec<(NodeId, Option<Atom>, Option<Atom>)>,
 }
 
@@ -162,6 +164,7 @@ impl Dom {
             scripting: false,
             foreign: Vec::new(),
             templates: Vec::new(),
+            loaded: Vec::new(),
             doctype_ids: Vec::new(),
         };
         dom.add(NodeKind::Document, "#document");
@@ -512,6 +515,22 @@ impl Dom {
         self.mark(node, Edit::Attr);
     }
 
+    /// The text fetched for an element, if there is any.
+    pub fn loaded(&self, node: NodeId) -> Option<&str> {
+        let at = self.loaded.binary_search_by_key(&node, |l| l.0).ok()?;
+        Some(&self.loaded[at].1)
+    }
+
+    /// Keeps the text fetched for an element: a `<link>`'s style sheet, or
+    /// a `<style>`'s with what it imports.
+    pub fn set_loaded(&mut self, node: NodeId, text: &str) {
+        match self.loaded.binary_search_by_key(&node, |l| l.0) {
+            Ok(at) => self.loaded[at].1 = text.into(),
+            Err(at) => self.loaded.insert(at, (node, text.into())),
+        }
+        self.mark(node, Edit::Attr);
+    }
+
     /// Takes the attribute `name` away, if `node` has it.
     pub fn remove_attr(&mut self, node: NodeId, name: &str) {
         let Some(atom) = self.words.find(name) else {
@@ -564,6 +583,11 @@ impl Dom {
                 todo[at..].reverse();
             }
         }
+    }
+
+    /// Whether anything changed since [`Dom::take_changes`] was last called.
+    pub fn changed(&self) -> bool {
+        !self.changed.is_empty()
     }
 
     /// Returns the nodes changed since the last call, in the order they

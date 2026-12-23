@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Pictures named by `url(...)` in `background-image` and `mask-image`.
+//! Pictures: `<img>`, and `url(...)` in `background-image` and
+//! `mask-image`.
 //!
-//! PRISM loads nothing from the network here, so only `data:` URLs draw:
-//! the small icons, arrows and checkmarks sites put straight into their
-//! style sheets. PNG and GIF pictures are decoded by `prism-image` and
+//! Nothing is fetched here. `data:` URLs, the small icons, arrows and
+//! checkmarks sites put straight into their style sheets, are read as they
+//! are met; other pictures draw once they are given with
+//! [`Pictures::add`], and are listed as missing until then. PNG and GIF pictures are decoded by `prism-image` and
 //! become [`ItemKind::Picture`] items; SVG pictures become outlines, like
 //! an `<svg>` in the page.
 //!
@@ -23,7 +25,7 @@ use crate::color::Rgba;
 use crate::list::{Item, ItemKind, Placed, intersect};
 use crate::svg::{Outline, Seg, attr, numbers};
 use prism_css::{Color, ComputedStyle, Value};
-use prism_dom::{Dom, NodeKind};
+use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::{Format, Picture};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,6 +53,8 @@ enum Loaded {
 #[derive(Default)]
 pub struct Pictures {
     loaded: HashMap<Box<str>, Option<Loaded>>,
+    /// Pictures the page would have drawn, that were not given yet.
+    missing: Vec<String>,
 }
 
 /// Where a layer goes in its box, on the page.
@@ -65,6 +69,98 @@ pub struct Area {
 }
 
 impl Pictures {
+    /// Gives the decoded picture for `url`, as the page writes it.
+    pub fn add(&mut self, url: &str, picture: Picture) {
+        let loaded = Loaded::Raster(Arc::new(picture));
+        self.loaded.insert(url.into(), Some(loaded));
+    }
+
+    /// Gives the file fetched for `url`: a PNG, GIF or SVG. A file that is
+    /// none of these is remembered as broken.
+    pub fn add_file(&mut self, url: &str, bytes: &[u8], mime: &str) {
+        self.loaded.insert(url.into(), read(bytes, mime));
+    }
+
+    /// Whether `url` was given already, or is written out in the page.
+    pub fn knows(&self, url: &str) -> bool {
+        url.starts_with("data:") || self.loaded.contains_key(url)
+    }
+
+    /// The pictures drawing asked for since the last call that are not
+    /// here.
+    pub fn take_missing(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.missing)
+    }
+
+    /// The natural size of the picture at `url`, if it is here.
+    pub fn size(&mut self, url: &str) -> Option<[f32; 2]> {
+        Some(match self.load(url)? {
+            Loaded::Raster(p) => [p.width as f32, p.height as f32],
+            Loaded::Svg { size, .. } => size,
+        })
+    }
+
+    /// Draws an `<img>`: the picture at `url` in the box `area`, sized as
+    /// `object-fit` says and kept inside.
+    pub fn image(
+        &mut self,
+        url: &str,
+        css: &ComputedStyle,
+        area: [f32; 4],
+        group: u32,
+        out: &mut Vec<Item>,
+    ) {
+        let Some(loaded) = self.load(url) else {
+            return;
+        };
+        let [nw, nh] = match &loaded {
+            Loaded::Raster(p) => [p.width as f32, p.height as f32],
+            Loaded::Svg { size, .. } => *size,
+        };
+        let [x, y, w, h] = area;
+        if !(w > 0.0 && h > 0.0 && nw > 0.0 && nh > 0.0) {
+            return;
+        }
+        let (sx, sy) = (w / nw, h / nh);
+        use prism_css::kw::object_fit as fit;
+        let scale = match css.object_fit() {
+            Value::Keyword(fit::CONTAIN) => [sx.min(sy); 2],
+            Value::Keyword(fit::COVER) => [sx.max(sy); 2],
+            Value::Keyword(fit::NONE) => [1.0; 2],
+            Value::Keyword(fit::SCALE_DOWN) => [sx.min(sy).min(1.0); 2],
+            _ => [sx, sy],
+        };
+        let (pw, ph) = (nw * scale[0], nh * scale[1]);
+        let place = [x + (w - pw) / 2.0, y + (h - ph) / 2.0, pw, ph];
+        let rect = intersect(area, place);
+        match loaded {
+            Loaded::Raster(picture) => out.push(Item {
+                rect,
+                group,
+                kind: ItemKind::Picture(Box::new(Placed {
+                    picture,
+                    key: key(url, [0; 4]),
+                    place,
+                    repeat: [false; 2],
+                })),
+            }),
+            Loaded::Svg { outlines, .. } => {
+                for o in outlines.iter() {
+                    out.push(Item {
+                        rect,
+                        group,
+                        kind: ItemKind::Shape(Arc::new(moved(
+                            o,
+                            [place[0], place[1]],
+                            scale,
+                            None,
+                        ))),
+                    });
+                }
+            }
+        }
+    }
+
     /// Draws layer `layer` of a box's `background-image` (`tint` is
     /// `None`), or of its `mask-image` (`tint` is the background color),
     /// which is `url`.
@@ -168,6 +264,10 @@ impl Pictures {
         if let Some(found) = self.loaded.get(url) {
             return found.clone();
         }
+        if !url.starts_with("data:") {
+            self.missing.push(url.to_owned());
+            return None;
+        }
         let loaded = decode(url);
         self.loaded.insert(url.into(), loaded.clone());
         loaded
@@ -177,10 +277,79 @@ impl Pictures {
 /// Decodes a `data:` URL's picture.
 fn decode(url: &str) -> Option<Loaded> {
     let data = prism_image::data::parse(url)?;
-    match prism_image::sniff(&data.bytes, &data.mime)? {
-        Format::Svg => svg(&String::from_utf8_lossy(&data.bytes)),
-        _ => prism_image::decode(&data.bytes).map(|p| Loaded::Raster(Arc::new(p))),
+    read(&data.bytes, &data.mime)
+}
+
+/// Reads a PNG, GIF or SVG file.
+fn read(bytes: &[u8], mime: &str) -> Option<Loaded> {
+    match prism_image::sniff(bytes, mime)? {
+        Format::Svg => svg(&String::from_utf8_lossy(bytes)),
+        _ => prism_image::decode(bytes).map(|p| Loaded::Raster(Arc::new(p))),
     }
+}
+
+/// The address of the picture an `<img>` shows: that of the first
+/// `<source>` before it in its `<picture>` that fits the window, else of
+/// its own `srcset` or `src`.
+pub fn image_source(dom: &Dom, img: NodeId, viewport: [f32; 2]) -> Option<String> {
+    let picture = dom.parent(img).filter(|&p| dom.name(p) == "picture");
+    let fits = |n: &NodeId| {
+        let kind = dom.attr(*n, "type").unwrap_or("");
+        // Kinds PRISM cannot read are passed over, as the page expects.
+        dom.kind(*n) == NodeKind::Element
+            && dom.name(*n) == "source"
+            && !matches!(kind, "image/avif" | "image/jxl" | "image/heic")
+            && dom
+                .attr(*n, "media")
+                .is_none_or(|m| prism_css::media_query_holds(m, viewport))
+    };
+    let mut sources = picture
+        .into_iter()
+        .flat_map(|p| dom.children(p))
+        .take_while(|&n| n != img)
+        .filter(fits);
+    let set = |n| best_of(dom.attr(n, "srcset")?, viewport[0]);
+    sources
+        .find_map(set)
+        .or_else(|| set(img))
+        .or_else(|| dom.attr(img, "src").map(|s| s.trim().to_owned()))
+        .filter(|s| !s.is_empty())
+}
+
+/// The picture to take from a `srcset`: the smallest one at least as wide
+/// as the window, or the one for screens with one pixel per CSS pixel.
+fn best_of(set: &str, width: f32) -> Option<String> {
+    let mut best: Option<(f32, &str)> = None;
+    let mut rest = set.trim_start();
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (url, after) = rest.split_at(end);
+        // A comma right after the address ends it, with no size given.
+        let (url, size, next) = match url.strip_suffix(',') {
+            Some(url) => (url, "", after),
+            None => {
+                let (size, next) = after.split_once(',').unwrap_or((after, ""));
+                (url, size.trim(), next)
+            }
+        };
+        let have = match size.strip_suffix('w') {
+            Some(w) => w.parse::<f32>().unwrap_or(0.0) / width,
+            None => size
+                .strip_suffix('x')
+                .map_or(1.0, |x| x.parse().unwrap_or(1.0)),
+        };
+        // Enough beats too little; then the closest to enough.
+        let better = best.is_none_or(|(b, _)| match (have >= 1.0, b >= 1.0) {
+            (true, true) => have < b,
+            (false, false) => have > b,
+            (enough, _) => enough,
+        });
+        if better && !url.is_empty() {
+            best = Some((have, url));
+        }
+        rest = next.trim_start();
+    }
+    best.map(|b| b.1.to_owned())
 }
 
 /// An SVG picture's outlines, drawn at its own size, or at its `viewBox`

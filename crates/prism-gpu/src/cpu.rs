@@ -21,13 +21,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vello::Glyph;
 use vello::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
-use vello::peniko::{BrushRef, Color, Fill, Font};
-use vello_cpu::{Image, RenderContext, RenderMode};
+use vello::peniko::{BrushRef, Color, Fill, FontData, ImageBrush};
+use vello_cpu::{
+    ImageSource, PixmapMut, RasterizerSettings, RenderContext, RenderMode, RenderSettings,
+    Resources,
+};
 
 /// Pixels the processor draws into, one tile at a time: `side` wide and
 /// `rows` tall, fewer than `side` for a tile the screen's edge cuts.
 pub struct Canvas {
     ctx: RenderContext,
+    /// What vello_cpu keeps from one drawing to the next.
+    kept: Resources,
     side: u16,
     rows: u16,
     /// The last shape drawn, kept so its room is reused.
@@ -38,14 +43,23 @@ pub struct Canvas {
 }
 
 /// Pictures made ready for vello_cpu, by the identity of their pixels.
-type Pictures = Arc<Mutex<HashMap<u64, Image>>>;
+type Pictures = Arc<Mutex<HashMap<u64, ImageSource>>>;
 
 impl Canvas {
     /// A canvas `side` pixels wide and `rows` tall, keeping pictures in
     /// `images`.
     fn new(side: u16, rows: u16, images: Pictures) -> Canvas {
         Canvas {
-            ctx: RenderContext::new(side, rows),
+            // Each core draws its own tile, so it needs no helpers.
+            ctx: RenderContext::new_with(
+                side,
+                rows,
+                RenderSettings {
+                    num_threads: 0,
+                    ..RenderSettings::default()
+                },
+            ),
+            kept: Resources::new(),
             side,
             rows,
             path: BezPath::new(),
@@ -71,10 +85,21 @@ impl Canvas {
             .fill_rect(&Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
         painter.draw(self, list, items.iter().copied(), place);
         self.ctx.flush();
-        let mut pixels = vec![0; usize::from(w) * usize::from(h) * 4];
-        self.ctx
-            .render_to_buffer(&mut pixels, w, h, RenderMode::OptimizeSpeed);
+        let mut pixels = self.pixels();
         unpremultiply(&mut pixels);
+        pixels
+    }
+
+    /// What was drawn, premultiplied.
+    fn pixels(&mut self) -> Vec<u8> {
+        let mut pixels = vec![0; usize::from(self.side) * usize::from(self.rows) * 4];
+        let settings = RasterizerSettings {
+            render_mode: RenderMode::OptimizeSpeed,
+            ..RasterizerSettings::default()
+        };
+        if let Some(target) = PixmapMut::new(self.side, self.rows, &mut pixels) {
+            self.ctx.render_with(target, &mut self.kept, settings);
+        }
         pixels
     }
 
@@ -95,14 +120,13 @@ impl Canvas {
                 // Turned into vello_cpu's form once; the pixels are shared
                 // when it is drawn again.
                 let mut images = self.images.lock().unwrap_or_else(|e| e.into_inner());
-                let mut image = images
-                    .entry(picture.data.id())
-                    .or_insert_with(|| Image::from_peniko_image(picture))
+                let image = images
+                    .entry(picture.image.data.id())
+                    .or_insert_with(|| ImageSource::from_peniko_image_data(picture.image))
                     .clone();
                 drop(images);
-                image.x_extend = picture.x_extend;
-                image.y_extend = picture.y_extend;
-                self.ctx.set_paint(image);
+                let sampler = picture.sampler;
+                self.ctx.set_paint(ImageBrush { image, sampler });
             }
         }
     }
@@ -151,7 +175,7 @@ impl draw::Canvas for Canvas {
             Some(clip) => {
                 self.shape(to, &clip);
                 self.ctx
-                    .push_layer(Some(&self.path), None, Some(alpha), None);
+                    .push_layer(Some(&self.path), None, Some(alpha), None, None);
             }
             None => self.ctx.push_opacity_layer(alpha),
         }
@@ -170,17 +194,19 @@ impl draw::Canvas for Canvas {
 
     fn glyphs(
         &mut self,
-        font: &Font,
+        font: &FontData,
         size: f32,
         to: Affine,
         color: Color,
-        glyphs: impl Iterator<Item = Glyph>,
+        glyphs: impl Iterator<Item = Glyph> + Clone,
     ) {
         self.brush(BrushRef::Solid(color), None);
         self.ctx.set_transform(to);
         // Unhinted, as vello draws them, so both lanes give one picture.
-        self.ctx
-            .glyph_run(font)
+        // A font that does not read draws nothing.
+        let _ = self
+            .ctx
+            .glyph_run(&mut self.kept, font)
             .font_size(size)
             .hint(false)
             .fill_glyphs(glyphs.map(|g| vello_cpu::Glyph {
@@ -295,10 +321,7 @@ mod tests {
             &Rect::new(0.0, 0.0, 16.0, 16.0),
         );
         canvas.ctx.flush();
-        let mut px = vec![0; 16 * 16 * 4];
-        canvas
-            .ctx
-            .render_to_buffer(&mut px, 16, 16, vello_cpu::RenderMode::OptimizeSpeed);
+        let px = canvas.pixels();
         let at = |x: usize, y: usize| &px[(y * 16 + x) * 4..][..4];
         assert_eq!(at(2, 2), [255, 0, 0, 255]);
         assert_eq!(at(12, 12), [255, 255, 255, 255]);

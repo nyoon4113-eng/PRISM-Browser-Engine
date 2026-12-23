@@ -319,6 +319,8 @@ pub(crate) struct Intrinsics {
     /// Prototypes of `el.style` and `el.classList`.
     pub style: Value,
     pub classes: Value,
+    /// The prototype of events.
+    pub event: Value,
     /// Prototypes of Error, TypeError, RangeError, ReferenceError, SyntaxError.
     pub errors: [Value; 5],
     /// Atoms for the `typeof` results.
@@ -380,6 +382,10 @@ pub struct Engine {
     /// The properties of DOM nodes: rows of `LAYOUT_PROPS`, then of
     /// [`crate::node::ROWS`].
     pub(crate) node_atoms: FxMap<Atom, u16>,
+    /// Listeners and timers.
+    pub(crate) waiting: crate::events::Waiting,
+    /// How far the page has come, for `document.readyState`.
+    pub(crate) ready: &'static str,
     /// The object made for each view of each node.
     pub(crate) nodes: FxMap<(NodeId, View), Value>,
 }
@@ -401,6 +407,7 @@ impl Engine {
         let node = new_proto(&mut heap);
         let style = new_proto(&mut heap);
         let classes = new_proto(&mut heap);
+        let event = new_proto(&mut heap);
         let error = new_proto(&mut heap);
         let mut errors = [error; 5];
         for e in errors.iter_mut().skip(1) {
@@ -427,6 +434,7 @@ impl Engine {
                 node,
                 style,
                 classes,
+                event,
                 errors,
                 type_names,
             },
@@ -458,6 +466,8 @@ impl Engine {
             joining: Vec::new(),
             node_atoms,
             nodes: FxMap::default(),
+            waiting: Default::default(),
+            ready: "loading",
         };
         builtins::install(&mut vm);
         vm.regs_start = vm.regs.as_ptr() as usize;
@@ -997,6 +1007,7 @@ impl Engine {
             i.node,
             i.style,
             i.classes,
+            i.event,
         ];
         // A node's object stays while a script keeps something on it.
         let kept = |v: &Value| v.as_obj().is_some_and(|i| !self.heap.obj(i).slots.is_empty());
@@ -1007,6 +1018,7 @@ impl Engine {
             .chain(fixed)
             .chain(i.errors)
             .chain(self.temp.iter().copied())
+            .chain(self.waiting.values())
             .chain(self.nodes.values().copied().filter(kept))
             .collect::<Vec<_>>();
         let freed = self.heap.collect(roots.into_iter());

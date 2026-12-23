@@ -1300,12 +1300,18 @@ fn elements(dom: &Dom, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         .filter(move |&c| dom.kind(c) == NodeKind::Element)
 }
 
-/// The text of the page's `<style>` sheets, in page order. Sheets for
+/// The text of the page's sheets, in page order: its `<style>` elements,
+/// and its `<link>`s whose sheet was fetched. Sheets for
 /// other media (like `media="print"`) and of other types are left out.
 fn sheet_texts(dom: &Dom, width: f32, height: f32) -> Vec<String> {
     let window = crate::media::Window { width, height };
     dom.descendants(Dom::ROOT)
-        .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "style")
+        .filter(|&n| dom.kind(n) == NodeKind::Element)
+        .filter(|&n| match dom.name(n) {
+            "style" => true,
+            "link" => dom.loaded(n).is_some(),
+            _ => false,
+        })
         .filter(|&n| {
             dom.attr(n, "type")
                 .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
@@ -1314,6 +1320,9 @@ fn sheet_texts(dom: &Dom, width: f32, height: f32) -> Vec<String> {
             dom.attr(n, "media")
                 .is_none_or(|m| crate::media::media_holds(m, window))
         })
-        .map(|n| dom.children(n).map(|c| dom.name(c)).collect())
+        .map(|n| match dom.loaded(n) {
+            Some(text) => text.to_owned(),
+            None => dom.children(n).map(|c| dom.name(c)).collect(),
+        })
         .collect()
 }

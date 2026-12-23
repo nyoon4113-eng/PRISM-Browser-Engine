@@ -27,9 +27,9 @@ impl Gpu {
 
     /// The instance every surface and GPU of PRISM's comes from.
     pub fn instance() -> Instance {
-        Instance::new(&InstanceDescriptor {
+        Instance::new(InstanceDescriptor {
             backends: platform::backends(),
-            ..InstanceDescriptor::default()
+            ..InstanceDescriptor::new_without_display_handle()
         })
     }
 
@@ -44,22 +44,24 @@ impl Gpu {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter,
                 compatible_surface: surface,
+                // Pages never see the card's limits, so there is nothing
+                // to hide.
+                apply_limit_buckets: false,
             }))
         };
         let adapter = match software {
             true => ask(true),
-            false => ask(false).or_else(|| ask(true)),
+            false => ask(false).or_else(|_| ask(true)),
         }
-        .ok_or("no GPU found, not even a software one")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
+        .map_err(|_| "no GPU found, not even a software one")?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("prism"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
-            },
-            None,
-        ))?;
+                ..Default::default()
+            }))?;
         Ok(Gpu {
             instance,
             adapter,
@@ -88,7 +90,8 @@ impl Gpu {
 
     /// Waits until the GPU has done all the work it was given.
     pub fn wait(&self) {
-        self.device.poll(wgpu::Maintain::Wait);
+        // It only fails when the GPU is gone; the next use reports that.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 }
 
@@ -120,7 +123,7 @@ pub fn read_pixels(gpu: &Gpu, texture: &Texture) -> Vec<[u8; 4]> {
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
     gpu.wait();
-    let bytes = slice.get_mapped_range();
+    let bytes = slice.get_mapped_range().expect("mapped by the wait");
     bytes
         .chunks(stride as usize)
         .flat_map(|row| row[..(w * 4) as usize].as_chunks::<4>().0.iter().copied())

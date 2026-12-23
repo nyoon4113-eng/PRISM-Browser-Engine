@@ -194,6 +194,10 @@ pub(crate) const ROWS: &[Row] = &[
     read("documentElement", On::Document, |vm, n, _| vm.step(n, Step::First, true)),
     read("head", On::Document, |vm, n, _| vm.first(n, "html > head")),
     read("body", On::Document, |vm, n, _| vm.first(n, "html > body")),
+    read("readyState", On::Document, |vm, _, _| {
+        let state = vm.ready;
+        Ok(vm.str_value(state))
+    }),
     read("defaultView", On::Document, |vm, _, _| Ok(vm.global)),
 ];
 

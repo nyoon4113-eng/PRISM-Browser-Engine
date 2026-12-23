@@ -5,9 +5,9 @@
 //! PRISM JS, plugged in: each page's scripts run in a Glow engine whose
 //! host is the page's [`Window`].
 
-use crate::{Doc, Script, ScriptMaker, Window};
+use crate::{Doc, Event, Script, ScriptMaker, Window};
 use prism_dom::{Dom, Namespace, NodeId as DomId, NodeKind};
-use prism_js::{Answer, Ask, Engine as Js, Host, Layout, NodeId, Options, Rect, Step};
+use prism_js::{Answer, Ask, Engine as Js, Host, JsError, Layout, NodeId, Options, Rect, Step};
 
 /// Calls and loop turns a page's scripts may make in all, so a page that
 /// loops forever stops instead of holding up the engine.
@@ -23,15 +23,57 @@ pub fn glow() -> ScriptMaker {
             memory_limit: MEMORY,
             ..Options::default()
         };
-        Box::new(Glow(Js::new(Box::new(Page(window)), opts))) as Box<dyn Script>
+        let js = Js::new(Box::new(Page(window.clone())), opts);
+        Box::new(Glow { js, window }) as Box<dyn Script>
     })
 }
 
-struct Glow(Js);
+struct Glow {
+    js: Js,
+    /// Where errors of listeners and timers go.
+    window: Window,
+}
 
 impl Script for Glow {
     fn run(&mut self, source: &str) -> Result<(), String> {
-        self.0.run(source).map(|_| ()).map_err(|e| e.to_string())
+        self.js.run(source).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn event(&mut self, event: &Event) -> bool {
+        let mut fields = Vec::new();
+        if let Some([x, y]) = event.mouse {
+            fields.extend([
+                ("clientX", x.into()),
+                ("clientY", y.into()),
+                ("button", 0.0),
+            ]);
+        }
+        let (go_on, errors) = self
+            .js
+            .dispatch(event.node, event.kind, event.bubbles, &fields);
+        self.report(errors);
+        go_on
+    }
+
+    fn tick(&mut self, now: f64) {
+        let errors = self.js.run_timers(now);
+        self.report(errors);
+    }
+
+    fn next_tick(&self) -> Option<f64> {
+        self.js.next_timer()
+    }
+
+    fn ready(&mut self, state: &'static str) {
+        self.js.set_ready(state);
+    }
+}
+
+impl Glow {
+    fn report(&self, errors: Vec<JsError>) {
+        for e in errors {
+            self.window.print(&e.to_string());
+        }
     }
 }
 

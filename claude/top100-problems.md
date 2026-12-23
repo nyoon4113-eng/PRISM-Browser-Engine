@@ -123,6 +123,9 @@ context; percentages of sizes that are not known.
 | `max-width: 100%` let an unloaded image shrink its container, as a loaded one does; Chrome keeps its set width, no side shorter than the 20px icon, and the icon's bottom as its baseline (10bi, Chrome's behavior) | wordpress.org, duckdns | `tree.rs` (`UNLOADED`), `layout.rs` |
 | `<input type=image>` was a text field 20 letters wide, not a picture with a label (10bm) | duckdns | `prism-layout/src/tree.rs` (`unloaded_image`), `prism-css/src/ua.css` |
 | An image in a `<picture>` took its size from its own attributes, not from the `<source>` in use (10cc) | mozilla, cnn | `prism-css/src/hints.rs` (`picture_source`) |
+| `<img>` pictures were never painted, and `object-fit` was not read (10cs) | live pages | `prism-paint/src/pictures.rs` (`image`) |
+| Boxes layout adds around text repeated their parent's opacity, transform and background (10cq) | live pages | `prism-paint/src/list.rs` (`wraps`) |
+| Gradients and pictures behind the body did not cover the page (10cr) | live pages | `prism-paint/src/list.rs` (`canvas_layers`) |
 
 **Watch for:** Chrome loaded few images in the saved pages, so an image's size usually comes from
 CSS or the unloaded-image rules, not its file.

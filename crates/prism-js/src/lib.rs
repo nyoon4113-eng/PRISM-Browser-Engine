@@ -34,6 +34,7 @@ pub mod compiler;
 mod convert;
 mod disasm;
 mod engine;
+mod events;
 pub mod feedback;
 mod focus;
 mod heap;
@@ -99,7 +100,7 @@ impl Engine {
         self.finish(result)
     }
 
-    fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {
+    pub(crate) fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {
         match result {
             Ok(v) => Ok(v),
             Err(Throw::Abort(a)) => Err(JsError::Aborted(a)),
