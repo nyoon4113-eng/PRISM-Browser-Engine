@@ -54,6 +54,12 @@ pub trait Script {
     /// Runs one script. A script that fails gives its error as text.
     fn run(&mut self, source: &str) -> Result<(), String>;
 
+    /// Whether this engine has the parts of JavaScript `source` is written
+    /// in.
+    fn knows(&self, _source: &str) -> bool {
+        true
+    }
+
     /// Something happened on the page. Returns whether the usual thing may
     /// follow. An engine without events lets everything through.
     fn event(&mut self, _event: &Event) -> bool {
@@ -232,23 +238,50 @@ impl Engine {
     /// Opens a page that came from `from`, if it has an address, fetching
     /// what it needs to show.
     fn start(&mut self, html: &str, from: Option<From>) {
+        let window = Window(self.doc.clone());
+        let mut script = self.make_script.as_ref().map(|make| make(window));
         // Where scripts run, a page's `<noscript>` parts do not show.
-        let mut dom = Dom::from_html_scripting(html, self.make_script.is_some());
+        let mut dom = Dom::from_html_scripting(html, script.is_some());
+        // A page whose scripts are beyond the script engine would be left
+        // half made. It is opened as in a browser with JavaScript off
+        // instead: sites have a version for those. The scripts in the page
+        // itself are asked first, so often nothing is fetched in vain.
+        let beyond = |script: &Option<Box<dyn Script>>, sources: &[String]| {
+            let knows = |s: &dyn Script| sources.iter().all(|source| s.knows(source));
+            script.as_deref().is_some_and(|s| !knows(s))
+        };
+        if from.is_some() && beyond(&script, &scripts(&dom, |_| None)) {
+            script = None;
+            dom = Dom::from_html_scripting(html, false);
+        }
         #[cfg(feature = "net")]
-        let (files, url) = match from {
-            Some((net, url)) => (Some(load::Files::fetch(&mut dom, net, &url)), Some(url)),
+        let (mut files, url) = match &from {
+            Some((net, url)) => (
+                Some(load::Files::fetch(&mut dom, net, url)),
+                Some(url.clone()),
+            ),
             None => (None, None),
         };
         #[cfg(feature = "net")]
         let fetched = |src: &str| files.as_ref()?.script(src).cloned();
         #[cfg(not(feature = "net"))]
-        let fetched = |_: &str| from.map(|never| match never {});
-        dom.take_changes();
+        let fetched = |_: &str| from.as_ref().map(|never| match *never {});
         // With no script engine there is no need to look for scripts.
-        let sources = match self.make_script {
+        #[cfg_attr(not(feature = "net"), expect(unused_mut))]
+        let mut sources = match script {
             Some(_) => scripts(&dom, fetched),
             None => Vec::new(),
         };
+        #[cfg(feature = "net")]
+        if let Some((net, url)) = from
+            && beyond(&script, &sources)
+        {
+            script = None;
+            sources.clear();
+            dom = Dom::from_html_scripting(html, false);
+            files = Some(load::Files::fetch(&mut dom, net, &url));
+        }
+        dom.take_changes();
         {
             let mut doc = self.doc.borrow_mut();
             doc.dom = dom;
@@ -263,8 +296,7 @@ impl Engine {
             }
         }
         self.opened = true;
-        let window = Window(self.doc.clone());
-        self.script = self.make_script.as_ref().map(|make| make(window));
+        self.script = script;
         for source in sources {
             if let Err(e) = self.run_script(&source) {
                 self.doc.borrow_mut().console.push(e);
@@ -396,10 +428,11 @@ impl Engine {
                         out.push('\n');
                     }
                 }
+                NodeKind::Element if dom.name(n) == "noscript" && dom.scripting() => {}
                 NodeKind::Element
                     if matches!(
                         dom.name(n),
-                        "head" | "script" | "style" | "noscript" | "template" | "svg"
+                        "head" | "script" | "style" | "template" | "svg"
                     ) => {}
                 _ => {
                     let from = todo.len();

@@ -59,6 +59,20 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
                 document.addEventListener('submit', e => { console.log('submit');
                   if (window.no) e.preventDefault() })</script>",
         ),
+        "/beyond" => (
+            "text/html",
+            b"<!DOCTYPE html><script src=/a/js/a.js></script><p id=p>made by scripts</p>
+              <noscript><p>made without</p></noscript><script>var a = /x/g</script>",
+        ),
+        "/beyond-file" => (
+            "text/html",
+            b"<!DOCTYPE html><script src=/new.js></script><noscript>made without</noscript>",
+        ),
+        "/broken" => (
+            "text/html",
+            b"<!DOCTYPE html><script>a b</script><noscript>made without</noscript>",
+        ),
+        "/new.js" => ("text/javascript", b"class A {}"),
         "/note.txt" => ("text/plain", b"<b>plain</b>"),
         _ => return None,
     })
@@ -219,4 +233,20 @@ fn a_form_is_filled_in_and_sent() {
     assert_eq!(engine.send_form(fields[2].node), None);
     engine.run_script("window.no = true").unwrap();
     assert_eq!(engine.send_form(q.node), None);
+}
+
+#[test]
+fn a_page_beyond_the_script_engine_opens_without_scripts() {
+    let url = serve();
+    let mut engine = engine();
+    let mut words = |page: &str| {
+        engine
+            .open(&Fetcher::new(), &url.join(page).unwrap())
+            .unwrap();
+        engine.text(1000)
+    };
+    assert_eq!(words("/beyond"), "made by scripts\nmade without\n");
+    assert_eq!(words("/beyond-file"), "made without\n");
+    // A mistake is a mistake in every browser, and changes nothing.
+    assert_eq!(words("/broken"), "");
 }

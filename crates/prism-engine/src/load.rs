@@ -127,7 +127,7 @@ impl Files {
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
-                "script" => {
+                "script" if dom.scripting() => {
                     if let Some(src) = dom.attr(n, "src")
                         && let Some(url) = resolve(&base, src)
                     {

@@ -209,6 +209,12 @@ impl Engine {
     }
 }
 
+/// Whether `source` is written in JavaScript that PRISM JS does not have yet,
+/// so none of it would run.
+pub fn is_beyond(source: &str) -> bool {
+    parser::parse(source).is_err_and(|e| e.message.contains("not supported yet"))
+}
+
 /// Runs `source` with Light Trail on and returns the result and the trail.
 /// The host answers `console.log` and layout questions; its answers are
 /// recorded, so the trail replays without it.

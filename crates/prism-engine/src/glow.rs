@@ -39,6 +39,10 @@ impl Script for Glow {
         self.js.run(source).map(|_| ()).map_err(|e| e.to_string())
     }
 
+    fn knows(&self, source: &str) -> bool {
+        !prism_js::is_beyond(source)
+    }
+
     fn event(&mut self, event: &Event) -> bool {
         let mut fields = Vec::new();
         if let Some([x, y]) = event.mouse {
