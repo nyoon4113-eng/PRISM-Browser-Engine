@@ -29,11 +29,15 @@
 //! page or the window's size. A script that reads layout a thousand times
 //! from a page it has not changed pays for one pass.
 
+#[cfg(feature = "net")]
+mod form;
 #[cfg(feature = "js")]
 mod glow;
 #[cfg(feature = "net")]
 mod load;
 
+#[cfg(feature = "net")]
+pub use form::Field;
 #[cfg(feature = "js")]
 pub use glow::glow;
 
@@ -298,7 +302,8 @@ impl Engine {
     /// its top left, with the page scrolled down by `scroll`. The page's
     /// listeners hear of it first; then, unless they said no, the usual
     /// thing happens: a `<summary>` opens or closes, a checkbox is ticked,
-    /// and a link's address is given, for the caller to open.
+    /// and the address of a link, or of a form its button sends, is given
+    /// for the caller to open.
     pub fn click(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
         let node = {
             let mut doc = self.doc.borrow_mut();
@@ -315,6 +320,17 @@ impl Engine {
                 if !script.event(&event) && kind == "click" {
                     return None;
                 }
+            }
+        }
+        // A button sends the form it is in.
+        #[cfg(feature = "net")]
+        {
+            let sender = {
+                let dom = &self.doc.borrow().dom;
+                std::iter::successors(Some(node), |&n| dom.parent(n)).find(|&n| form::sends(dom, n))
+            };
+            if let Some(n) = sender {
+                return self.send_form(n.index() as u32).map(String::from);
             }
         }
         let dom = &mut self.doc.borrow_mut().dom;
