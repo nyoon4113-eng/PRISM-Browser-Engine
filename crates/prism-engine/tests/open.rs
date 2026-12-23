@@ -147,6 +147,11 @@ fn links_lead_on() {
     let (base, net, mut engine) = (serve(), Fetcher::new(), engine());
     engine.open(&net, &base).expect("opens");
     let y = engine.part_at("p").expect("a paragraph");
+    assert_eq!(
+        engine.link_at(20.0, y + 5.0, 0.0).as_deref(),
+        Some("/next?q=1#x")
+    );
+    assert_eq!(engine.link_at(300.0, y + 5.0, 0.0), None);
     let link = engine.click(20.0, y + 5.0, 0.0).expect("a link");
     let to = engine.resolve(&link);
     assert_eq!(to, base.join("/next?q=1#x").ok());

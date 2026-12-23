@@ -368,6 +368,18 @@ impl Engine {
         None
     }
 
+    /// The link shown at this point of the page, as [`Engine::click`] takes
+    /// it, for the mouse to say where a click leads.
+    pub fn link_at(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+        let dom = &doc.dom;
+        std::iter::successors(Some(hit), |&n| dom.parent(n))
+            .filter(|&n| dom.name(n) == "a")
+            .find_map(|n| dom.attr(n, "href").map(str::to_owned))
+    }
+
     /// Runs a script on the open page, with the globals its earlier
     /// scripts left. Does nothing when no script engine is plugged in.
     pub fn run_script(&mut self, source: &str) -> Result<(), String> {
