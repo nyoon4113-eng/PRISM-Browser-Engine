@@ -21,6 +21,9 @@ pub struct Field {
     pub node: u32,
     /// Where it is on the page: x, y, width, height in CSS pixels.
     pub rect: [f32; 4],
+    /// The room the page leaves before and after the words, borders
+    /// included.
+    pub pad: [f32; 2],
     /// `text`, `search`, `password`, `textarea` and so on.
     pub kind: String,
     pub value: String,
@@ -146,9 +149,12 @@ impl Engine {
             .filter_map(|n| {
                 let rect @ [x, y, w, h] = page.rect(n)?;
                 let top = page.node_at(x + w / 2.0, y + h / 2.0, 0.0)?;
+                let o = page.out_of(n)?;
+                let side = |i: usize| o.border[i] + o.padding[i];
                 (w >= 8.0 && h >= 8.0 && top == n).then(|| Field {
                     node: n.index() as u32,
                     rect,
+                    pad: [side(3), side(1)],
                     kind: kind(dom, n),
                     value: value(dom, n),
                     hint: dom.attr(n, "placeholder").unwrap_or("").to_owned(),

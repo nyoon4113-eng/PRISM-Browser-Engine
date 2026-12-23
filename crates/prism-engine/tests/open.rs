@@ -49,7 +49,7 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/html",
             b"<!DOCTYPE html><style>body { margin: 0 } input, textarea, button { display: block;
                 width: 200px; height: 20px; margin: 0; padding: 0; border: 0 }</style>
-              <form action='/find?old=1#x'><input name=q placeholder='Search here' value=servo>
+              <form action='/find?old=1#x'><input name=q style='padding-left: 9px; box-sizing: border-box' placeholder='Search here' value=servo>
               <textarea name=more>a b</textarea><input name=no disabled value=1>
               <input type=hidden name=h value='1&2'><input type=checkbox name=c checked>
               <input type=checkbox name=d><select name=s><option>one<option selected value=2>two</select>
@@ -204,6 +204,7 @@ fn a_form_is_filled_in_and_sent() {
     assert_eq!(kinds, ["text", "textarea", "password"]);
     let q = &fields[0];
     assert_eq!(q.rect, [0.0, 0.0, 200.0, 20.0]);
+    assert_eq!(q.pad, [9.0, 0.0]);
     assert_eq!(
         (q.value.as_str(), q.hint.as_str()),
         ("servo", "Search here")
