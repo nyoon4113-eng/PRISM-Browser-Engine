@@ -380,6 +380,37 @@ impl Engine {
             .find_map(|n| dom.attr(n, "href").map(str::to_owned))
     }
 
+    /// The words on the page, for something that reads it to a person or
+    /// sums it up: a line for each piece of text, without what never shows,
+    /// and no longer than `most` bytes or so.
+    pub fn text(&self, most: usize) -> String {
+        let dom = &self.doc.borrow().dom;
+        let mut out = String::new();
+        let mut todo = vec![Dom::ROOT];
+        while let Some(n) = todo.pop().filter(|_| out.len() < most) {
+            match dom.kind(n) {
+                NodeKind::Text => {
+                    let words: Vec<&str> = dom.name(n).split_whitespace().collect();
+                    if !words.is_empty() {
+                        out.push_str(&words.join(" "));
+                        out.push('\n');
+                    }
+                }
+                NodeKind::Element
+                    if matches!(
+                        dom.name(n),
+                        "head" | "script" | "style" | "noscript" | "template" | "svg"
+                    ) => {}
+                _ => {
+                    let from = todo.len();
+                    todo.extend(dom.children(n));
+                    todo[from..].reverse();
+                }
+            }
+        }
+        out
+    }
+
     /// Runs a script on the open page, with the globals its earlier
     /// scripts left. Does nothing when no script engine is plugged in.
     pub fn run_script(&mut self, source: &str) -> Result<(), String> {

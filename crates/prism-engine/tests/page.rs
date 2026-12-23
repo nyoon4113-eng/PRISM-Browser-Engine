@@ -289,3 +289,13 @@ fn scripts_send_events_of_their_own() {
         ["7 true true", "false", "true", "clicked", "TypeError"]
     );
 }
+
+#[test]
+fn the_words_on_a_page_can_be_read() {
+    let (engine, _) = open(
+        "<title>No</title><style>p { color: red }</style><h1>Blue  jay</h1>
+         <p>A <b>bird</b>.</p><script>var no</script><p>End</p>",
+    );
+    assert_eq!(engine.text(1000), "Blue jay\nA\nbird\n.\nEnd\n");
+    assert_eq!(engine.text(1), "Blue jay\n");
+}
