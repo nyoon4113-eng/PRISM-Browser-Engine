@@ -4,8 +4,8 @@
 
 //! PRISM's network: fetches a page and the files it needs.
 //!
-//! The hard parts are other people's work: `ureq` speaks HTTP/1.1,
-//! `rustls` keeps the connection private and checks who is at the other
+//! The hard parts are other people's work: `hyper` speaks HTTP/1.1
+//! and HTTP/2, `rustls` keeps the connection private and checks who is at the other
 //! end with the computer's own list of trusted certificates, and
 //! `encoding_rs` turns old encodings into Unicode. PRISM's own part is
 //! small: which addresses a page may ask for ([`resolve`]), fetching many
@@ -16,6 +16,7 @@
 //! [`MAX_BYTES`] long and take [`TIMEOUT`], and a page from the web can
 //! read neither the computer's files nor its private network.
 
+mod ahead;
 mod ask;
 mod base;
 mod encoding;
@@ -23,6 +24,7 @@ mod keep;
 mod rules;
 mod socket;
 mod visit;
+mod wire;
 
 pub use ask::{Ask, Cookies, Reply};
 pub use base::Base;
@@ -32,6 +34,9 @@ pub use socket::{Socket, Word};
 pub use url::Url;
 pub use visit::{Form, Visit};
 
+use crate::ahead::Ahead;
+pub use crate::ahead::Rank;
+use crate::wire::Wire;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
@@ -91,40 +96,21 @@ pub struct Fetcher {
     keep: Arc<keep::Keep>,
     barred: Arc<AtomicU64>,
     jar: Arc<visit::Jar>,
+    /// The style sheets on their way.
+    sheets: ahead::Sheets,
 }
 
 /// The rules, and the connections made by them.
 struct Way {
     rules: Rules,
-    agent: ureq::Agent,
+    wire: Wire,
 }
 
 /// What a masked PRISM calls itself: nothing that sets it apart.
 const NOBODY: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
-fn agent(rules: &Rules) -> Result<ureq::Agent, String> {
-    let tls = ureq::tls::TlsConfig::builder()
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(rustls::crypto::aws_lc_rs::default_provider().into())
-        .build();
-    let mut config = ureq::Agent::config_builder();
-    // Without one, the proxy the computer is set up with is used.
-    if let Route::Through(at) = &rules.route {
-        config = config.proxy(Some(ureq::Proxy::new(at).map_err(|e| e.to_string())?));
-    }
-    let config = config
-        .tls_config(tls)
-        .user_agent(if rules.masked { NOBODY } else { AGENT })
-        .http_status_as_error(false)
-        // As many as fetch at once: opening one takes longer than most files.
-        .max_idle_connections(64)
-        .max_idle_connections_per_host(LANES)
-        .max_idle_age(Duration::from_secs(60))
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .timeout_global(Some(TIMEOUT))
-        .build();
-    Ok(config.into())
+fn wire(rules: &Rules) -> Result<Wire, String> {
+    Wire::new(rules, if rules.masked { NOBODY } else { AGENT })
 }
 
 impl Default for Fetcher {
@@ -136,14 +122,15 @@ impl Default for Fetcher {
 impl Fetcher {
     pub fn new() -> Fetcher {
         let rules = Rules::default();
-        let agent = agent(&rules).expect("without a proxy there is nothing to get wrong");
+        let wire = wire(&rules).expect("without a proxy there is nothing to get wrong");
         Fetcher {
-            way: Arc::new(RwLock::new(Way { rules, agent })),
+            way: Arc::new(RwLock::new(Way { rules, wire })),
             keep: Arc::default(),
             barred: Arc::default(),
             jar: Arc::default(),
             shelf: Arc::default(),
             bases: Arc::default(),
+            sheets: Default::default(),
         }
     }
 
@@ -154,8 +141,8 @@ impl Fetcher {
         if self.way().rules == rules {
             return Ok(());
         }
-        let agent = agent(&rules)?;
-        *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, agent };
+        let wire = wire(&rules)?;
+        *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, wire };
         self.keep.clear();
         self.sign_out();
         Ok(())
@@ -190,7 +177,8 @@ impl Fetcher {
         }
         let mut key = url.clone();
         key.set_fragment(None);
-        self.keep.get(&key, least, || self.fetch(&key, None))
+        self.keep
+            .get(&key, least, || self.fetch(&key, None, Rank::Rest))
     }
 
     /// Fetches one file from the web, and says how long it may be kept.
@@ -199,13 +187,14 @@ impl Fetcher {
         &self,
         url: &Url,
         visit: Option<&Visit>,
+        rank: Rank,
     ) -> Result<(Resource, Option<Duration>), String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
         }
-        let (rules, agent) = {
+        let (rules, wire) = {
             let way = self.way();
-            (way.rules.clone(), way.agent.clone())
+            (way.rules.clone(), way.wire.clone())
         };
         if let Route::Closed(why) = &rules.route {
             return Err(why.clone());
@@ -213,7 +202,12 @@ impl Fetcher {
         let mut form = visit.and_then(|v| v.form.as_ref());
         let from = visit.and_then(|v| v.from.as_ref());
         let ask = |to: &Url, form: Option<&Form>| {
-            let mut headers: Vec<(&str, String)> = Vec::new();
+            let first = if visit.is_some() {
+                "u=0, i"
+            } else {
+                rank.header()
+            };
+            let mut headers: Vec<(&str, String)> = vec![("priority", first.into())];
             if rules.masked {
                 headers.push(("sec-gpc", "1".into()));
                 headers.push(("dnt", "1".into()));
@@ -226,17 +220,19 @@ impl Fetcher {
             {
                 headers.push(("cookie", cookies));
             }
-            let Some(form) = form else {
-                let ask = agent.get(to.as_str());
-                let ask = headers.into_iter().fold(ask, |a, (k, v)| a.header(k, v));
-                return ask.call().map_err(|e| e.to_string());
-            };
-            headers.push(("content-type", form.kind.clone()));
-            let origin = from.map_or("null".into(), |f| f.origin().ascii_serialization());
-            headers.push(("origin", origin));
-            let ask = agent.post(to.as_str());
-            let ask = headers.into_iter().fold(ask, |a, (k, v)| a.header(k, v));
-            ask.send(&form.body[..]).map_err(|e| e.to_string())
+            let mut request = http::Request::get(to.as_str());
+            let mut body = Vec::new();
+            if let Some(form) = form {
+                headers.push(("content-type", form.kind.clone()));
+                let origin = from.map_or("null".into(), |f| f.origin().ascii_serialization());
+                headers.push(("origin", origin));
+                body.clone_from(&form.body);
+                request = http::Request::post(to.as_str());
+            }
+            let request = headers
+                .into_iter()
+                .fold(request, |r, (k, v)| r.header(k, v));
+            wire.run(request.body(body).map_err(|e| e.to_string())?)
         };
         let mut address = rules.clean(url);
         for step in 0..=REDIRECTS {
@@ -249,25 +245,23 @@ impl Fetcher {
             {
                 let mut secure = address.clone();
                 if address.port().is_none() && secure.set_scheme("https").is_ok() {
-                    first = ask(&secure, None)
-                        .ok()
-                        .filter(|a| a.status().as_u16() < 400);
+                    first = ask(&secure, None).ok().filter(|a| a.status() < 400);
                     if first.is_some() {
                         address = secure;
                     }
                 }
             }
-            let mut answer = match first {
+            let answer = match first {
                 Some(answer) => answer,
                 None => ask(&address, form)?,
             };
             if visit.is_some() {
-                for set in answer.headers().get_all("set-cookie") {
+                for set in answer.headers.get_all("set-cookie") {
                     self.jar.keep(set.to_str().unwrap_or(""), &address);
                 }
             }
-            let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
-            let status = answer.status().as_u16();
+            let header = |name: &str| answer.headers.get(name).and_then(|v| v.to_str().ok());
+            let status = answer.status();
             // Each step is checked like a link, so a server cannot send
             // PRISM on to the computer's own network.
             if matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -286,8 +280,15 @@ impl Fetcher {
             // Where a server sends PRISM may change sooner than the file.
             let good = good.map(|g| if step == 0 { g } else { Duration::ZERO });
             let save_as = header("content-disposition").and_then(attached);
-            let cookies = answer.headers().contains_key("set-cookie");
-            let body = answer.body_mut().with_config().limit(MAX_BYTES);
+            let cookies = answer.headers.contains_key("set-cookie");
+            let mut ahead = (visit.is_some() && status < 400 && mime == "text/html")
+                .then(|| Ahead::new(self, address.clone()));
+            let mut seen = |page: &[u8]| {
+                if let Some(ahead) = &mut ahead {
+                    ahead.read(page);
+                }
+            };
+            let bytes = answer.read(MAX_BYTES, &mut seen)?;
             let file = Resource {
                 url: address,
                 status,
@@ -295,7 +296,7 @@ impl Fetcher {
                 charset,
                 save_as,
                 cookies,
-                bytes: body.read_to_vec().map_err(|e| e.to_string())?,
+                bytes,
             };
             return Ok((file, good));
         }
@@ -305,16 +306,39 @@ impl Fetcher {
     /// Fetches a file that is part of a page: one that came moments ago is
     /// not asked for again. `None` if it did not arrive or was not found.
     pub fn get_for_page(&self, url: &Url) -> Option<Resource> {
+        self.get_as(url, Rank::Rest)
+    }
+
+    /// The same for one that is needed sooner than others.
+    pub fn get_as(&self, url: &Url, rank: Rank) -> Option<Resource> {
         if self.way().rules.bars(url) {
             self.barred.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok)
+        if url.scheme() == "file" {
+            return self.get(url).ok().filter(Resource::ok);
+        }
+        let mut key = url.clone();
+        key.set_fragment(None);
+        let fetch = || {
+            let _coming = match rank {
+                Rank::Sheet => Some(self.sheets.one()),
+                _ => None,
+            };
+            if rank == Rank::Script {
+                self.sheets.wait();
+            }
+            self.fetch(&key, None, rank)
+        };
+        self.keep
+            .get(&key, SAME_PAGE, fetch)
+            .ok()
+            .filter(Resource::ok)
     }
 
     /// Fetches every file in `urls`, several at once, and gives them in the
     /// same order. One that did not arrive, or was not found, is `None`.
-    pub fn get_all(&self, urls: &[Url]) -> Vec<Option<Resource>> {
+    pub fn get_all(&self, urls: &[Url], rank: Rank) -> Vec<Option<Resource>> {
         let next = AtomicUsize::new(0);
         let done = Mutex::new(vec![None; urls.len()]);
         std::thread::scope(|s| {
@@ -324,7 +348,7 @@ impl Fetcher {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         urls.get(i).map(|u| (i, u))
                     } {
-                        let got = self.get_for_page(url);
+                        let got = self.get_as(url, rank);
                         done.lock().expect("no lane panics")[i] = got;
                     }
                 });

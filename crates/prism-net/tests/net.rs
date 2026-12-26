@@ -5,7 +5,7 @@
 //! Fetching from a small server on this computer, and which addresses a
 //! page may ask for.
 
-use prism_net::{Fetcher, Form, Route, Rules, Url, Visit, resolve, typed};
+use prism_net::{Fetcher, Form, Rank, Route, Rules, Url, Visit, resolve, typed};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
@@ -75,7 +75,11 @@ fn files_arrive_with_their_type_and_final_address() {
     let all: Vec<Url> = ["/new?x=1", "/none", "/old"]
         .map(|p| base.join(p).expect("reads"))
         .into();
-    let found: Vec<bool> = net.get_all(&all).iter().map(Option::is_some).collect();
+    let found: Vec<bool> = net
+        .get_all(&all, Rank::Rest)
+        .iter()
+        .map(Option::is_some)
+        .collect();
     assert_eq!(found, [true, false, true]);
 }
 
@@ -158,7 +162,12 @@ fn a_file_is_fetched_once_while_it_is_good() {
 
     // The files of one page come once even if they are asked for twice,
     // unless their server forbids keeping them at all.
-    let files = |path: &str| net.get_all(&[at(path)])[0].clone().expect("arrives").bytes;
+    let files = |path: &str| {
+        net.get_all(&[at(path)], Rank::Sheet)[0]
+            .clone()
+            .expect("arrives")
+            .bytes
+    };
     assert_eq!(files("/sheet"), files("/sheet"));
     assert_ne!(files("/secret"), files("/secret"));
 
@@ -295,4 +304,42 @@ fn a_person_can_sign_in() {
     assert!(said(form("/pay", club.as_str())).contains("cookie: who=jay"));
     net.sign_out();
     assert!(!said(to("/home").into()).contains("cookie"));
+}
+
+#[test]
+fn a_page_is_read_while_it_comes() {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = server.local_addr().expect("an address");
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = |stream: &std::net::TcpStream| {
+            let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+            let first = lines.next().unwrap_or_default();
+            let _ = lines.find(|l| l.is_empty());
+            first
+        };
+        let (mut page, _) = server.accept().expect("a caller");
+        read(&page);
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+        let start = "<!doctype html><link rel=stylesheet href='/a.css?x=1&amp;y'><p>";
+        page.write_all((head.to_owned() + start).as_bytes())
+            .expect("sends");
+        // The rest is sent once the sheet was asked for.
+        let (mut sheet, _) = server.accept().expect("another");
+        tell.send(read(&sheet)).expect("a listener");
+        let css = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\n\r\n";
+        sheet.write_all(css.as_bytes()).expect("sends");
+        page.write_all(b"the end").expect("sends");
+    });
+    let url = Url::parse(&format!("http://{at}/")).expect("reads");
+    let visit = Visit {
+        url,
+        form: None,
+        from: None,
+    };
+    let page = Fetcher::new().visit(&visit).expect("arrives");
+    assert!(page.bytes.ends_with(b"the end"));
+    let asked = told.recv().expect("a line");
+    assert!(asked.starts_with("GET /a.css?x=1&y "), "{asked}");
 }

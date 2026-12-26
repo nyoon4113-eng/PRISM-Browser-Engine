@@ -533,6 +533,9 @@ impl Engine {
     #[cfg(feature = "net")]
     fn hear_news(&mut self) {
         use web::News;
+        if let Some(web) = &self.doc.borrow().web {
+            web.read();
+        }
         let start = std::time::Instant::now();
         while let Some(script) = &mut self.script {
             let mut doc = self.doc.borrow_mut();
@@ -572,7 +575,7 @@ impl Engine {
         #[cfg(feature = "net")]
         let web = doc.web.as_ref();
         #[cfg(feature = "net")]
-        let (more, waiting) = web.map_or((false, false), |w| (w.more, w.is_watched()));
+        let (more, waiting) = web.map_or((false, false), |w| (w.is_fresh(), w.is_watched()));
         #[cfg(not(feature = "net"))]
         let (more, waiting) = (false, false);
         let soon = match () {

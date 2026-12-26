@@ -12,7 +12,7 @@
 use crate::Engine;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
-use prism_net::{Fetcher, Resource, Url, resolve, text};
+use prism_net::{Fetcher, Rank, Resource, Url, resolve, text};
 use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -302,10 +302,10 @@ impl Files {
         let (asked, from): (Vec<String>, Vec<Url>) = scripts.into_iter().unzip();
         let coming = (!from.is_empty()).then(|| {
             let net = net.clone();
-            std::thread::spawn(move || net.get_all(&from))
+            std::thread::spawn(move || net.get_all(&from, Rank::Script))
         });
         let first: Vec<Url> = sheets.iter().map(|s| s.1.clone()).collect();
-        let got = net.get_all(&first);
+        let got = net.get_all(&first, Rank::Sheet);
         let mut css = Sheets::default();
         for ((_, url), file) in sheets.iter().zip(got) {
             css.add(url, file);
@@ -406,7 +406,7 @@ impl Sheets {
             if next.is_empty() {
                 return;
             }
-            let files = net.get_all(&next);
+            let files = net.get_all(&next, Rank::Sheet);
             let mut deeper = Vec::new();
             for (url, file) in next.iter().zip(files) {
                 self.add(url, file);

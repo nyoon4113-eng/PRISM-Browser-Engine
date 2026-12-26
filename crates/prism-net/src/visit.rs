@@ -10,7 +10,7 @@
 //! A form one site sends to another goes without them too: else any page
 //! could act in the name of whoever reads it.
 
-use crate::{Fetcher, Resource, Url};
+use crate::{Fetcher, Rank, Resource, Url};
 use cookie_store::{CookieStore, RawCookie};
 use std::sync::{Mutex, MutexGuard};
 
@@ -118,7 +118,7 @@ impl Fetcher {
         {
             return Ok(kept);
         }
-        let (file, good) = self.fetch(&visit.url, Some(visit))?;
+        let (file, good) = self.fetch(&visit.url, Some(visit), Rank::Sheet)?;
         if let Some(good) = good.filter(|_| nobody && !file.cookies) {
             self.keep.put(&key, &file, good);
         }

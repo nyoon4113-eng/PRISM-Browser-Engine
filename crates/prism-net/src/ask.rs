@@ -10,9 +10,9 @@
 //! to the owner of the page, as in [`crate::visit`], whatever the script
 //! asks for.
 
+use crate::wire::Answer;
 use crate::{Fetcher, MAX_BYTES, REDIRECTS, Route, Url, is_private, resolve, visit};
 use std::sync::atomic::Ordering;
-use ureq::http;
 
 /// Whether cookies go along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,11 +109,8 @@ const READABLE: &[&str] = &[
     "pragma",
 ];
 
-type Answer = http::Response<ureq::Body>;
-
 fn header<'a>(answer: &'a Answer, name: &str) -> &'a str {
-    let value = answer.headers().get(name);
-    value.and_then(|v| v.to_str().ok()).unwrap_or("").trim()
+    answer.header(name)
 }
 
 /// Whether a comma-separated list has `word`, or is a star that counts.
@@ -141,9 +138,9 @@ impl Fetcher {
             return Err(format!("{method} is not for scripts"));
         }
         let mut method = http::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let (rules, agent) = {
+        let (rules, wire) = {
             let way = self.way();
-            (way.rules.clone(), way.agent.clone())
+            (way.rules.clone(), way.wire.clone())
         };
         if let Route::Closed(why) = &rules.route {
             return Err(why.clone());
@@ -194,12 +191,12 @@ impl Fetcher {
                 if !names.is_empty() {
                     first = first.header("access-control-request-headers", names.join(","));
                 }
-                let first = first.body(()).map_err(|e| e.to_string())?;
-                let leave = agent.run(first).map_err(|e| e.to_string())?;
+                let first = first.body(Vec::new()).map_err(|e| e.to_string())?;
+                let leave = wire.run(first)?;
                 let star = cookies.is_none();
                 let methods = header(&leave, "access-control-allow-methods");
                 let allowed = header(&leave, "access-control-allow-headers");
-                let ok = leave.status().is_success()
+                let ok = (200..300).contains(&leave.status())
                     && allows(&leave, &named, cookies.is_some())
                     && (matches!(method.as_str(), "GET" | "HEAD" | "POST")
                         || lists(methods, method.as_str(), star))
@@ -232,13 +229,10 @@ impl Fetcher {
             if let Some(cookies) = cookies {
                 request = request.header("cookie", cookies);
             }
-            let answer = match body.is_empty() && matches!(method.as_str(), "GET" | "HEAD") {
-                true => agent.run(request.body(()).map_err(|e| e.to_string())?),
-                false => agent.run(request.body(&body[..]).map_err(|e| e.to_string())?),
-            };
-            let mut answer = answer.map_err(|e| e.to_string())?;
+            let request = request.body(body.clone()).map_err(|e| e.to_string())?;
+            let answer = wire.run(request)?;
             if ask.cookies != Cookies::Never && own_site {
-                for set in answer.headers().get_all("set-cookie") {
+                for set in answer.headers.get_all("set-cookie") {
                     self.jar.keep(set.to_str().unwrap_or(""), &url);
                 }
             }
@@ -246,7 +240,7 @@ impl Fetcher {
             if !readable && !ask.blind {
                 return Err("the other site did not allow it".into());
             }
-            let status = answer.status().as_u16();
+            let status = answer.status();
             if matches!(status, 301 | 302 | 303 | 307 | 308)
                 && !header(&answer, "location").is_empty()
             {
@@ -271,7 +265,7 @@ impl Fetcher {
                 });
             }
             let shown = header(&answer, "access-control-expose-headers").to_owned();
-            let headers = (answer.headers().iter())
+            let headers = (answer.headers.iter())
                 .map(|(k, v)| (k.as_str().to_owned(), v))
                 .filter(|(k, _)| !matches!(k.as_str(), "set-cookie" | "set-cookie2"))
                 .filter(|(k, _)| {
@@ -279,12 +273,11 @@ impl Fetcher {
                 })
                 .map(|(k, v)| (k, String::from_utf8_lossy(v.as_bytes()).into_owned()))
                 .collect();
-            let read = answer.body_mut().with_config().limit(MAX_BYTES);
             return Ok(Reply {
                 status,
                 url: url.into(),
                 headers,
-                body: read.read_to_vec().map_err(|e| e.to_string())?,
+                body: answer.read(MAX_BYTES, &mut |_| ())?,
                 opaque: false,
             });
         }

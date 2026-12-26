@@ -6,6 +6,7 @@
 //! They follow the same rules as every other request: the way the person
 //! chose, the shield, and no page asking the computer it is shown on.
 
+use crate::wire::{Proxy, safe_connections};
 use crate::{Fetcher, Route, Rules, TIMEOUT, Url, is_private, visit};
 use rustls::pki_types::ServerName;
 use std::io::{ErrorKind, Read, Write};
@@ -161,8 +162,8 @@ impl Fetcher {
             true => {
                 let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned());
                 let name = name.map_err(|e| e.to_string())?;
-                let talk =
-                    rustls::ClientConnection::new(tls()?, name).map_err(|e| e.to_string())?;
+                let talk = rustls::ClientConnection::new(Arc::new(safe_connections()?), name)
+                    .map_err(|e| e.to_string())?;
                 Line::Safe(Box::new(rustls::StreamOwned::new(talk, tcp)))
             }
         };
@@ -211,45 +212,27 @@ fn dial(rules: &Rules, url: &Url, host: &str, port: u16) -> Result<TcpStream, St
         Err(why)
     };
     let proxy = match &rules.route {
-        Route::Through(at) => Some(ureq::Proxy::new(at).map_err(|e| e.to_string())?),
+        Route::Through(at) => Some(Proxy::read(at).ok_or("the way there cannot be read")?),
         _ if is_private(url) => None,
-        _ => ureq::Proxy::try_from_env(),
+        _ => Proxy::of_computer(host, url.scheme() == "https"),
     };
     let Some(proxy) = proxy else {
         return open(host, port);
     };
-    let mut s = open(proxy.host(), proxy.port())?;
+    let mut s = open(&proxy.host, proxy.port)?;
     s.set_read_timeout(Some(TIMEOUT))
         .map_err(|e| e.to_string())?;
-    let ask = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+    let ask = proxy.ask(host, port);
     s.write_all(ask.as_bytes()).map_err(|e| e.to_string())?;
     let (mut head, mut one) = (Vec::new(), [0]);
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() > 16_384 || s.read(&mut one).map_err(|e| e.to_string())? == 0 {
-            return Err("the way there is closed".into());
-        }
+    while Proxy::made(&head).is_none() {
+        s.read_exact(&mut one).map_err(|e| e.to_string())?;
         head.push(one[0]);
     }
-    let first = String::from_utf8_lossy(&head);
-    match first.split(' ').nth(1) {
-        Some("200") => Ok(s),
+    match Proxy::made(&head) {
+        Some(true) => Ok(s),
         _ => Err("the way there is closed".into()),
     }
-}
-
-/// How safe connections are made: servers prove who they are to whom the
-/// computer trusts, as for every other request.
-fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let check = rustls_platform_verifier::Verifier::new(provider.clone());
-    let check = check.map_err(|e| e.to_string())?;
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(check))
-        .with_no_client_auth();
-    Ok(Arc::new(config))
 }
 
 /// Passes on what both sides say, until one ends it. Gives the last word.

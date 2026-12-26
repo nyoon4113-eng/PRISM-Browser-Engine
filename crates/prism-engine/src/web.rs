@@ -9,7 +9,7 @@
 #[cfg(feature = "js")]
 use crate::worker;
 use prism_layout::Shaper;
-use prism_net::{Ask, Cookies, Fetcher, Reply, Socket, Url, Word, resolve, text};
+use prism_net::{Ask, Cookies, Fetcher, Rank, Reply, Socket, Url, Word, resolve, text};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -70,6 +70,8 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Post {
     tx: Sender<News>,
     waker: Option<Waker>,
+    /// Something was sent since it was last read.
+    fresh: Arc<AtomicBool>,
     /// Whether [`News::Over`] was sent, for a worker that is too busy to
     /// read it.
     over: Arc<AtomicBool>,
@@ -82,7 +84,8 @@ impl Post {
             self.over.store(true, Ordering::Relaxed);
         }
         let there = self.tx.send(news).is_ok();
-        if let Some(wake) = self.waker.as_ref().filter(|_| there) {
+        let first = !self.fresh.swap(true, Ordering::AcqRel);
+        if let Some(wake) = self.waker.as_ref().filter(|_| there && first) {
             wake();
         }
         there
@@ -128,6 +131,7 @@ impl Web {
             post: Post {
                 tx,
                 waker,
+                fresh: Arc::default(),
                 over: Arc::default(),
             },
             rx,
@@ -148,6 +152,16 @@ impl Web {
 
     pub fn post(&self) -> Post {
         self.post.clone()
+    }
+
+    /// Whether something came that was not read.
+    pub fn is_fresh(&self) -> bool {
+        self.more || self.post.fresh.load(Ordering::Acquire)
+    }
+
+    /// Reading starts: what comes from here on is news again.
+    pub fn read(&self) {
+        self.post.fresh.store(false, Ordering::Release);
     }
 
     /// Whether something may come still.
@@ -446,7 +460,7 @@ fn fetch(net: &Fetcher, wanted: Wanted) -> Arrival {
     let id = wanted.id;
     match wanted.kind {
         Kind::Refused => (id, String::new(), Vec::new()),
-        Kind::File(url) => match net.get_for_page(&url) {
+        Kind::File(url) => match net.get_as(&url, Rank::Script) {
             Some(file) => {
                 let body = text(&file.bytes, file.charset.as_deref()).into_bytes();
                 let reply = Reply {
