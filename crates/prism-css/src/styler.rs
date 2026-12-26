@@ -399,8 +399,12 @@ impl Styler {
         let mut stale = Vec::new();
         let mut sheet_changed = false;
         dom.for_each_stale(STYLE | LAYOUT, |n| {
-            let style_el = |n: NodeId| dom.kind(n) == NodeKind::Element && dom.name(n) == "style";
-            sheet_changed |= style_el(n) || dom.parent(n).is_some_and(style_el);
+            let sheet = |n: NodeId| {
+                dom.kind(n) == NodeKind::Element && matches!(dom.name(n), "style" | "link")
+            };
+            // Where children came or went, a sheet may have gone.
+            sheet_changed |= sheet(n) || dom.parent(n).is_some_and(sheet);
+            sheet_changed |= dom.dirty(n) & LAYOUT != 0;
             if dom.dirty(n) & STYLE != 0 {
                 stale.push(n);
             }

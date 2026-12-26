@@ -68,7 +68,34 @@ pub struct Area {
     pub group: u32,
 }
 
+/// A picture that was read, ready for [`Pictures::put`]. Reading takes much
+/// longer than anything else here, and may be done on any thread.
+#[derive(Clone)]
+pub struct Ready(Option<Loaded>);
+
+impl Ready {
+    pub fn picture(picture: Picture) -> Ready {
+        Ready(Some(Loaded::Raster(Arc::new(picture))))
+    }
+
+    /// The file of a picture: a PNG, GIF or SVG. One that is none of these
+    /// is broken.
+    pub fn file(bytes: &[u8], mime: &str) -> Ready {
+        Ready(read(bytes, mime))
+    }
+
+    /// One that did not come, so it is not asked for again.
+    pub fn broken() -> Ready {
+        Ready(None)
+    }
+}
+
 impl Pictures {
+    /// Gives a picture that was read already.
+    pub fn put(&mut self, url: &str, picture: Ready) {
+        self.loaded.insert(url.into(), picture.0);
+    }
+
     /// Gives the decoded picture for `url`, as the page writes it.
     pub fn add(&mut self, url: &str, picture: Picture) {
         let loaded = Loaded::Raster(Arc::new(picture));

@@ -18,13 +18,15 @@
 
 mod encoding;
 mod keep;
+mod rules;
 
 pub use encoding::text;
+pub use rules::{Route, Rules};
 pub use url::Url;
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 /// The most bytes one file may have.
@@ -34,7 +36,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// How many times in a row a server may send PRISM elsewhere.
 const REDIRECTS: usize = 10;
 /// How many files are fetched at once.
-const LANES: usize = 8;
+const LANES: usize = 12;
 /// For how long a page's own files are not asked for again, even if their
 /// server does not say they may be kept: a page may be made twice (without
 /// its scripts the second time).
@@ -69,8 +71,43 @@ impl Resource {
 /// Fetches files. Copies share their open connections and the files kept.
 #[derive(Clone)]
 pub struct Fetcher {
-    agent: ureq::Agent,
+    way: Arc<RwLock<Way>>,
     keep: Arc<keep::Keep>,
+    barred: Arc<AtomicU64>,
+}
+
+/// The rules, and the connections made by them.
+struct Way {
+    rules: Rules,
+    agent: ureq::Agent,
+}
+
+/// What a masked PRISM calls itself: nothing that sets it apart.
+const NOBODY: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+
+fn agent(rules: &Rules) -> Result<ureq::Agent, String> {
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .build();
+    let mut config = ureq::Agent::config_builder();
+    // Without one, the proxy the computer is set up with is used.
+    if let Route::Through(at) = &rules.route {
+        config = config.proxy(Some(ureq::Proxy::new(at).map_err(|e| e.to_string())?));
+    }
+    let config = config
+        .tls_config(tls)
+        .user_agent(if rules.masked { NOBODY } else { AGENT })
+        .http_status_as_error(false)
+        // As many as fetch at once: opening one takes longer than most files.
+        .max_idle_connections(64)
+        .max_idle_connections_per_host(LANES)
+        .max_idle_age(Duration::from_secs(60))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_global(Some(TIMEOUT))
+        .build();
+    Ok(config.into())
 }
 
 impl Default for Fetcher {
@@ -81,24 +118,35 @@ impl Default for Fetcher {
 
 impl Fetcher {
     pub fn new() -> Fetcher {
-        let tls = ureq::tls::TlsConfig::builder()
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(
-                rustls::crypto::aws_lc_rs::default_provider().into(),
-            )
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .user_agent(AGENT)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .timeout_global(Some(TIMEOUT))
-            .build();
+        let rules = Rules::default();
+        let agent = agent(&rules).expect("without a proxy there is nothing to get wrong");
         Fetcher {
-            agent: config.into(),
+            way: Arc::new(RwLock::new(Way { rules, agent })),
             keep: Arc::default(),
+            barred: Arc::default(),
         }
+    }
+
+    /// Fetches by these rules from now on, in every copy. When they change,
+    /// the connections and files from before are let go of, so nothing
+    /// learned one way is used the other.
+    pub fn follow(&self, rules: Rules) -> Result<(), String> {
+        if self.way().rules == rules {
+            return Ok(());
+        }
+        let agent = agent(&rules)?;
+        *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, agent };
+        self.keep.clear();
+        Ok(())
+    }
+
+    fn way(&self) -> RwLockReadGuard<'_, Way> {
+        self.way.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many files of pages the rules kept from being asked for.
+    pub fn barred(&self) -> u64 {
+        self.barred.load(Ordering::Relaxed)
     }
 
     /// Fetches one file, or says why it could not. One its server lets
@@ -129,14 +177,37 @@ impl Fetcher {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
         }
-        let mut address = url.clone();
+        let (rules, agent) = {
+            let way = self.way();
+            (way.rules.clone(), way.agent.clone())
+        };
+        if let Route::Closed(why) = &rules.route {
+            return Err(why.clone());
+        }
+        let ask = |to: &Url| {
+            let mut ask = agent.get(to.as_str());
+            if rules.masked {
+                ask = ask.header("sec-gpc", "1").header("dnt", "1");
+            }
+            ask.call().map_err(|e| e.to_string())
+        };
+        let mut address = rules.clean(url);
         for step in 0..=REDIRECTS {
             address.set_fragment(None);
-            let mut answer = self
-                .agent
-                .get(address.as_str())
-                .call()
-                .map_err(|e| e.to_string())?;
+            let mut first = None;
+            if rules.secure_first && address.scheme() == "http" && !is_private(&address) {
+                let mut secure = address.clone();
+                if address.port().is_none() && secure.set_scheme("https").is_ok() {
+                    first = ask(&secure).ok().filter(|a| a.status().as_u16() < 400);
+                    if first.is_some() {
+                        address = secure;
+                    }
+                }
+            }
+            let mut answer = match first {
+                Some(answer) => answer,
+                None => ask(&address)?,
+            };
             let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
             let status = answer.status().as_u16();
             // Each step is checked like a link, so a server cannot send
@@ -145,6 +216,7 @@ impl Fetcher {
                 && let Some(to) = header("location")
             {
                 address = resolve(&address, to).ok_or("it leads to a place it may not")?;
+                address = rules.clean(&address);
                 continue;
             }
             let (mime, charset) = media_type(header("content-type").unwrap_or(""));
@@ -164,6 +236,16 @@ impl Fetcher {
         Err("it leads from place to place without end".into())
     }
 
+    /// Fetches a file that is part of a page: one that came moments ago is
+    /// not asked for again. `None` if it did not arrive or was not found.
+    pub fn get_for_page(&self, url: &Url) -> Option<Resource> {
+        if self.way().rules.bars(url) {
+            self.barred.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok)
+    }
+
     /// Fetches every file in `urls`, several at once, and gives them in the
     /// same order. One that did not arrive, or was not found, is `None`.
     pub fn get_all(&self, urls: &[Url]) -> Vec<Option<Resource>> {
@@ -176,7 +258,7 @@ impl Fetcher {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         urls.get(i).map(|u| (i, u))
                     } {
-                        let got = self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok);
+                        let got = self.get_for_page(url);
                         done.lock().expect("no lane panics")[i] = got;
                     }
                 });
