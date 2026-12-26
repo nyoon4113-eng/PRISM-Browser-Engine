@@ -6,7 +6,7 @@ PRISM is an open-source, educational browser engine written in Rust for Windows.
 
 The web needs more than one or two engines. PRISM is an independent engine: no ads, no search deals, no tracking, and decisions made in public.
 
-> **Status:** PRISM opens live web pages and runs the ones that are programs: YouTube's home and search pages, react.dev, nextjs.org, angular.dev, Wikipedia, BBC, CNN and ESPN all start and fill in with PRISM's own JavaScript engine. It has sign-in cookies, forms, `fetch`, modules, custom elements and compression streams, and passes about 30,300 of the 37,500 test262 language tests it runs. It matches Chrome's layout on 94 of the 100 saved test pages. Missing so far: canvas drawing, shown shadow trees, workers, WebSocket, databases, WebAssembly, video and a sandbox. Scripts are still several times slower than in Chrome.
+> **Status:** PRISM opens live web pages and runs the ones that are programs: YouTube's home and search pages, react.dev, nextjs.org, angular.dev, Wikipedia, BBC, CNN and ESPN all start and fill in with PRISM's own JavaScript engine. It has sign-in cookies, forms, `fetch`, modules, custom elements, compression streams, canvas drawing, workers, WebSocket, databases (IndexedDB) and WebAssembly, and passes about 30,300 of the 37,500 test262 language tests it runs. It matches Chrome's layout on 94 of the 100 saved test pages. Missing so far: WebGL, shown shadow trees, service workers, shared memory between workers, server-sent events, video and a sandbox of its own. Scripts are still several times slower than in Chrome.
 
 ## What makes PRISM different
 
