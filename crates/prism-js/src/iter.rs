@@ -184,13 +184,6 @@ impl Engine {
         r
     }
 
-    /// Everything `v` holds.
-    pub(crate) fn all_of(&mut self, v: Value) -> Got<Vec<Value>> {
-        let arr = self.new_array(Vec::new());
-        self.push_all(arr, v)?;
-        self.list_of(arr)
-    }
-
     /// One step of `yield*`: passes on what was sent. Gives the inner
     /// iterator's answer.
     pub(crate) fn delegate(&mut self, it: Value, v: Value, how: How) -> Got {
@@ -301,7 +294,7 @@ impl Engine {
         if from.is_nullish() || from.is_num() || from.is_bool() {
             return Ok(());
         }
-        let from = self.to_object(from)?;
+        let from = self.object_of(from)?;
         let (i, to) = (from.as_obj().expect("object"), to.as_obj().expect("object"));
         self.temp.push(from);
         let mut run = || {

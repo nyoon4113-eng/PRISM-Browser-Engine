@@ -329,7 +329,9 @@ impl Engine {
         let doc = self.doc.borrow();
         let (dom, here) = (&doc.dom, doc.url.as_ref()?);
         let own = |name: &str, over: &str| {
-            let by = by.filter(|&n| sends(dom, n)).and_then(|n| dom.attr(n, over));
+            let by = by
+                .filter(|&n| sends(dom, n))
+                .and_then(|n| dom.attr(n, over));
             by.or_else(|| dom.attr(form, name)).unwrap_or("").trim()
         };
         let method = own("method", "formmethod");

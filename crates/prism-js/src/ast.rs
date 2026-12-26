@@ -317,7 +317,9 @@ impl Expr {
     /// middle of it.
     pub fn assigns(&self) -> bool {
         match &self.kind {
-            E::Num(_) | E::Str(_) | E::Big(_) | E::Regex(..) | E::Bool(_) | E::Null | E::This => false,
+            E::Num(_) | E::Str(_) | E::Big(_) | E::Regex(..) | E::Bool(_) | E::Null | E::This => {
+                false
+            }
             E::Ident(_) | E::Func(_) | E::Rest(_) => false,
             E::Assign(..) | E::Update { .. } => true,
             E::Template(_, es) | E::Seq(es) => es.iter().any(Expr::assigns),
@@ -328,7 +330,9 @@ impl Expr {
                 }
                 Prop::Spread(v) => v.assigns(),
             }),
-            E::Unary(_, a) | E::Member(a, _) | E::Private(a, _) | E::HasPrivate(_, a) => a.assigns(),
+            E::Unary(_, a) | E::Member(a, _) | E::Private(a, _) | E::HasPrivate(_, a) => {
+                a.assigns()
+            }
             E::Spread(a) | E::Chain(a) | E::Link(a) | E::Delete(a) => a.assigns(),
             E::Binary(_, a, b) | E::Logical(_, a, b) | E::Index(a, b) | E::Default(a, b) => {
                 a.assigns() || b.assigns()

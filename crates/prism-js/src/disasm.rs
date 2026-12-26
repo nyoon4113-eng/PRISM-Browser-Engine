@@ -27,7 +27,10 @@ impl Engine {
         let _ = writeln!(
             out,
             "function {name} (id {}, line {}): {} params, {} registers",
-            self.script_id(f), f.line, f.params, f.regs
+            self.script_id(f),
+            f.line,
+            f.params,
+            f.regs
         );
         // Number constants sit in registers right after the parameters.
         if !f.consts.is_empty() {

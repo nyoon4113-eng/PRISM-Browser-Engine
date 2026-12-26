@@ -72,21 +72,37 @@ impl Around {
     pub fn next(&mut self) {
         let session = std::mem::take(&mut self.session);
         let ratio = self.ratio;
-        *self = Around { session, ratio, ..Around::default() };
+        *self = Around {
+            session,
+            ratio,
+            ..Around::default()
+        };
     }
 }
 
 #[cfg(all(feature = "js", feature = "net"))]
 fn hex(bytes: &[u8]) -> String {
     let digit = |d: u8| char::from_digit(d.into(), 16).expect("below 16");
-    bytes.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
+    bytes
+        .iter()
+        .flat_map(|b| [digit(b >> 4), digit(b & 15)])
+        .collect()
 }
 
 #[cfg(feature = "js")]
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    let digits: Option<Vec<u8>> =
-        text.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
-    Some(digits?.chunks_exact(2).map(|d| d[0] << 4 | d[1]).collect())
+    let digits: Option<Vec<u8>> = text
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect();
+    Some(
+        digits?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, b]| a << 4 | b)
+            .collect(),
+    )
 }
 
 #[cfg(feature = "js")]
@@ -343,7 +359,12 @@ fn web(doc: &mut Doc, what: &str, node: NodeId, text: &str) -> Option<String> {
         }
         "address" => return Some(here.map_or("about:blank", |u| u.as_str()).into()),
         "base" => {
-            return Some(doc.base.as_ref().map_or("about:blank", |u| u.as_str()).into());
+            return Some(
+                doc.base
+                    .as_ref()
+                    .map_or("about:blank", |u| u.as_str())
+                    .into(),
+            );
         }
         // Another site does not learn what was read before it.
         "referrer" => {

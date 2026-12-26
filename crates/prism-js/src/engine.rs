@@ -12,9 +12,9 @@ use crate::builtins::{self, NATIVES};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
-use crate::ops::Op;
 use crate::host::{Host, LAYOUT_PROPS, NodeId};
 use crate::node::{ROWS, View};
+use crate::ops::Op;
 use crate::trail::{Trail, TrailLevel};
 use crate::value::Value;
 use std::cmp::Ordering;
@@ -505,10 +505,9 @@ impl Engine {
             *p = heap.new_obj(object, Kind::Plain);
         }
         let [symbol, bigint, regex, promise, date, buffer, g0, g1, t0, t1, t2, t3] = protos;
-        let type_names = [
-            "undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint",
-        ]
-            .map(|n| heap.atom(n));
+        let type_names =
+            ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
+                .map(|n| heap.atom(n));
         let global = heap.new_obj(object, Kind::Plain);
         heap.make_dict(global.as_obj().expect("object"));
         let names = LAYOUT_PROPS.iter().map(|p| p.0).chain(ROWS.iter().map(|r| r.name));
@@ -760,7 +759,12 @@ impl Engine {
     }
 
     /// `new f(...args)`, with `new.target` being `target`.
-    pub(crate) fn construct(&mut self, f: Value, args: &[Value], target: Value) -> Result<Value, Throw> {
+    pub(crate) fn construct(
+        &mut self,
+        f: Value,
+        args: &[Value],
+        target: Value,
+    ) -> Result<Value, Throw> {
         self.nest(|vm, at| vm.call_list(at, 0, f, Value::UNDEFINED, args.to_vec(), Some(target)))
     }
 
@@ -776,7 +780,10 @@ impl Engine {
     }
 
     /// Runs a call from Rust to its end, in a Glow loop of its own.
-    fn nest(&mut self, call: impl FnOnce(&mut Engine, At) -> Result<Go, Throw>) -> Result<Value, Throw> {
+    fn nest(
+        &mut self,
+        call: impl FnOnce(&mut Engine, At) -> Result<Go, Throw>,
+    ) -> Result<Value, Throw> {
         if self.frames.len() >= self.opts.max_depth || self.nested >= MAX_NESTED {
             return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
         }
@@ -1479,9 +1486,9 @@ impl Engine {
         let roots = self.regs[..top.min(self.regs.len())]
             .iter()
             .copied()
-            .chain(self.frames.iter().flat_map(|f| {
-                [f.env, f.this, f.callee, f.new_target, f.paused]
-            }))
+            .chain(
+                self.frames.iter().flat_map(|f| [f.env, f.this, f.callee, f.new_target, f.paused]),
+            )
             .chain(fixed)
             .chain([i.symbol, i.bigint, i.regex, i.promise, i.date, i.buffer])
             .chain(i.generators.into_iter().chain(i.tables))
@@ -1533,10 +1540,7 @@ impl Engine {
         let s = *self.env_mut();
         let (parent, slots) =
             (self.scope_parent(s), self.heap.obj(s.as_obj().expect("scope")).slots.clone());
-        let copy = self.heap.alloc(Obj {
-            slots,
-            ..Obj::new(Value::NULL, Kind::Scope { parent })
-        });
+        let copy = self.heap.alloc(Obj { slots, ..Obj::new(Value::NULL, Kind::Scope { parent }) });
         *self.env_mut() = copy;
     }
 
@@ -1672,12 +1676,10 @@ impl Engine {
 
     /// Is `v` a function?
     pub(crate) fn is_callable(&self, v: Value) -> bool {
-        v.as_obj().is_some_and(|i| {
-            match &self.heap.obj(i).kind {
-                Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..) | Kind::Bound(_) => true,
-                Kind::Proxy { target, .. } => self.is_callable(*target),
-                _ => false,
-            }
+        v.as_obj().is_some_and(|i| match &self.heap.obj(i).kind {
+            Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..) | Kind::Bound(_) => true,
+            Kind::Proxy { target, .. } => self.is_callable(*target),
+            _ => false,
         })
     }
 

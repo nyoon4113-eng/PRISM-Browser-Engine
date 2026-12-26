@@ -199,7 +199,8 @@ impl Host for Said {
 }
 
 fn engine(said: Arc<Mutex<String>>) -> Engine {
-    let opts = Options { fuel: 50_000_000, memory_limit: 256 << 20, lazy: true, ..Options::default() };
+    let opts =
+        Options { fuel: 50_000_000, memory_limit: 256 << 20, lazy: true, ..Options::default() };
     Engine::new(Box::new(Said(said)), opts)
 }
 
@@ -212,10 +213,7 @@ fn run_test(root: &Path, harness: &BTreeMap<String, Option<String>>, src: &str) 
     if m.features.iter().any(|f| MISSING.contains(&f.as_str())) {
         return Outcome::Skip("feature tag");
     }
-    if m.flags
-        .iter()
-        .any(|f| ["module", "CanBlockIsTrue"].contains(&f.as_str()))
-    {
+    if m.flags.iter().any(|f| ["module", "CanBlockIsTrue"].contains(&f.as_str())) {
         return Outcome::Skip("module");
     }
     let flag = |name: &str| m.flags.iter().any(|f| f == name);
@@ -224,7 +222,10 @@ fn run_test(root: &Path, harness: &BTreeMap<String, Option<String>>, src: &str) 
     let said = Arc::new(Mutex::new(String::new()));
     let mut vm = engine(said.clone());
     if !m.flags.iter().any(|f| f == "raw") {
-        for name in ["assert.js", "sta.js"].iter().map(|s| s.to_string()).chain(m.includes.clone())
+        for name in ["assert.js", "sta.js"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(m.includes.clone())
             .chain(flag("async").then(|| "doneprintHandle.js".to_string()))
         {
             let text = harness

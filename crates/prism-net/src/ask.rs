@@ -140,8 +140,7 @@ impl Fetcher {
         if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
             return Err(format!("{method} is not for scripts"));
         }
-        let mut method =
-            http::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let mut method = http::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
         let (rules, agent) = {
             let way = self.way();
             (way.rules.clone(), way.agent.clone())
@@ -204,9 +203,9 @@ impl Fetcher {
                     && allows(&leave, &named, cookies.is_some())
                     && (matches!(method.as_str(), "GET" | "HEAD" | "POST")
                         || lists(methods, method.as_str(), star))
-                    && names.iter().all(|n| {
-                        lists(allowed, n, star && *n != "authorization")
-                    });
+                    && names
+                        .iter()
+                        .all(|n| lists(allowed, n, star && *n != "authorization"));
                 if !ok {
                     return Err("the other site did not allow it".into());
                 }

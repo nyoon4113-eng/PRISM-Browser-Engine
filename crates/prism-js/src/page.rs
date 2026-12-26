@@ -70,9 +70,21 @@ enum Items {
 enum Change {
     /// Children come or go: their parent, those that come, their old
     /// parent, and those that go.
-    Children { parent: NodeId, come: Vec<NodeId>, was: Option<NodeId>, go: Vec<NodeId> },
-    Attribute { node: NodeId, name: String, old: Option<String> },
-    Text { node: NodeId, old: String },
+    Children {
+        parent: NodeId,
+        come: Vec<NodeId>,
+        was: Option<NodeId>,
+        go: Vec<NodeId>,
+    },
+    Attribute {
+        node: NodeId,
+        name: String,
+        old: Option<String>,
+    },
+    Text {
+        node: NodeId,
+        old: String,
+    },
 }
 
 /// The attributes that make an element fetch something.

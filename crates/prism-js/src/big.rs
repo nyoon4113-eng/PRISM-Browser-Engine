@@ -31,7 +31,7 @@ impl Engine {
     }
 
     /// `BigInt(v)`, which takes whole numbers and their texts.
-    pub(crate) fn to_big(&mut self, v: Value, numbers: bool) -> Got<BigInt> {
+    pub(crate) fn big_of(&mut self, v: Value, numbers: bool) -> Got<BigInt> {
         let v = self.to_primitive(v, false)?;
         if let Some(b) = v.as_big() {
             return Ok(self.heap.bigs[b as usize].clone());
@@ -71,7 +71,7 @@ impl Engine {
 
     /// Its lowest 64 bits, for typed arrays.
     pub(crate) fn big_low_bits(&mut self, v: Value) -> Got<u64> {
-        let n = self.to_big(v, false)? & BigInt::from(u64::MAX);
+        let n = self.big_of(v, false)? & BigInt::from(u64::MAX);
         Ok(n.try_into().unwrap_or(0))
     }
 
@@ -159,7 +159,7 @@ impl Engine {
 
 /// `BigInt(v)`
 pub(crate) fn make(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let n = vm.to_big(arg(a, 0), true)?;
+    let n = vm.big_of(arg(a, 0), true)?;
     Ok(vm.new_big(n))
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn number(vm: &mut Engine, v: Value) -> Got {
 /// For the library: `BigInt.asUintN(bits, big)`, and `asIntN` with `true`.
 pub(crate) fn fit(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let bits = vm.to_number(arg(a, 0))?.clamp(0.0, 4096.0) as u32;
-    let n = vm.to_big(arg(a, 1), false)?;
+    let n = vm.big_of(arg(a, 1), false)?;
     let whole = BigInt::from(1) << bits;
     let mut n = ((n % &whole) + &whole) % &whole;
     if vm.truthy(arg(a, 2)) && bits > 0 && n >= BigInt::from(1) << (bits - 1) {
@@ -183,7 +183,7 @@ pub(crate) fn fit(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 
 /// `big.toString(radix)`
 pub(crate) fn text(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let n = vm.to_big(arg(a, 0), false)?;
+    let n = vm.big_of(arg(a, 0), false)?;
     let radix = match arg(a, 1) {
         Value::UNDEFINED => 10.0,
         v => vm.to_number(v)?,

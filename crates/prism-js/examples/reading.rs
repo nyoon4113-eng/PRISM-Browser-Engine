@@ -15,7 +15,10 @@ fn main() {
         let read = prism_js::parser::parse(&source);
         let parsed = start.elapsed();
         drop(read);
-        let mut vm = Engine::new(Box::new(BufferHost::default()), Options { lazy: std::env::var("LAZY").is_ok(), ..Options::default() });
+        let mut vm = Engine::new(
+            Box::new(BufferHost::default()),
+            Options { lazy: std::env::var("LAZY").is_ok(), ..Options::default() },
+        );
         let start = Instant::now();
         let done = vm.run(&source);
         println!(

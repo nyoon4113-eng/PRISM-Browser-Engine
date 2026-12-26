@@ -327,7 +327,8 @@ fn is_classic(dom: &Dom, n: NodeId) -> bool {
 /// place and every address in it made whole.
 pub(crate) fn sheet(net: &Fetcher, from: &Url, css: &str) -> String {
     let mut all = Sheets::default();
-    all.0.insert(from.to_string(), (from.clone(), whole_urls(css, from)));
+    all.0
+        .insert(from.to_string(), (from.clone(), whole_urls(css, from)));
     if css.contains("@import") {
         all.fetch_imports(net, from, std::iter::empty());
     }

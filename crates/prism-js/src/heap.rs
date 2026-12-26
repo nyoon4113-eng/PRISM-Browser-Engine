@@ -109,7 +109,6 @@ pub(crate) const A_NEXT: Atom = 15;
 pub(crate) const A_THEN: Atom = 16;
 pub(crate) const A_INDEX: Atom = 17;
 pub(crate) const A_LAST_INDEX: Atom = 18;
-pub(crate) const A_CALLEE: Atom = 19;
 pub(crate) const A_ENUMERABLE: Atom = 20;
 pub(crate) const A_CONFIGURABLE: Atom = 21;
 pub(crate) const A_WRITABLE: Atom = 22;
@@ -117,7 +116,6 @@ pub(crate) const A_RETURN: Atom = 23;
 pub(crate) const A_THROW: Atom = 24;
 pub(crate) const A_CAUSE: Atom = 25;
 pub(crate) const A_RAW: Atom = 26;
-pub(crate) const A_PROTO: Atom = 27;
 pub(crate) const S_ITERATOR: Atom = 28;
 pub(crate) const S_ASYNC_ITERATOR: Atom = 29;
 pub(crate) const S_HAS_INSTANCE: Atom = 30;
@@ -541,7 +539,7 @@ impl Heap {
             (o.shape, o.slots.len())
         };
         if shape != DICT_SHAPE && len >= MAX_SHAPE_KEYS {
-            self.to_dict(i);
+            self.make_dict(i);
         }
         if shape == DICT_SHAPE || len >= MAX_SHAPE_KEYS {
             let o = self.obj_mut(i);
@@ -603,13 +601,14 @@ impl Heap {
             self.sync(i);
             return;
         }
-        self.to_dict(i);
+        self.make_dict(i);
         let o = self.obj_mut(i);
         o.dict.as_mut().expect("dictionary").remove(&key);
         o.slots[off] = Value::UNDEFINED;
     }
 
-    fn to_dict(&mut self, i: u32) {
+    /// Turns an object into a dictionary, for one with many properties.
+    pub fn make_dict(&mut self, i: u32) {
         let o = self.obj(i);
         if o.dict.is_some() {
             return;
@@ -621,12 +620,6 @@ impl Heap {
         o.dict = Some(Box::new(dict));
         o.shape = DICT_SHAPE;
         self.sync(i);
-    }
-
-    /// Turns an object into a dictionary from the start (used for the
-    /// global object, which gets many properties).
-    pub fn make_dict(&mut self, i: u32) {
-        self.to_dict(i);
     }
 
     /// The own property names of an object, in the order they were added.

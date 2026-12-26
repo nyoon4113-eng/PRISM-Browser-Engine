@@ -11,11 +11,11 @@
 //! the outer one returns.
 
 use crate::ast::*;
-use crate::parser::{Module, pattern_names};
 use crate::feedback::{NO_SLOT, Slot};
 use crate::heap::{Atom, FxMap, Heap};
 use crate::lexer::SyntaxError;
 use crate::ops::{Op, Operand, TABLE, WINDOW};
+use crate::parser::{Module, pattern_names};
 use crate::value::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -219,7 +219,14 @@ pub(crate) fn compile_module(heap: &mut Heap, m: Module, first_id: u32) -> R<Rc<
         aliases.insert(local, (format!("%m{n}"), there));
     }
     c.aliases = Rc::new(aliases);
-    let f = Function { params, body, line: 1, strict: true, kind: FnKind::Async, ..Function::default() };
+    let f = Function {
+        params,
+        body,
+        line: 1,
+        strict: true,
+        kind: FnKind::Async,
+        ..Function::default()
+    };
     c.function(&f, Body::Stmts(&f.body), "module", false)
 }
 
@@ -508,7 +515,9 @@ fn walk_vars(ss: &[Stmt], funcs: Option<bool>, out: &mut Vec<String>) {
                 }
                 collect_vars(std::slice::from_ref(body), out);
             }
-            S::Func(f) if funcs == Some(true) && f.kind == FnKind::Plain => out.push(f.name.clone().expect("named")),
+            S::Func(f) if funcs == Some(true) && f.kind == FnKind::Plain => {
+                out.push(f.name.clone().expect("named"))
+            }
             S::If(_, a, b) => {
                 collect_vars(std::slice::from_ref(a), out);
                 if let Some(b) = b {
@@ -1015,15 +1024,11 @@ impl<'h> Compiler<'h> {
         let mut vars = Vec::new();
         collect_vars(body, &mut vars);
         let lex = lexical(body);
-        let lexical_: HashSet<&str> = (lex.iter())
-            .filter(|(_, k)| *k != DeclKind::Var)
-            .map(|(n, _)| n.as_str())
-            .collect();
+        let lexical_: HashSet<&str> =
+            (lex.iter()).filter(|(_, k)| *k != DeclKind::Var).map(|(n, _)| n.as_str()).collect();
         let annex: Vec<String> = block_funcs(body)
             .into_iter()
-            .filter(|n| {
-                !f.params.contains(n) && !lexical_.contains(n.as_str())
-            })
+            .filter(|n| !f.params.contains(n) && !lexical_.contains(n.as_str()))
             .collect();
         vars.extend(annex.iter().cloned());
         self.c().annex = annex;
@@ -1038,9 +1043,8 @@ impl<'h> Compiler<'h> {
             self.enter_block(body, lex, Vec::new(), false)?;
         } else {
             let known: HashSet<&str> = vars.iter().chain(&f.params).map(String::as_str).collect();
-            if let Some((n, _)) = lex
-                .iter()
-                .find(|(n, k)| *k != DeclKind::Var && known.contains(n.as_str()))
+            if let Some((n, _)) =
+                lex.iter().find(|(n, k)| *k != DeclKind::Var && known.contains(n.as_str()))
             {
                 return self.redeclared(body, n);
             }
@@ -1126,7 +1130,8 @@ impl<'h> Compiler<'h> {
         self.emit(Op::Ret, &[r as i64]);
         let mut c = self.fns.pop().expect("function");
         c.f.regs = c.max_reg;
-        c.f.slots = (0..c.fb_len + usize::from(c.fb_len == NO_SLOT)).map(|_| Slot::default()).collect();
+        c.f.slots =
+            (0..c.fb_len + usize::from(c.fb_len == NO_SLOT)).map(|_| Slot::default()).collect();
         c.f.globals = c.f.atoms.iter().map(|_| Cell::new(u32::MAX)).collect();
         c.f.code.extend([0; WINDOW]);
         crate::ops::check(&c.f);
@@ -1288,8 +1293,7 @@ impl<'h> Compiler<'h> {
         self.next_id += 1;
         let around = self.fns.iter().flat_map(|f| f.blocks.iter().cloned()).collect();
         let owner = self.fns.iter().rev().find(|f| !f.f.arrow);
-        let owner =
-            owner.map(|f| Owner { derived: f.f.derived, fixed: f.fixed, fields: f.fields });
+        let owner = owner.map(|f| Owner { derived: f.f.derived, fixed: f.fixed, fields: f.fields });
         let asleep = Asleep {
             f: f.clone(),
             around,

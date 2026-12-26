@@ -116,7 +116,8 @@ impl Engine {
                 Ok(self.node_prop(node, view, key)?.map(|value| Prop { value, flags: PLAIN }))
             }
             Kind::Proxy { .. } => {
-                let Some((trap, handler, target)) = self.trap(i, "getOwnPropertyDescriptor")? else {
+                let Some((trap, handler, target)) = self.trap(i, "getOwnPropertyDescriptor")?
+                else {
                     return self.own_prop(self.proxy_target(i), key);
                 };
                 let k = self.heap.key_value(key);
@@ -537,7 +538,7 @@ impl Engine {
 
     /// The names `for (k in obj)` goes through, prototypes included.
     pub(crate) fn all_keys(&mut self, v: Value) -> Got<Vec<Atom>> {
-        let v = if v.is_nullish() { return Ok(Vec::new()) } else { self.to_object(v)? };
+        let v = if v.is_nullish() { return Ok(Vec::new()) } else { self.object_of(v)? };
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut at = v.as_obj();
@@ -568,7 +569,7 @@ impl Engine {
     }
 
     /// Turns any value but null and undefined into an object.
-    pub(crate) fn to_object(&mut self, v: Value) -> Got {
+    pub(crate) fn object_of(&mut self, v: Value) -> Got {
         if v.is_obj() {
             return Ok(v);
         }
@@ -602,7 +603,7 @@ impl Engine {
     // ----- keys -----
 
     /// Turns a value into a property key: an array index or a name.
-    pub(crate) fn to_key(&mut self, k: Value) -> Got<Result<u32, Atom>> {
+    pub(crate) fn key_of(&mut self, k: Value) -> Got<Result<u32, Atom>> {
         if k.is_num() {
             let n = k.as_num();
             if n >= 0.0
@@ -627,7 +628,7 @@ impl Engine {
 
     /// The same, always as a name.
     pub(crate) fn key_atom(&mut self, k: Value) -> Got<Atom> {
-        Ok(match self.to_key(k)? {
+        Ok(match self.key_of(k)? {
             Ok(n) => self.heap.index_atom(n),
             Err(a) => a,
         })
@@ -645,7 +646,7 @@ impl Engine {
             let what = format!("Cannot read properties of {what} (reading '{k}')");
             return Err(self.error(ErrKind::Type, &what));
         }
-        match self.to_key(k)? {
+        match self.key_of(k)? {
             Ok(n) => {
                 if let Some(i) = v.as_obj() {
                     match &self.heap.obj(i).kind {
@@ -694,7 +695,7 @@ impl Engine {
             let what = format!("Cannot set properties of {what} (setting '{k}')");
             return Err(self.error(ErrKind::Type, &what));
         }
-        match self.to_key(k)? {
+        match self.key_of(k)? {
             Ok(n) => {
                 let (bytes, limit) = (self.heap.bytes, self.opts.memory_limit);
                 if let Some(i) = v.as_obj() {

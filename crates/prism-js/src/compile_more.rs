@@ -237,7 +237,8 @@ impl Compiler<'_> {
                     let v = self.alloc()?;
                     self.named_expr(value, Some(v), &hint)?;
                     let a = self.atom(k)?;
-                    let proto = hint == "__proto__" && !matches!(&value.kind, E::Func(f) if f.method);
+                    let proto =
+                        hint == "__proto__" && !matches!(&value.kind, E::Func(f) if f.method);
                     let op = if proto { Op::SetProto } else { Op::InitProp };
                     self.emit(op, &[obj as i64, a, v as i64]);
                 }

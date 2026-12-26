@@ -107,7 +107,11 @@ pub(crate) enum Job {
     /// Tell a waiter what its promise came to.
     Tell(Waiter, Settled, Value),
     /// A promise was kept with something that has a `then`: ask it.
-    Ask { promise: Value, thenable: Value, then: Value },
+    Ask {
+        promise: Value,
+        thenable: Value,
+        then: Value,
+    },
     Call(Value),
 }
 
@@ -176,7 +180,13 @@ impl Engine {
 
     /// Takes the running call off the stack, into its object. `pc` is where
     /// it goes on; what it is sent goes in registers `dst` and `how`.
-    pub(crate) fn pause(&mut self, pc: usize, dst: usize, how: Option<usize>, tells: bool) -> Value {
+    pub(crate) fn pause(
+        &mut self,
+        pc: usize,
+        dst: usize,
+        how: Option<usize>,
+        tells: bool,
+    ) -> Value {
         let f = self.frames.last().expect("frame");
         let (g, base, n) = (f.paused, f.base, f.func.regs as usize);
         let (env, this, new_target) = (f.env, f.this, f.new_target);
@@ -311,7 +321,8 @@ impl Engine {
     /// promise itself.
     pub(crate) fn resolve(&mut self, p: Value, v: Value) {
         if v == p {
-            let e = self.make_error(ErrKind::Type, "Chaining cycle detected for promise #<Promise>");
+            let e =
+                self.make_error(ErrKind::Type, "Chaining cycle detected for promise #<Promise>");
             return self.settle(p, Settled::Broken, e);
         }
         if !v.is_obj() {

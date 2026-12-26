@@ -200,24 +200,24 @@ impl<'a> Parser<'a> {
 
     fn new(chars: &'a [char], source: &str) -> R<Parser<'a>> {
         let mut p = Parser {
-        lx: Lexer::new(chars),
-        tok: Tok::Eof,
-        line: 1,
-        col: 1,
-        nl: false,
-        ctx: Ctx::default(),
-        no_in: false,
-        bare_logic: None,
+            lx: Lexer::new(chars),
+            tok: Tok::Eof,
+            line: 1,
+            col: 1,
+            nl: false,
+            ctx: Ctx::default(),
+            no_in: false,
+            bare_logic: None,
             calls: 0,
             waits: 0,
             done: 0,
             begins: 0,
             source: source.into(),
-        depth: 0,
-        cover: None,
-        module: None,
-        private: Vec::new(),
-    };
+            depth: 0,
+            cover: None,
+            module: None,
+            private: Vec::new(),
+        };
         p.advance()?;
         Ok(p)
     }
@@ -591,9 +591,7 @@ impl Parser<'_> {
     fn no_cover(&mut self) -> R<()> {
         match self.cover.take() {
             None => Ok(()),
-            Some((line, col)) => {
-                Err(SyntaxError { message: "unexpected '='".into(), line, col })
-            }
+            Some((line, col)) => Err(SyntaxError { message: "unexpected '='".into(), line, col }),
         }
     }
 
@@ -933,7 +931,7 @@ impl Parser<'_> {
     fn plain_constructor(&self, name: Option<String>, derived: bool, line: u32) -> Function {
         let rest = Expr { line, kind: E::Rest(0) };
         let call = E::SuperCall(vec![Expr { line, kind: E::Spread(Box::new(rest)) }]);
-        let body = derived.then(|| Stmt { line, kind: S::Expr(Expr { line, kind: call }) });
+        let body = derived.then_some(Stmt { line, kind: S::Expr(Expr { line, kind: call }) });
         Function {
             name,
             body: body.into_iter().collect(),
@@ -961,7 +959,8 @@ impl Parser<'_> {
             }
             if fixed && self.is("{") {
                 let mut f = Function { method: true, line, strict: true, ..Function::default() };
-                let outer = std::mem::replace(&mut self.ctx, Ctx { strict: true, ..Ctx::default() });
+                let outer =
+                    std::mem::replace(&mut self.ctx, Ctx { strict: true, ..Ctx::default() });
                 self.body_into(&mut f)?;
                 self.ctx = outer;
                 let f = Expr { line, kind: E::Func(Rc::new(f)) };
@@ -998,7 +997,8 @@ impl Parser<'_> {
             // A field. Its value is worked out for each new object, with
             // `this` being that object: a small method.
             let value = if self.eat("=")? {
-                let outer = std::mem::replace(&mut self.ctx, Ctx { strict: true, ..Ctx::default() });
+                let outer =
+                    std::mem::replace(&mut self.ctx, Ctx { strict: true, ..Ctx::default() });
                 let e = self.assign()?;
                 self.ctx = outer;
                 Some(e)
@@ -1100,11 +1100,14 @@ impl Parser<'_> {
                 e
             };
             let target = Expr { line, kind: E::Ident(local) };
-            return Ok(Some(Stmt { line, kind: S::Decl(DeclKind::Const, vec![(target, Some(e))]) }));
+            return Ok(Some(Stmt {
+                line,
+                kind: S::Decl(DeclKind::Const, vec![(target, Some(e))]),
+            }));
         }
         if self.eat("*")? {
             let name = if self.eat("as")? { Some(self.outside_name()?) } else { None };
-            let n = self.from_clause()?;
+            let n = self.source_clause()?;
             let m = self.module.as_mut().expect("a module");
             match name {
                 None => m.stars.push(n),
@@ -1127,7 +1130,7 @@ impl Parser<'_> {
                 }
             }
             if self.is("from") {
-                let n = self.from_clause()?;
+                let n = self.source_clause()?;
                 let m = self.module.as_mut().expect("a module");
                 for (outside, there) in list {
                     let local = format!("*{outside}*{n}");
@@ -1169,7 +1172,7 @@ impl Parser<'_> {
     }
 
     /// `from "address"`: its place in the list of modules asked for.
-    fn from_clause(&mut self) -> R<usize> {
+    fn source_clause(&mut self) -> R<usize> {
         self.expect("from")?;
         self.address()
     }
@@ -1210,7 +1213,7 @@ impl Parser<'_> {
                 }
             }
         }
-        let n = self.from_clause()?;
+        let n = self.source_clause()?;
         let m = self.module.as_mut().expect("a module");
         m.imports.extend(list.into_iter().map(|(local, there)| (local, n, there)));
         Ok(())

@@ -52,6 +52,9 @@ fn groups(source: &str) -> (usize, Vec<(String, usize)>) {
     (n, out)
 }
 
+/// Where each group of a match starts and ends.
+type Groups = Vec<Option<(usize, usize)>>;
+
 impl Engine {
     pub(crate) fn new_regex(&mut self, source: &str, flags: &str) -> Got {
         let bad = |vm: &mut Engine, why: &str| {
@@ -117,7 +120,7 @@ impl Engine {
         r: Value,
         text: &Rc<[u16]>,
         from: usize,
-    ) -> Result<Option<Vec<Option<(usize, usize)>>>, Throw> {
+    ) -> Result<Option<Groups>, Throw> {
         let r = self.regex_of(r)?;
         let (program, unicode) = (r.program.clone(), r.unicode);
         let sticky = r.flags.contains('y');

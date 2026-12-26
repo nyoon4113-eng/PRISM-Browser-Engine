@@ -82,15 +82,8 @@ fn call_only(vm: &mut Engine, _: Value, _: &[Value]) -> Result<Value, Throw> {
     Err(vm.error(ErrKind::Type, "this built-in cannot be called this way"))
 }
 
-pub(crate) const ERROR_NAMES: [&str; 7] = [
-    "Error",
-    "TypeError",
-    "RangeError",
-    "ReferenceError",
-    "SyntaxError",
-    "URIError",
-    "EvalError",
-];
+pub(crate) const ERROR_NAMES: [&str; 7] =
+    ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "EvalError"];
 
 macro_rules! natives {
     ($($owner:ident $name:literal $len:literal $f:expr;)*) => {
@@ -322,7 +315,7 @@ natives! {
     Global "Object" 1 |vm, _, a| match arg(a, 0) {
         v if v.is_obj() => Ok(v),
         v if v.is_nullish() => Ok(vm.new_object()),
-        v => vm.to_object(v),
+        v => vm.object_of(v),
     };
     Global "Function" 1 object::function;
     Global "isNaN" 1 |vm, _, a| Ok(Value::bool(vm.to_number(arg(a, 0))?.is_nan()));
@@ -549,7 +542,7 @@ natives! {
     ObjectProto "hasOwnProperty" 1 |vm, this, a| {
         object::has_own(vm, this, &[this, arg(a, 0)])
     };
-    ObjectProto "valueOf" 0 |vm, this, _| vm.to_object(this);
+    ObjectProto "valueOf" 0 |vm, this, _| vm.object_of(this);
     FunctionProto "toString" 0 |vm, this, _| {
         let Some(i) = this.as_obj().filter(|_| vm.is_callable(this)) else {
             return Err(vm.error(ErrKind::Type, "Function.prototype.toString requires that 'this' be a Function"));
@@ -719,9 +712,11 @@ pub(crate) fn load_source(vm: &mut Engine, name: &str, source: &str, given: Valu
     vm.opts.max_depth = opts.max_depth.max(crate::engine::LEAST_DEPTH);
     vm.opts.memory_limit = usize::MAX;
     vm.fuel = u64::MAX;
-    let trail = std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
+    let trail =
+        std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
     let full = std::mem::replace(&mut vm.trail_full, false);
-    let made = vm.made_from(name, source, true).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[given]));
+    let made =
+        vm.made_from(name, source, true).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[given]));
     if let Err(e) = vm.finish(made) {
         panic!("the library failed: {e}");
     }
@@ -970,10 +965,15 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
             let mut parts = Vec::new();
             for &(k, v) in &list {
                 let k = inspect(vm, k, depth + 1, seen);
-                parts.push(if set { k } else { format!("{k} => {}", inspect(vm, v, depth + 1, seen)) });
+                parts.push(if set {
+                    k
+                } else {
+                    format!("{k} => {}", inspect(vm, v, depth + 1, seen))
+                });
             }
             seen.pop();
-            let body = if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) };
+            let body =
+                if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) };
             return format!("{name}({}) {body}", list.len());
         }
         _ => None,
@@ -1153,9 +1153,9 @@ pub(crate) fn install(vm: &mut Engine) {
     }
     let custom = ctor("CustomEvent");
     // `(function f() {}).__proto__` can be called: it does nothing.
-    for n in 1..7 {
+    for name in &ERROR_NAMES[1..7] {
         let p = ctor("Error");
-        vm.heap.obj_mut(ctor(ERROR_NAMES[n]).as_obj().expect("object")).proto = p;
+        vm.heap.obj_mut(ctor(name).as_obj().expect("object")).proto = p;
     }
     let event = vm.intr.event;
     vm.heap.add_with(custom.as_obj().expect("object"), A_PROTOTYPE, event, 0);

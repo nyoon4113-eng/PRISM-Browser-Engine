@@ -82,8 +82,7 @@ fn is_line_end(c: char) -> bool {
 fn is_id_start(c: char) -> bool {
     // Two marks the Unicode table for names leaves out and JavaScript has.
     matches!(c, 'a'..='z' | 'A'..='Z' | '$' | '_')
-        || !c.is_ascii()
-            && (unicode_ident::is_xid_start(c) || matches!(c, '\u{309B}' | '\u{309C}'))
+        || !c.is_ascii() && (unicode_ident::is_xid_start(c) || matches!(c, '\u{309B}' | '\u{309C}'))
 }
 fn is_id_part(c: char) -> bool {
     is_id_start(c)

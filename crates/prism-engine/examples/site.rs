@@ -28,7 +28,11 @@ fn main() {
     if let Err(e) = engine.open(&Fetcher::new(), &url) {
         return println!("did not open: {e}");
     }
-    println!("opened in {:?}, {} bytes of words", start.elapsed(), engine.text(1 << 20).len());
+    println!(
+        "opened in {:?}, {} bytes of words",
+        start.elapsed(),
+        engine.text(1 << 20).len()
+    );
     // A script to run before the page's own timers and files.
     if let Ok(first) = std::env::var("FIRST") {
         let _ = engine.run_script(&first);
@@ -38,7 +42,9 @@ fn main() {
     let (mut words, mut looked) = (engine.text(1 << 20).len(), 0.0);
     while start.elapsed().as_secs_f64() < seconds {
         let now = start.elapsed().as_secs_f64() * 1000.0;
-        let Some(next) = engine.next_tick() else { break };
+        let Some(next) = engine.next_tick() else {
+            break;
+        };
         if next > now {
             std::thread::sleep(Duration::from_secs_f64(((next - now) / 1000.0).min(0.05)));
             continue;
@@ -62,7 +68,10 @@ fn main() {
         let _ = engine.run_script(script);
     }
     let console = engine.take_console();
-    println!("ran {:?}: {turns} turns, the longest {longest:?}", start.elapsed());
+    println!(
+        "ran {:?}: {turns} turns, the longest {longest:?}",
+        start.elapsed()
+    );
     println!("wants {:?}", engine.take_wants());
     println!("--- console, {} lines", console.len());
     for line in console.iter().take(40) {

@@ -78,9 +78,7 @@ impl Jar {
         let jar = self.open();
         let all = jar.matches(url).into_iter();
         let all = all.filter(|c| c.http_only() != Some(true));
-        let all: Vec<String> = all
-            .map(|c| format!("{}={}", c.name(), c.value()))
-            .collect();
+        let all: Vec<String> = all.map(|c| format!("{}={}", c.name(), c.value())).collect();
         all.join("; ")
     }
 

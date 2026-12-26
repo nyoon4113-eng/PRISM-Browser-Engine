@@ -323,7 +323,13 @@ impl Engine {
     /// is better than that. `wait` is for scripts that may still be busy.
     #[cfg(feature = "net")]
     fn open_plain(&mut self, waited: bool) {
-        let busy = self.reading || self.doc.borrow().web.as_ref().is_some_and(|w| w.waiting > 0);
+        let busy = self.reading
+            || self
+                .doc
+                .borrow()
+                .web
+                .as_ref()
+                .is_some_and(|w| w.waiting > 0);
         let timers = self.script.as_ref().and_then(|s| s.next_tick()).is_some();
         if self.again.is_none() || busy || (timers && !waited) {
             return;
@@ -403,6 +409,12 @@ impl Engine {
             }
         }
         (self.reading, self.read_at) = (self.script.is_some(), self.now);
+        // Modules run once the whole page is there.
+        if let Some(script) = &mut self.script {
+            script.ready("interactive");
+            let document = Dom::ROOT.index() as u32;
+            script.event(&Event::new("readystatechange", Some(document), false));
+        }
         self.finish_reading();
     }
 
@@ -420,8 +432,6 @@ impl Engine {
         self.read_at = self.now;
         let document = Dom::ROOT.index() as u32;
         let changed = Event::new("readystatechange", Some(document), false);
-        script.ready("interactive");
-        script.event(&changed);
         script.event(&Event::new("DOMContentLoaded", Some(document), true));
         script.ready("complete");
         script.event(&changed);
@@ -513,7 +523,14 @@ impl Engine {
     /// A key went down in the page, or up again. `key` and `code` are its
     /// names on the web, like `a` and `KeyA`. Returns whether the usual
     /// thing may follow.
-    pub fn key(&mut self, down: bool, node: Option<u32>, key: &str, code: &str, held: Held) -> bool {
+    pub fn key(
+        &mut self,
+        down: bool,
+        node: Option<u32>,
+        key: &str,
+        code: &str,
+        held: Held,
+    ) -> bool {
         let Some(script) = &mut self.script else {
             return true;
         };
@@ -567,12 +584,19 @@ impl Engine {
         let (node, left, entered) = {
             let mut doc = self.doc.borrow_mut();
             doc.lay_out();
-            let hit = doc.page.as_ref().and_then(|p| p.node_at(x, y + scroll, scroll));
+            let hit = doc
+                .page
+                .as_ref()
+                .and_then(|p| p.node_at(x, y + scroll, scroll));
             let up = |n: Option<NodeId>| {
                 let all = std::iter::successors(n, |&n| doc.dom.parent(n));
-                all.filter(|&n| doc.dom.kind(n) == NodeKind::Element).collect::<Vec<_>>()
+                all.filter(|&n| doc.dom.kind(n) == NodeKind::Element)
+                    .collect::<Vec<_>>()
             };
-            let (old, new) = (up(self.over.filter(|&n| n.index() < doc.dom.node_count())), up(hit));
+            let (old, new) = (
+                up(self.over.filter(|&n| n.index() < doc.dom.node_count())),
+                up(hit),
+            );
             let only = |a: &[NodeId], b: &[NodeId]| -> Vec<NodeId> {
                 a.iter().copied().filter(|n| !b.contains(n)).collect()
             };
@@ -590,12 +614,16 @@ impl Engine {
             if let Some(was) = was {
                 tell("pointerout", was, true, node);
                 tell("mouseout", was, true, node);
-                left.iter().for_each(|&n| tell("mouseleave", n, false, node));
+                left.iter()
+                    .for_each(|&n| tell("mouseleave", n, false, node));
             }
             if let Some(node) = node {
                 tell("pointerover", node, true, was);
                 tell("mouseover", node, true, was);
-                entered.iter().rev().for_each(|&n| tell("mouseenter", n, false, was));
+                entered
+                    .iter()
+                    .rev()
+                    .for_each(|&n| tell("mouseenter", n, false, was));
             }
         }
         if let Some(node) = node {
@@ -801,10 +829,7 @@ type From<'a> = std::convert::Infallible;
 
 /// The page's scripts in order, each with its element; `None` for one whose
 /// file did not come. Modules fetch theirs themselves.
-fn scripts(
-    dom: &Dom,
-    fetched: impl Fn(&str) -> Option<String>,
-) -> Vec<(NodeId, Option<String>)> {
+fn scripts(dom: &Dom, fetched: impl Fn(&str) -> Option<String>) -> Vec<(NodeId, Option<String>)> {
     let javascript = |n| {
         let kind = dom.attr(n, "type").unwrap_or("").trim();
         JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))

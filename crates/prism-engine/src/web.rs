@@ -51,7 +51,13 @@ pub(crate) struct Web {
 impl Web {
     pub fn new(net: Fetcher) -> Web {
         let (tx, rx) = channel();
-        Web { net, line: Arc::default(), tx, rx, waiting: 0 }
+        Web {
+            net,
+            line: Arc::default(),
+            tx,
+            rx,
+            waiting: 0,
+        }
     }
 
     /// Sends a request on its way.
@@ -81,7 +87,11 @@ impl Web {
                 }
             }
         };
-        if std::thread::Builder::new().name("scripts".into()).spawn(lane).is_err() {
+        if std::thread::Builder::new()
+            .name("scripts".into())
+            .spawn(lane)
+            .is_err()
+        {
             line.lanes -= 1;
         }
     }
@@ -114,7 +124,10 @@ fn read(from: &Url, about: &str, body: Vec<u8>) -> Wanted {
     let id = next().parse().unwrap_or(0);
     let (url, method, how, cookies) = (next(), next(), next(), next());
     let Some(url) = resolve(from, url) else {
-        return Wanted { id, kind: Kind::Refused };
+        return Wanted {
+            id,
+            kind: Kind::Refused,
+        };
     };
     let kind = match how {
         "script" | "style" => Kind::File(url),
@@ -144,7 +157,11 @@ fn fetch(net: &Fetcher, wanted: Wanted) -> Arrival {
         Kind::File(url) => match net.get_for_page(&url) {
             Some(file) => {
                 let body = text(&file.bytes, file.charset.as_deref()).into_bytes();
-                let reply = Reply { status: 200, url: file.url.into(), ..Reply::default() };
+                let reply = Reply {
+                    status: 200,
+                    url: file.url.into(),
+                    ..Reply::default()
+                };
                 (id, describe(&reply), body)
             }
             None => (id, String::new(), Vec::new()),

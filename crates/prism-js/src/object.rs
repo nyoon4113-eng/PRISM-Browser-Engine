@@ -22,7 +22,7 @@ fn object_arg(vm: &mut Engine, v: Value, what: &str) -> Got<u32> {
 
 /// `Object.keys`, `values` and `entries`, by `what` 0, 1 and 2.
 fn list_own(vm: &mut Engine, v: Value, what: u8) -> Got {
-    let o = vm.to_object(v)?;
+    let o = vm.object_of(v)?;
     let i = o.as_obj().expect("object");
     vm.temp.push(o);
     let mut run = || {
@@ -58,18 +58,19 @@ pub(crate) fn entries(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn assign(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let to = vm.to_object(arg(a, 0))?;
+    let to = vm.object_of(arg(a, 0))?;
     for &from in a.get(1..).unwrap_or(&[]) {
         if from.is_nullish() {
             continue;
         }
-        let from = vm.to_object(from)?;
+        let from = vm.object_of(from)?;
         let i = from.as_obj().expect("object");
         for k in vm.own_keys(i)? {
             let Some(p) = vm.own_prop(i, k)?.filter(|p| p.flags & SHOWN != 0) else { continue };
             let v = if p.flags & ACCESSOR != 0 { vm.get_from(i, k, from)? } else { p.value };
             if !vm.set_on(to.as_obj().expect("object"), k, v, to)? {
-                let what = format!("Cannot assign to read only property '{}'", vm.heap.atom_text(k));
+                let what =
+                    format!("Cannot assign to read only property '{}'", vm.heap.atom_text(k));
                 return Err(vm.error(ErrKind::Type, &what));
             }
         }
@@ -94,7 +95,7 @@ pub(crate) fn create(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 
 pub(crate) fn define_all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let i = object_arg(vm, arg(a, 0), "Object.defineProperties")?;
-    let from = vm.to_object(arg(a, 1))?;
+    let from = vm.object_of(arg(a, 1))?;
     let j = from.as_obj().expect("object");
     let mut all = Vec::new();
     for k in vm.own_keys(j)? {
@@ -141,7 +142,7 @@ pub(crate) fn reflect_define(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn describe(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let o = vm.to_object(arg(a, 0))?;
+    let o = vm.object_of(arg(a, 0))?;
     let k = vm.key_atom(arg(a, 1))?;
     Ok(match vm.own_prop(o.as_obj().expect("object"), k)? {
         Some(p) => vm.descriptor(p),
@@ -152,7 +153,7 @@ pub(crate) fn describe(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 /// Every own key: `Reflect.ownKeys`, or with 1 the names and with 2 the
 /// symbols alone.
 fn key_list(vm: &mut Engine, v: Value, what: u8) -> Got {
-    let o = vm.to_object(v)?;
+    let o = vm.object_of(v)?;
     let mut keys = vm.own_keys(o.as_obj().expect("object"))?;
     keys.retain(|&k| what == 0 || vm.heap.is_name(k) == (what == 1));
     let list = keys.into_iter().map(|k| vm.heap.key_value(k)).collect();
@@ -171,7 +172,7 @@ pub(crate) fn own_keys(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn get_proto(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let o = vm.to_object(arg(a, 0))?;
+    let o = vm.object_of(arg(a, 0))?;
     vm.proto_of(o.as_obj().expect("object"))
 }
 
@@ -266,7 +267,8 @@ fn is_closed(vm: &mut Engine, v: Value, mask: u8) -> Got<bool> {
     for k in vm.own_keys(i)? {
         let Some(p) = vm.own_prop(i, k)? else { continue };
         let mask = if p.flags & ACCESSOR != 0 { mask & !WRITE } else { mask };
-        if p.flags & mask != 0 && !matches!(vm.heap.obj(i).kind, Kind::Closure { .. } | Kind::Native(_))
+        if p.flags & mask != 0
+            && !matches!(vm.heap.obj(i).kind, Kind::Closure { .. } | Kind::Native(_))
         {
             return Ok(false);
         }
@@ -291,14 +293,14 @@ pub(crate) fn is(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn has_own(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
-    let o = vm.to_object(arg(a, 0))?;
+    let o = vm.object_of(arg(a, 0))?;
     let k = vm.key_atom(arg(a, 1))?;
     Ok(Value::bool(vm.own_prop(o.as_obj().expect("object"), k)?.is_some()))
 }
 
 /// `obj.propertyIsEnumerable(key)`
 pub(crate) fn is_shown(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
-    let o = vm.to_object(this)?;
+    let o = vm.object_of(this)?;
     let k = vm.key_atom(arg(a, 0))?;
     let p = vm.own_prop(o.as_obj().expect("object"), k)?;
     Ok(Value::bool(p.is_some_and(|p| p.flags & SHOWN != 0)))
@@ -485,7 +487,9 @@ pub(crate) fn settle_broken(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 /// `promise.then(kept, broken)`
 pub(crate) fn then(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     if vm.promise_mut(this).is_none() {
-        return Err(vm.error(ErrKind::Type, "Promise.prototype.then called on incompatible receiver"));
+        return Err(
+            vm.error(ErrKind::Type, "Promise.prototype.then called on incompatible receiver")
+        );
     }
     // `class P extends Promise`: what it gives is a `P` too.
     if let Some(c) = vm.species(this, vm.intr.promise)?
@@ -579,7 +583,7 @@ pub(crate) fn queue(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 
 /// `this` as a list, and the array it is in if it is one.
 fn list_and_array(vm: &mut Engine, this: Value) -> Got<(Vec<Value>, Option<u32>)> {
-    let o = vm.to_object(this)?;
+    let o = vm.object_of(this)?;
     let i = o.as_obj().expect("object");
     if let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind {
         let list = std::mem::take(e);
@@ -612,7 +616,7 @@ fn check_frozen(vm: &mut Engine, this: Value) -> Got<()> {
 }
 
 pub(crate) fn array_slice(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
-    let o = vm.to_object(this)?;
+    let o = vm.object_of(this)?;
     let len = vm.get_named(o, A_LENGTH)?;
     let len = vm.to_number(len)?.max(0.0);
     let start = clamp_index(vm.to_number(arg(a, 0))?, len) as usize;
@@ -680,7 +684,7 @@ pub(crate) fn array_reverse(vm: &mut Engine, this: Value, _: &[Value]) -> Got {
 
 pub(crate) fn array_concat(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     let mut out = Vec::new();
-    let first = vm.to_object(this)?;
+    let first = vm.object_of(this)?;
     for &v in std::iter::once(&first).chain(a) {
         let spreads = match v.as_obj() {
             None => false,
@@ -721,7 +725,7 @@ pub(crate) fn array_includes(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn array_last_index(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
-    let this = vm.to_object(this)?;
+    let this = vm.object_of(this)?;
     let list = vm.list_of(this)?;
     let len = list.len() as f64;
     let from = match a.get(1) {
@@ -866,8 +870,8 @@ pub(crate) fn eval(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     }
     let text = vm.to_rust_string(a[0])?;
     let first = vm.funcs.len() as u32;
-    let func = crate::parser::parse(&text)
-        .and_then(|s| crate::compiler::compile(&mut vm.heap, &s, first));
+    let func =
+        crate::parser::parse(&text).and_then(|s| crate::compiler::compile(&mut vm.heap, &s, first));
     let func = match func {
         Ok(f) => f,
         Err(e) => return Err(vm.error(ErrKind::Syntax, &e.message)),
