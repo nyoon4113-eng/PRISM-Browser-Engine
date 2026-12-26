@@ -301,3 +301,24 @@ fn a_page_beyond_the_script_engine_opens_without_scripts() {
     // Nothing would show at all: its scripts are of a kind that never ran.
     assert_eq!(words("/empty"), "made without\n");
 }
+
+#[test]
+fn words_are_found_where_they_are() {
+    let mut engine = engine();
+    engine.load(
+        "<!DOCTYPE html><style>body { margin: 0; font: 10px/20px x } p { margin: 0 }</style>
+         <p>A Blue <b>jay</b><p style='visibility: hidden'>blue jay<p>the blue\n  JAY\u{130}",
+    );
+    let found = engine.find("blue jay", 9);
+    let tops: Vec<f32> = found.iter().map(|f| f[0][1]).collect();
+    assert_eq!(tops, [5.0, 45.0]);
+    // Through a box: its rectangles touch, and take in every letter.
+    let first = &found[0];
+    let end = first.last().map(|r| r[0] + r[2]).unwrap();
+    let wide: f32 = first.iter().map(|r| r[2]).sum();
+    assert_eq!(first[0][0] + wide, end);
+    assert_eq!(wide / 8.0, first[0][0] / 2.0);
+    assert_eq!(engine.find("jay\u{130}", 9).len(), 1);
+    assert_eq!(engine.find("e", 2).len(), 2);
+    assert!(engine.find("", 9).is_empty());
+}

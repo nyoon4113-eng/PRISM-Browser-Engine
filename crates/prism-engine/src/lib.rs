@@ -502,6 +502,14 @@ impl Engine {
         out
     }
 
+    /// Where `words` show on the page: see [`Page::find`].
+    pub fn find(&mut self, words: &str, most: usize) -> Vec<Vec<[f32; 4]>> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let page = doc.page.as_ref();
+        page.map_or(Vec::new(), |p| p.find(words, most))
+    }
+
     /// Runs a script on the open page, with the globals its earlier
     /// scripts left. Does nothing when no script engine is plugged in.
     pub fn run_script(&mut self, source: &str) -> Result<(), String> {
