@@ -170,6 +170,20 @@ fn a_page_comes_with_its_sheets_scripts_and_pictures() {
 }
 
 #[test]
+fn a_page_can_be_looked_at_before_its_scripts_run() {
+    let (base, net, mut engine) = (serve(), Fetcher::new(), engine());
+    let page = net.get(&base).expect("comes");
+    assert!(engine.begin(&net, &page));
+    // Its style is there already, and nothing ran.
+    assert!(engine.frame().size[1] > 90.0);
+    assert!(engine.take_console().is_empty());
+    engine.finish();
+    assert_eq!(engine.take_console(), ["function 30"]);
+    // Without scripts there is nothing to wait for, but a page all the same.
+    assert_eq!(engine.title().as_deref(), Some("Shop"));
+}
+
+#[test]
 fn links_lead_on() {
     let (base, net, mut engine) = (serve(), Fetcher::new(), engine());
     engine.open(&net, &base).expect("opens");

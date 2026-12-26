@@ -142,6 +142,13 @@ pub struct Parts {
     pub script: Option<ScriptMaker>,
 }
 
+/// What a page's scripts still wait for.
+struct Pending {
+    /// Its script files.
+    #[cfg(feature = "net")]
+    coming: Option<load::Scripts>,
+}
+
 /// One open page, and the stages that turn it into a display list.
 pub struct Engine {
     doc: Rc<RefCell<Doc>>,
@@ -157,6 +164,8 @@ pub struct Engine {
     read_at: f64,
     /// What the mouse is over.
     over: Option<NodeId>,
+    /// The page is here and its scripts have not run yet.
+    pending: Option<Pending>,
     /// What to open if the page's scripts leave it empty.
     #[cfg(feature = "net")]
     again: Option<(String, prism_net::Fetcher, prism_net::Url)>,
@@ -291,6 +300,7 @@ impl Engine {
             now: 0.0,
             read_at: 0.0,
             over: None,
+            pending: None,
             #[cfg(feature = "net")]
             again: None,
             #[cfg(feature = "net")]
@@ -303,6 +313,7 @@ impl Engine {
     /// their errors to the console and the rest still run.
     pub fn load(&mut self, html: &str) {
         self.start(html, None);
+        self.finish();
     }
 
     /// Opens a page that came from `from`, if it has an address, fetching
@@ -314,6 +325,11 @@ impl Engine {
             self.again = again.map(|(net, url)| (html.to_owned(), (*net).clone(), url.clone()));
         }
         self.start_with(html, from, true);
+    }
+
+    /// Runs the scripts of the page that was started.
+    pub fn finish(&mut self) {
+        self.run_scripts();
         #[cfg(feature = "net")]
         self.open_plain(false);
     }
@@ -337,6 +353,7 @@ impl Engine {
         let (html, net, url) = self.again.take().expect("just seen");
         if self.is_empty() {
             self.start_with(&html, Some((&net, url)), false);
+            self.run_scripts();
         }
     }
 
@@ -350,7 +367,8 @@ impl Engine {
     /// [`Engine::start`], with the page's scripts or without.
     fn start_with(&mut self, html: &str, from: Option<From>, run: bool) {
         // Where scripts run, a page's `<noscript>` parts do not show.
-        #[cfg_attr(not(feature = "net"), expect(unused_mut))]
+        #[cfg(not(feature = "net"))]
+        let _ = from;
         let mut dom = Dom::from_html_scripting(html, run && self.make_script.is_some());
         #[cfg(feature = "net")]
         let (files, url) = match &from {
@@ -361,14 +379,9 @@ impl Engine {
             None => (None, None),
         };
         #[cfg(feature = "net")]
-        let fetched = |src: &str| files.as_ref()?.script(src).cloned();
-        #[cfg(not(feature = "net"))]
-        let fetched = |_: &str| from.as_ref().map(|never| match *never {});
+        let (base, coming) = files.map(|f| (f.base, f.scripts)).unzip();
         // With no script engine there is no need to look for scripts.
-        let sources = match dom.scripting() {
-            true => scripts(&dom, fetched),
-            false => Vec::new(),
-        };
+        let scripting = dom.scripting();
         dom.take_changes();
         // The old page's scripts end before the new page is there.
         self.script = None;
@@ -384,13 +397,31 @@ impl Engine {
             #[cfg(feature = "net")]
             {
                 doc.around.from = doc.url.take();
-                doc.base = files.as_ref().map(|f| f.base.clone());
+                doc.base = base;
                 doc.url = url;
                 doc.web = from.map(|(net, _)| web::Web::new(net.clone()));
             }
         }
         self.opened = true;
-        let make = self.make_script.as_ref().filter(|_| run);
+        self.reading = false;
+        self.pending = scripting.then(|| Pending {
+            #[cfg(feature = "net")]
+            coming,
+        });
+    }
+
+    fn run_scripts(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        #[cfg(feature = "net")]
+        let files = pending.coming.map(load::Scripts::wait).unwrap_or_default();
+        #[cfg(feature = "net")]
+        let fetched = |src: &str| files.get(src).cloned();
+        #[cfg(not(feature = "net"))]
+        let (Pending {}, fetched) = (pending, |_: &str| None);
+        let sources = scripts(&self.doc.borrow().dom, fetched);
+        let make = self.make_script.as_ref();
         self.script = make.map(|make| make(Window(self.doc.clone())));
         for (node, source) in sources {
             let Some(script) = &mut self.script else {

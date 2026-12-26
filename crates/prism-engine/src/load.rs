@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// How deep style sheets may import each other.
@@ -41,8 +42,18 @@ impl Engine {
 
     /// Opens a page that was fetched already.
     pub fn show(&mut self, net: &Fetcher, page: &Resource) {
+        self.begin(net, page);
+        self.finish();
+    }
+
+    /// The first half of [`Engine::show`]: the page as it was sent, with its
+    /// style, before any of its scripts ran. Returns whether there is
+    /// something on it to look at while those come. [`Engine::finish`] must
+    /// follow.
+    pub fn begin(&mut self, net: &Fetcher, page: &Resource) -> bool {
         let html = as_html(page);
         self.start(&html, Some((net, page.url.clone())));
+        self.pending.is_some() && !self.is_empty()
     }
 
     /// Whether PRISM can show a file; one it cannot is for saving.
@@ -237,7 +248,25 @@ impl Work {
 pub(crate) struct Files {
     /// Where the page's links start from.
     pub base: Url,
-    scripts: HashMap<String, String>,
+    pub scripts: Scripts,
+}
+
+/// The page's script files, on their way.
+pub(crate) struct Scripts {
+    asked: Vec<String>,
+    coming: Option<JoinHandle<Vec<Option<Resource>>>>,
+}
+
+impl Scripts {
+    /// Those that came, by the `src` they are named with, once all did.
+    pub fn wait(self) -> HashMap<String, String> {
+        let came = self.coming.and_then(|c| c.join().ok()).unwrap_or_default();
+        let read = |(src, file): (String, Option<Resource>)| {
+            let file = file?;
+            Some((src, text(&file.bytes, file.charset.as_deref())))
+        };
+        self.asked.into_iter().zip(came).filter_map(read).collect()
+    }
 }
 
 impl Files {
@@ -272,15 +301,14 @@ impl Files {
         }
         sheets.truncate(MAX_FILES);
         scripts.truncate(MAX_FILES);
-        // Sheets and scripts together, then the sheets those import.
-        let first: Vec<Url> = sheets
-            .iter()
-            .map(|s| &s.1)
-            .chain(scripts.iter().map(|s| &s.1))
-            .cloned()
-            .collect();
-        let mut got = net.get_all(&first);
-        let came = got.split_off(sheets.len());
+        // The scripts come at the same time, but nothing waits for them yet.
+        let (asked, from): (Vec<String>, Vec<Url>) = scripts.into_iter().unzip();
+        let coming = (!from.is_empty()).then(|| {
+            let net = net.clone();
+            std::thread::spawn(move || net.get_all(&from))
+        });
+        let first: Vec<Url> = sheets.iter().map(|s| s.1.clone()).collect();
+        let got = net.get_all(&first);
         let mut css = Sheets::default();
         for ((_, url), file) in sheets.iter().zip(got) {
             css.add(url, file);
@@ -298,20 +326,8 @@ impl Files {
             let whole = css.with_imports(&own, &base, 0);
             dom.set_loaded(n, &whole);
         }
-        let scripts = scripts
-            .into_iter()
-            .zip(came)
-            .filter_map(|((src, _), file)| {
-                let file = file?;
-                Some((src, text(&file.bytes, file.charset.as_deref())))
-            })
-            .collect();
+        let scripts = Scripts { asked, coming };
         Files { base, scripts }
-    }
-
-    /// The script at `src`, if it came.
-    pub fn script(&self, src: &str) -> Option<&String> {
-        self.scripts.get(src)
     }
 }
 
