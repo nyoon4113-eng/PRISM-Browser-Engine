@@ -108,6 +108,9 @@ impl Canvas for Scene {
     }
 }
 
+/// The bytes of pictures kept ready to draw again.
+pub(crate) const MOST_KEPT: usize = 256 << 20;
+
 /// Draws display list items into vello scenes. It keeps every font it has
 /// loaded, since vello keeps a font's outlines on the GPU by the font's
 /// identity. A copy shares the fonts and pictures already loaded.
@@ -118,6 +121,8 @@ pub struct Painter {
     /// Decoded pictures, by their display-list key, kept from one frame to
     /// the next so each is uploaded once.
     images: HashMap<u64, ImageData>,
+    /// How many bytes those have.
+    bytes: usize,
     /// The groups whose layers are open, whether each opened one, and
     /// where each one's items are drawn.
     open: Vec<(u32, bool, Affine)>,
@@ -145,6 +150,7 @@ impl Painter {
             fonts,
             loaded: HashMap::new(),
             images: HashMap::new(),
+            bytes: 0,
             open: Vec::new(),
         }
     }
@@ -248,9 +254,14 @@ impl Painter {
     /// The picture named `key`, made ready for vello the first time it is
     /// drawn. Its pixels are shared, not copied, when it is drawn again.
     fn image(&mut self, key: u64, picture: &prism_image::Picture) -> ImageBrush {
-        // Pages rarely use many pictures; start again if one does.
-        if self.images.len() > 512 {
-            self.images.clear();
+        // Pages rarely use many pictures, but a canvas that moves gives a new
+        // one each time: start again now and then.
+        if !self.images.contains_key(&key) {
+            if self.images.len() > 512 || self.bytes > MOST_KEPT {
+                self.images.clear();
+                self.bytes = 0;
+            }
+            self.bytes += picture.pixels.len();
         }
         let image = self.images.entry(key).or_insert_with(|| {
             let pixels = Blob::from(picture.pixels.clone());

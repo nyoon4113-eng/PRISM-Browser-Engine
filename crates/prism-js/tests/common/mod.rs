@@ -50,7 +50,11 @@ pub fn engine(opts: Options) -> (Engine, Fake) {
 /// Runs a script and returns what it printed, followed by the uncaught
 /// error, if there was one (the way the command line shows it).
 pub fn run(source: &str) -> String {
-    let (mut vm, host) = engine(Options::default());
+    run_with(source, Options::default())
+}
+
+pub fn run_with(source: &str, opts: Options) -> String {
+    let (mut vm, host) = engine(opts);
     let result = vm.run(source);
     let mut out = host.out.borrow().clone();
     if let Err(e) = result {

@@ -20,6 +20,10 @@ fn every_script_prints_what_node_prints() {
         if got != expected {
             failed.push(format!("{name}:\n--- got\n{got}--- expected\n{expected}"));
         }
+        let late = common::run_with(&source, Options { lazy: true, ..Options::default() });
+        if late != expected {
+            failed.push(format!("{name}, compiled late:\n--- got\n{late}"));
+        }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -35,6 +39,10 @@ fn every_instruction_runs() {
         let file = vm.trail_file(&source);
         for e in decode(&file.events).expect("trail decodes") {
             if let Event::Step { func, pc } = e {
+                // The library's own functions are not listed.
+                if func > 1 << 30 {
+                    continue;
+                }
                 let at = names
                     .iter()
                     .find(|(f, p, _, _)| *f == func && *p == pc as usize)

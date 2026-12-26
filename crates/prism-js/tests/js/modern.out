@@ -1,0 +1,70 @@
+9 2 3 2 A.mB hidden9true true 5 block function A
+TypeError Class constructor A cannot be invoked without 'new'
+ReferenceError
+1
+5 2 true
+oops 7 true true
+1 2 8 { b: 2, c: 3 }
+[ 5, 1, 2, [ 7, 8 ], 3, 0 ] [ 1, 1, 2, [], 1, 0 ]
+2 1
+[ 1, 2, 3, 4, 'h', 'é' ] 5 2020
+base! 7 2 [ 'hi', 'v', 'c1', 'z' ] 1
+got undefined
+fin
+[ 1, 2, 3 ]
+got hey
+fin
+{ value: 8, done: true } { value: undefined, done: true }
+inner gave end
+a caught T true
+p 1
+o 2
+n
+m
+closed
+closed
+closed
+closed
+1 1
+2 1
+[ 1, 2 ]
+undefined undefined 4 undefined true { c: 3 } true
+a\n|b|1,2 \u00413
+100000000000000000000n bigint 3n -3n true true 31n
+TypeError
+aBC [ '1', '22' ] 2026 [ 'a', 'b', 'c' ] aX!bX! true
+true 2 [ '10', '22' ] 01/2020
+3 3 [ 1, 'k', NaN ] 2 1
+1 a
+k 2
+NaN 3
+del
+Pfoo 1 true true
+1 Symbol(s) s symbol true
+{"a":[1,{"b":"x\n"}],"n":null,"d":"1970-01-01T00:00:00.000Z","t":"T"} { a: [ 1, 20, { b: null } ] } [
+  1,
+  [
+    2
+  ]
+]
+[ 1, 2, 3 ] [ 10, 3, 1 ] [ 1, 2, 3 ] 2 { a: 1 } [ 0, 1, 4 ] 3 true
+ff 0.0022002200 1.00 1234.6 0.00001 1e+21 p 31 5 31 5.5
+1,44,255 4 [ 257 ] 0
+z 5 1024 6
+2026-12-26T01:02:03.000Z 1798243200000 NaN 0
+true undefined TypeError undefined
+sync end
+async start
+TypeError no
+finally
+micro
+aw 1
+then any
+then race
+then [ 'rejected', 'fulfilled' ]
+then E
+then done
+all [ 1, 2, 3 ]
+then ret
+aw 2
+aw 3

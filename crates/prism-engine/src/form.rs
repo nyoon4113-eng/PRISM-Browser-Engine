@@ -7,12 +7,13 @@
 //!
 //! The engine keeps what was typed in each box's `value` and knows where
 //! the boxes are. The window around it draws the text and the cursor over
-//! them, with whatever it types with. Forms are sent by address (`GET`),
-//! as searches are; `POST` forms are not sent yet.
+//! them, with whatever it types with. A form is sent by address (`GET`), as
+//! searches are, or in a request's body (`POST`), as names and passwords
+//! are; see [`Engine::take_form`].
 
 use crate::{Engine, Event};
 use prism_dom::{Dom, NodeId, NodeKind};
-use prism_net::Url;
+use prism_net::{Form, Url};
 
 /// A box on the page a person can type in.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +30,10 @@ pub struct Field {
     pub value: String,
     /// The words an empty box shows.
     pub hint: String,
+    /// What a `select` offers.
+    pub options: Vec<String>,
+    /// Which of them is chosen.
+    pub chosen: usize,
 }
 
 /// A link or a button on the page.
@@ -66,12 +71,55 @@ fn typed_in(dom: &Dom, n: NodeId) -> bool {
         && dom.attr(n, "readonly").is_none()
 }
 
+/// The options of a `<select>`.
+fn options(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let all = dom.descendants(n);
+    all.filter(|&o| dom.kind(o) == NodeKind::Element && dom.name(o) == "option")
+        .collect()
+}
+
+/// The chosen one: the last that is marked, or the first.
+fn chosen(dom: &Dom, options: &[NodeId]) -> usize {
+    let marked = |&o: &NodeId| dom.attr(o, "selected").is_some();
+    options.iter().rposition(marked).unwrap_or(0)
+}
+
 /// What is in a text box: what was typed, or what the page put there.
 fn value(dom: &Dom, n: NodeId) -> String {
     match dom.attr(n, "value") {
         Some(v) => v.to_owned(),
         None if dom.name(n) == "textarea" => dom.text_content(n),
         None => String::new(),
+    }
+}
+
+/// Marks a radio button, and takes the mark off the others of its group.
+pub(crate) fn pick(dom: &mut Dom, n: NodeId) {
+    let name = dom.attr(n, "name").unwrap_or("").to_owned();
+    let form = form_of(dom, n);
+    let group: Vec<NodeId> = (dom.descendants(Dom::ROOT))
+        .filter(|&o| {
+            dom.kind(o) == NodeKind::Element
+                && dom.name(o) == "input"
+                && kind(dom, o) == "radio"
+                && dom.attr(o, "name").unwrap_or("") == name
+                && form_of(dom, o) == form
+        })
+        .collect();
+    for o in group {
+        match o == n {
+            true => dom.set_attr(o, "checked", ""),
+            false => dom.remove_attr(o, "checked"),
+        }
+    }
+}
+
+/// The control a `<label>` is for: the one it names, or the first in it.
+pub(crate) fn labeled(dom: &Dom, label: NodeId) -> Option<NodeId> {
+    match dom.attr(label, "for") {
+        Some(id) => dom.element_by_id(id),
+        None => (dom.descendants(label))
+            .find(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "input"),
     }
 }
 
@@ -102,13 +150,10 @@ fn entries(dom: &Dom, form: NodeId, by: Option<NodeId>) -> Vec<(String, String)>
             continue;
         };
         let value = if dom.name(n) == "select" {
-            let option = |o: &NodeId| dom.name(*o) == "option";
-            let chosen = dom
-                .descendants(n)
-                .filter(option)
-                .find(|&o| dom.attr(o, "selected").is_some())
-                .or_else(|| dom.descendants(n).find(option));
-            let Some(o) = chosen else { continue };
+            let all = options(dom, n);
+            let Some(&o) = all.get(chosen(dom, &all)) else {
+                continue;
+            };
             let text = || dom.text_content(o).trim().to_owned();
             dom.attr(o, "value").map_or_else(text, str::to_owned)
         } else {
@@ -145,19 +190,33 @@ impl Engine {
             return Vec::new();
         };
         let all = dom.descendants(Dom::ROOT);
-        all.filter(|&n| dom.kind(n) == NodeKind::Element && typed_in(dom, n))
+        let select = |n| dom.name(n) == "select" && dom.attr(n, "disabled").is_none();
+        all.filter(|&n| dom.kind(n) == NodeKind::Element && (typed_in(dom, n) || select(n)))
             .filter_map(|n| {
                 let rect @ [x, y, w, h] = page.rect(n)?;
                 let top = page.node_at(x + w / 2.0, y + h / 2.0, 0.0)?;
                 let o = page.out_of(n)?;
                 let side = |i: usize| o.border[i] + o.padding[i];
-                (w >= 8.0 && h >= 8.0 && top == n).then(|| Field {
+                let all = match select(n) {
+                    true => options(dom, n),
+                    false => Vec::new(),
+                };
+                // What shows of a select is the option inside it.
+                let shows = top == n || select(n) && dom.parent(top) == Some(n);
+                (w >= 8.0 && h >= 8.0 && shows).then(|| Field {
                     node: n.index() as u32,
                     rect,
                     pad: [side(3), side(1)],
-                    kind: kind(dom, n),
+                    kind: match select(n) {
+                        true => "select".into(),
+                        false => kind(dom, n),
+                    },
                     value: value(dom, n),
                     hint: dom.attr(n, "placeholder").unwrap_or("").to_owned(),
+                    chosen: chosen(dom, &all),
+                    options: (all.iter())
+                        .map(|&o| dom.text_content(o).trim().to_owned())
+                        .collect(),
                 })
             })
             .collect()
@@ -216,38 +275,118 @@ impl Engine {
         }
     }
 
+    /// Chooses an option of a `<select>`, and tells the page.
+    pub fn choose(&mut self, node: u32, option: usize) {
+        {
+            let dom = &mut self.doc.borrow_mut().dom;
+            let Some(n) = dom.node_at(node).filter(|&n| dom.name(n) == "select") else {
+                return;
+            };
+            for (i, o) in options(dom, n).into_iter().enumerate() {
+                match i == option {
+                    true => dom.set_attr(o, "selected", ""),
+                    false => dom.remove_attr(o, "selected"),
+                }
+            }
+        }
+        if let Some(script) = &mut self.script {
+            script.event(&Event::new("input", Some(node), true));
+            script.event(&Event::new("change", Some(node), true));
+        }
+    }
+
+    /// The form that goes with the address the last click or
+    /// [`Engine::send_form`] gave, if it is one that is sent in a request's
+    /// body. It is given once.
+    pub fn take_form(&mut self) -> Option<Form> {
+        self.form.take()
+    }
+
     /// Sends the form around `node`, as Enter in a text box or a press of
     /// its button does. Gives the address to open next, unless the page
-    /// said no, there is no form, or it is one PRISM cannot send yet.
+    /// said no or there is no form.
     pub fn send_form(&mut self, node: u32) -> Option<Url> {
+        self.form = None;
         let (by, form) = {
             let doc = self.doc.borrow();
             let n = doc.dom.node_at(node)?;
             (n, form_of(&doc.dom, n)?)
         };
-        if let Some(script) = &mut self.script
-            && !script.event(&Event::new("submit", Some(form.index() as u32), true))
-        {
-            return None;
+        if let Some(script) = &mut self.script {
+            let mut event = Event::new("submit", Some(form.index() as u32), true);
+            event.more = Some(format!("\"submitter\":{node}"));
+            if !script.event(&event) {
+                return None;
+            }
         }
+        self.form_visit(form, Some(by))
+    }
+
+    /// Where a form leads, sent by `by`; what goes in the request's body is
+    /// kept for [`Engine::take_form`].
+    pub(crate) fn form_visit(&mut self, form: NodeId, by: Option<NodeId>) -> Option<Url> {
+        self.form = None;
         let doc = self.doc.borrow();
         let (dom, here) = (&doc.dom, doc.url.as_ref()?);
         let own = |name: &str, over: &str| {
-            let by = sends(dom, by).then(|| dom.attr(by, over)).flatten();
+            let by = by
+                .filter(|&n| sends(dom, n))
+                .and_then(|n| dom.attr(n, over));
             by.or_else(|| dom.attr(form, name)).unwrap_or("").trim()
         };
         let method = own("method", "formmethod");
-        if !method.is_empty() && !method.eq_ignore_ascii_case("get") {
-            return None;
-        }
+        let post = method.eq_ignore_ascii_case("post");
+        let parts = own("enctype", "formenctype").eq_ignore_ascii_case("multipart/form-data");
         let mut to = match own("action", "formaction") {
             "" => here.clone(),
             action => prism_net::resolve(doc.base.as_ref()?, action)?,
         };
         to.set_fragment(None);
-        to.query_pairs_mut()
-            .clear()
-            .extend_pairs(entries(dom, form, Some(by)));
+        let entries = entries(dom, form, by);
+        if !post {
+            to.query_pairs_mut().clear().extend_pairs(entries);
+            return Some(to);
+        }
+        let form = match parts {
+            true => multipart(&entries),
+            false => {
+                // Written the same way as the query of an address.
+                let mut query = Url::parse("a:?").expect("reads");
+                query.query_pairs_mut().extend_pairs(entries);
+                Form {
+                    kind: "application/x-www-form-urlencoded".into(),
+                    body: query.query().unwrap_or("").into(),
+                }
+            }
+        };
+        drop(doc);
+        self.form = Some(form);
         Some(to)
+    }
+}
+
+/// A form as `multipart/form-data`, each entry in a part of its own.
+fn multipart(entries: &[(String, String)]) -> Form {
+    // A line that is in none of them.
+    let mut line = String::from("----prism");
+    while entries.iter().any(|(_, v)| v.contains(&line)) {
+        line.push('m');
+    }
+    let quoted = |s: &str| {
+        s.replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A")
+    };
+    let mut body = String::new();
+    for (name, value) in entries {
+        let name = quoted(name);
+        body.push_str(&format!(
+            "--{line}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{line}--\r\n"));
+    Form {
+        kind: format!("multipart/form-data; boundary={line}"),
+        body: body.into(),
     }
 }

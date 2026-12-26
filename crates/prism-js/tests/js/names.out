@@ -1,0 +1,17 @@
+<b>Al</b>undefinedstringX5o1Al2Al1inoAl1263false
+3
+ReferenceError: b is not defined
+3
+SyntaxError
+function foo(a, b) { return a /* hi */ } ( a,b )=>a*b class B { m(){} } async x => { await x } function anonymous(a
+) {
+return a
+}
+[object Arguments] false 0,1,length
+TypeError
+2
+false undefined 4,5,6 2 5,6 0,1,2 {"0":4,"1":5,"2":6} 3
+4
+5
+6
+6 3 true

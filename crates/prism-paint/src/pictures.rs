@@ -55,6 +55,9 @@ pub struct Pictures {
     loaded: HashMap<Box<str>, Option<Loaded>>,
     /// Pictures the page would have drawn, that were not given yet.
     missing: Vec<String>,
+    /// What keeps the pictures of canvases apart, which have no address: a
+    /// new number each time one is drawn on.
+    drawn: HashMap<Box<str>, u64>,
 }
 
 /// Where a layer goes in its box, on the page.
@@ -100,6 +103,30 @@ impl Pictures {
     pub fn add(&mut self, url: &str, picture: Picture) {
         let loaded = Loaded::Raster(Arc::new(picture));
         self.loaded.insert(url.into(), Some(loaded));
+    }
+
+    /// Gives the picture of a canvas, new or again.
+    pub fn draw(&mut self, name: &str, picture: Picture) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.drawn.insert(name.into(), NEXT.fetch_add(1, Relaxed));
+        self.add(name, picture);
+    }
+
+    /// The pixels of the picture at `url`, if it is here and has any.
+    pub fn raster(&mut self, url: &str) -> Option<Arc<Picture>> {
+        match self.load(url)? {
+            Loaded::Raster(p) => Some(p),
+            Loaded::Svg { .. } => None,
+        }
+    }
+
+    /// The shapes of the SVG picture at `url`, and the size they have.
+    pub fn shapes(&mut self, url: &str) -> Option<(Arc<Vec<Outline>>, [f32; 2])> {
+        match self.load(url)? {
+            Loaded::Svg { outlines, size, .. } => Some((outlines, size)),
+            Loaded::Raster(_) => None,
+        }
     }
 
     /// Gives the file fetched for `url`: a PNG, GIF or SVG. A file that is
@@ -166,7 +193,11 @@ impl Pictures {
                 group,
                 kind: ItemKind::Picture(Box::new(Placed {
                     picture,
-                    key: key(url, [0; 4]),
+                    key: self
+                        .drawn
+                        .get(url)
+                        .copied()
+                        .unwrap_or_else(|| key(url, [0; 4])),
                     place,
                     repeat: [false; 2],
                 })),

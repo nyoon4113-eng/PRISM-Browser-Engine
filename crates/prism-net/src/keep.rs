@@ -82,8 +82,6 @@ impl Keep {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The file at `url`: the kept one if it is still good or came less than
-    /// `least` ago, and otherwise what `fetch` gives, which also says how
     /// Lets go of everything.
     pub fn clear(&self) {
         let mut shelf = self.shelf();
@@ -91,6 +89,16 @@ impl Keep {
         shelf.bytes = 0;
     }
 
+    /// The kept file at `url`, if it is still good or came less than `least`
+    /// ago.
+    pub fn find(&self, url: &Url, least: Duration) -> Option<Resource> {
+        let shelf = self.shelf();
+        let kept = shelf.kept.get(url)?;
+        (kept.came.elapsed() < kept.good_for.max(least)).then(|| kept.file.clone())
+    }
+
+    /// The file at `url`: the kept one if it is still good or came less than
+    /// `least` ago, and otherwise what `fetch` gives, which also says how
     /// long it may be kept.
     pub fn get(
         &self,
@@ -137,7 +145,7 @@ impl Keep {
         }
     }
 
-    fn put(&self, url: &Url, file: &Resource, good_for: Duration) {
+    pub fn put(&self, url: &Url, file: &Resource, good_for: Duration) {
         if file.bytes.len() > MOST_ONE {
             return;
         }
@@ -190,6 +198,8 @@ mod tests {
             let url = Url::parse(&format!("http://a/{i}")).unwrap();
             let bytes = vec![0; MOST_ONE];
             let file = Resource {
+                save_as: None,
+                cookies: false,
                 url: url.clone(),
                 status: 200,
                 mime: String::new(),

@@ -29,9 +29,13 @@
 //! ```
 
 pub mod ast;
+mod big;
 mod builtins;
+mod bytes;
+mod collections;
 pub mod compiler;
 mod convert;
+mod date;
 mod disasm;
 mod engine;
 mod events;
@@ -39,13 +43,25 @@ pub mod feedback;
 mod focus;
 mod heap;
 pub mod host;
+mod iter;
+mod json;
 pub mod lexer;
 mod node;
+mod object;
 pub mod ops;
+mod pack;
+mod page;
 pub mod parser;
+mod pause;
+mod props;
 mod ray;
+pub mod ready;
+mod regex;
+mod text;
 pub mod trail;
 pub mod value;
+#[cfg_attr(not(feature = "wasm"), path = "nowasm.rs")]
+mod wasm;
 
 pub use engine::{Abort, Engine, Options};
 pub use feedback::SlotFeedback;
@@ -86,11 +102,12 @@ impl Engine {
     /// Runs a script and returns the value of its last expression
     /// statement (or `undefined`).
     pub fn run(&mut self, source: &str) -> Result<Value, JsError> {
-        let ast = parser::parse(source).map_err(JsError::Syntax)?;
+        let ast = ready::script(source).map_err(JsError::Syntax)?;
         let main = compiler::compile(&mut self.heap, &ast, self.funcs.len() as u32)
             .map_err(JsError::Syntax)?;
         self.register(&main);
         let result = self.run_func(main, Value::UNDEFINED, self.global, &[], false);
+        self.end_turn();
         self.finish(result)
     }
 
@@ -98,6 +115,28 @@ impl Engine {
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError> {
         let result = self.call_value(f, this, args);
         self.finish(result)
+    }
+
+    /// After a script, a listener or a timer: does what promises wait for.
+    /// Errors nobody caught go to the console.
+    pub(crate) fn end_turn(&mut self) {
+        // What the page is told of can leave more to do.
+        for _ in 0..100 {
+            let errors = self.run_jobs();
+            if errors.is_empty() {
+                return;
+            }
+            for e in errors {
+                if let Throw::Value(v) = e
+                    && self.complain_of_promise(v)
+                {
+                    continue;
+                }
+                if let Err(e) = self.finish(Err(e)) {
+                    self.print(&format!("{e} (in promise)"));
+                }
+            }
+        }
     }
 
     pub(crate) fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {
@@ -159,9 +198,10 @@ impl Engine {
         self.heap.objs.iter().filter(|o| o.is_some()).count()
     }
 
-    /// The names and ids of every compiled function.
+    /// The names and ids of every function compiled from scripts.
     pub fn functions(&self) -> Vec<(u32, String)> {
-        self.funcs.iter().map(|f| (f.id, f.name.clone())).collect()
+        let own = &self.funcs[self.library_end as usize..];
+        own.iter().filter(|f| !f.library).map(|f| (self.script_id(f), f.name.clone())).collect()
     }
 
     /// Answers questions about the page and its layout with the answers recorded in `file`, in
@@ -249,6 +289,7 @@ pub fn replay(source: &str, saved: &TrailFile) -> Result<(), String> {
         max_depth: saved.max_depth as usize,
         warm_up: saved.warm_up as u32,
         ray: true,
+        lazy: false,
     };
     let events = trail::decode(&saved.events)?;
     let mut vm = Engine::new(Box::new(BufferHost::default()), opts);

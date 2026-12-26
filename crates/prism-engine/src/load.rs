@@ -12,7 +12,7 @@
 use crate::Engine;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
-use prism_net::{Fetcher, Resource, Url, resolve, text};
+use prism_net::{Fetcher, Rank, Resource, Url, resolve, text};
 use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,6 +26,8 @@ const IMPORT_LEVELS: usize = 5;
 const MAX_FILES: usize = 400;
 /// Threads that fetch and decode a page's pictures.
 const PICTURE_LANES: usize = 12;
+/// Threads that fetch scripts, and read them.
+const LANES: usize = 12;
 
 impl Engine {
     /// Opens the page at `url`: fetches it with the style sheets and
@@ -35,9 +37,37 @@ impl Engine {
     /// is given.
     pub fn open(&mut self, net: &Fetcher, url: &Url) -> Result<(), String> {
         let page = net.get(url)?;
-        let html = as_html(&page);
-        self.start(&html, Some((net, page.url)));
+        self.show(net, &page);
         Ok(())
+    }
+
+    /// Opens a page that was fetched already.
+    pub fn show(&mut self, net: &Fetcher, page: &Resource) {
+        self.begin(net, page);
+        self.finish();
+    }
+
+    /// The first half of [`Engine::show`]: the page as it was sent, with its
+    /// style, before any of its scripts ran. Returns whether there is
+    /// something on it to look at while those come. [`Engine::finish`] must
+    /// follow.
+    pub fn begin(&mut self, net: &Fetcher, page: &Resource) -> bool {
+        let html = as_html(page);
+        self.start(&html, Some((net, page.url.clone())));
+        self.pending.is_some() && !self.is_empty()
+    }
+
+    /// Whether PRISM can show a file; one it cannot is for saving.
+    pub fn can_show(file: &Resource) -> bool {
+        let mime = file.mime.as_str();
+        file.save_as.is_none()
+            && (matches!(
+                mime,
+                "" | "application/xhtml+xml" | "application/javascript"
+            ) || mime.starts_with("text/")
+                || mime.starts_with("image/")
+                || mime.ends_with("json")
+                || mime.ends_with("xml"))
     }
 
     /// Fetches the pictures the page shows that have not come yet, and waits
@@ -70,6 +100,8 @@ impl Engine {
         for (n, name) in doc.images() {
             wanted.push((place(n).map_or(f32::MAX, |r| r[1]), name));
         }
+        let loose = std::mem::take(&mut doc.around.loose);
+        wanted.extend(loose.into_iter().map(|name| (f32::MAX, name)));
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut seen = HashSet::new();
         let wanted: Vec<(String, Url)> = (wanted.into_iter())
@@ -105,6 +137,14 @@ impl Engine {
     /// Puts the pictures that have come into the page, waiting up to `wait`
     /// for the first. Returns whether any did.
     pub fn take_pictures(&mut self, coming: &mut Coming, wait: Duration) -> bool {
+        let any = self.put_pictures(coming, wait);
+        if let Some(script) = self.script.as_mut().filter(|_| any) {
+            script.tell("pictures", 0.0);
+        }
+        any
+    }
+
+    fn put_pictures(&mut self, coming: &mut Coming, wait: Duration) -> bool {
         let mut any = false;
         let mut next = coming.pictures.recv_timeout(wait);
         loop {
@@ -194,10 +234,7 @@ impl Work {
             };
             // One that did not come is remembered too, and not asked again.
             let got = net.get_for_page(url);
-            let ready = got.map_or_else(Ready::broken, |got| match decode(&got.bytes) {
-                Some(picture) => Ready::picture(picture),
-                None => Ready::file(&got.bytes, &got.mime),
-            });
+            let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
             if tx.send((name.clone(), ready)).is_err() {
                 return;
             }
@@ -209,7 +246,56 @@ impl Work {
 pub(crate) struct Files {
     /// Where the page's links start from.
     pub base: Url,
-    scripts: HashMap<String, String>,
+    pub scripts: Scripts,
+}
+
+/// The page's script files, on their way.
+pub(crate) struct Scripts {
+    asked: Vec<String>,
+    coming: Receiver<(usize, String)>,
+}
+
+impl Scripts {
+    /// Those that came, by the `src` they are named with, once all did.
+    pub fn wait(self) -> HashMap<String, String> {
+        let came = self.coming.into_iter();
+        came.map(|(i, text)| (self.asked[i].clone(), text))
+            .collect()
+    }
+
+    /// Starts to fetch them. Each is read by the script engine right where it
+    /// arrives, while the page goes on.
+    fn fetch(net: &Fetcher, scripts: Vec<(String, Url)>) -> Scripts {
+        let (asked, from): (Vec<String>, Vec<Url>) = scripts.into_iter().unzip();
+        let (tx, coming) = channel();
+        let work = Arc::new((from, AtomicUsize::new(0)));
+        for _ in 0..work.0.len().min(LANES) {
+            let (net, work, tx) = (net.clone(), work.clone(), tx.clone());
+            let lane = move || {
+                while let i = work.1.fetch_add(1, Ordering::Relaxed)
+                    && let Some(url) = work.0.get(i)
+                {
+                    let Some(file) = net.get_as(url, Rank::Script) else {
+                        continue;
+                    };
+                    let source = text(&file.bytes, file.charset.as_deref());
+                    #[cfg(feature = "js")]
+                    let ahead = prism_js::ready::Ahead::new(&source, false);
+                    if tx.send((i, source)).is_err() {
+                        return;
+                    }
+                    #[cfg(feature = "js")]
+                    if let Some(ahead) = ahead {
+                        ahead.read();
+                    }
+                }
+            };
+            let thread = std::thread::Builder::new().name("scripts".into());
+            // The script engine needs room to read deep programs.
+            let _ = thread.stack_size(16 << 20).spawn(lane);
+        }
+        Scripts { asked, coming }
+    }
 }
 
 impl Files {
@@ -220,6 +306,8 @@ impl Files {
         let mut sheets: Vec<(NodeId, Url)> = Vec::new();
         let mut inline: Vec<NodeId> = Vec::new();
         let mut scripts: Vec<(String, Url)> = Vec::new();
+        #[cfg(feature = "js")]
+        let mut own = Vec::new();
         for n in dom.descendants(Dom::ROOT) {
             if dom.kind(n) != NodeKind::Element {
                 continue;
@@ -232,27 +320,31 @@ impl Files {
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
-                "script" if dom.scripting() => {
-                    if let Some(src) = dom.attr(n, "src")
-                        && let Some(url) = resolve(&base, src)
-                    {
-                        scripts.push((src.to_owned(), url));
+                "script" if dom.scripting() && is_classic(dom, n) => {
+                    let src = dom.attr(n, "src");
+                    if let Some(url) = src.and_then(|src| resolve(&base, src)) {
+                        scripts.push((src.unwrap_or("").to_owned(), url));
+                    }
+                    #[cfg(feature = "js")]
+                    if src.is_none() {
+                        own.extend(prism_js::ready::Ahead::new(&dom.text_content(n), false));
                     }
                 }
                 _ => {}
             }
         }
+        #[cfg(feature = "js")]
+        if !own.is_empty() {
+            let read = || own.into_iter().for_each(prism_js::ready::Ahead::read);
+            let thread = std::thread::Builder::new().name("scripts".into());
+            let _ = thread.stack_size(16 << 20).spawn(read);
+        }
         sheets.truncate(MAX_FILES);
         scripts.truncate(MAX_FILES);
-        // Sheets and scripts together, then the sheets those import.
-        let first: Vec<Url> = sheets
-            .iter()
-            .map(|s| &s.1)
-            .chain(scripts.iter().map(|s| &s.1))
-            .cloned()
-            .collect();
-        let mut got = net.get_all(&first);
-        let came = got.split_off(sheets.len());
+        // The scripts come at the same time, but nothing waits for them yet.
+        let scripts = Scripts::fetch(net, scripts);
+        let first: Vec<Url> = sheets.iter().map(|s| s.1.clone()).collect();
+        let got = net.get_all(&first, Rank::Sheet);
         let mut css = Sheets::default();
         for ((_, url), file) in sheets.iter().zip(got) {
             css.add(url, file);
@@ -270,21 +362,28 @@ impl Files {
             let whole = css.with_imports(&own, &base, 0);
             dom.set_loaded(n, &whole);
         }
-        let scripts = scripts
-            .into_iter()
-            .zip(came)
-            .filter_map(|((src, _), file)| {
-                let file = file?;
-                Some((src, text(&file.bytes, file.charset.as_deref())))
-            })
-            .collect();
         Files { base, scripts }
     }
+}
 
-    /// The script at `src`, if it came.
-    pub fn script(&self, src: &str) -> Option<&String> {
-        self.scripts.get(src)
+/// Whether a `<script>` is one that is fetched before the page shows.
+/// Modules fetch theirs themselves, and with what they need.
+fn is_classic(dom: &Dom, n: NodeId) -> bool {
+    let kind = dom.attr(n, "type").unwrap_or("").trim();
+    dom.attr(n, "nomodule").is_none()
+        && crate::JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
+}
+
+/// A style sheet that came from `from`, with what it imports written in
+/// place and every address in it made whole.
+pub(crate) fn sheet(net: &Fetcher, from: &Url, css: &str) -> String {
+    let mut all = Sheets::default();
+    all.0
+        .insert(from.to_string(), (from.clone(), whole_urls(css, from)));
+    if css.contains("@import") {
+        all.fetch_imports(net, from, std::iter::empty());
     }
+    all.whole(from, 0)
 }
 
 /// Where relative links on the page start from: its address, or what its
@@ -345,7 +444,7 @@ impl Sheets {
             if next.is_empty() {
                 return;
             }
-            let files = net.get_all(&next);
+            let files = net.get_all(&next, Rank::Sheet);
             let mut deeper = Vec::new();
             for (url, file) in next.iter().zip(files) {
                 self.add(url, file);
@@ -535,6 +634,19 @@ fn as_html(file: &Resource) -> String {
             escape(m)
         ),
     }
+}
+
+/// A picture file, read for the page.
+pub(crate) fn ready(bytes: &[u8], mime: &str) -> Ready {
+    match decode(bytes) {
+        Some(picture) => Ready::picture(picture),
+        None => Ready::file(bytes, mime),
+    }
+}
+
+/// Any picture file with pixels, for a script.
+pub(crate) fn decode_any(bytes: &[u8]) -> Option<Picture> {
+    prism_image::decode(bytes).or_else(|| decode(bytes))
 }
 
 /// Decodes a JPEG or WebP picture; the other kinds are PRISM's own work.

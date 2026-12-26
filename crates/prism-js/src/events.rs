@@ -42,11 +42,18 @@ pub(crate) struct Timer {
     args: Vec<Value>,
     /// `requestAnimationFrame`: it is given the time.
     frame: bool,
+    /// How many timers set the one that set it.
+    deep: u8,
 }
 
 /// The shortest time an interval may have, as in other browsers, so a page
 /// cannot keep the engine busy with nothing.
 const SHORTEST: f64 = 4.0;
+/// A timer set by one set by one, and so on, this deep, waits that long
+/// too.
+const DEEP: u8 = 5;
+/// How long tasks may run on end before the browser gets a turn.
+const SPELL: std::time::Duration = std::time::Duration::from_millis(6);
 /// The time from one animation frame to the next.
 const FRAME: f64 = 1000.0 / 60.0;
 
@@ -55,8 +62,12 @@ const FRAME: f64 = 1000.0 / 60.0;
 pub(crate) struct Waiting {
     pub listeners: Vec<Listener>,
     pub timers: Vec<Timer>,
+    /// What is to be done as soon as the running script is over.
+    tasks: std::collections::VecDeque<Value>,
     now: f64,
     last_id: u32,
+    /// How deep the running timer is.
+    deep: u8,
 }
 
 impl Waiting {
@@ -67,6 +78,7 @@ impl Waiting {
             .iter()
             .map(|l| l.f)
             .chain(timers.flat_map(|t| std::iter::once(t.f).chain(t.args.iter().copied())))
+            .chain(self.tasks.iter().copied())
     }
 }
 
@@ -109,9 +121,10 @@ impl Engine {
             let Some((i, _)) = due
                 .min_by(|a, b| (a.1.at, a.1.id).partial_cmp(&(b.1.at, b.1.id)).expect("numbers"))
             else {
-                return errors;
+                break;
             };
             let t = &mut self.waiting.timers[i];
+            self.waiting.deep = t.deep;
             let (f, frame, mut args) = (t.f, t.frame, t.args.clone());
             match t.every {
                 Some(every) => t.at = now + every,
@@ -122,18 +135,41 @@ impl Engine {
             if frame {
                 args.push(Value::num(now));
             }
-            let held = self.temp.len();
-            self.temp.push(f);
-            self.temp.extend(&args);
-            let done = self.call_value(f, self.global, &args);
-            self.temp.truncate(held);
-            errors.extend(self.finish(done).err());
+            errors.extend(self.do_task(f, &args));
         }
+        self.waiting.deep = 0;
+        let start = std::time::Instant::now();
+        while start.elapsed() < SPELL
+            && let Some(f) = self.waiting.tasks.pop_front()
+        {
+            errors.extend(self.do_task(f, &[]));
+        }
+        errors
+    }
+
+    fn do_task(&mut self, f: Value, args: &[Value]) -> Option<JsError> {
+        let held = self.temp.len();
+        self.temp.push(f);
+        self.temp.extend(args);
+        let done = self.call_value(f, self.global, args);
+        self.temp.truncate(held);
+        let error = match done {
+            Err(e) if self.window.open => {
+                self.complain(e);
+                None
+            }
+            done => self.finish(done).err(),
+        };
+        self.end_turn();
+        error
     }
 
     /// When the next timer is due, on the clock of
     /// [`Engine::run_timers`].
     pub fn next_timer(&self) -> Option<f64> {
+        if !self.waiting.tasks.is_empty() {
+            return Some(self.waiting.now);
+        }
         self.waiting.timers.iter().map(|t| t.at).reduce(f64::min)
     }
 
@@ -329,8 +365,8 @@ impl Engine {
     }
 
     /// Runs `source` inside the running page, giving its value.
-    fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
-        let read = crate::parser::parse(source).and_then(|ast| {
+    pub(crate) fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
+        let read = crate::ready::script(source).and_then(|ast| {
             let first = self.funcs.len() as u32;
             crate::compiler::compile(&mut self.heap, &ast, first)
         });
@@ -472,11 +508,18 @@ fn wait(vm: &mut Engine, a: &[Value], repeat: bool) -> Got {
         return Err(vm.error(ErrKind::Type, "a timer needs a function"));
     }
     let wait = vm.to_number(arg(a, 1))?;
-    let wait = if wait.is_finite() { wait.max(0.0) } else { 0.0 };
+    let least = if vm.waiting.deep >= DEEP { SHORTEST } else { 0.0 };
+    let wait = if wait.is_finite() { wait.max(least) } else { least };
     let every = repeat.then_some(wait.max(SHORTEST));
     let args = a.get(2..).unwrap_or(&[]).to_vec();
     let at = vm.waiting.now + every.unwrap_or(wait);
     Ok(vm.waiting.add(at, every, f, args, false))
+}
+
+/// For the library: `N.soon(f)` does it as soon as this script is over.
+pub(crate) fn soon(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    vm.waiting.tasks.push_back(arg(a, 0));
+    Ok(Value::UNDEFINED)
 }
 
 pub(crate) fn set_timeout(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
@@ -515,7 +558,8 @@ impl Waiting {
     ) -> Value {
         self.last_id += 1;
         let id = self.last_id;
-        self.timers.push(Timer { id, at, every, f, args, frame });
+        let deep = self.deep.saturating_add(1);
+        self.timers.push(Timer { id, at, every, f, args, frame, deep });
         Value::num(id.into())
     }
 }

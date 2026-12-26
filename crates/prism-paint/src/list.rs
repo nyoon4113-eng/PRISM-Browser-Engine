@@ -155,6 +155,11 @@ pub struct Placed {
     pub repeat: [bool; 2],
 }
 
+/// The name of a canvas's picture among the page's [`Pictures`].
+pub fn canvas_name(node: prism_dom::NodeId) -> String {
+    format!("canvas:{}", node.index())
+}
+
 impl DisplayList {
     /// Builds the display list of a laid-out page.
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
@@ -800,7 +805,8 @@ impl Builder<'_> {
             return;
         };
         let img = self.dom.name(node) == "img";
-        if !img && !self.dom.name(node).eq_ignore_ascii_case("svg") {
+        let canvas = self.dom.name(node) == "canvas";
+        if !img && !canvas && !self.dom.name(node).eq_ignore_ascii_case("svg") {
             return;
         }
         let o = &self.page.out[b as usize];
@@ -812,6 +818,14 @@ impl Builder<'_> {
             rect[3] - p[0] - p[2] - e[0] - e[2],
         ];
         let css = &d.style.css;
+        if canvas {
+            let name = canvas_name(node);
+            // One nothing was drawn on is clear.
+            if self.pictures.knows(&name) {
+                self.pictures.image(&name, css, content, group, out);
+            }
+            return;
+        }
         if img {
             if let Some(url) = image_source(self.dom, node, self.page.viewport) {
                 self.pictures.image(&url, css, content, group, out);

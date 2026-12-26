@@ -29,12 +29,19 @@
 //! page or the window's size. A script that reads layout a thousand times
 //! from a page it has not changed pays for one pass.
 
+#[cfg(feature = "js")]
+mod canvas;
 #[cfg(feature = "net")]
 mod form;
 #[cfg(feature = "js")]
 mod glow;
 #[cfg(feature = "net")]
 mod load;
+mod more;
+#[cfg(feature = "net")]
+mod web;
+#[cfg(all(feature = "js", feature = "net"))]
+mod worker;
 
 #[cfg(feature = "net")]
 pub use form::{Field, Press};
@@ -42,6 +49,9 @@ pub use form::{Field, Press};
 pub use glow::glow;
 #[cfg(feature = "net")]
 pub use load::Coming;
+pub use more::Want;
+#[cfg(feature = "net")]
+pub use web::Waker;
 
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId, NodeKind};
@@ -55,12 +65,6 @@ use std::sync::Arc;
 pub trait Script {
     /// Runs one script. A script that fails gives its error as text.
     fn run(&mut self, source: &str) -> Result<(), String>;
-
-    /// Whether this engine has the parts of JavaScript `source` is written
-    /// in.
-    fn knows(&self, _source: &str) -> bool {
-        true
-    }
 
     /// Something happened on the page. Returns whether the usual thing may
     /// follow. An engine without events lets everything through.
@@ -80,6 +84,28 @@ pub trait Script {
     /// The page has come this far: `interactive` once it is read, and
     /// `complete` once everything it needs is here.
     fn ready(&mut self, _state: &'static str) {}
+
+    /// Runs the script of the `<script>` element `node`: a classic one or
+    /// a module.
+    fn run_element(&mut self, _node: u32, source: &str) -> Result<(), String> {
+        self.run(source)
+    }
+
+    /// The answer to a request of the page's scripts came.
+    fn arrived(&mut self, _id: u32, _about: &str, _body: Vec<u8>) {}
+
+    /// Something came from a socket or a worker of the page (`what`) with
+    /// this number.
+    fn heard(&mut self, _what: &str, _id: u32, _text: &str, _body: Vec<u8>) {}
+
+    /// Tells the engine of something by name, with a number, for a number:
+    /// `modules` asks how many of the page's modules have not run yet,
+    /// `look` says the page was laid out again, `pictures` that some came,
+    /// `noscript` that the script of an element did not, and `step` that
+    /// the person goes so many steps back or on: 1 if that is in this page.
+    fn tell(&mut self, _what: &str, _n: f64) -> Option<f64> {
+        None
+    }
 }
 
 /// Something that happened, for the page's listeners.
@@ -94,6 +120,8 @@ pub struct Event {
     pub bubbles: bool,
     /// Where the mouse was in the window, in CSS pixels.
     pub mouse: Option<[f32; 2]>,
+    /// More about it: the inside of an object in JSON.
+    pub more: Option<String>,
 }
 
 impl Event {
@@ -103,6 +131,7 @@ impl Event {
             node,
             bubbles,
             mouse: None,
+            more: None,
         }
     }
 }
@@ -123,6 +152,13 @@ pub struct Parts {
     pub script: Option<ScriptMaker>,
 }
 
+/// What a page's scripts still wait for.
+struct Pending {
+    /// Its script files.
+    #[cfg(feature = "net")]
+    coming: Option<load::Scripts>,
+}
+
 /// One open page, and the stages that turn it into a display list.
 pub struct Engine {
     doc: Rc<RefCell<Doc>>,
@@ -131,6 +167,32 @@ pub struct Engine {
     make_script: Option<ScriptMaker>,
     script: Option<Box<dyn Script>>,
     opened: bool,
+    /// The page's scripts have not all run: it is not said to be read yet.
+    reading: bool,
+    /// The clock of [`Engine::tick`], and when the page was read on it.
+    now: f64,
+    read_at: f64,
+    /// What the mouse is over.
+    over: Option<NodeId>,
+    /// The page is here and its scripts have not run yet.
+    pending: Option<Pending>,
+    /// What to open if the page's scripts leave it empty.
+    #[cfg(feature = "net")]
+    again: Option<(String, prism_net::Fetcher, prism_net::Url)>,
+    /// The form to send with the address given last.
+    #[cfg(feature = "net")]
+    form: Option<prism_net::Form>,
+    #[cfg(feature = "net")]
+    waker: Option<Waker>,
+}
+
+/// The keys held down while another is pressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Held {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
 }
 
 /// The page and the stages' state, shared with the page's [`Window`].
@@ -148,6 +210,15 @@ struct Doc {
     console: Vec<String>,
     /// The pictures fetched for the page.
     pictures: Pictures,
+    around: more::Around,
+    /// What the page's scripts fetch.
+    #[cfg(feature = "net")]
+    web: Option<web::Web>,
+    /// What scripts drew.
+    #[cfg(feature = "js")]
+    canvases: canvas::Canvases,
+    /// It was laid out anew since the scripts were last told.
+    looked: bool,
     /// The page's address, and where its links start from.
     #[cfg(feature = "net")]
     url: Option<prism_net::Url>,
@@ -181,6 +252,17 @@ impl Doc {
                 .layout
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
+            self.looked = false;
+        }
+    }
+
+    /// Gives what was drawn on the page's canvases to the page.
+    #[cfg(feature = "js")]
+    fn hang_canvases(&mut self) {
+        for id in std::mem::take(&mut self.canvases.drawn) {
+            if let (Some(n), Some(p)) = (self.dom.node_at(id), self.canvases.picture(id)) {
+                self.pictures.draw(&prism_paint::canvas_name(n), p);
+            }
         }
     }
 
@@ -223,6 +305,12 @@ impl Engine {
             styled_for: None,
             console: Vec::new(),
             pictures: Pictures::default(),
+            around: more::Around::default(),
+            #[cfg(feature = "net")]
+            web: None,
+            looked: true,
+            #[cfg(feature = "js")]
+            canvases: canvas::Canvases::new(parts.shaper.clone()),
             #[cfg(feature = "net")]
             url: None,
             #[cfg(feature = "net")]
@@ -235,7 +323,27 @@ impl Engine {
             make_script: parts.script,
             script: None,
             opened: false,
+            reading: false,
+            now: 0.0,
+            read_at: 0.0,
+            over: None,
+            pending: None,
+            #[cfg(feature = "net")]
+            again: None,
+            #[cfg(feature = "net")]
+            form: None,
+            #[cfg(feature = "net")]
+            waker: None,
         }
+    }
+
+    /// Says what to call, from any thread, when something came for a page's
+    /// scripts and [`Engine::tick`] has work. Without it, [`Engine::next_tick`]
+    /// asks to look every few milliseconds while something may come. It
+    /// holds for pages opened from now on.
+    #[cfg(feature = "net")]
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 
     /// Opens a page: reads its HTML, then runs its inline scripts in
@@ -243,20 +351,41 @@ impl Engine {
     /// their errors to the console and the rest still run.
     pub fn load(&mut self, html: &str) {
         self.start(html, None);
+        self.finish();
     }
 
     /// Opens a page that came from `from`, if it has an address, fetching
     /// what it needs to show.
     fn start(&mut self, html: &str, from: Option<From>) {
         #[cfg(feature = "net")]
-        let again = from.clone();
+        {
+            let again = from.as_ref().filter(|_| self.make_script.is_some());
+            self.again = again.map(|(net, url)| (html.to_owned(), (*net).clone(), url.clone()));
+        }
         self.start_with(html, from, true);
-        // A page that waits for scripts PRISM does not run (modules, or ones
-        // other scripts add) shows nothing at all. What it has for browsers
-        // without JavaScript is better than that.
+    }
+
+    /// Runs the scripts of the page that was started.
+    pub fn finish(&mut self) {
+        self.run_scripts();
         #[cfg(feature = "net")]
-        if again.is_some() && self.script.is_some() && self.is_empty() {
-            self.start_with(html, again, false);
+        self.open_plain(false);
+    }
+
+    /// A page whose scripts are done and left it with nothing on it at all
+    /// is opened as in a browser with JavaScript off: what it has for those
+    /// is better than that. `wait` is for scripts that may still be busy.
+    #[cfg(feature = "net")]
+    fn open_plain(&mut self, waited: bool) {
+        let busy = self.reading || self.doc.borrow().web.as_ref().is_some_and(|w| w.is_live());
+        let timers = self.script.as_ref().and_then(|s| s.next_tick()).is_some();
+        if self.again.is_none() || busy || (timers && !waited) {
+            return;
+        }
+        let (html, net, url) = self.again.take().expect("just seen");
+        if self.is_empty() {
+            self.start_with(&html, Some((&net, url)), false);
+            self.run_scripts();
         }
     }
 
@@ -269,28 +398,12 @@ impl Engine {
 
     /// [`Engine::start`], with the page's scripts or without.
     fn start_with(&mut self, html: &str, from: Option<From>, run: bool) {
-        let window = Window(self.doc.clone());
-        let mut script = self
-            .make_script
-            .as_ref()
-            .filter(|_| run)
-            .map(|make| make(window));
         // Where scripts run, a page's `<noscript>` parts do not show.
-        let mut dom = Dom::from_html_scripting(html, script.is_some());
-        // A page whose scripts are beyond the script engine would be left
-        // half made. It is opened as in a browser with JavaScript off
-        // instead: sites have a version for those. The scripts in the page
-        // itself are asked first, so often nothing is fetched in vain.
-        let beyond = |script: &Option<Box<dyn Script>>, sources: &[String]| {
-            let knows = |s: &dyn Script| sources.iter().all(|source| s.knows(source));
-            script.as_deref().is_some_and(|s| !knows(s))
-        };
-        if from.is_some() && beyond(&script, &scripts(&dom, |_| None)) {
-            script = None;
-            dom = Dom::from_html_scripting(html, false);
-        }
+        #[cfg(not(feature = "net"))]
+        let _ = from;
+        let mut dom = Dom::from_html_scripting(html, run && self.make_script.is_some());
         #[cfg(feature = "net")]
-        let (mut files, url) = match &from {
+        let (files, url) = match &from {
             Some((net, url)) => (
                 Some(load::Files::fetch(&mut dom, net, url)),
                 Some(url.clone()),
@@ -298,25 +411,12 @@ impl Engine {
             None => (None, None),
         };
         #[cfg(feature = "net")]
-        let fetched = |src: &str| files.as_ref()?.script(src).cloned();
-        #[cfg(not(feature = "net"))]
-        let fetched = |_: &str| from.as_ref().map(|never| match *never {});
+        let (base, coming) = files.map(|f| (f.base, f.scripts)).unzip();
         // With no script engine there is no need to look for scripts.
-        #[cfg_attr(not(feature = "net"), expect(unused_mut))]
-        let mut sources = match script {
-            Some(_) => scripts(&dom, fetched),
-            None => Vec::new(),
-        };
-        #[cfg(feature = "net")]
-        if let Some((net, url)) = from
-            && beyond(&script, &sources)
-        {
-            script = None;
-            sources.clear();
-            dom = Dom::from_html_scripting(html, false);
-            files = Some(load::Files::fetch(&mut dom, net, &url));
-        }
+        let scripting = dom.scripting();
         dom.take_changes();
+        // The old page's scripts end before the new page is there.
+        self.script = None;
         {
             let mut doc = self.doc.borrow_mut();
             doc.dom = dom;
@@ -324,46 +424,325 @@ impl Engine {
             doc.page = None;
             doc.styled_for = None;
             doc.pictures = Pictures::default();
+            #[cfg(feature = "js")]
+            doc.canvases.clear();
             doc.console.clear();
+            doc.around.next();
             #[cfg(feature = "net")]
             {
-                doc.base = files.as_ref().map(|f| f.base.clone());
+                doc.around.from = doc.url.take();
+                doc.base = base;
                 doc.url = url;
+                let new = |net: &prism_net::Fetcher| {
+                    web::Web::new(net.clone(), self.waker.clone(), self.shaper.clone())
+                };
+                doc.web = from.map(|(net, _)| new(net));
             }
         }
         self.opened = true;
-        self.script = script;
-        for source in sources {
-            if let Err(e) = self.run_script(&source) {
-                self.doc.borrow_mut().console.push(e);
+        self.reading = false;
+        self.pending = scripting.then(|| Pending {
+            #[cfg(feature = "net")]
+            coming,
+        });
+    }
+
+    fn run_scripts(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        #[cfg(feature = "net")]
+        let files = pending.coming.map(load::Scripts::wait).unwrap_or_default();
+        #[cfg(feature = "net")]
+        let fetched = |src: &str| files.get(src).cloned();
+        #[cfg(not(feature = "net"))]
+        let (Pending {}, fetched) = (pending, |_: &str| None);
+        let sources = scripts(&self.doc.borrow().dom, fetched);
+        let make = self.make_script.as_ref();
+        self.script = make.map(|make| make(Window(self.doc.clone())));
+        for (node, source) in sources {
+            let Some(script) = &mut self.script else {
+                break;
+            };
+            let node = node.index() as u32;
+            match source {
+                Some(source) => {
+                    if let Err(e) = script.run_element(node, &source) {
+                        self.doc.borrow_mut().console.push(e);
+                    }
+                }
+                None => {
+                    script.tell("noscript", node.into());
+                }
             }
         }
+        (self.reading, self.read_at) = (self.script.is_some(), self.now);
+        // Modules run once the whole page is there.
         if let Some(script) = &mut self.script {
             script.ready("interactive");
             let document = Dom::ROOT.index() as u32;
-            script.event(&Event::new("DOMContentLoaded", Some(document), true));
-            script.ready("complete");
-            script.event(&Event::new("load", None, false));
+            script.event(&Event::new("readystatechange", Some(document), false));
+        }
+        self.finish_reading();
+    }
+
+    /// Says that the page was read, once its modules have run too.
+    fn finish_reading(&mut self) {
+        let Some(script) = self.script.as_mut().filter(|_| self.reading) else {
+            return;
+        };
+        // One that never comes does not hold up the page for good.
+        let late = self.now - self.read_at > 15_000.0;
+        if !late && script.tell("modules", 0.0).is_some_and(|n| n > 0.0) {
+            return;
+        }
+        self.reading = false;
+        self.read_at = self.now;
+        let document = Dom::ROOT.index() as u32;
+        let changed = Event::new("readystatechange", Some(document), false);
+        script.event(&Event::new("DOMContentLoaded", Some(document), true));
+        script.ready("complete");
+        script.event(&changed);
+        script.event(&Event::new("load", None, false));
+    }
+
+    /// Runs what the page's scripts wait for: timers that are due, and
+    /// files that came. `now` is the time in milliseconds since the page
+    /// opened.
+    pub fn tick(&mut self, now: f64) {
+        self.now = now;
+        // New answers can come as fast as old ones are read; the rest wait
+        // for the next time.
+        #[cfg(feature = "net")]
+        self.hear_news();
+        if let Some(script) = &mut self.script {
+            script.tick(now);
+        }
+        self.finish_reading();
+        let looked = std::mem::replace(&mut self.doc.borrow_mut().looked, true);
+        if let Some(script) = self.script.as_mut().filter(|_| !looked && !self.reading) {
+            script.tell("look", 0.0);
+        }
+        #[cfg(feature = "net")]
+        if self.again.is_some() && now - self.read_at > 5_000.0 {
+            self.open_plain(true);
         }
     }
 
-    /// Runs the page's timers that are due. `now` is the time in
-    /// milliseconds since the page opened.
-    pub fn tick(&mut self, now: f64) {
-        if let Some(script) = &mut self.script {
-            script.tick(now);
+    /// Hands the scripts what came for them, for a few milliseconds.
+    #[cfg(feature = "net")]
+    fn hear_news(&mut self) {
+        use web::News;
+        if let Some(web) = &self.doc.borrow().web {
+            web.read();
+        }
+        let start = std::time::Instant::now();
+        while let Some(script) = &mut self.script {
+            let mut doc = self.doc.borrow_mut();
+            let late = start.elapsed().as_millis() >= 8;
+            let Some(web) = &mut doc.web else { return };
+            web.more = late;
+            if late {
+                return;
+            }
+            match web.news(None) {
+                None => return,
+                #[cfg(feature = "js")]
+                Some(News::Frame(node, picture)) => doc.canvases.put_picture(node, &picture),
+                Some(News::Print(line)) => doc.console.push(line),
+                Some(News::Answer((id, about, body))) => {
+                    drop(doc);
+                    script.arrived(id, &about, body);
+                }
+                Some(News::Heard {
+                    what,
+                    id,
+                    text,
+                    body,
+                }) => {
+                    drop(doc);
+                    script.heard(what, id, &text, body);
+                }
+                Some(_) => {}
+            }
         }
     }
 
     /// When [`Engine::tick`] has something to do next, on its clock.
     pub fn next_tick(&self) -> Option<f64> {
-        self.script.as_ref()?.next_tick()
+        let script = self.script.as_ref()?;
+        let doc = self.doc.borrow();
+        #[cfg(feature = "net")]
+        let web = doc.web.as_ref();
+        #[cfg(feature = "net")]
+        let (more, waiting) = web.map_or((false, false), |w| (w.is_fresh(), w.is_watched()));
+        #[cfg(not(feature = "net"))]
+        let (more, waiting) = (false, false);
+        let soon = match () {
+            _ if more || (!doc.looked && doc.around.looks) => Some(self.now),
+            // Looking whether something came costs next to nothing.
+            _ if waiting => Some(self.now + 6.0),
+            _ => None,
+        };
+        let next = script.next_tick();
+        soon.into_iter().chain(next).reduce(f64::min)
+    }
+
+    /// What the page's scripts wanted of the browser since the last call.
+    pub fn take_wants(&mut self) -> Vec<Want> {
+        #[cfg(feature = "net")]
+        {
+            // Only the last form that a script sent goes.
+            let sending = std::mem::take(&mut self.doc.borrow_mut().around.sending);
+            if let Some((form, by)) = sending.into_iter().next_back()
+                && let Some(to) = self.form_visit(form, by)
+            {
+                self.doc.borrow_mut().around.wants.push(Want::Go(to.into()));
+            }
+        }
+        std::mem::take(&mut self.doc.borrow_mut().around.wants)
+    }
+
+    /// The page is shown from `y` down now, on a screen with `ratio`
+    /// pixels to one of CSS.
+    pub fn scrolled(&mut self, y: f32, ratio: f32) {
+        let moved = {
+            let around = &mut self.doc.borrow_mut().around;
+            around.ratio = ratio;
+            std::mem::replace(&mut around.scroll, y) != y
+        };
+        if let Some(script) = self.script.as_mut().filter(|_| moved) {
+            script.event(&Event::new("scroll", None, false));
+        }
+    }
+
+    /// The person goes `steps` back (or on, if it is more than 0). Whether
+    /// that was within this page, as its scripts keep it.
+    pub fn step(&mut self, steps: i32) -> bool {
+        let script = self.script.as_mut();
+        script.and_then(|s| s.tell("step", steps.into())) == Some(1.0)
+    }
+
+    /// A key went down in the page, or up again. `key` and `code` are its
+    /// names on the web, like `a` and `KeyA`. Returns whether the usual
+    /// thing may follow.
+    pub fn key(
+        &mut self,
+        down: bool,
+        node: Option<u32>,
+        key: &str,
+        code: &str,
+        held: Held,
+    ) -> bool {
+        let Some(script) = &mut self.script else {
+            return true;
+        };
+        let body = || {
+            let doc = self.doc.borrow();
+            let body = prism_css::select(&doc.dom, "body");
+            body.first().map(|n| n.index() as u32)
+        };
+        let kind = if down { "keydown" } else { "keyup" };
+        let mut event = Event::new(kind, node.or_else(body), true);
+        let number = match key {
+            "Enter" => 13,
+            "Escape" => 27,
+            "Tab" => 9,
+            "Backspace" => 8,
+            "Delete" => 46,
+            " " => 32,
+            "ArrowLeft" => 37,
+            "ArrowUp" => 38,
+            "ArrowRight" => 39,
+            "ArrowDown" => 40,
+            k => match k.as_bytes() {
+                [c] => c.to_ascii_uppercase().into(),
+                _ => 0,
+            },
+        };
+        let plain = |s: &str| s.replace(['"', '\\'], "").replace(char::is_control, "");
+        let quoted = |s: &str| match s {
+            "\"" | "\\" => format!("\"\\{s}\""),
+            s => format!("\"{}\"", plain(s)),
+        };
+        event.more = Some(format!(
+            "\"key\":{},\"code\":{},\"keyCode\":{number},\"ctrlKey\":{},\"shiftKey\":{},\
+             \"altKey\":{},\"metaKey\":{}",
+            quoted(key),
+            quoted(code),
+            held.ctrl,
+            held.shift,
+            held.alt,
+            held.meta
+        ));
+        script.event(&event)
+    }
+
+    /// The mouse moved to this point of the window, over the page scrolled
+    /// down by `scroll`. The page is told what it left and what it is over.
+    pub fn hover(&mut self, x: f32, y: f32, scroll: f32) {
+        if self.script.is_none() {
+            return;
+        }
+        let (node, left, entered) = {
+            let mut doc = self.doc.borrow_mut();
+            doc.lay_out();
+            let hit = doc
+                .page
+                .as_ref()
+                .and_then(|p| p.node_at(x, y + scroll, scroll));
+            let up = |n: Option<NodeId>| {
+                let all = std::iter::successors(n, |&n| doc.dom.parent(n));
+                all.filter(|&n| doc.dom.kind(n) == NodeKind::Element)
+                    .collect::<Vec<_>>()
+            };
+            let (old, new) = (
+                up(self.over.filter(|&n| n.index() < doc.dom.node_count())),
+                up(hit),
+            );
+            let only = |a: &[NodeId], b: &[NodeId]| -> Vec<NodeId> {
+                a.iter().copied().filter(|n| !b.contains(n)).collect()
+            };
+            (new.first().copied(), only(&old, &new), only(&new, &old))
+        };
+        let was = std::mem::replace(&mut self.over, node);
+        let script = self.script.as_mut().expect("just seen");
+        let mut tell = |kind: &'static str, node: NodeId, bubbles, other: Option<NodeId>| {
+            let mut event = Event::new(kind, Some(node.index() as u32), bubbles);
+            event.mouse = Some([x, y]);
+            event.more = other.map(|n| format!("\"relatedTarget\":{}", n.index()));
+            script.event(&event);
+        };
+        if was != node {
+            if let Some(was) = was {
+                tell("pointerout", was, true, node);
+                tell("mouseout", was, true, node);
+                left.iter()
+                    .for_each(|&n| tell("mouseleave", n, false, node));
+            }
+            if let Some(node) = node {
+                tell("pointerover", node, true, was);
+                tell("mouseover", node, true, was);
+                entered
+                    .iter()
+                    .rev()
+                    .for_each(|&n| tell("mouseenter", n, false, was));
+            }
+        }
+        if let Some(node) = node {
+            tell("pointermove", node, true, None);
+            tell("mousemove", node, true, None);
+        }
     }
 
     /// Whether the page or the window changed since the last frame.
     pub fn changed(&self) -> bool {
         let doc = self.doc.borrow();
-        doc.page.is_none() || doc.dom.changed()
+        #[cfg(feature = "js")]
+        if !doc.canvases.drawn.is_empty() {
+            return true;
+        }
+        doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
     }
 
     /// The mouse was clicked at this point of the page, in CSS pixels from
@@ -382,7 +761,8 @@ impl Engine {
                 .find(|&n| doc.dom.kind(n) == NodeKind::Element)?
         };
         if let Some(script) = &mut self.script {
-            for kind in ["mousedown", "mouseup", "click"] {
+            let kinds = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+            for kind in kinds {
                 let mut event = Event::new(kind, Some(node.index() as u32), true);
                 event.mouse = Some([x, y - scroll]);
                 if !script.event(&event) && kind == "click" {
@@ -390,6 +770,19 @@ impl Engine {
                 }
             }
         }
+        #[cfg(feature = "net")]
+        {
+            self.form = None;
+        }
+        // A press on a label is one on what it is for.
+        #[cfg(feature = "net")]
+        let node = {
+            let dom = &self.doc.borrow().dom;
+            let mut up = std::iter::successors(Some(node), |&n| dom.parent(n));
+            let label = up.find(|&n| matches!(dom.name(n), "a" | "button" | "label"));
+            let label = label.filter(|&n| dom.name(n) == "label");
+            label.and_then(|l| form::labeled(dom, l)).unwrap_or(node)
+        };
         // A button sends the form it is in.
         #[cfg(feature = "net")]
         {
@@ -422,9 +815,13 @@ impl Engine {
                     return None;
                 }
                 "input" if dom.attr(n, "disabled").is_none() => {
-                    let kind = dom.attr(n, "type").unwrap_or("");
+                    let kind = dom.attr(n, "type").unwrap_or("").to_owned();
                     if kind.eq_ignore_ascii_case("checkbox") {
                         toggle(dom, n, "checked");
+                    }
+                    #[cfg(feature = "net")]
+                    if kind.eq_ignore_ascii_case("radio") {
+                        form::pick(dom, n);
                     }
                     return None;
                 }
@@ -480,6 +877,14 @@ impl Engine {
         out
     }
 
+    /// Where `words` show on the page: see [`Page::find`].
+    pub fn find(&mut self, words: &str, most: usize) -> Vec<Vec<[f32; 4]>> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let page = doc.page.as_ref();
+        page.map_or(Vec::new(), |p| p.find(words, most))
+    }
+
     /// Runs a script on the open page, with the globals its earlier
     /// scripts left. Does nothing when no script engine is plugged in.
     pub fn run_script(&mut self, source: &str) -> Result<(), String> {
@@ -505,6 +910,8 @@ impl Engine {
     pub fn frame(&mut self) -> DisplayList {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
+        #[cfg(feature = "js")]
+        doc.hang_canvases();
         let Doc {
             dom,
             page,
@@ -529,31 +936,46 @@ type From<'a> = (&'a prism_net::Fetcher, prism_net::Url);
 #[cfg(not(feature = "net"))]
 type From<'a> = std::convert::Infallible;
 
-/// The text of every `<script>` that holds JavaScript, in document order.
-/// `fetched` gives the text of those with a `src`; one that did not come
-/// is left out.
-fn scripts(dom: &Dom, fetched: impl Fn(&str) -> Option<String>) -> Vec<String> {
+/// The page's scripts in order, each with its element; `None` for one whose
+/// file did not come. Modules fetch theirs themselves.
+fn scripts(dom: &Dom, fetched: impl Fn(&str) -> Option<String>) -> Vec<(NodeId, Option<String>)> {
     let javascript = |n| {
         let kind = dom.attr(n, "type").unwrap_or("").trim();
         JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
     };
-    dom.descendants(Dom::ROOT)
-        .filter(|&n| dom.kind(n) == NodeKind::Element && dom.name(n) == "script")
-        .filter(|&n| javascript(n))
-        .filter_map(|n| match dom.attr(n, "src") {
-            Some(src) => fetched(src),
-            None => Some(dom.text_content(n)),
-        })
-        .collect()
+    let is = |n, kind: &str| {
+        let own = dom.attr(n, "type").unwrap_or("").trim();
+        own.eq_ignore_ascii_case(kind)
+    };
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for n in dom.descendants(Dom::ROOT) {
+        if dom.kind(n) != NodeKind::Element || dom.name(n) != "script" {
+            continue;
+        }
+        if is(n, "importmap") {
+            first.push((n, Some(dom.text_content(n))));
+        } else if is(n, "module") {
+            rest.push((n, Some(dom.text_content(n))));
+        } else if javascript(n) && dom.attr(n, "nomodule").is_none() {
+            let source = match dom.attr(n, "src") {
+                Some(src) => fetched(src),
+                None => Some(dom.text_content(n)),
+            };
+            first.push((n, source));
+        }
+    }
+    first.extend(rest);
+    first
 }
 
-/// The `type`s that mark a classic script. Modules are not run yet.
+/// The `type`s that mark a classic script.
 const JS_TYPES: &[&str] = &[
     "",
     "text/javascript",
     "application/javascript",
     "text/ecmascript",
     "application/ecmascript",
+    "application/x-javascript",
 ];
 
 /// What a script engine sees of its page, and all it may ask of it. Nodes
