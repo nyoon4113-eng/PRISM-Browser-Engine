@@ -1,0 +1,13 @@
+[package]
+name = "prism-webgl"
+description = "WebGL's calls, on the graphics card: through ANGLE on Windows, which turns them into Direct3D, and through the system's OpenGL ES elsewhere."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+mozangle = { version = "0.7", features = ["egl"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libloading = "0.9"

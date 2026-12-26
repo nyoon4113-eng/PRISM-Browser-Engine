@@ -65,7 +65,7 @@ mod wasm;
 
 pub use engine::{Abort, Engine, Options};
 pub use feedback::SlotFeedback;
-pub use host::{Answer, Ask, BufferHost, DOCUMENT, Host, Layout, NodeId, Rect, StdHost, Step};
+pub use host::{Answer, Ask, BufferHost, DOCUMENT, Given, Host, Layout, NodeId, Rect, StdHost, Step};
 pub use lexer::SyntaxError;
 pub use trail::{TrailFile, TrailLevel};
 pub use value::Value;

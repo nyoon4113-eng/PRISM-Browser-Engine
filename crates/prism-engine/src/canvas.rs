@@ -30,6 +30,9 @@ pub(crate) struct Canvases {
     pub drawn: HashSet<u32>,
     /// Canvases without an element that show on one: by that element.
     shows: HashMap<u32, u32>,
+    /// Those that are drawn on with WebGL.
+    #[cfg(feature = "webgl")]
+    glasses: HashMap<u32, crate::glass::Glass>,
     inks: Inks,
 }
 
@@ -290,6 +293,8 @@ impl Canvases {
             secret: HashSet::new(),
             drawn: HashSet::new(),
             shows: HashMap::new(),
+            #[cfg(feature = "webgl")]
+            glasses: HashMap::new(),
             inks: Inks {
                 shaper,
                 ready: HashMap::new(),
@@ -304,6 +309,8 @@ impl Canvases {
         self.secret.clear();
         self.drawn.clear();
         self.shows.clear();
+        #[cfg(feature = "webgl")]
+        self.glasses.clear();
         self.inks.ready.clear();
     }
 
@@ -347,15 +354,156 @@ impl Canvases {
         }
     }
 
-    /// The picture a canvas shows now.
-    pub fn picture(&self, id: u32) -> Option<Picture> {
-        let canvas = self.all.get(self.shows.get(&id).unwrap_or(&id))?;
+    /// The picture a canvas shows from now on.
+    pub fn picture(&mut self, id: u32) -> Option<Picture> {
+        let id = *self.shows.get(&id).unwrap_or(&id);
+        #[cfg(feature = "webgl")]
+        if let Some(glass) = self.glasses.get_mut(&id) {
+            glass.presented();
+        }
+        self.look(id)
+    }
+
+    /// The picture on a canvas.
+    fn look(&mut self, id: u32) -> Option<Picture> {
+        #[cfg(feature = "webgl")]
+        if let Some(glass) = self.glasses.get_mut(&id) {
+            return glass.picture().cloned();
+        }
+        let canvas = self.all.get(&id)?;
         let [width, height] = canvas.size();
         Some(Picture {
             width,
             height,
             pixels: canvas.plain(),
         })
+    }
+
+    /// A call of WebGL on a canvas. A picture it may not read gives the text
+    /// `secret`.
+    #[cfg(feature = "webgl")]
+    pub fn gl(
+        &mut self,
+        id: u32,
+        op: u32,
+        n: &[f64],
+        text: &str,
+        data: &[u8],
+        album: Option<Album>,
+    ) -> prism_js::Given {
+        use prism_js::Given;
+        if op == crate::glass::PICTURE {
+            let went = self.texture(id, n, text, data, album);
+            return match went {
+                Some(false) => Given::Text("secret".into()),
+                _ => Given::Nothing,
+            };
+        }
+        let Some(glass) = self.glasses.get_mut(&id) else {
+            return Given::Nothing;
+        };
+        let was = glass.is_fresh();
+        let given = glass.call(op, n, text, data);
+        if !was && glass.is_fresh() {
+            self.changed(id);
+        }
+        given
+    }
+
+    /// Puts a picture in a texture. `n`: whether it is the whole texture;
+    /// 1 if the picture is ready as it is, 2 if its colors are multiplied by
+    /// the alpha besides; what kind of picture it is and its number, as for
+    /// drawing; how large it is, if it comes as `data`; and the numbers of
+    /// `texImage`. `false` if the page may not read it.
+    #[cfg(feature = "webgl")]
+    fn texture(
+        &mut self,
+        id: u32,
+        n: &[f64],
+        name: &str,
+        data: &[u8],
+        album: Option<Album>,
+    ) -> Option<bool> {
+        let (&[whole, ready, kind, from, w, h], rest) = n.split_first_chunk()?;
+        let (from, whole) = (from as u32, whole != 0.0);
+        let mut size = [w as u32, h as u32];
+        let held: Arc<Picture>;
+        let plain: Vec<u8>;
+        let bytes = if !data.is_empty() {
+            data
+        } else if kind != 0.0 {
+            if self.secret.contains(&from) {
+                return Some(false);
+            }
+            self.settle(from);
+            let canvas = self.all.get(&from)?;
+            size = canvas.size();
+            if ready == 2.0 {
+                canvas.pixels().data()
+            } else {
+                plain = canvas.plain();
+                &plain
+            }
+        } else {
+            let album = album?;
+            if !(album.own)(name) {
+                return Some(false);
+            }
+            if let Some(p) = album.pictures.raster(name) {
+                held = p;
+                size = [held.width, held.height];
+                &held.pixels
+            } else {
+                let mut around = Around {
+                    all: &self.all,
+                    secret: &self.secret,
+                    inks: &mut self.inks,
+                    album: Some(album),
+                    saw_secret: false,
+                };
+                let p = around.picture(0, 0, name)?;
+                size = [p.width(), p.height()];
+                plain = prism_canvas::plain(p.data());
+                &plain
+            }
+        };
+        let glass = self.glasses.get_mut(&id)?;
+        glass.gl.picture(whole, rest, ready != 0.0, size, bytes);
+        Some(true)
+    }
+
+    /// What WebGL drew on a canvas goes where other canvases find it.
+    #[cfg(feature = "webgl")]
+    fn settle(&mut self, id: u32) {
+        if let Some(glass) = self.glasses.get_mut(&id) {
+            glass.settle(self.all.entry(id).or_insert_with(|| Canvas::new(1, 1)));
+        }
+    }
+
+    /// What `lib/page/webgl.js` asks: `None` if there is no such thing here.
+    #[cfg(feature = "webgl")]
+    fn glass(&mut self, what: &str, id: u32, n: &[u32]) -> Option<String> {
+        match (what, n) {
+            ("glnames", _) => return Some(crate::glass::names()),
+            ("gl", &[w, h, wishes]) => {
+                if self.glasses.len() >= crate::glass::MOST {
+                    return Some("full".into());
+                }
+                let glass = crate::glass::Glass::new([w, h], wishes)?;
+                self.glasses.insert(id, glass);
+                self.changed(id);
+            }
+            ("glsize", &[w, h]) => {
+                self.glasses.get_mut(&id)?.gl.resize([w, h])?;
+                self.changed(id);
+            }
+            ("glsettle", _) => self.settle(id),
+            ("glfree", _) => {
+                self.glasses.remove(&id);
+            }
+            _ => return None,
+        }
+        Some(String::new())
     }
 
     /// Puts a whole picture on a canvas.
@@ -410,6 +558,11 @@ impl Canvases {
         let mut words = text.split(' ');
         let id: u32 = words.next()?.parse().ok()?;
         let none = || Some((String::new(), Vec::new()));
+        #[cfg(feature = "webgl")]
+        if what.starts_with("gl") {
+            let n: Vec<u32> = words.filter_map(|w| w.parse().ok()).collect();
+            return self.glass(what, id, &n).map(|text| (text, Vec::new()));
+        }
         match what {
             "hit" => {
                 let mut n = words.map(|w| w.parse::<f32>().unwrap_or(f32::NAN));
@@ -448,7 +601,7 @@ impl Canvases {
                 if self.secret.contains(&id) {
                     return None;
                 }
-                let png = png(&self.picture(id)?)?;
+                let png = png(&self.look(id)?)?;
                 Some(match what {
                     "encode" => ("image/png".into(), png),
                     _ => (
@@ -469,6 +622,8 @@ impl Canvases {
             }
             "free" => {
                 self.all.remove(&id);
+                #[cfg(feature = "webgl")]
+                self.glasses.remove(&id);
                 self.inks.ready.remove(&format!("canvas:{id}"));
                 none()
             }

@@ -13,7 +13,7 @@
 use crate::builtins::{NATIVES, arg, native_id};
 use crate::engine::{Engine, ErrKind, Throw};
 use crate::heap::*;
-use crate::host::{Answer, Ask, DOCUMENT, LAYOUT_PROPS, NodeId, Step};
+use crate::host::{Answer, Ask, DOCUMENT, Given, LAYOUT_PROPS, NodeId, Step};
 use crate::node::{ROWS, View};
 use crate::value::Value;
 use std::collections::HashMap;
@@ -30,6 +30,7 @@ const LIBRARY: &str = concat!(
     include_str!("lib/page/net.js"),
     include_str!("lib/page/shared.js"),
     include_str!("lib/page/canvas.js"),
+    include_str!("lib/page/webgl.js"),
     include_str!("lib/page/canvas-page.js"),
     include_str!("lib/page/connect.js"),
     include_str!("lib/page/data.js"),
@@ -45,6 +46,7 @@ const WORKER: &str = concat!(
     include_str!("lib/page/net.js"),
     include_str!("lib/page/shared.js"),
     include_str!("lib/page/canvas.js"),
+    include_str!("lib/page/webgl.js"),
     include_str!("lib/page/connect.js"),
     include_str!("lib/page/data.js"),
     include_str!("lib/page/wasm.js"),
@@ -524,6 +526,63 @@ pub(crate) fn draw(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     vm.spend(ops.len())?;
     vm.host.draw(id, &ops, &texts);
     Ok(Value::UNDEFINED)
+}
+
+/// `N.gl(canvas, call, ...)`: a call of WebGL. What it is given may come in
+/// any order: numbers, a text, and bytes: a buffer, a view, or a list of
+/// numbers, which goes as fractions of four bytes.
+pub(crate) fn gl(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    let (id, op) = (vm.to_number(arg(a, 0))?, vm.to_number(arg(a, 1))?);
+    let mut n = [0.0; 24];
+    let mut count = 0;
+    let (mut text, mut data, mut long) = (String::new(), None, Vec::new());
+    for &v in a.iter().skip(2) {
+        let number = if v.is_num() {
+            v.as_num()
+        } else if v.is_str() {
+            text = vm.to_rust_string(v)?;
+            continue;
+        } else if let Some(i) = v.as_obj() {
+            match &vm.heap.obj(i).kind {
+                Kind::View(view) => {
+                    let len = vm.view_len(view) * view.item.size();
+                    data = Some((view.buffer, view.offset, len));
+                }
+                Kind::Bytes(b) => data = Some((v, 0, b.len())),
+                Kind::Array(items) => {
+                    for v in items.clone() {
+                        let n = vm.to_number(v)? as f32;
+                        long.extend(n.to_le_bytes());
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        } else {
+            f64::from(u8::from(v == Value::TRUE))
+        };
+        if count < n.len() {
+            n[count] = number;
+            count += 1;
+        }
+    }
+    let bytes = match data {
+        Some((buffer, from, len)) => match buffer.as_obj().map(|i| &vm.heap.obj(i).kind) {
+            Some(Kind::Bytes(b)) => b.get(from..from + len).unwrap_or(&[]),
+            _ => &[],
+        },
+        None => &long[..],
+    };
+    let spent = bytes.len() / 64;
+    let given = vm.host.gl(id as u32, op as u32, &n[..count], &text, bytes);
+    vm.spend(spent)?;
+    Ok(match given {
+        Given::Nothing => Value::UNDEFINED,
+        Given::Number(n) => Value::num(n),
+        Given::Numbers(all) => vm.new_array(all.into_iter().map(Value::num).collect()),
+        Given::Text(s) => vm.str_value(&s),
+        Given::Bytes(b) => vm.new_bytes(b),
+    })
 }
 
 /// `N.id(node)` and `N.node(id)`

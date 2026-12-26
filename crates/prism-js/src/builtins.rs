@@ -255,6 +255,7 @@ natives! {
     Lib "wasmCalled" 0 wasm::called;
     Lib "detach" 1 bytes::detach;
     Lib "draw" 3 page::draw;
+    Lib "gl" 2 page::gl;
     Lib "pack" 1 pack::pack;
     Lib "unpack" 1 pack::unpack;
     Lib "toKey" 1 pack::to_key;

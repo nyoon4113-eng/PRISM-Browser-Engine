@@ -39,7 +39,7 @@ let free2D = 0x80000000; const nextCanvas = () => free2D++;
 const paper = (o) => o[KEEP]?.paper;
 /* `[kind, number, name]` of a picture to draw, and its size. */
 const source = (v) => {
-  const c = isObj(v) ? paper(v) : null; if (c) { if (c.ctx) flush(c.ctx); if (!c.w || !c.h) { if (v instanceof ImageBitmap) no("InvalidStateError", "The image source is detached."); no("InvalidStateError", "The image argument is a canvas element with a width or height of 0."); } return { id: [1, c.id, ""], w: c.w, h: c.h }; }
+  const c = isObj(v) ? paper(v) : null; if (c) { if (c.ctx) flush(c.ctx); if (c.gl) N.work("glsettle", text(c.id)); if (!c.w || !c.h) { if (v instanceof ImageBitmap) no("InvalidStateError", "The image source is detached."); no("InvalidStateError", "The image argument is a canvas element with a width or height of 0."); } return { id: [1, c.id, ""], w: c.w, h: c.h }; }
   if (N.isNode(v) && v.localName === "canvas") { const p = paperOf(v); return source(p.el); }
   if (N.isNode(v) && /^(img|image)$/.test(v.localName)) { const name = N.ask("source", v); if (!v.complete || !name) return null; const w = v.naturalWidth, h = v.naturalHeight; if (!w) no("InvalidStateError", "The HTMLImageElement provided is in the 'broken' state."); return { id: [0, 0, name], w, h }; }
   if (N.isNode(v) && v.localName === "video") return null; fail("The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'");
@@ -125,18 +125,18 @@ def(CanvasContext.prototype, pathCalls((o, l) => { const k = o[CTX], p = k.ops; 
   for (const n of ["letterSpacing", "wordSpacing", "fontKerning", "fontStretch", "fontVariantCaps", "textRendering"]) prop(n, text);
 }
 const restart = (k) => { k.ops = [2, k.p.w, k.p.h]; k.texts = []; k.stack = []; k.s = { ...FRESH, dash: [] }; k.m = [1, 0, 0, 1, 0, 0]; waiting.delete(k); dirty(k); };
-const context2D = (el, p, kind) => {
-  kind = text(kind).toLowerCase(); if (kind === "bitmaprenderer") return (p.bits ??= { canvas: el, transferFromImageBitmap(b) { const s = b && paper(b); resize(p, s?.w ?? p.w, s?.h ?? p.h); if (s) { context2D(el, p, "2d").drawImage(b, 0, 0); b.close(); } } });
-  if (kind !== "2d") return null; if (!p.ctx) { const c = new CanvasContext(OWN, el, p); p.context = c; p.ctx = c[CTX]; restart(p.ctx); } return p.context;
+const context2D = (el, p, kind, o) => {
+  kind = text(kind).toLowerCase(); if (/^(experimental-)?webgl2?$/.test(kind)) return contextGL(el, p, kind, o); if (kind === "bitmaprenderer") return (p.bits ??= { canvas: el, transferFromImageBitmap(b) { const s = b && paper(b); resize(p, s?.w ?? p.w, s?.h ?? p.h); if (s) { context2D(el, p, "2d").drawImage(b, 0, 0); b.close(); } } });
+  if (kind !== "2d" || p.glass) return null; if (!p.ctx) { const c = new CanvasContext(OWN, el, p); p.context = c; p.ctx = c[CTX]; restart(p.ctx); } return p.context;
 };
-const resize = (p, w, h) => { p.w = w; p.h = h; if (p.ctx) restart(p.ctx); else N.draw(p.id, [2, w, h], []); };
+const resize = (p, w, h) => { p.w = w; p.h = h; if (p.ctx) restart(p.ctx); else if (p.gl) N.work("glsize", `${p.id} ${w} ${h}`); else N.draw(p.id, [2, w, h], []); };
 const picked = async (p, type, quality) => { if (p.ctx) flush(p.ctx); const r = N.work("encode", `${p.id} ${text(type ?? "image/png")} ${quality ?? ""}`); if (!r) no("SecurityError", "Tainted canvases may not be exported."); return new Blob([r[1]], { type: r[0] }); };
 
 const OffscreenCanvas = share("OffscreenCanvas", class OffscreenCanvas extends EventTarget {
   constructor(w, h) { super(); keep(this).paper = { id: nextCanvas(), w: w >>> 0, h: h >>> 0, el: this }; resize(paper(this), w >>> 0, h >>> 0); }
   get width() { return paper(this).w; } set width(v) { resize(paper(this), v >>> 0, paper(this).h); } get height() { return paper(this).h; } set height(v) { resize(paper(this), paper(this).w, v >>> 0); }
-  getContext(kind) { return context2D(this, paper(this), kind); } convertToBlob(o) { return picked(paper(this), o?.type, o?.quality); }
-  transferToImageBitmap() { const p = paper(this); if (p.ctx) flush(p.ctx); const b = bitmap(p.w, p.h); N.draw(b[KEEP].paper.id, [50, 1, p.id, 0, 0, 0, p.w, p.h, 0, 0, p.w, p.h], [""]); if (p.ctx) p.context.clearRect(0, 0, p.w, p.h); return b; }
+  getContext(kind, o) { return context2D(this, paper(this), kind, o); } convertToBlob(o) { return picked(paper(this), o?.type, o?.quality); }
+  transferToImageBitmap() { const p = paper(this); if (p.ctx) flush(p.ctx); if (p.gl) N.work("glsettle", text(p.id)); const b = bitmap(p.w, p.h); N.draw(b[KEEP].paper.id, [50, 1, p.id, 0, 0, 0, p.w, p.h, 0, 0, p.w, p.h], [""]); if (p.ctx) p.context.clearRect(0, 0, p.w, p.h); return b; }
 }); tag(OffscreenCanvas.prototype, "OffscreenCanvas"); share("OffscreenCanvasRenderingContext2D", CanvasContext);
 const ImageBitmap = share("ImageBitmap", class ImageBitmap { constructor(k) { if (k !== OWN) cannot(); } get width() { return paper(this).w; } get height() { return paper(this).h; } close() { const p = paper(this); if (p.w) N.work("free", text(p.id)); p.w = p.h = 0; } });
 const bitmap = (w, h) => { const b = new ImageBitmap(OWN); keep(b).paper = { id: nextCanvas(), w, h, el: b }; N.draw(paper(b).id, [2, w, h], []); return b; };
@@ -145,7 +145,7 @@ const toBitmap = async (v, ...a) => {
   if (v instanceof Blob) { const id = nextCanvas(), r = N.work("decode", text(id), keep(v).data.slice().buffer); if (!r) no("InvalidStateError", "The source image could not be decoded."); const [w, h] = r[0].split(" ").map(num); s = { id: [1, id, ""], w, h, own: true }; }
   else if (v instanceof ImageData) { const b = bitmap(v.width, v.height); N.work("putpixels", `${paper(b).id} ${v.width} ${v.height} 0 0 0 0 ${v.width} ${v.height}`, v.data.slice().buffer); s = { id: [1, paper(b).id, ""], w: v.width, h: v.height, own: true }; }
   else s = source(v) ?? no("InvalidStateError", "The provided element is not ready.");
-  const [x = 0, y = 0, sw = s.w, sh = s.h] = a, w = o.resizeWidth ?? (o.resizeHeight ? Math.round((sw * o.resizeHeight) / sh) : Math.abs(sw)), h = o.resizeHeight ?? (o.resizeWidth ? Math.round((sh * o.resizeWidth) / sw) : Math.abs(sh)), b = bitmap(w, h), turn = o.imageOrientation === "flipY";
+  const [x = 0, y = 0, sw = s.w, sh = s.h] = a, w = o.resizeWidth ?? (o.resizeHeight ? Math.round((sw * o.resizeHeight) / sh) : Math.abs(sw)), h = o.resizeHeight ?? (o.resizeWidth ? Math.round((sh * o.resizeWidth) / sw) : Math.abs(sh)), b = bitmap(w, h), turn = o.imageOrientation === "flipY"; if (o.premultiplyAlpha === "none") paper(b).plain = true;
   N.draw(paper(b).id, [...(turn ? [3, 1, 0, 0, -1, 0, h] : []), 50, s.id[0], s.id[1], 0, x, y, sw, sh, 0, 0, w, h], [s.id[2]]); if (s.own) N.work("free", text(s.id[1])); return b;
 };
 method({ createImageBitmap(v, ...a) { return toBitmap(v, ...a); } });
