@@ -31,6 +31,8 @@ pub enum Operand {
     Jmp,
     /// A small count, like a number of arguments (1 byte).
     Count,
+    /// A count that may be larger, like a scope's slots (2 bytes).
+    Wide,
     /// A small signed number (1 byte).
     Small,
 }
@@ -40,7 +42,7 @@ impl Operand {
     pub fn size(self) -> usize {
         match self {
             Operand::Reg | Operand::Count | Operand::Small => 1,
-            Operand::Idx | Operand::Fb => 2,
+            Operand::Idx | Operand::Fb | Operand::Wide => 2,
             Operand::Jmp => 4,
         }
     }
@@ -74,6 +76,7 @@ mod kinds {
     pub const fb: Operand = Operand::Fb;
     pub const jmp: Operand = Operand::Jmp;
     pub const count: Operand = Operand::Count;
+    pub const wide: Operand = Operand::Wide;
     pub const small: Operand = Operand::Small;
 }
 /// Glow reads each instruction as one window of this many bytes (no
@@ -119,7 +122,7 @@ mod decode {
         *p += 2;
         u16::from_le_bytes([c.byte(*p - 2), c.byte(*p - 1)]) as usize
     }
-    pub use idx as fb;
+    pub use {idx as fb, idx as wide};
     #[inline(always)]
     pub fn jmp(c: Window, p: &mut usize) -> isize {
         *p += 4;
@@ -142,7 +145,9 @@ pub fn read(code: &[u8], pc: usize) -> (usize, Vec<(Operand, i64)>, usize) {
             let n = match kind {
                 Operand::Reg | Operand::Count => b[0] as i64,
                 Operand::Small => b[0] as i8 as i64,
-                Operand::Idx | Operand::Fb => u16::from_le_bytes([b[0], b[1]]) as i64,
+                Operand::Idx | Operand::Fb | Operand::Wide => {
+                    u16::from_le_bytes([b[0], b[1]]) as i64
+                }
                 Operand::Jmp => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i64,
             };
             (kind, n)
@@ -202,10 +207,11 @@ macro_rules! t {
             Ok(v) => v,
             // A copy, so `st` itself never leaves this function and can stay in CPU registers.
             Err(e) => match $vm.catch($st, e) {
-                Ok(st) => {
+                Ok(crate::engine::Caught::At(st)) => {
                     $st = st;
                     continue;
                 }
+                Ok(crate::engine::Caught::Done(v)) => return Ok(v),
                 Err(e) => return Err(e),
             },
         }
@@ -232,6 +238,25 @@ macro_rules! arith {
             t!($vm, $st, $vm.$slow($x, $y))
         };
     }};
+}
+/// Goes where a call came to: on to its result, or into its frame.
+macro_rules! go {
+    ($vm:ident, $st:ident, $dst:ident, $e:expr) => {
+        match t!($vm, $st, $e) {
+            crate::engine::Go::Done(v) => reg!($vm, $st, $dst) = v,
+            crate::engine::Go::Enter(func, base) => {
+                $st.enter(func, base);
+                $st.pc = $vm.frames.last().expect("the call").pc;
+                if $st.pc == 0 {
+                    ray_here!($vm, $st);
+                }
+            }
+            crate::engine::Go::EnterThrow(e) => {
+                $st.resume($vm);
+                t!($vm, $st, Err::<(), _>(e));
+            }
+        }
+    };
 }
 /// A compare-and-jump: jumps when `a <op> b` comes out as `$want`. It
 /// records the same colors as the plain comparison and skips making a
@@ -319,9 +344,15 @@ macro_rules! instructions {
                 let $vm = self;
                 let mut $st = St::load($vm, stop);
                 $vm.watch(&$st.func);
+                if let Some(e) = $vm.take_pending() {
+                    match $vm.catch($st, e)? {
+                        crate::engine::Caught::At(st) => $st = st,
+                        crate::engine::Caught::Done(v) => return Ok(v),
+                    }
+                }
                 loop {
                     if $vm.trail_full {
-                        $vm.trail_step($st.func.id, $st.pc);
+                        $vm.trail_step($vm.script_id(&$st.func), $st.pc);
                     }
                     let $start = $st.pc;
                     $vm.cur_pc = $start;
@@ -365,7 +396,7 @@ instructions! { vm, st, start;
     LoadFalse(dst: reg) Zero { reg!(vm, st, dst) = Value::FALSE; }
     /// Mark a `let` or `const` as not yet set.
     LoadHole(dst: reg) Zero { reg!(vm, st, dst) = Value::HOLE; }
-    /// Load `this`.
+    /// Load `this`; null and undefined become the global object.
     LoadThis(dst: reg) Zero { reg!(vm, st, dst) = vm.this_value(); }
     /// Throw a ReferenceError if `r` is a `let` or `const` that is not set yet.
     CheckHole(r: reg, name: idx) Zero {
@@ -394,15 +425,15 @@ instructions! { vm, st, start;
     /// Declare a global `var`: set it to `undefined` if it does not exist yet.
     DefGlobal(name: idx) Zero { vm.def_global(st.func.atoms[name]); }
     /// Open a new scope with `n` slots for captured variables.
-    PushScope(n: count) Zero { vm.push_scope(n); }
+    PushScope(n: wide) Zero { vm.push_scope(n); }
     /// Close the innermost scope.
     PopScope() Zero { vm.pop_scope(); }
     /// Replace the innermost scope with a fresh copy (each loop turn gets its own `let`).
     CopyScope() Zero { vm.copy_scope(); }
     /// Read slot `i` of the scope `depth` steps out.
-    GetSlot(dst: reg, depth: count, i: count) Zero { reg!(vm, st, dst) = vm.slot(depth, i); }
+    GetSlot(dst: reg, depth: count, i: wide) Zero { reg!(vm, st, dst) = vm.slot(depth, i); }
     /// Write slot `i` of the scope `depth` steps out.
-    SetSlot(src: reg, depth: count, i: count) Zero { let v = reg!(vm, st, src); vm.set_slot(depth, i, v); }
+    SetSlot(src: reg, depth: count, i: wide) Zero { let v = reg!(vm, st, src); vm.set_slot(depth, i, v); }
     /// Save the current scope in a register (at the start of a `try`).
     GetEnv(dst: reg) Zero { reg!(vm, st, dst) = vm.frames.last().expect("frame").env; }
     /// Restore the current scope from a register (in a `catch` or `finally`).
@@ -458,15 +489,15 @@ instructions! { vm, st, start;
         reg!(vm, st, dst) = t!(vm, st, vm.has_property(o, k));
     }
     /// `dst = -a`.
-    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(-num!(vm, st, x)); }
+    Neg(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = if x.is_num() { Value::num(-x.as_num()) } else { t!(vm, st, vm.one_sided(x, '-')) }; }
     /// `dst = +a`: turn `a` into a number.
     Plus(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(t!(vm, st, vm.to_number(x))); }
     /// `dst = a + 1`, after turning `a` into a number.
-    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(num!(vm, st, x) + 1.0); }
+    Inc(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = if x.is_num() { Value::num(x.as_num() + 1.0) } else { t!(vm, st, vm.one_sided(x, 'i')) }; }
     /// `dst = a - 1`, after turning `a` into a number.
-    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(num!(vm, st, x) - 1.0); }
+    Dec(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = if x.is_num() { Value::num(x.as_num() - 1.0) } else { t!(vm, st, vm.one_sided(x, 'd')) }; }
     /// `dst = ~a`.
-    BitNot(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = Value::num(!crate::convert::to_i32(t!(vm, st, vm.to_number(x))) as f64); }
+    BitNot(dst: reg, a: reg, f: fb) One { let x = reg!(vm, st, a); vm.note1(&st.func, f, x); reg!(vm, st, dst) = if x.is_num() { Value::num(!crate::convert::to_i32(x.as_num()) as f64) } else { t!(vm, st, vm.one_sided(x, '~')) }; }
     /// `dst = !a`.
     Not(dst: reg, a: reg) Zero { let x = reg!(vm, st, a); reg!(vm, st, dst) = Value::bool(!vm.truthy(x)); }
     /// `dst = typeof a`.
@@ -532,7 +563,7 @@ instructions! { vm, st, start;
         match vm.prop_site(&st.func, f, o) {
             Some((i, off)) => vm.heap.obj_mut(i).slots[off] = v,
             None => {
-                t!(vm, st, vm.set_named(o, st.func.atoms[name], v));
+                t!(vm, st, vm.set_op(o, st.func.atoms[name], v, st.func.strict));
                 vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
             }
         }
@@ -540,7 +571,7 @@ instructions! { vm, st, start;
     /// Define `obj.name = v` in an object literal.
     InitProp(obj: reg, name: idx, v: reg) Zero {
         let (o, v) = (reg!(vm, st, obj), reg!(vm, st, v));
-        t!(vm, st, vm.set_named(o, st.func.atoms[name], v));
+        vm.init_prop(o, st.func.atoms[name], v);
     }
     /// `dst = obj[key]`.
     GetElem(dst: reg, obj: reg, key: reg, f: fb) Two {
@@ -561,26 +592,19 @@ instructions! { vm, st, start;
     Call(dst: reg, func: reg, argc: count, args: reg, f: fb) One {
         let callee = reg!(vm, st, func);
         vm.note1(&st.func, f, callee);
-        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, false)) {
-            st.enter(func, base);
-            ray_here!(vm, st);
-        }
+        go!(vm, st, dst, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, false))
     }
     /// `dst = this_.f(args...)`: a call with a `this` value.
     CallMethod(dst: reg, func: reg, this: reg, argc: count, args: reg, f: fb) One {
         let (callee, this) = (reg!(vm, st, func), reg!(vm, st, this));
         vm.note1(&st.func, f, callee);
-        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, this, argc, args, false)) {
-            st.enter(func, base);
-        }
+        go!(vm, st, dst, vm.call_op(st.at(), dst, callee, this, argc, args, false))
     }
     /// `dst = new f(args...)`.
     New(dst: reg, func: reg, argc: count, args: reg, f: fb) One {
         let callee = reg!(vm, st, func);
         vm.note1(&st.func, f, callee);
-        if let Some((func, base)) = t!(vm, st, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, true)) {
-            st.enter(func, base);
-        }
+        go!(vm, st, dst, vm.call_op(st.at(), dst, callee, Value::UNDEFINED, argc, args, true))
     }
     /// Return `v` from the current function.
     Ret(v: reg) Zero {
@@ -590,12 +614,170 @@ instructions! { vm, st, start;
         }
     }
     /// Make a closure from inner function `k`, closing over the current scope.
-    Closure(dst: reg, k: idx) Zero { reg!(vm, st, dst) = vm.closure(st.func.funcs[k].clone()); }
+    Closure(dst: reg, k: idx) Zero { reg!(vm, st, dst) = vm.closure(st.func.funcs[k].awake().clone()); }
     /// Throw `v`.
     Throw(v: reg) Zero { let v = reg!(vm, st, v); t!(vm, st, Err::<(), _>(Throw::Value(v))); }
     /// Throw a new error of type `kind` (see `ErrKind`) with message `msg`.
     ThrowError(kind: count, msg: idx) Zero {
         let m = vm.heap.atom_text(st.func.atoms[msg]);
         t!(vm, st, Err::<(), _>(vm.error(crate::engine::ErrKind::ALL[kind], &m)));
+    }
+    /// Load `this` as it was given.
+    LoadSelf(dst: reg) Zero { reg!(vm, st, dst) = vm.frames.last().expect("frame").this; }
+    /// Load `new.target`.
+    NewTarget(dst: reg) Zero { reg!(vm, st, dst) = vm.frames.last().expect("frame").new_target; }
+    /// Load a BigInt, written as its digits.
+    LoadBig(dst: reg, digits: idx) Zero {
+        let text = vm.heap.atom_text(st.func.atoms[digits]);
+        reg!(vm, st, dst) = vm.big_literal(&text);
+    }
+    /// Make a regular expression from its pattern and flags.
+    LoadRegex(dst: reg, body: idx, flags: idx) Zero {
+        let (body, flags) = (vm.heap.atom_text(st.func.atoms[body]), vm.heap.atom_text(st.func.atoms[flags]));
+        reg!(vm, st, dst) = t!(vm, st, vm.new_regex(&body, &flags));
+    }
+    /// Jump if `c` is an object.
+    JmpObj(c: reg, off: jmp) Zero { if reg!(vm, st, c).is_obj() { st.pc = start; jump!(vm, st, off); } }
+    /// Jump unless `c` is `undefined`.
+    JmpDefined(c: reg, off: jmp) Zero { if reg!(vm, st, c) != Value::UNDEFINED { st.pc = start; jump!(vm, st, off); } }
+    /// Jump if `c` is `null` or `undefined` (for `?.`).
+    JmpNullish(c: reg, off: jmp) Zero { if reg!(vm, st, c).is_nullish() { st.pc = start; jump!(vm, st, off); } }
+    /// The arguments in `all` from the `n`th on, as an array.
+    RestArgs(dst: reg, all: reg, n: count) Zero {
+        let all = reg!(vm, st, all);
+        reg!(vm, st, dst) = vm.rest_args(all, n);
+    }
+    /// Throw a TypeError if `v` is `null` or `undefined`, which cannot be taken apart.
+    NeedObject(v: reg) Zero { let v = reg!(vm, st, v); t!(vm, st, vm.need_object(v)); }
+    /// Turn `a` into a property key.
+    ToKey(dst: reg, a: reg) Zero {
+        let k = reg!(vm, st, a);
+        let k = if k.is_num() { k } else { let a = t!(vm, st, vm.key_atom(k)); vm.heap.key_value(a) };
+        reg!(vm, st, dst) = k;
+    }
+    /// Set the prototype of the new object `obj` (`{ __proto__: v }`).
+    SetProto(obj: reg, name: idx, v: reg) Zero {
+        let _ = name;
+        let (o, v) = (reg!(vm, st, obj), reg!(vm, st, v));
+        if v.is_obj() || v == Value::NULL {
+            vm.heap.obj_mut(o.as_obj().expect("object")).proto = v;
+        }
+    }
+    /// Define a member: a value, getter or setter, seen by `for-in` or not.
+    Define(obj: reg, key: reg, v: reg, how: count) Zero {
+        let (o, k, v) = (reg!(vm, st, obj), reg!(vm, st, key), reg!(vm, st, v));
+        t!(vm, st, vm.define_op(o, k, v, how));
+    }
+    /// Copy the own properties of `from` to `obj` (`{ ...from }`).
+    CopyProps(obj: reg, from: reg) Zero {
+        let (o, from) = (reg!(vm, st, obj), reg!(vm, st, from));
+        t!(vm, st, vm.copy_props(o, from, &[]));
+    }
+    /// `from` without the keys in the array `taken` (`{ a, ...dst } = from`).
+    RestProps(dst: reg, from: reg, taken: reg) Zero {
+        let (from, taken) = (reg!(vm, st, from), reg!(vm, st, taken));
+        reg!(vm, st, dst) = t!(vm, st, vm.rest_props(from, taken));
+    }
+    /// `dst = delete obj[key]`.
+    Delete(dst: reg, obj: reg, key: reg) Zero {
+        let (o, k) = (reg!(vm, st, obj), reg!(vm, st, key));
+        reg!(vm, st, dst) = t!(vm, st, vm.delete_op(o, k, st.func.strict));
+    }
+    /// Add everything `v` holds to the end of the array `arr` (`[...v]`).
+    PushAll(arr: reg, v: reg) Zero {
+        let (a, v) = (reg!(vm, st, arr), reg!(vm, st, v));
+        t!(vm, st, vm.push_all(a, v));
+    }
+    /// Start to walk what `v` holds: 0 its values, 1 its names, 2 values to wait for.
+    GetIter(dst: reg, v: reg, how: count) Zero {
+        let v = reg!(vm, st, v);
+        reg!(vm, st, dst) = t!(vm, st, vm.get_iter(v, how));
+    }
+    /// The next value of a walk, or jump at its end.
+    IterNext(dst: reg, it: reg, off: jmp) Zero {
+        let it = reg!(vm, st, it);
+        match t!(vm, st, vm.iter_next(it)) {
+            Some(v) => reg!(vm, st, dst) = v,
+            None => { st.pc = start; jump!(vm, st, off); }
+        }
+    }
+    /// The next value of a walk, or `undefined` past its end.
+    IterTake(dst: reg, it: reg) Zero {
+        let it = reg!(vm, st, it);
+        reg!(vm, st, dst) = t!(vm, st, vm.iter_next(it)).unwrap_or(Value::UNDEFINED);
+    }
+    /// End a walk early. If `why` holds 1 an error is on its way, and a new one is not heard of.
+    IterClose(it: reg, why: reg) Zero {
+        let (it, why) = (reg!(vm, st, it), reg!(vm, st, why));
+        t!(vm, st, vm.iter_close(it, why == Value::num(1.0)));
+    }
+    /// Send `v` on to the inner iterator of a `yield*`: `how` 0 as a value, 1 as a return, 2 as a throw.
+    Delegate(dst: reg, it: reg, v: reg, how: count) Zero {
+        let (it, v) = (reg!(vm, st, it), reg!(vm, st, v));
+        reg!(vm, st, dst) = t!(vm, st, vm.delegate_op(it, v, Value::num(how as f64)));
+    }
+    /// The same, with `how` in a register.
+    DelegateBy(dst: reg, it: reg, v: reg, how: reg) Zero {
+        let (it, v, how) = (reg!(vm, st, it), reg!(vm, st, v), reg!(vm, st, how));
+        reg!(vm, st, dst) = t!(vm, st, vm.delegate_op(it, v, how));
+    }
+    /// `dst = f(...list)`, with `this`.
+    CallSpread(dst: reg, func: reg, this: reg, list: reg) Zero {
+        let (f, this, list) = (reg!(vm, st, func), reg!(vm, st, this), reg!(vm, st, list));
+        go!(vm, st, dst, vm.call_spread(st.at(), dst, f, this, list, false))
+    }
+    /// `dst = new f(...list)`.
+    NewSpread(dst: reg, func: reg, list: reg) Zero {
+        let (f, list) = (reg!(vm, st, func), reg!(vm, st, list));
+        go!(vm, st, dst, vm.call_spread(st.at(), dst, f, Value::UNDEFINED, list, true))
+    }
+    /// `dst = super(...list)`: the object, made by the class's parent.
+    SuperCall(dst: reg, class: reg, list: reg, new: reg) Zero {
+        let (class, list, new) = (reg!(vm, st, class), reg!(vm, st, list), reg!(vm, st, new));
+        go!(vm, st, dst, vm.super_call(st.at(), dst, class, list, new))
+    }
+    /// `dst = super[key]`, looked for above `home`.
+    SuperGet(dst: reg, home: reg, key: reg, this: reg) Zero {
+        let (home, k, this) = (reg!(vm, st, home), reg!(vm, st, key), reg!(vm, st, this));
+        reg!(vm, st, dst) = t!(vm, st, vm.super_get(home, k, this));
+    }
+    /// Tie a class to its parent (a hole for none), and make its prototype.
+    ClassUp(class: reg, home: reg, parent: reg) Zero {
+        let (class, parent) = (reg!(vm, st, class), reg!(vm, st, parent));
+        reg!(vm, st, home) = t!(vm, st, vm.class_up(class, parent));
+    }
+    /// Make the hidden key behind a `#name`.
+    NewPrivate(dst: reg, name: idx) Zero {
+        let n = vm.heap.atom_text(st.func.atoms[name]);
+        reg!(vm, st, dst) = Value::sym(vm.heap.private(&n));
+    }
+    /// The array of a tagged template's pieces.
+    Template(dst: reg, n: wide) Zero { reg!(vm, st, dst) = vm.template(&st.func, n); }
+    /// Make the object this generator or async function pauses in.
+    Begin() Zero { t!(vm, st, vm.begin()); }
+    /// Pause a generator before its body: the caller gets the generator.
+    Pause() Zero {
+        let g = vm.pause_fresh(st.pc);
+        if let Some(done) = vm.leave_paused(&mut st, g) { return Ok(done); }
+    }
+    /// Pause and give `v`: 0 a yield, 1 an async generator's wait, 2 and 3
+    /// one step of a `yield*` as it came. `dst` gets what is sent back, and
+    /// `how` whether to return (or for a `yield*`, 0, 1 or 2 as `Delegate` takes).
+    Yield(dst: reg, v: reg, how: reg, what: count) Zero {
+        let v = reg!(vm, st, v);
+        vm.pause(st.pc, dst, Some(how), what >= 2);
+        let v = vm.yielded(v, what);
+        if let Some(done) = vm.leave_paused(&mut st, v) { return Ok(done); }
+    }
+    /// Pause an async function until the promise in `v` is settled.
+    Await(dst: reg, v: reg) Zero {
+        let v = reg!(vm, st, v);
+        let p = vm.await_on(st.pc, dst, v);
+        if let Some(done) = vm.leave_paused(&mut st, p) { return Ok(done); }
+    }
+    /// `dst = import(v)`, asked by the module `meta` is of.
+    Import(dst: reg, v: reg, meta: reg) Zero {
+        let (v, meta) = (reg!(vm, st, v), reg!(vm, st, meta));
+        reg!(vm, st, dst) = t!(vm, st, vm.import(v, meta));
     }
 }

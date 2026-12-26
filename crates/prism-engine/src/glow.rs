@@ -21,9 +21,11 @@ pub fn glow() -> ScriptMaker {
         let opts = Options {
             fuel: FUEL,
             memory_limit: MEMORY,
+            lazy: true,
             ..Options::default()
         };
-        let js = Js::new(Box::new(Page(window.clone())), opts);
+        let mut js = Js::new(Box::new(Page(window.clone())), opts);
+        js.open_window();
         Box::new(Glow { js, window }) as Box<dyn Script>
     })
 }
@@ -39,24 +41,18 @@ impl Script for Glow {
         self.js.run(source).map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn knows(&self, source: &str) -> bool {
-        !prism_js::is_beyond(source)
-    }
-
     fn event(&mut self, event: &Event) -> bool {
-        let mut fields = Vec::new();
-        if let Some([x, y]) = event.mouse {
-            fields.extend([
-                ("clientX", x.into()),
-                ("clientY", y.into()),
-                ("button", 0.0),
-            ]);
-        }
-        let (go_on, errors) = self
-            .js
-            .dispatch(event.node, event.kind, event.bubbles, &fields);
-        self.report(errors);
-        go_on
+        let mouse = event.mouse.map(|[x, y]| {
+            format!("\"clientX\":{x},\"clientY\":{y},\"screenX\":{x},\"screenY\":{y}")
+        });
+        let more: Vec<&str> = (mouse.as_deref().into_iter())
+            .chain(event.more.as_deref())
+            .collect();
+        let more = match more.is_empty() {
+            true => String::new(),
+            false => format!("{{{}}}", more.join(",")),
+        };
+        self.js.fire(event.node, event.kind, event.bubbles, &more)
     }
 
     fn tick(&mut self, now: f64) {
@@ -70,6 +66,23 @@ impl Script for Glow {
 
     fn ready(&mut self, state: &'static str) {
         self.js.set_ready(state);
+    }
+
+    fn run_element(&mut self, node: u32, source: &str) -> Result<(), String> {
+        self.js.run_script(node, source);
+        Ok(())
+    }
+
+    fn arrived(&mut self, id: u32, about: &str, body: Vec<u8>) {
+        self.js.arrived(id, about, body);
+    }
+
+    fn heard(&mut self, what: &str, id: u32, text: &str, body: Vec<u8>) {
+        self.js.heard(what, id, text, body);
+    }
+
+    fn tell(&mut self, what: &str, n: f64) -> Option<f64> {
+        self.js.tell(what, n)
     }
 }
 
@@ -107,6 +120,67 @@ impl Host for Page {
         })
     }
 
+    #[cfg(feature = "net")]
+    fn send(&mut self, about: &str, body: Vec<u8>) {
+        let mut doc = self.0.0.borrow_mut();
+        let doc = &mut *doc;
+        if let (Some(web), Some(base)) = (&mut doc.web, &doc.base) {
+            web.send(base, about, body);
+        }
+    }
+
+    #[cfg(feature = "net")]
+    fn send_now(&mut self, about: &str, body: Vec<u8>) -> (String, Vec<u8>) {
+        let doc = self.0.0.borrow();
+        match (&doc.web, &doc.base) {
+            (Some(web), Some(base)) => web.send_now(base, about, body),
+            _ => Default::default(),
+        }
+    }
+
+    fn work(&mut self, what: &str, text: &str, body: Vec<u8>) -> Option<(String, Vec<u8>)> {
+        let mut doc = self.0.0.borrow_mut();
+        if what == "picture" {
+            let (url, mime) = text.split_once('\n')?;
+            #[cfg(feature = "net")]
+            doc.pictures.put(url, crate::load::ready(&body, mime));
+            #[cfg(not(feature = "net"))]
+            doc.pictures.add_file(url, &body, mime);
+            return Some(Default::default());
+        }
+        #[cfg(feature = "net")]
+        if crate::web::WORK.contains(&what) {
+            let doc = &mut *doc;
+            let (url, base) = (doc.url.as_ref()?, doc.base.as_ref()?);
+            let from = crate::web::From { url, base };
+            return doc.web.as_mut()?.work(&from, what, text, body);
+        }
+        doc.canvases.work(what, text, &body)
+    }
+
+    fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {
+        let mut doc = self.0.0.borrow_mut();
+        let doc = &mut *doc;
+        #[cfg(feature = "net")]
+        let own = {
+            let (url, base) = (doc.url.clone(), doc.base.clone());
+            move |name: &str| match (&url, &base) {
+                _ if name.starts_with("data:") || name.starts_with("blob:") => true,
+                (Some(url), Some(base)) => {
+                    prism_net::resolve(base, name).is_some_and(|to| to.origin() == url.origin())
+                }
+                _ => true,
+            }
+        };
+        #[cfg(not(feature = "net"))]
+        let own = |_: &str| true;
+        let album = crate::canvas::Album {
+            pictures: &mut doc.pictures,
+            own: &own,
+        };
+        doc.canvases.draw(id, ops, texts, Some(album));
+    }
+
     fn page(&mut self, ask: Ask) -> Answer {
         let mut doc = self.0.0.borrow_mut();
         answer(&mut doc, ask).unwrap_or(Answer::Nothing)
@@ -127,9 +201,44 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
         let what = format!("'{selectors}' is not a valid selector");
         Answer::Error("SyntaxError".into(), what)
     };
+    // A script that writes in a `<style>` means what it writes, and not what
+    // was fetched for it before.
+    let writes_in = match ask {
+        Ask::Insert { node, .. } | Ask::SetText { node, .. } => Some(node),
+        Ask::Remove(n) => {
+            let up = doc.dom.node_at(n).and_then(|n| doc.dom.parent(n));
+            up.map(|n| number(n.index()))
+        }
+        _ => None,
+    };
+    if let Some(n) = writes_in.and_then(|n| doc.dom.node_at(n))
+        && doc.dom.loaded(n).is_some()
+        && doc.dom.name(n) == "style"
+    {
+        doc.dom.drop_loaded(n);
+    }
+    if let Ask::More { what, node, text } = ask {
+        return crate::more::more(doc, what, node, text);
+    }
+    if let Ask::Read { node: n, html } = ask {
+        let made = doc.dom.fragment_from_html(html, doc.dom.node_at(n)?);
+        crate::more::keep_still(doc, made);
+        return Some(node(made));
+    }
     let dom = &mut doc.dom;
     Some(match ask {
+        Ask::More { .. } | Ask::Read { .. } => return None,
+        Ask::AttrNames(n) => {
+            let names: Vec<&str> = dom.attrs(dom.node_at(n)?).map(|a| a.0).collect();
+            Answer::Text(names.join("\n"))
+        }
         Ask::ById(id) => node(dom.element_by_id(id)?),
+        Ask::First { node: n, selectors } => {
+            match prism_css::select_first(dom, dom.node_at(n)?, selectors) {
+                Some(found) => node(found?),
+                None => bad(selectors),
+            }
+        }
         Ask::Select { node: n, selectors } => {
             match prism_css::select_in(dom, dom.node_at(n)?, selectors) {
                 Some(list) => nodes(list),
@@ -242,10 +351,10 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
                 false => dom.inner_html(n),
             })
         }
-        Ask::Read { node: n, html } => node(dom.fragment_from_html(html, dom.node_at(n)?)),
         Ask::Element(tag) => {
             let tag = tag.to_ascii_lowercase();
-            let first = tag.chars().next().is_some_and(char::is_alphabetic);
+            let first = |c: char| c.is_alphabetic() || matches!(c, ':' | '_') || !c.is_ascii();
+            let first = tag.chars().next().is_some_and(first);
             if !first || tag.contains(|c: char| c.is_whitespace() || "/>\0".contains(c)) {
                 let what = format!("'{tag}' is not a valid element name");
                 return Some(Answer::Error("InvalidCharacterError".into(), what));

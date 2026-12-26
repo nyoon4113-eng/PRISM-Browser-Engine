@@ -76,6 +76,27 @@ pub trait Host {
     fn page(&mut self, _ask: Ask) -> Answer {
         Answer::Nothing
     }
+    /// Whether something that has run for so long without a pause, and is not
+    /// a script that counts its steps, may go on.
+    fn may_go_on(&mut self, ran: std::time::Duration) -> bool {
+        ran.as_secs() < 20
+    }
+    /// A script asks the network for something: `about` says what, in JSON
+    /// with an `id`. The answer goes to [`Engine::arrived`] with that id.
+    fn send(&mut self, _about: &str, _body: Vec<u8>) {}
+    /// The same, but the script waits for the answer: its description in
+    /// JSON (empty if it failed) and its bytes.
+    fn send_now(&mut self, _about: &str, _body: Vec<u8>) -> (String, Vec<u8>) {
+        Default::default()
+    }
+    /// Does something with bytes for a script, by name: draws a picture on
+    /// a canvas, looks in a database, starts a worker. Nothing if it cannot.
+    fn work(&mut self, _what: &str, _text: &str, _body: Vec<u8>) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    /// Makes the calls in `ops` on the canvas `id`; `texts` are those the
+    /// calls name by number.
+    fn draw(&mut self, _id: u32, _ops: &[f64], _texts: &[String]) {}
 }
 
 /// The node number of the document itself.
@@ -100,6 +121,11 @@ pub enum Ask<'a> {
     /// The elements inside `node` that match a selector list, in page
     /// order: nodes, or an error for a selector that does not read.
     Select {
+        node: NodeId,
+        selectors: &'a str,
+    },
+    /// The first of them only.
+    First {
         node: NodeId,
         selectors: &'a str,
     },
@@ -129,6 +155,8 @@ pub enum Ask<'a> {
         node: NodeId,
         name: &'a str,
     },
+    /// The names of an element's attributes: text, one on each line.
+    AttrNames(NodeId),
     /// Sets an attribute, or takes it away.
     SetAttr {
         node: NodeId,
@@ -182,6 +210,14 @@ pub enum Ask<'a> {
         name: &'a str,
         value: &'a str,
         important: bool,
+    },
+    /// Anything else, by name: what `lib/page/` needs of a browser. `text`
+    /// says more about it. A host may answer nothing to those it does not
+    /// know.
+    More {
+        what: &'a str,
+        node: NodeId,
+        text: &'a str,
     },
     /// A property as styled and laid out: text or nothing.
     Computed {
@@ -273,7 +309,7 @@ impl Engine {
 
     /// Asks the host about the page, or to change it. Like a layout read,
     /// the answer goes into the Light Trail and comes back on replay.
-    pub(crate) fn page(&mut self, ask: Ask) -> Answer {
+    pub(crate) fn page_now(&mut self, ask: Ask) -> Answer {
         let answer = match &mut self.replaying {
             Some(saved) => saved.page.pop_front().unwrap_or(Answer::Nothing),
             None => self.host.page(ask),

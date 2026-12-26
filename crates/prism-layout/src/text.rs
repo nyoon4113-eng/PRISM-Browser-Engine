@@ -131,6 +131,22 @@ pub trait Shaper: Send + Sync {
     fn face_metrics(&self, _face: u32, _size: f32) -> Option<Metrics> {
         None
     }
+
+    /// The outline of a glyph of one of those fonts, a pixel big with its
+    /// start at (0, 0) and y going down. False if there is none.
+    fn outline(&self, _face: u32, _glyph: u32, _to: &mut dyn FnMut(Edge)) -> bool {
+        false
+    }
+}
+
+/// One part of a glyph's outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edge {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    Quad([f32; 2], [f32; 2]),
+    Cubic([f32; 2], [f32; 2], [f32; 2]),
+    Close,
 }
 
 /// A shaper's fonts, for the styler (see [`prism_css::Styler::set_fonts`]).

@@ -8,12 +8,13 @@
 //! Glow (in [`crate::ops`]) decodes instructions; everything an
 //! instruction needs that is more than a line or two lives here.
 
-use crate::builtins::{self, NATIVES, Owner};
+use crate::builtins::{self, NATIVES};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
 use crate::host::{Host, LAYOUT_PROPS, NodeId};
 use crate::node::{ROWS, View};
+use crate::ops::Op;
 use crate::trail::{Trail, TrailLevel};
 use crate::value::Value;
 use std::cmp::Ordering;
@@ -43,16 +44,28 @@ pub enum ErrKind {
     Range,
     Reference,
     Syntax,
+    Uri,
+    Eval,
 }
 
 impl ErrKind {
     /// Every kind, in order (the number `ThrowError` uses).
-    pub const ALL: [ErrKind; 5] =
-        [ErrKind::Error, ErrKind::Type, ErrKind::Range, ErrKind::Reference, ErrKind::Syntax];
+    pub const ALL: [ErrKind; 7] = [
+        ErrKind::Error,
+        ErrKind::Type,
+        ErrKind::Range,
+        ErrKind::Reference,
+        ErrKind::Syntax,
+        ErrKind::Uri,
+        ErrKind::Eval,
+    ];
 }
 
 /// How deeply built-ins may call back into JavaScript.
-const MAX_NESTED: usize = 128;
+const MAX_NESTED: usize = 200;
+/// The room there always is for calls, whatever the options say, as the
+/// library needs some.
+pub(crate) const LEAST_DEPTH: usize = 64;
 /// How many calls an error's `stack` lists (Node also shows 10).
 const STACK_LIMIT: usize = 10;
 
@@ -77,6 +90,9 @@ pub struct Options {
     pub warm_up: u32,
     /// Let Ray blocks run hot loops as machine code.
     pub ray: bool,
+    /// Compile functions only when they are first called. Mistakes that
+    /// only compiling finds then show later.
+    pub lazy: bool,
 }
 
 impl Default for Options {
@@ -90,6 +106,7 @@ impl Default for Options {
             max_depth: 2000,
             warm_up: crate::compiler::WARM_UP,
             ray: true,
+            lazy: false,
         }
     }
 }
@@ -194,6 +211,29 @@ pub(crate) struct Frame {
     /// The register in the caller that gets the result.
     pub ret: usize,
     pub construct: bool,
+    // Ray never starts a function that reads the rest, so it leaves them.
+    /// The function object called, and what `new` was used on.
+    pub callee: Value,
+    pub new_target: Value,
+    /// The object a call that can pause does it in.
+    pub paused: Value,
+}
+
+/// What a call came to.
+pub(crate) enum Go {
+    /// A result.
+    Done(Value),
+    /// A new frame: its function and base.
+    Enter(FuncRef, usize),
+    /// The same, but it starts with a throw where it paused.
+    EnterThrow(Throw),
+}
+
+/// Where a throw ended up.
+pub(crate) enum Caught {
+    At(St),
+    /// An async function took it: its caller, outside this run, gets this.
+    Done(Value),
 }
 
 /// The stack of active calls. Popped frames keep their slot, so the next
@@ -218,6 +258,9 @@ impl Frames {
             this: Value::UNDEFINED,
             ret: 0,
             construct: false,
+            callee: Value::UNDEFINED,
+            new_target: Value::UNDEFINED,
+            paused: Value::UNDEFINED,
         };
         Frames { all: (0..depth + 8).map(|_| empty()).collect(), len: 0 }
     }
@@ -225,6 +268,9 @@ impl Frames {
     #[inline]
     pub fn len(&self) -> usize {
         self.len
+    }
+    pub fn is_full(&self) -> bool {
+        self.len + 4 >= self.all.len()
     }
     #[inline]
     pub fn last(&self) -> Option<&Frame> {
@@ -312,6 +358,8 @@ pub(crate) struct Intrinsics {
     pub object: Value,
     pub function: Value,
     pub array: Value,
+    /// The prototype of `arguments`: a plain object that can be walked.
+    pub arguments: Value,
     pub string: Value,
     pub number: Value,
     pub boolean: Value,
@@ -321,10 +369,26 @@ pub(crate) struct Intrinsics {
     pub classes: Value,
     /// The prototype of events.
     pub event: Value,
-    /// Prototypes of Error, TypeError, RangeError, ReferenceError, SyntaxError.
-    pub errors: [Value; 5],
+    pub symbol: Value,
+    pub bigint: Value,
+    pub regex: Value,
+    pub promise: Value,
+    pub date: Value,
+    pub buffer: Value,
+    /// Prototypes of generators, sync and async.
+    pub generators: [Value; 2],
+    /// Prototypes of Map, Set, WeakMap and WeakSet.
+    pub tables: [Value; 4],
+    /// Prototypes of the errors, in the order of [`ErrKind::ALL`].
+    pub errors: [Value; 7],
     /// Atoms for the `typeof` results.
-    pub type_names: [Atom; 6],
+    pub type_names: [Atom; 8],
+}
+
+impl Intrinsics {
+    pub fn gen_proto(&self, kind: crate::ast::FnKind) -> Value {
+        self.generators[usize::from(kind == crate::ast::FnKind::AsyncGenerator)]
+    }
 }
 
 /// A PRISM JS engine: one heap, one global object, one host.
@@ -386,8 +450,33 @@ pub struct Engine {
     pub(crate) waiting: crate::events::Waiting,
     /// How far the page has come, for `document.readyState`.
     pub(crate) ready: &'static str,
+    /// What to do once the running code is done, and the promises that
+    /// failed with nobody to hear it.
+    pub(crate) jobs: std::collections::VecDeque<crate::pause::Job>,
+    pub(crate) lost: Vec<Value>,
+    /// A throw to start the next run of Glow with.
+    pending: Option<Throw>,
+    /// What `new` was used on, and the value of a [`Kind::Held`], for the
+    /// built-in that runs.
+    pub(crate) new_target: Value,
+    pub(crate) held: Value,
+    pub(crate) regexes: std::collections::HashMap<(String, String), crate::regex::Made>,
+    /// The last text a regular expression was used on, as ASCII if it is.
+    #[allow(clippy::type_complexity)]
+    pub(crate) last_text: Option<(Rc<[u16]>, Option<Rc<str>>)>,
+    /// The array each tagged template gives its function.
+    templates: FxMap<(u32, u32), Value>,
+    /// The library's functions that this engine calls itself.
+    pub(crate) library: Value,
+    /// Functions with a lower id are the library's.
+    pub(crate) library_end: u32,
+    /// Nobody changed how arrays are walked.
+    pub(crate) arrays_usual: bool,
     /// The object made for each view of each node.
     pub(crate) nodes: FxMap<(NodeId, View), Value>,
+    /// The window of a page, if this engine has one.
+    pub(crate) window: crate::page::WindowState,
+    pub(crate) wasm: crate::wasm::Wasm,
 }
 
 // The `to_*` names follow the JavaScript spec (ToNumber, ToPrimitive), and
@@ -397,6 +486,7 @@ impl Engine {
     /// Makes an engine that talks to `host`.
     pub fn new(host: Box<dyn Host>, opts: Options) -> Engine {
         let mut heap = Heap::new();
+        heap.lazy = opts.lazy;
         let object = heap.new_obj(Value::NULL, Kind::Plain);
         let function = heap.new_obj(object, Kind::Plain);
         let new_proto = |h: &mut Heap| h.new_obj(object, Kind::Plain);
@@ -409,25 +499,33 @@ impl Engine {
         let classes = new_proto(&mut heap);
         let event = new_proto(&mut heap);
         let error = new_proto(&mut heap);
-        let mut errors = [error; 5];
+        let mut errors = [error; 7];
         for e in errors.iter_mut().skip(1) {
             *e = heap.new_obj(error, Kind::Plain);
         }
-        let type_names = ["undefined", "object", "boolean", "number", "string", "function"]
-            .map(|n| heap.atom(n));
+        let arguments = heap.new_obj(object, Kind::Plain);
+        let mut protos = [Value::NULL; 12];
+        for p in &mut protos {
+            *p = heap.new_obj(object, Kind::Plain);
+        }
+        let [symbol, bigint, regex, promise, date, buffer, g0, g1, t0, t1, t2, t3] = protos;
+        let type_names =
+            ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
+                .map(|n| heap.atom(n));
         let global = heap.new_obj(object, Kind::Plain);
         heap.make_dict(global.as_obj().expect("object"));
         let names = LAYOUT_PROPS.iter().map(|p| p.0).chain(ROWS.iter().map(|r| r.name));
         let node_atoms = names.zip(0..).map(|(n, at)| (heap.atom(n), at)).collect();
         let mut vm = Engine {
             heap,
-            regs: new_registers(opts.max_depth.max(1) * 256),
-            frames: Frames::new(opts.max_depth),
+            regs: new_registers(opts.max_depth.max(LEAST_DEPTH) * 256),
+            frames: Frames::new(opts.max_depth.max(LEAST_DEPTH)),
             global,
             intr: Intrinsics {
                 object,
                 function,
                 array,
+                arguments,
                 string,
                 number,
                 boolean,
@@ -435,6 +533,14 @@ impl Engine {
                 style,
                 classes,
                 event,
+                symbol,
+                bigint,
+                regex,
+                promise,
+                date,
+                buffer,
+                generators: [g0, g1],
+                tables: [t0, t1, t2, t3],
                 errors,
                 type_names,
             },
@@ -466,13 +572,27 @@ impl Engine {
             joining: Vec::new(),
             node_atoms,
             nodes: FxMap::default(),
+            window: Default::default(),
+            wasm: Default::default(),
             waiting: Default::default(),
             ready: "loading",
+            jobs: Default::default(),
+            lost: Vec::new(),
+            pending: None,
+            new_target: Value::UNDEFINED,
+            held: Value::UNDEFINED,
+            regexes: Default::default(),
+            last_text: None,
+            templates: FxMap::default(),
+            library: Value::UNDEFINED,
+            library_end: 0,
+            arrays_usual: true,
         };
         builtins::install(&mut vm);
         vm.regs_start = vm.regs.as_ptr() as usize;
         vm.regs_end = vm.regs_start + vm.regs.len() * size_of::<Value>();
         vm.frames_start = vm.frames.all.as_ptr() as usize;
+        builtins::load_library(&mut vm);
         vm
     }
 
@@ -489,6 +609,31 @@ impl Engine {
         for inner in &f.funcs {
             self.register(inner);
         }
+    }
+
+    /// Compiles the function of closure `i`, which was put off until now.
+    #[cold]
+    fn wake(&mut self, i: u32) -> Result<(), Throw> {
+        let Kind::Closure { func, .. } = &self.heap.obj(i).kind else { return Ok(()) };
+        let func = func.clone();
+        let awake = &func.asleep.as_ref().expect("asleep").awake;
+        let made = match awake.get() {
+            Some(made) => made.clone(),
+            None => {
+                let first = self.funcs.len() as u32;
+                match crate::compiler::wake(&mut self.heap, &func, first) {
+                    Ok(made) => {
+                        self.register(&made);
+                        awake.get_or_init(|| made).clone()
+                    }
+                    Err(e) => return Err(self.error(ErrKind::Syntax, &e.to_string())),
+                }
+            }
+        };
+        if let Kind::Closure { func, .. } = &mut self.heap.obj_mut(i).kind {
+            *func = made;
+        }
+        Ok(())
     }
 
     /// Pushes a frame for `func` and runs it to the end.
@@ -587,9 +732,15 @@ impl Engine {
         self.feedback_on = self.feedback_wanted && w > 1;
     }
 
+    /// A function's number among those of scripts, which the Light Trail and
+    /// the disassembler go by. The library's come out as very large ones.
+    pub(crate) fn script_id(&self, f: &Func) -> u32 {
+        f.id.wrapping_sub(self.library_end)
+    }
+
     /// Starts a call's frame.
     #[inline(always)]
-    fn push_frame(
+    pub(crate) fn push_frame(
         &mut self,
         func: FuncRef,
         base: usize,
@@ -598,7 +749,7 @@ impl Engine {
         ret: usize,
         construct: bool,
     ) {
-        self.trail_enter(func.id);
+        self.trail_enter(self.script_id(&func));
         self.frames.push(func, base, env, this, ret, construct);
     }
 
@@ -610,41 +761,269 @@ impl Engine {
         this: Value,
         args: &[Value],
     ) -> Result<Value, Throw> {
-        let Some(i) = f.as_obj() else {
-            return Err(self.not_a_function(f));
+        self.nest(|vm, at| vm.call_list(at, 0, f, this, args.to_vec(), None))
+    }
+
+    /// `new f(...args)`, with `new.target` being `target`.
+    pub(crate) fn construct(
+        &mut self,
+        f: Value,
+        args: &[Value],
+        target: Value,
+    ) -> Result<Value, Throw> {
+        self.nest(|vm, at| vm.call_list(at, 0, f, Value::UNDEFINED, args.to_vec(), Some(target)))
+    }
+
+    /// Sends something to a paused function and runs it until it pauses
+    /// again.
+    pub(crate) fn go_on_nested(
+        &mut self,
+        g: Value,
+        how: crate::pause::How,
+        v: Value,
+    ) -> Result<Value, Throw> {
+        self.nest(|vm, at| vm.go_on(at, g, how, v, 0))
+    }
+
+    /// Runs a call from Rust to its end, in a Glow loop of its own.
+    fn nest(
+        &mut self,
+        call: impl FnOnce(&mut Engine, At) -> Result<Go, Throw>,
+    ) -> Result<Value, Throw> {
+        if self.frames.len() >= self.opts.max_depth || self.nested >= MAX_NESTED {
+            return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+        }
+        let (stop, pc, top) = (self.frames.len(), self.cur_pc, self.reg_top());
+        // The caller may be in the middle of anything: keep what it holds.
+        let held = (self.new_target, self.held, self.constructing);
+        self.constructing = false;
+        self.nested += 1;
+        let r = match call(self, At { pc, base: top, top }) {
+            Ok(Go::Done(v)) => Ok(v),
+            Ok(Go::Enter(..)) => self.glow(stop),
+            Ok(Go::EnterThrow(e)) => {
+                self.pending = Some(e);
+                self.glow(stop)
+            }
+            Err(e) => Err(e),
         };
-        match &self.heap.obj(i).kind {
-            Kind::Closure { func, env, this: captured } => {
-                let (func, env) = (func.clone(), *env);
-                let this = if func.arrow { *captured } else { this };
-                let pc = self.cur_pc;
-                let r = self.run_func(func, env, this, args, false);
-                self.cur_pc = pc;
-                r
-            }
-            Kind::Native(id) => {
-                // Built-ins can call each other forever (`toString` calling
-                // `join` calling `toString`), so they count as nesting too.
-                let native = NATIVES[*id as usize].f;
-                if self.nested >= MAX_NESTED {
-                    return Err(self.error(ErrKind::Range, "Maximum call stack size exceeded"));
+        self.nested -= 1;
+        (self.new_target, self.held, self.constructing) = held;
+        self.cur_pc = pc;
+        r
+    }
+
+    /// The throw a run of Glow starts with, if there is one.
+    #[inline(always)]
+    pub(crate) fn take_pending(&mut self) -> Option<Throw> {
+        self.pending.take()
+    }
+
+    /// Calls `f` with a list of arguments: anything that can be called, in
+    /// any way. `new` is what `new` was used on.
+    pub(crate) fn call_list(
+        &mut self,
+        st: At,
+        dst: usize,
+        mut f: Value,
+        mut this: Value,
+        mut args: Vec<Value>,
+        mut new: Option<Value>,
+    ) -> Result<Go, Throw> {
+        loop {
+            let Some(i) = f.as_obj() else { return Err(self.not_a_function(f)) };
+            match &self.heap.obj(i).kind {
+                Kind::Closure { func, env, this: captured } => {
+                    if func.asleep.is_some() {
+                        self.wake(i)?;
+                        continue;
+                    }
+                    let (func, env, captured) = (FuncRef::new(func), *env, *captured);
+                    self.can_call(&func, new.is_some())?;
+                    let held = self.temp.len();
+                    self.temp.extend(args.iter().copied().chain([f, this]));
+                    let r = self.call_checks(st.top).and_then(|()| match new {
+                        Some(_) if func.derived => Ok(Value::HOLE),
+                        Some(n) => self.construct_this(n),
+                        None if func.arrow => Ok(captured),
+                        None => Ok(this),
+                    });
+                    self.temp.truncate(held);
+                    let this = r?;
+                    let base = st.top;
+                    self.grow_regs(base + func.regs as usize)?;
+                    let n = args.len().min(func.params as usize);
+                    self.regs[base..base + n].copy_from_slice(&args[..n]);
+                    self.fill_frame(func, base, n);
+                    if let Some(r) = func.args {
+                        let list = self.new_arguments(args);
+                        self.regs[base + r as usize] = list;
+                    }
+                    self.push_frame(func, base, env, this, dst, new.is_some());
+                    let frame = self.frames.last_mut().expect("just pushed");
+                    (frame.callee, frame.new_target) = (f, new.unwrap_or(Value::UNDEFINED));
+                    self.warm_tick(&func);
+                    return Ok(Go::Enter(func, base));
                 }
-                // A native called from inside a constructor is not itself
-                // being constructed.
-                let outer = std::mem::take(&mut self.constructing);
-                self.nested += 1;
-                let r = native(self, this, args);
-                self.nested -= 1;
-                self.constructing = outer;
-                r
+                Kind::Bound(b) => {
+                    if new == Some(f) {
+                        new = Some(b.0);
+                    }
+                    this = b.1;
+                    args.splice(0..0, b.2.iter().copied());
+                    f = b.0;
+                }
+                Kind::Proxy { target, .. } => {
+                    let target = *target;
+                    let name = if new.is_some() { "construct" } else { "apply" };
+                    let Some((trap, handler, _)) = self.trap(i, name)? else {
+                        if new == Some(f) {
+                            new = Some(target);
+                        }
+                        f = target;
+                        continue;
+                    };
+                    let list = self.new_array(args);
+                    if let Some(n) = new {
+                        let made = self.call_value(trap, handler, &[target, list, n])?;
+                        if !made.is_obj() {
+                            let what = "proxy [[Construct]] must return an object";
+                            return Err(self.error(ErrKind::Type, what));
+                        }
+                        return Ok(Go::Done(made));
+                    }
+                    (args, f, this) = (vec![target, this, list], trap, handler);
+                }
+                Kind::Native(id) if *id < builtins::CALLS && new.is_none() => {
+                    // Built-ins that only call something else do it here, so
+                    // they cost no Rust stack.
+                    let mut rest = args.into_iter();
+                    let first = rest.next().unwrap_or(Value::UNDEFINED);
+                    match *id {
+                        0 => {
+                            (f, this) = (this, first);
+                            args = rest.collect();
+                        }
+                        1 => {
+                            args = self.list_of(rest.next().unwrap_or(Value::UNDEFINED))?;
+                            (f, this) = (this, first);
+                        }
+                        2 => {
+                            let on = rest.next().unwrap_or(Value::UNDEFINED);
+                            args = self.list_of(rest.next().unwrap_or(Value::UNDEFINED))?;
+                            (f, this) = (first, on);
+                        }
+                        n => {
+                            use crate::pause::How::*;
+                            let how = [Next, Return, Throw][n as usize - 3];
+                            return self.go_on(st, this, how, first, dst);
+                        }
+                    }
+                }
+                Kind::Native(id) => {
+                    let id = *id;
+                    return self.native(id, f, this, &args, new).map(Go::Done);
+                }
+                Kind::Held(id, v) => {
+                    let (id, v) = (*id, *v);
+                    self.held = v;
+                    return self.native(id, f, this, &args, new).map(Go::Done);
+                }
+                _ => return Err(self.not_a_function(f)),
             }
-            _ => Err(self.not_a_function(f)),
         }
     }
 
+    /// Runs a built-in function.
+    fn native(
+        &mut self,
+        id: u16,
+        f: Value,
+        this: Value,
+        args: &[Value],
+        new: Option<Value>,
+    ) -> Result<Value, Throw> {
+        let n = &NATIVES[id as usize];
+        let this = match new {
+            // Only the global built-ins with capital names (Error, Number,
+            // String, Boolean, Array) are constructors.
+            Some(_) if !n.constructs() => {
+                let what = format!("{} is not a constructor", n.name);
+                return Err(self.error(ErrKind::Type, &what));
+            }
+            Some(t) => self.construct_this(t)?,
+            None => this,
+        };
+        (self.constructing, self.new_target) = (new.is_some(), new.unwrap_or(Value::UNDEFINED));
+        // The built-in can call back into JavaScript and collect garbage,
+        // and what it was given may live nowhere else.
+        let held = self.temp.len();
+        self.temp.push(this);
+        self.temp.push(self.held);
+        self.temp.extend_from_slice(args);
+        let r = (n.f)(self, this, args);
+        self.temp.truncate(held);
+        self.constructing = false;
+        let r = r?;
+        let Some(t) = new else { return Ok(r) };
+        let Some(i) = r.as_obj() else { return Ok(this) };
+        // `class A extends Map`: what `super()` made is an `A`.
+        if t != f && r != this {
+            let p = self.get_named(t, A_PROTOTYPE)?;
+            if p.is_obj() {
+                self.heap.obj_mut(i).proto = p;
+            }
+        }
+        Ok(r)
+    }
+
+    /// Whether a function can be called this way.
+    fn can_call(&mut self, func: &Func, new: bool) -> Result<(), Throw> {
+        let what = match (func.class, func.method) {
+            (true, _) if !new => {
+                format!("Class constructor {} cannot be invoked without 'new'", func.name)
+            }
+            (_, true) if new => format!("{} is not a constructor", func.name),
+            _ => return Ok(()),
+        };
+        Err(self.error(ErrKind::Type, &what))
+    }
+
     fn not_a_function(&mut self, f: Value) -> Throw {
-        let what = self.describe(f);
+        let what = match self.callee_name() {
+            Some(name) => name,
+            None => self.describe(f),
+        };
         self.error(ErrKind::Type, &format!("{what} is not a function"))
+    }
+
+    /// What the call that Glow is running calls, as the script writes it:
+    /// `a.b` is `(...).b`. Found by reading back over the instructions.
+    fn callee_name(&self) -> Option<String> {
+        let f = &self.frames.last()?.func;
+        let mut pc = 0;
+        // The last instruction that wrote each register: its name, if it
+        // read one.
+        let mut wrote: FxMap<i64, Option<String>> = FxMap::default();
+        while pc + crate::ops::WINDOW < f.code.len() {
+            let (op, operands, next) = crate::ops::read(&f.code, pc);
+            let n = |i: usize| operands.get(i).map(|o| o.1);
+            if pc == self.cur_pc {
+                let calls = [Op::Call as usize, Op::CallMethod as usize, Op::New as usize];
+                return wrote.remove(&n(1).filter(|_| calls.contains(&op))?)?;
+            }
+            let name = |i: usize| self.heap.atom_text(f.atoms[n(i).unwrap_or(0) as usize]);
+            if let Some(dst) = n(0) {
+                let read = match op {
+                    _ if op == Op::GetProp as usize => Some(format!("(...).{}", name(2))),
+                    _ if op == Op::GetGlobal as usize => Some(name(1)),
+                    _ => None,
+                };
+                wrote.insert(dst, read);
+            }
+            pc = next;
+        }
+        None
     }
 
     /// The `this` object for `new f()`: a fresh object whose prototype is
@@ -693,6 +1072,20 @@ impl Engine {
         for j in 0..n {
             self.regs[base + j] = self.regs[from + j];
         }
+        self.fill_frame(func, base, n);
+        if let Some(r) = func.args {
+            let list = self.regs[from..from + argc].to_vec();
+            let list = self.new_arguments(list);
+            self.regs[base + r as usize] = list;
+        }
+        self.frames.last_mut().expect("caller").pc = st.pc;
+        self.push_frame(func, base, env, this, dst, construct);
+        Ok(base)
+    }
+
+    /// Fills the registers of a new call after its first `n` arguments.
+    #[inline(always)]
+    fn fill_frame(&mut self, func: FuncRef, base: usize, n: usize) {
         // Missing arguments and variables start undefined. Temporaries keep
         // old values: each is written before it is read, and the collector
         // allows for them.
@@ -702,9 +1095,6 @@ impl Engine {
             self.regs[k + j] = c;
         }
         self.regs[k + func.consts.len()..base + func.vars_end as usize].fill(Value::UNDEFINED);
-        self.frames.last_mut().expect("caller").pc = st.pc;
-        self.push_frame(func, base, env, this, dst, construct);
-        Ok(base)
     }
 
     /// Makes room for `need` registers. The registers never move once
@@ -854,74 +1244,151 @@ impl Engine {
         argc: usize,
         args: usize,
         construct: bool,
-    ) -> Result<Option<(FuncRef, usize)>, Throw> {
+    ) -> Result<Go, Throw> {
         let Some(i) = callee.as_obj() else {
             return Err(self.not_a_function(callee));
         };
         match &self.heap.obj(i).kind {
+            Kind::Closure { func, .. } if func.asleep.is_some() => {
+                self.wake(i)?;
+                self.call_op(st, dst, callee, this, argc, args, construct)
+            }
             Kind::Closure { func, env, this: captured } => {
                 let (func, env, captured) = (FuncRef::new(func), *env, *captured);
-                if construct && func.arrow {
-                    return Err(
-                        self.error(ErrKind::Type, "arrow functions cannot be used with 'new'")
-                    );
-                }
                 // A number-only function runs as Focus code when it can.
                 if !construct
                     && let Some(v) = crate::focus::call(self, &func, st.base + args, argc, st.top)
                 {
-                    self.regs[st.base + dst] = v;
-                    return Ok(None);
+                    return Ok(Go::Done(v));
+                }
+                if func.class || (construct && func.method) {
+                    self.can_call(&func, construct)?;
                 }
                 self.call_checks(st.top)?;
-                let this = if func.arrow {
+                let this = if construct {
+                    if func.derived { Value::HOLE } else { self.construct_this(callee)? }
+                } else if func.arrow {
                     captured
-                } else if construct {
-                    self.construct_this(callee)?
                 } else {
                     this
                 };
                 let base = self.enter_frame(st, dst, func, env, this, argc, args, construct)?;
+                let frame = self.frames.last_mut().expect("just pushed");
+                frame.callee = callee;
+                frame.new_target = if construct { callee } else { Value::UNDEFINED };
                 self.warm_tick(&func);
-                Ok(Some((func, base)))
+                Ok(Go::Enter(func, base))
             }
-            Kind::Native(id) => {
-                let n = &NATIVES[*id as usize];
-                // Only the global built-ins with capital names (Error, Number,
-                // String, Boolean, Array) are constructors.
-                if construct
-                    && !(n.owner == Owner::Global && n.name.as_bytes()[0].is_ascii_uppercase())
-                {
-                    let msg = format!("{} is not a constructor", n.name);
-                    return Err(self.error(ErrKind::Type, &msg));
-                }
-                let this = if construct { self.construct_this(callee)? } else { this };
+            Kind::Native(id) if !construct && *id >= builtins::CALLS => {
+                let id = *id;
                 self.frames.last_mut().expect("caller").pc = st.pc;
                 let mut buf = std::mem::take(&mut self.arg_buf);
                 buf.clear();
                 buf.extend_from_slice(&self.regs[st.base + args..st.base + args + argc]);
-                self.constructing = construct;
                 // `this` lives only here while the native runs, and the native
                 // can call back into JavaScript and collect, so keep it rooted.
                 self.temp.push(this);
-                let r = (n.f)(self, this, &buf);
+                let r = (NATIVES[id as usize].f)(self, this, &buf);
                 self.temp.pop();
-                self.constructing = false;
                 self.arg_buf = buf;
-                let r = r?;
-                self.regs[st.base + dst] = if construct && !r.is_obj() { this } else { r };
-                Ok(None)
+                r.map(Go::Done)
             }
-            _ => Err(self.not_a_function(callee)),
+            _ => {
+                self.frames.last_mut().expect("caller").pc = st.pc;
+                let list = self.regs[st.base + args..st.base + args + argc].to_vec();
+                self.call_list(st, dst, callee, this, list, construct.then_some(callee))
+            }
         }
+    }
+
+    /// `super(...list)`: makes the object with the class's parent.
+    pub(crate) fn super_call(
+        &mut self,
+        st: At,
+        dst: usize,
+        class: Value,
+        list: Value,
+        new: Value,
+    ) -> Result<Go, Throw> {
+        let parent = self.proto_of(class.as_obj().expect("a class"))?;
+        if !self.is_constructor(parent) {
+            return Err(self.error(ErrKind::Type, "Super constructor is not a constructor"));
+        }
+        let args = self.list_of(list)?;
+        self.frames.last_mut().expect("caller").pc = st.pc;
+        self.call_list(st, dst, parent, Value::UNDEFINED, args, Some(new))
+    }
+
+    /// The parts of a class that hold it together: `class`'s and its
+    /// prototype's prototypes. `parent` is a hole when there is none.
+    /// Returns the new prototype.
+    pub(crate) fn class_up(&mut self, class: Value, parent: Value) -> Result<Value, Throw> {
+        let c = class.as_obj().expect("a function");
+        let mut above = self.intr.object;
+        if parent == Value::NULL {
+            above = Value::NULL;
+        } else if parent != Value::HOLE {
+            if !self.is_constructor(parent) {
+                let what = self.describe(parent);
+                let what = format!("Class extends value {what} is not a constructor or null");
+                return Err(self.error(ErrKind::Type, &what));
+            }
+            above = self.get_named(parent, A_PROTOTYPE)?;
+            if !above.is_obj() && above != Value::NULL {
+                let what = "Class extends value does not have a valid prototype property";
+                return Err(self.error(ErrKind::Type, what));
+            }
+            self.heap.obj_mut(c).proto = parent;
+        }
+        let home = self.heap.new_obj(above, Kind::Plain);
+        self.heap.add_with(c, A_PROTOTYPE, home, 0);
+        self.heap.add_with(home.as_obj().expect("object"), A_CONSTRUCTOR, class, HIDDEN);
+        Ok(home)
+    }
+
+    /// The array a tagged template gives its function: made once.
+    pub(crate) fn template(&mut self, f: &Func, n: usize) -> Value {
+        let key = (f.id, n as u32);
+        if let Some(&v) = self.templates.get(&key) {
+            return v;
+        }
+        let (mut cooked, mut raw) = (Vec::new(), Vec::new());
+        for (c, r) in &f.tagged[n] {
+            cooked.push(c.as_ref().map_or(Value::UNDEFINED, |c| self.heap.string(c)));
+            raw.push(self.heap.string(r));
+        }
+        let (cooked, raw) = (self.new_array(cooked), self.new_array(raw));
+        let i = cooked.as_obj().expect("array");
+        self.heap.add_with(i, A_RAW, raw, 0);
+        for v in [cooked, raw] {
+            let o = self.heap.obj_mut(v.as_obj().expect("array"));
+            (o.closed, o.frozen) = (true, true);
+        }
+        self.templates.insert(key, cooked);
+        cooked
     }
 
     /// The `Ret` instruction: moves `st` back to the caller, or returns the
     /// result when Glow should stop.
     pub(crate) fn ret_op(&mut self, st: &mut St, v: Value) -> Option<Value> {
         let f = self.frames.pop();
-        let ret = f.ret;
+        let (ret, paused) = (f.ret, f.paused);
+        let pauses = f.func.kind != crate::ast::FnKind::Plain;
         let v = if f.construct && !v.is_obj() { f.this } else { v };
+        let v = if pauses { self.finish_paused(paused, v) } else { v };
+        self.trail_leave();
+        if self.frames.len() == st.stop {
+            return Some(v);
+        }
+        st.resume(self);
+        self.watch(&st.func);
+        self.regs[st.base + ret] = v;
+        None
+    }
+
+    /// A call paused, and `v` is what its caller gets.
+    pub(crate) fn leave_paused(&mut self, st: &mut St, v: Value) -> Option<Value> {
+        let ret = self.frames.pop().ret;
         self.trail_leave();
         if self.frames.len() == st.stop {
             return Some(v);
@@ -935,23 +1402,32 @@ impl Engine {
     /// Finds the nearest `catch` or `finally` for a throw. Returns where
     /// Glow should continue, or the throw to pass outward.
     #[cold]
-    pub(crate) fn catch(&mut self, mut st: St, err: Throw) -> Result<St, Throw> {
+    pub(crate) fn catch(&mut self, mut st: St, err: Throw) -> Result<Caught, Throw> {
         loop {
             if let Throw::Value(v) = err {
                 let pc = st.pc as u32;
                 if let Some(h) = st.func.handlers.iter().find(|h| h.start < pc && pc <= h.end) {
                     self.regs[st.base + h.reg as usize] = v;
                     st.pc = h.target as usize;
-                    return Ok(st);
+                    return Ok(Caught::At(st));
                 }
             }
-            self.frames.pop();
+            let f = self.frames.pop();
+            let (ret, paused, pauses) = (f.ret, f.paused, f.func.kind != crate::ast::FnKind::Plain);
             self.trail_leave();
+            let taken = match err {
+                Throw::Value(v) if pauses => self.fail_paused(paused, v),
+                _ => None,
+            };
             if self.frames.len() == st.stop {
-                return Err(err);
+                return taken.map(Caught::Done).ok_or(err);
             }
             st = St::load(self, st.stop);
             self.watch(&st.func);
+            if let Some(v) = taken {
+                self.regs[st.base + ret] = v;
+                return Ok(Caught::At(st));
+            }
         }
     }
 
@@ -1001,6 +1477,7 @@ impl Engine {
             i.object,
             i.function,
             i.array,
+            i.arguments,
             i.string,
             i.number,
             i.boolean,
@@ -1014,13 +1491,24 @@ impl Engine {
         let roots = self.regs[..top.min(self.regs.len())]
             .iter()
             .copied()
-            .chain(self.frames.iter().flat_map(|f| [f.env, f.this]))
+            .chain(
+                self.frames.iter().flat_map(|f| [f.env, f.this, f.callee, f.new_target, f.paused]),
+            )
             .chain(fixed)
+            .chain([i.symbol, i.bigint, i.regex, i.promise, i.date, i.buffer])
+            .chain(i.generators.into_iter().chain(i.tables))
+            .chain([self.held, self.new_target, self.library])
+            .chain(self.lost.iter().copied())
+            .chain(self.templates.values().copied())
             .chain(i.errors)
             .chain(self.temp.iter().copied())
             .chain(self.waiting.values())
+            .chain(self.window.values())
+            .chain(self.wasm.values())
             .chain(self.nodes.values().copied().filter(kept))
             .collect::<Vec<_>>();
+        let mut roots = roots;
+        self.jobs.iter().for_each(|j| j.trace(&mut roots));
         let freed = self.heap.collect(roots.into_iter());
         let objs = &self.heap.objs;
         self.nodes.retain(|_, v| v.as_obj().is_some_and(|i| objs[i as usize].is_some()));
@@ -1036,11 +1524,8 @@ impl Engine {
     pub(crate) fn push_scope(&mut self, n: usize) {
         let parent = *self.env_mut();
         let s = self.heap.alloc(Obj {
-            proto: Value::NULL,
-            shape: 0,
             slots: vec![Value::HOLE; n],
-            kind: Kind::Scope { parent },
-            dict: None,
+            ..Obj::new(Value::NULL, Kind::Scope { parent })
         });
         *self.env_mut() = s;
     }
@@ -1061,13 +1546,7 @@ impl Engine {
         let s = *self.env_mut();
         let (parent, slots) =
             (self.scope_parent(s), self.heap.obj(s.as_obj().expect("scope")).slots.clone());
-        let copy = self.heap.alloc(Obj {
-            proto: Value::NULL,
-            shape: 0,
-            slots,
-            kind: Kind::Scope { parent },
-            dict: None,
-        });
+        let copy = self.heap.alloc(Obj { slots, ..Obj::new(Value::NULL, Kind::Scope { parent }) });
         *self.env_mut() = copy;
     }
 
@@ -1095,8 +1574,13 @@ impl Engine {
 
     #[inline(never)]
     pub(crate) fn closure(&mut self, func: Rc<Func>) -> Value {
-        let env = self.frames.last().expect("frame").env;
-        let this = if func.arrow { self.this_value() } else { Value::UNDEFINED };
+        let f = self.frames.last().expect("frame");
+        let (env, own) = (f.env, f.this);
+        let this = match (func.arrow, func.strict || f.func.arrow) {
+            (false, _) => Value::UNDEFINED,
+            (_, true) => own,
+            _ => self.this_value(),
+        };
         self.heap.new_obj(self.intr.function, Kind::Closure { func, env, this })
     }
 
@@ -1104,13 +1588,17 @@ impl Engine {
 
     #[inline(never)]
     pub(crate) fn get_global(&mut self, name: Atom, must_exist: bool) -> Result<Value, Throw> {
-        match self.find_prop(self.global.as_obj().expect("global"), name)? {
-            Some(v) => Ok(v),
-            None if must_exist => {
-                let n = self.heap.atom_text(name);
-                Err(self.error(ErrKind::Reference, &format!("{n} is not defined")))
-            }
-            None => Ok(Value::UNDEFINED),
+        let g = self.global.as_obj().expect("global");
+        match self.find_prop(g, name)? {
+            Some(p) if p.flags & ACCESSOR != 0 => self.get_from(g, name, self.global),
+            Some(p) => Ok(p.value),
+            None => match self.by_id(name) {
+                Value::UNDEFINED if must_exist => {
+                    let n = self.heap.atom_text(name);
+                    Err(self.error(ErrKind::Reference, &format!("{n} is not defined")))
+                }
+                v => Ok(v),
+            },
         }
     }
 
@@ -1130,11 +1618,37 @@ impl Engine {
 
     // ----- objects and properties -----
 
+    /// Forgets where functions found globals, as one went or changed.
+    pub(crate) fn forget_globals(&mut self) {
+        for f in &self.funcs {
+            f.globals.iter().for_each(|g| g.set(u32::MAX));
+        }
+    }
+
+    /// Is `v` something `new` works on?
+    pub(crate) fn is_constructor(&self, v: Value) -> bool {
+        let Some(i) = v.as_obj() else { return false };
+        match &self.heap.obj(i).kind {
+            Kind::Closure { func, .. } => !func.method,
+            Kind::Native(id) => NATIVES[*id as usize].constructs(),
+            Kind::Bound(b) => self.is_constructor(b.0),
+            Kind::Proxy { target, .. } => self.is_constructor(*target),
+            _ => false,
+        }
+    }
+
     pub(crate) fn new_object(&mut self) -> Value {
         self.heap.new_obj(self.intr.object, Kind::Plain)
     }
 
     #[inline(never)]
+    fn new_arguments(&mut self, items: Vec<Value>) -> Value {
+        self.heap.bytes += items.len() * 8;
+        let list = self.heap.new_obj(self.intr.arguments, Kind::Array(items));
+        self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
+        list
+    }
+
     pub(crate) fn new_array(&mut self, items: Vec<Value>) -> Value {
         self.heap.bytes += items.len() * 8;
         self.heap.new_obj(self.intr.array, Kind::Array(items))
@@ -1153,206 +1667,6 @@ impl Engine {
     pub(crate) fn str_value(&mut self, s: &str) -> Value {
         let units: Vec<u16> = s.encode_utf16().collect();
         self.heap.string(&units)
-    }
-
-    /// Looks up a property on an object and its prototypes.
-    pub(crate) fn find_prop(&mut self, mut i: u32, key: Atom) -> Result<Option<Value>, Throw> {
-        // Values some kinds of object compute instead of storing.
-        enum Special {
-            None,
-            Num(f64),
-            Name(String),
-            Prototype,
-            Node(NodeId, View),
-        }
-        loop {
-            let o = self.heap.obj(i);
-            if let Some(off) = self.heap.find(o, key) {
-                return Ok(Some(o.slots[off]));
-            }
-            let special = match &o.kind {
-                Kind::Array(e) if key == A_LENGTH => Special::Num(e.len() as f64),
-                Kind::Closure { func, .. } => match key {
-                    A_NAME => Special::Name(func.name.clone()),
-                    A_LENGTH => Special::Num(func.params as f64),
-                    A_PROTOTYPE if !func.arrow => Special::Prototype,
-                    _ => Special::None,
-                },
-                Kind::Native(id) => match key {
-                    A_NAME => Special::Name(NATIVES[*id as usize].name.into()),
-                    A_LENGTH => Special::Num(NATIVES[*id as usize].len as f64),
-                    _ => Special::None,
-                },
-                Kind::Node(node, view) => Special::Node(*node, *view),
-                _ => Special::None,
-            };
-            let proto = o.proto;
-            match special {
-                Special::Num(n) => return Ok(Some(Value::num(n))),
-                Special::Name(n) => return Ok(Some(self.str_value(&n))),
-                Special::Prototype => {
-                    // Made the first time someone asks for it.
-                    let p = self.new_object();
-                    self.heap.add_prop(p.as_obj().expect("object"), A_CONSTRUCTOR, Value::obj(i));
-                    self.heap.add_prop(i, A_PROTOTYPE, p);
-                    return Ok(Some(p));
-                }
-                Special::Node(node, view) => {
-                    if let Some(v) = self.node_prop(node, view, key)? {
-                        return Ok(Some(v));
-                    }
-                }
-                Special::None => {}
-            }
-            match proto.as_obj() {
-                Some(p) => i = p,
-                None => return Ok(None),
-            }
-        }
-    }
-
-    fn prototype_of_primitive(
-        &mut self,
-        v: Value,
-        key: &dyn Fn(&mut Self) -> String,
-    ) -> Result<u32, Throw> {
-        if v.is_str() {
-            Ok(self.intr.string.as_obj().expect("object"))
-        } else if v.is_nullish() || v == Value::HOLE {
-            let (what, k) = (self.describe(v), key(self));
-            Err(self
-                .error(ErrKind::Type, &format!("Cannot read properties of {what} (reading '{k}')")))
-        } else if v.is_num() {
-            Ok(self.intr.number.as_obj().expect("object"))
-        } else {
-            Ok(self.intr.boolean.as_obj().expect("object"))
-        }
-    }
-
-    /// `v.key`
-    #[inline(never)]
-    pub(crate) fn get_named(&mut self, v: Value, key: Atom) -> Result<Value, Throw> {
-        let i = match v.as_obj() {
-            Some(i) => i,
-            None => {
-                if let (Some(s), A_LENGTH) = (v.as_str(), key) {
-                    return Ok(Value::num(self.heap.str_len(s) as f64));
-                }
-                self.prototype_of_primitive(v, &|vm: &mut Self| vm.heap.atom_text(key))?
-            }
-        };
-        // `new String("ab").length` is the length of the wrapped string.
-        if let (Kind::Boxed(p), A_LENGTH) = (&self.heap.obj(i).kind, key)
-            && let Some(s) = p.as_str()
-        {
-            return Ok(Value::num(self.heap.str_len(s) as f64));
-        }
-        Ok(self.find_prop(i, key)?.unwrap_or(Value::UNDEFINED))
-    }
-
-    /// `v.key = val`
-    #[inline(never)]
-    pub(crate) fn set_named(&mut self, v: Value, key: Atom, val: Value) -> Result<(), Throw> {
-        let Some(i) = v.as_obj() else {
-            if v.is_nullish() {
-                let (what, k) = (self.describe(v), self.heap.atom_text(key));
-                return Err(self.error(
-                    ErrKind::Type,
-                    &format!("Cannot set properties of {what} (setting '{k}')"),
-                ));
-            }
-            return Ok(());
-        };
-        if let Some(off) = self.heap.find(self.heap.obj(i), key) {
-            self.heap.obj_mut(i).slots[off] = val;
-            return Ok(());
-        }
-        if let Kind::Node(node, view) = self.heap.obj(i).kind
-            && self.set_node_prop(node, view, key, val)?
-        {
-            return Ok(());
-        }
-        match self.heap.obj(i).kind {
-            Kind::Array(_) if key == A_LENGTH => return self.set_length(i, val),
-            Kind::Closure { .. } | Kind::Native(_) if key == A_NAME || key == A_LENGTH => {
-                return Ok(());
-            }
-            _ => {}
-        }
-        self.heap.add_prop(i, key, val);
-        Ok(())
-    }
-
-    fn set_length(&mut self, i: u32, val: Value) -> Result<(), Throw> {
-        let n = self.to_number(val)?;
-        if n != n.trunc()
-            || !(0.0..4294967296.0).contains(&n)
-            || n * 8.0
-                > (self.opts.memory_limit - self.heap.bytes.min(self.opts.memory_limit)) as f64
-        {
-            return Err(self.error(ErrKind::Range, "Invalid array length"));
-        }
-        if let Kind::Array(e) = &mut self.heap.obj_mut(i).kind {
-            e.resize(n as usize, Value::HOLE);
-        }
-        self.heap.sync(i);
-        self.heap.bytes += n as usize * 8;
-        Ok(())
-    }
-
-    /// Turns a value into a property key: an array index or a name.
-    fn to_key(&mut self, k: Value) -> Result<Result<u32, Atom>, Throw> {
-        if k.is_num() {
-            let n = k.as_num();
-            if n >= 0.0
-                && n < u32::MAX as f64
-                && n == n.trunc()
-                && !(n == 0.0 && n.is_sign_negative())
-            {
-                return Ok(Ok(n as u32));
-            }
-        }
-        let s = self.to_string_value(k)?;
-        let text = self.heap.flat(s.as_str().expect("string"));
-        if let Some(n) = convert::array_index(&text) {
-            return Ok(Ok(n));
-        }
-        Ok(Err(self.heap.atom16(&text)))
-    }
-
-    fn index_atom(&mut self, n: u32) -> Atom {
-        self.heap.atom(&n.to_string())
-    }
-
-    /// `v[k]`
-    #[inline(never)]
-    pub(crate) fn get_elem(&mut self, v: Value, k: Value) -> Result<Value, Throw> {
-        if let Some(x) = self.array_get(v, k) {
-            return Ok(x);
-        }
-        if v.is_nullish() {
-            let what = self.describe(v);
-            return Err(self.error(ErrKind::Type, &format!("Cannot read properties of {what}")));
-        }
-        match self.to_key(k)? {
-            Ok(n) => {
-                if let Some(i) = v.as_obj()
-                    && let Kind::Array(e) = &self.heap.obj(i).kind
-                    && let Some(&x) = e.get(n as usize)
-                {
-                    return Ok(if x == Value::HOLE { Value::UNDEFINED } else { x });
-                }
-                if let Some(s) = v.as_str() {
-                    let text = self.heap.flat(s);
-                    if let Some(&u) = text.get(n as usize) {
-                        return Ok(self.heap.string(&[u]));
-                    }
-                }
-                let a = self.index_atom(n);
-                self.get_named(v, a)
-            }
-            Err(a) => self.get_named(v, a),
-        }
     }
 
     /// The usual `v[k]`: an array read at a whole-number index it has.
@@ -1375,74 +1689,39 @@ impl Engine {
         }
     }
 
-    /// `v[k] = val`
-    #[inline(never)]
-    pub(crate) fn set_elem(&mut self, v: Value, k: Value, val: Value) -> Result<(), Throw> {
-        if v.is_nullish() {
-            let what = self.describe(v);
-            return Err(self.error(ErrKind::Type, &format!("Cannot set properties of {what}")));
-        }
-        match self.to_key(k)? {
-            Ok(n) => {
-                let (bytes, limit) = (self.heap.bytes, self.opts.memory_limit);
-                if let Some(i) = v.as_obj()
-                    && let Kind::Array(e) = &mut self.heap.obj_mut(i).kind
-                {
-                    let n = n as usize;
-                    if n < e.len() {
-                        e[n] = val;
-                        return Ok(());
-                    }
-                    // Elements are stored densely, so a far index fills the
-                    // gap with holes. The gap counts against the memory limit.
-                    if n < u32::MAX as usize {
-                        let grow = (n + 1 - e.len()) * 8;
-                        if bytes + grow <= limit {
-                            e.resize(n, Value::HOLE);
-                            e.push(val);
-                            self.heap.bytes += grow;
-                            self.heap.sync(i);
-                            return Ok(());
-                        }
-                    }
-                }
-                let a = self.index_atom(n);
-                self.set_named(v, a, val)
-            }
-            Err(a) => self.set_named(v, a, val),
-        }
-    }
-
-    /// `k in obj`
-    #[inline(never)]
-    pub(crate) fn has_property(&mut self, obj: Value, k: Value) -> Result<Value, Throw> {
-        let Some(i) = obj.as_obj() else {
-            return Err(self.error(ErrKind::Type, "the right side of 'in' must be an object"));
-        };
-        let key = match self.to_key(k)? {
-            Ok(n) => {
-                if let Kind::Array(e) = &self.heap.obj(i).kind
-                    && e.get(n as usize).is_some_and(|&x| x != Value::HOLE)
-                {
-                    return Ok(Value::TRUE);
-                }
-                self.index_atom(n)
-            }
-            Err(a) => a,
-        };
-        Ok(Value::bool(self.find_prop(i, key)?.is_some()))
-    }
-
     /// Is `v` a function?
     pub(crate) fn is_callable(&self, v: Value) -> bool {
-        v.as_obj().is_some_and(|i| {
-            matches!(self.heap.obj(i).kind, Kind::Closure { .. } | Kind::Native(_))
+        v.as_obj().is_some_and(|i| match &self.heap.obj(i).kind {
+            Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..) | Kind::Bound(_) => true,
+            Kind::Proxy { target, .. } => self.is_callable(*target),
+            _ => false,
         })
     }
 
     /// `a instanceof b`
     #[inline(never)]
     pub(crate) fn instance_of(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        if b.is_obj() {
+            let f = self.get_named(b, S_HAS_INSTANCE)?;
+            if !f.is_nullish() && f != self.intr_has_instance() {
+                let r = self.call_value(f, b, &[a])?;
+                return Ok(Value::bool(self.truthy(r)));
+            }
+        }
+        self.plain_instance_of(a, b)
+    }
+
+    fn intr_has_instance(&self) -> Value {
+        let f = self.heap.obj(self.intr.function.as_obj().expect("object"));
+        self.heap.find(f, S_HAS_INSTANCE).map_or(Value::UNDEFINED, |i| f.slots[i])
+    }
+
+    /// `a instanceof b` by prototypes alone.
+    pub(crate) fn plain_instance_of(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+        if let Some(Kind::Bound(f)) = b.as_obj().map(|i| &self.heap.obj(i).kind) {
+            let f = f.0;
+            return self.instance_of(a, f);
+        }
         if !self.is_callable(b) {
             return Err(
                 self.error(ErrKind::Type, "the right side of 'instanceof' is not a function")
@@ -1460,7 +1739,7 @@ impl Engine {
         }
         let mut cur = a;
         while let Some(i) = cur.as_obj() {
-            cur = self.heap.obj(i).proto;
+            cur = self.proto_of(i)?;
             if cur == proto {
                 return Ok(Value::TRUE);
             }
@@ -1478,7 +1757,10 @@ impl Engine {
         if let Some(s) = v.as_str() {
             return self.heap.str_len(s) > 0;
         }
-        v == Value::TRUE || v.is_obj()
+        if let Some(b) = v.as_big() {
+            return self.heap.bigs[b as usize] != num_bigint::BigInt::ZERO;
+        }
+        v == Value::TRUE || v.is_obj() || v.as_sym().is_some()
     }
 
     #[inline(never)]
@@ -1493,6 +1775,10 @@ impl Engine {
             0
         } else if self.is_callable(v) {
             5
+        } else if v.as_sym().is_some() {
+            6
+        } else if v.as_big().is_some() {
+            7
         } else {
             1
         };
@@ -1512,6 +1798,9 @@ impl Engine {
                 _ => "an object".into(),
             };
         }
+        if let Some(a) = v.as_sym() {
+            return format!("Symbol({})", self.heap.atom_text(a));
+        }
         self.to_rust_string(v).unwrap_or_default()
     }
 
@@ -1521,6 +1810,25 @@ impl Engine {
         if !v.is_obj() {
             return Ok(v);
         }
+        self.primitive(v, if prefer_string { "string" } else { "number" })
+    }
+
+    /// The same, with the hint `Symbol.toPrimitive` methods are given.
+    pub(crate) fn primitive(&mut self, v: Value, hint: &str) -> Result<Value, Throw> {
+        if !v.is_obj() {
+            return Ok(v);
+        }
+        let f = self.get_named(v, S_TO_PRIMITIVE)?;
+        if !f.is_nullish() {
+            let h = self.str_value(hint);
+            let r = self.call_value(f, v, &[h])?;
+            if r.is_obj() {
+                let what = "Cannot convert object to primitive value";
+                return Err(self.error(ErrKind::Type, what));
+            }
+            return Ok(r);
+        }
+        let prefer_string = hint == "string";
         let order =
             if prefer_string { [A_TO_STRING, A_VALUE_OF] } else { [A_VALUE_OF, A_TO_STRING] };
         for key in order {
@@ -1535,7 +1843,7 @@ impl Engine {
                 }
             }
         }
-        Err(self.error(ErrKind::Type, "cannot turn this object into a primitive value"))
+        Err(self.error(ErrKind::Type, "Cannot convert object to primitive value"))
     }
 
     #[inline]
@@ -1547,6 +1855,11 @@ impl Engine {
     fn to_number_slow(&mut self, v: Value) -> Result<f64, Throw> {
         if let Some(s) = v.as_str() {
             return Ok(convert::str_to_num(&self.heap.flat(s)));
+        }
+        if v.as_sym().is_some() || v.as_big().is_some() {
+            let kind = if v.as_big().is_some() { "BigInt" } else { "Symbol" };
+            let what = format!("Cannot convert a {kind} value to a number");
+            return Err(self.error(ErrKind::Type, &what));
         }
         Ok(match v {
             Value::TRUE => 1.0,
@@ -1570,6 +1883,13 @@ impl Engine {
         }
         if v.is_num() {
             return Ok(self.str_value(&convert::num_to_string(v.as_num())));
+        }
+        if let Some(b) = v.as_big() {
+            let text = self.heap.bigs[b as usize].to_string();
+            return Ok(self.str_value(&text));
+        }
+        if v.as_sym().is_some() {
+            return Err(self.error(ErrKind::Type, "Cannot convert a Symbol value to a string"));
         }
         Ok(self.str_value(self.type_text(v)))
     }
@@ -1625,6 +1945,9 @@ impl Engine {
     fn short_concat(&mut self, a: Value, b: Value) -> Option<Value> {
         // A short string has at most 24 units and a printed number at most
         // 25, so both sides always fit in this buffer on the stack.
+        if [a, b].iter().any(|v| v.as_sym().is_some() || v.as_big().is_some()) {
+            return None;
+        }
         let (mut out, mut len) = ([0u16; 64], 0);
         for v in [a, b] {
             let (flat, text, mut digits): (Rc<[u16]>, Vec<u16>, _);
@@ -1657,9 +1980,9 @@ impl Engine {
     #[inline(never)]
     pub(crate) fn add_slow(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
         let (pa, pb) = if a.is_obj() || b.is_obj() {
-            let pa = self.to_primitive(a, false)?;
+            let pa = self.primitive(a, "default")?;
             self.temp.push(pa);
-            let pb = self.to_primitive(b, false);
+            let pb = self.primitive(b, "default");
             self.temp.pop();
             (pa, pb?)
         } else {
@@ -1674,6 +1997,9 @@ impl Engine {
             let sb = self.to_string_value(pb);
             self.temp.pop();
             return self.concat(sa, sb?);
+        }
+        if pa.as_big().is_some() || pb.as_big().is_some() {
+            return self.big_math(pa, pb, "add_slow");
         }
         Ok(Value::num(self.to_number(pa)? + self.to_number(pb)?))
     }
@@ -1693,6 +2019,9 @@ impl Engine {
             let (x, y) = (self.heap.flat(x), self.heap.flat(y));
             return Ok(Some(x.cmp(&y)));
         }
+        if pa.as_big().is_some() || pb.as_big().is_some() {
+            return Ok(self.big_compare(pa, pb));
+        }
         let (x, y) = self.numbers(pa, pb)?;
         Ok(x.partial_cmp(&y))
     }
@@ -1703,6 +2032,9 @@ impl Engine {
         }
         if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
             return x == y || self.heap.flat(x) == self.heap.flat(y);
+        }
+        if let (Some(x), Some(y)) = (a.as_big(), b.as_big()) {
+            return self.heap.bigs[x as usize] == self.heap.bigs[y as usize];
         }
         a == b
     }
@@ -1722,6 +2054,12 @@ impl Engine {
             let (pa, pb) = (self.to_primitive(a, false)?, self.to_primitive(b, false)?);
             return self.loose_equals(pa, pb);
         }
+        if a.as_sym().is_some() || b.as_sym().is_some() {
+            return Ok(a == b);
+        }
+        if a.as_big().is_some() || b.as_big().is_some() {
+            return Ok(self.big_compare(a, b) == Some(Ordering::Equal));
+        }
         // Mixed primitives: compare as numbers.
         let (x, y) = self.numbers(a, b)?;
         Ok(x == y)
@@ -1737,6 +2075,8 @@ impl Engine {
             .iter()
             .enumerate()
             .rev()
+            // The library's own functions tell a page nothing.
+            .filter(|(_, f)| !f.func.library)
             .take(STACK_LIMIT)
             .map(|(k, f)| {
                 let pc = if k + 1 == n { self.cur_pc } else { f.pc.saturating_sub(1) };
@@ -1755,11 +2095,13 @@ impl Engine {
     pub(crate) fn named_error(&mut self, kind: ErrKind, name: &str, message: &str) -> Value {
         let e = self.heap.new_obj(self.intr.errors[kind as usize], Kind::Plain);
         let i = e.as_obj().expect("object");
-        let m = self.str_value(message);
-        self.heap.add_prop(i, A_MESSAGE, m);
+        if !message.is_empty() {
+            let m = self.str_value(message);
+            self.heap.add_with(i, A_MESSAGE, m, HIDDEN);
+        }
         if name != builtins::ERROR_NAMES[kind as usize] {
             let n = self.str_value(name);
-            self.heap.add_prop(i, A_NAME, n);
+            self.heap.add_with(i, A_NAME, n, HIDDEN);
         }
         let mut stack =
             if message.is_empty() { name.to_string() } else { format!("{name}: {message}") };
@@ -1768,7 +2110,7 @@ impl Engine {
             stack.push_str(&format!("\n    at {name} (line {line})"));
         }
         let s = self.str_value(&stack);
-        self.heap.add_prop(i, A_STACK, s);
+        self.heap.add_with(i, A_STACK, s, HIDDEN);
         e
     }
 
@@ -1793,6 +2135,10 @@ macro_rules! slow_ops {
 macro_rules! num_ops {
     ($($name:ident: |$x:ident, $y:ident| $e:expr;)*) => {
         slow_ops! { $($name: |vm, a, b| {
+            let (a, b) = (vm.to_primitive(a, false)?, vm.to_primitive(b, false)?);
+            if a.as_big().is_some() || b.as_big().is_some() {
+                return vm.big_math(a, b, stringify!($name));
+            }
             let ($x, $y) = vm.numbers(a, b)?;
             Ok($e)
         };)* }

@@ -59,6 +59,39 @@ pub(crate) const WELL_KNOWN: &[&str] = &[
     "undefined",
     "NaN",
     "Infinity",
+    "value",
+    "done",
+    "get",
+    "set",
+    "next",
+    "then",
+    "index",
+    "lastIndex",
+    "callee",
+    "enumerable",
+    "configurable",
+    "writable",
+    "return",
+    "throw",
+    "cause",
+    "raw",
+    "__proto__",
+];
+/// Symbols the language itself uses, after [`WELL_KNOWN`] in this order.
+pub(crate) const SYMBOLS: &[&str] = &[
+    "iterator",
+    "asyncIterator",
+    "hasInstance",
+    "toPrimitive",
+    "toStringTag",
+    "species",
+    "isConcatSpreadable",
+    "unscopables",
+    "match",
+    "matchAll",
+    "replace",
+    "search",
+    "split",
 ];
 pub(crate) const A_LENGTH: Atom = 0;
 pub(crate) const A_PROTOTYPE: Atom = 1;
@@ -68,6 +101,42 @@ pub(crate) const A_MESSAGE: Atom = 4;
 pub(crate) const A_STACK: Atom = 5;
 pub(crate) const A_TO_STRING: Atom = 6;
 pub(crate) const A_VALUE_OF: Atom = 7;
+pub(crate) const A_VALUE: Atom = 11;
+pub(crate) const A_DONE: Atom = 12;
+pub(crate) const A_GET: Atom = 13;
+pub(crate) const A_SET: Atom = 14;
+pub(crate) const A_NEXT: Atom = 15;
+pub(crate) const A_THEN: Atom = 16;
+pub(crate) const A_INDEX: Atom = 17;
+pub(crate) const A_LAST_INDEX: Atom = 18;
+pub(crate) const A_ENUMERABLE: Atom = 20;
+pub(crate) const A_CONFIGURABLE: Atom = 21;
+pub(crate) const A_WRITABLE: Atom = 22;
+pub(crate) const A_RETURN: Atom = 23;
+pub(crate) const A_THROW: Atom = 24;
+pub(crate) const A_CAUSE: Atom = 25;
+pub(crate) const A_RAW: Atom = 26;
+pub(crate) const S_ITERATOR: Atom = 28;
+pub(crate) const S_ASYNC_ITERATOR: Atom = 29;
+pub(crate) const S_HAS_INSTANCE: Atom = 30;
+pub(crate) const S_TO_PRIMITIVE: Atom = 31;
+pub(crate) const S_TO_STRING_TAG: Atom = 32;
+
+/// What can be done with a property: its value changed, seen by `for-in`,
+/// and deleted or defined anew.
+pub(crate) const WRITE: u8 = 1;
+pub(crate) const SHOWN: u8 = 2;
+pub(crate) const CONFIG: u8 = 4;
+/// Its value is a [`Kind::Accessor`].
+pub(crate) const ACCESSOR: u8 = 8;
+/// A property as `obj.x = 1` makes it, and as methods of classes are.
+pub(crate) const PLAIN: u8 = WRITE | SHOWN | CONFIG;
+pub(crate) const HIDDEN: u8 = WRITE | CONFIG;
+
+/// What an atom stands for: a name, a symbol, or a class's `#name`.
+const NAME: u8 = 0;
+const SYMBOL: u8 = 1;
+const PRIVATE: u8 = 2;
 
 /// A string's text: either flat UTF-16, or a "rope" that joins two
 /// strings without copying them (flattened the first time it is read).
@@ -96,8 +165,95 @@ pub(crate) enum Kind {
     },
     /// A DOM node, or one view of it (see [`crate::node`]).
     Node(u32, crate::node::View),
+    /// A list of nodes (see [`crate::page`]).
+    List(Box<crate::page::List>),
     /// A number, string or boolean wrapped in an object (`new Number(1)`).
     Boxed(Value),
+    /// The functions behind a property (see [`ACCESSOR`]).
+    Accessor {
+        get: Value,
+        set: Value,
+    },
+    /// A built-in function that carries a value.
+    Held(u16, Value),
+    /// `f.bind(this, ...args)`
+    Bound(Box<(Value, Value, Vec<Value>)>),
+    Proxy {
+        target: Value,
+        handler: Value,
+    },
+    Gen(Box<crate::pause::Gen>),
+    Promise(Box<crate::pause::Promise>),
+    Iter(Box<crate::iter::Iter>),
+    /// A `Map` or `Set`, weak or not.
+    Table(Box<crate::collections::Table>),
+    Regex(Box<crate::regex::Regex>),
+    Date(f64),
+    /// An `ArrayBuffer`.
+    Bytes(Bytes),
+    /// A typed array or a `DataView` on one.
+    View(crate::bytes::View),
+}
+
+/// The bytes of a buffer: its own, or those of something outside the heap,
+/// like the memory of a WebAssembly module.
+pub(crate) enum Bytes {
+    Own(Vec<u8>),
+    #[cfg(feature = "wasm")]
+    Outside(std::ptr::NonNull<u8>, usize),
+}
+
+impl Bytes {
+    /// # Safety
+    /// They must stay there, and be changed by nobody while one looks at
+    /// them, for as long as this lives.
+    #[cfg(feature = "wasm")]
+    pub unsafe fn outside(at: *mut u8, size: usize) -> Bytes {
+        match std::ptr::NonNull::new(at) {
+            Some(at) if size > 0 => Bytes::Outside(at, size),
+            _ => Bytes::default(),
+        }
+    }
+
+    /// How many bytes it takes in the heap.
+    fn weight(&self) -> usize {
+        match self {
+            Bytes::Own(b) => b.capacity(),
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(..) => 0,
+        }
+    }
+}
+
+impl Default for Bytes {
+    fn default() -> Bytes {
+        Bytes::Own(Vec::new())
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Own(b) => b,
+            // SAFETY: as `outside` asks.
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(at, size) => unsafe { std::slice::from_raw_parts(at.as_ptr(), *size) },
+        }
+    }
+}
+
+impl std::ops::DerefMut for Bytes {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Bytes::Own(b) => b,
+            // SAFETY: as `outside` asks.
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(at, size) => unsafe {
+                std::slice::from_raw_parts_mut(at.as_ptr(), *size)
+            },
+        }
+    }
 }
 
 /// One object. Named properties live in `slots`, at the offsets their
@@ -107,7 +263,28 @@ pub(crate) struct Obj {
     pub shape: u32,
     pub slots: Vec<Value>,
     pub kind: Kind,
-    pub dict: Option<Box<FxMap<Atom, u32>>>,
+    pub dict: Option<Box<FxMap<Atom, (u32, u8)>>>,
+    /// `Object.preventExtensions`: it gets no new properties.
+    pub closed: bool,
+    /// An array whose elements cannot change (`Object.freeze`), or the
+    /// `arguments` of a call.
+    pub frozen: bool,
+    pub arguments: bool,
+}
+
+impl Obj {
+    pub fn new(proto: Value, kind: Kind) -> Obj {
+        Obj {
+            proto,
+            shape: 0,
+            slots: Vec::new(),
+            kind,
+            dict: None,
+            closed: false,
+            frozen: false,
+            arguments: false,
+        }
+    }
 }
 
 /// A hidden class: the list of property names an object has, in order.
@@ -115,7 +292,7 @@ pub(crate) struct Obj {
 /// where each property is stored.
 pub(crate) struct Shape {
     pub keys: Box<[Atom]>,
-    next: Vec<(Atom, u32)>,
+    pub flags: Box<[u8]>,
 }
 
 /// The shape id given to objects in dictionary mode.
@@ -145,6 +322,8 @@ const FREED: Fast =
 
 /// The heap.
 pub(crate) struct Heap {
+    /// Functions are compiled when they are first called.
+    pub lazy: bool,
     pub objs: Vec<Option<Obj>>,
     /// One `Fast` per entry of `objs` (a freed object has `DICT_SHAPE`,
     /// which no inline cache holds).
@@ -155,8 +334,15 @@ pub(crate) struct Heap {
     free_objs: Vec<u32>,
     free_strs: Vec<u32>,
     pub shapes: Vec<Shape>,
+    /// The shape you get by adding a property to a shape.
+    next_shape: FxMap<(u32, Atom, u8), u32>,
     atom_map: FxMap<Rc<[u16]>, Atom>,
     pub atoms: Vec<(Rc<[u16]>, Option<u32>)>,
+    /// What each atom is, and the array index it reads as (or `u32::MAX`).
+    atom_kinds: Vec<(u8, u32)>,
+    pub bigs: Vec<num_bigint::BigInt>,
+    /// The atoms of small array indexes, made when first needed.
+    index_atoms: Vec<Atom>,
     /// Bytes in use, roughly.
     pub bytes: usize,
     /// Bytes used by atoms. Atoms are never freed, so this part of
@@ -172,13 +358,18 @@ const OBJ_BYTES: usize = std::mem::size_of::<Obj>() + 16;
 impl Heap {
     pub fn new() -> Heap {
         let mut h = Heap {
+            lazy: false,
             objs: Vec::new(),
             fast: Vec::new(),
             fast_ptr: 0,
             strs: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
-            shapes: vec![Shape { keys: Box::new([]), next: Vec::new() }],
+            shapes: vec![Shape { keys: Box::new([]), flags: Box::new([]) }],
+            next_shape: FxMap::default(),
+            atom_kinds: Vec::new(),
+            bigs: Vec::new(),
+            index_atoms: Vec::new(),
             atom_map: FxMap::default(),
             atoms: Vec::new(),
             bytes: 0,
@@ -188,6 +379,9 @@ impl Heap {
         };
         for w in WELL_KNOWN {
             h.atom(w);
+        }
+        for s in SYMBOLS {
+            h.symbol(&format!("Symbol.{s}"));
         }
         h
     }
@@ -208,8 +402,57 @@ impl Heap {
         self.atom_bytes += 48 + s.len() * 2;
         self.bytes += 48 + s.len() * 2;
         self.atoms.push((rc.clone(), None));
+        self.atom_kinds.push((NAME, crate::convert::array_index(s).unwrap_or(u32::MAX)));
         self.atom_map.insert(rc, a);
         a
+    }
+
+    /// Makes a new symbol. Two with the same words are still two.
+    pub fn symbol(&mut self, words: &str) -> Atom {
+        self.fresh(words, SYMBOL)
+    }
+
+    /// Makes the hidden name behind a class's `#name`.
+    pub fn private(&mut self, name: &str) -> Atom {
+        self.fresh(name, PRIVATE)
+    }
+
+    fn fresh(&mut self, words: &str, kind: u8) -> Atom {
+        let units: Vec<u16> = words.encode_utf16().collect();
+        let a = self.atoms.len() as Atom;
+        self.atom_bytes += 48;
+        self.bytes += 48;
+        self.atoms.push((units.into(), None));
+        self.atom_kinds.push((kind, u32::MAX));
+        a
+    }
+
+    pub fn is_name(&self, a: Atom) -> bool {
+        self.atom_kinds[a as usize].0 == NAME
+    }
+    pub fn is_private(&self, a: Atom) -> bool {
+        self.atom_kinds[a as usize].0 == PRIVATE
+    }
+    /// The array index a name reads as.
+    pub fn index_of(&self, a: Atom) -> Option<u32> {
+        Some(self.atom_kinds[a as usize].1).filter(|&n| n != u32::MAX)
+    }
+
+    /// The name of an array index.
+    pub fn index_atom(&mut self, n: u32) -> Atom {
+        if let Some(&a) = self.index_atoms.get(n as usize) {
+            return a;
+        }
+        let a = self.atom(&n.to_string());
+        if n as usize == self.index_atoms.len() && n < 4096 {
+            self.index_atoms.push(a);
+        }
+        a
+    }
+
+    /// A key as scripts see it: a string or a symbol.
+    pub fn key_value(&mut self, a: Atom) -> Value {
+        if self.is_name(a) { self.atom_value(a) } else { Value::sym(a) }
     }
 
     /// The text of an atom.
@@ -314,7 +557,7 @@ impl Heap {
 
     /// Makes a new object with the given prototype and kind.
     pub fn new_obj(&mut self, proto: Value, kind: Kind) -> Value {
-        self.alloc(Obj { proto, shape: 0, slots: Vec::new(), kind, dict: None })
+        self.alloc(Obj::new(proto, kind))
     }
 
     pub fn obj(&self, i: u32) -> &Obj {
@@ -325,34 +568,48 @@ impl Heap {
     }
 
     /// Finds an own named property's slot offset.
+    #[inline]
     pub fn find(&self, o: &Obj, key: Atom) -> Option<usize> {
         match &o.dict {
-            Some(d) => d.get(&key).map(|&i| i as usize),
+            Some(d) => d.get(&key).map(|&(i, _)| i as usize),
             None => self.shapes[o.shape as usize].keys.iter().position(|&k| k == key),
+        }
+    }
+
+    /// The same, and what can be done with it.
+    #[inline]
+    pub fn find_with(&self, o: &Obj, key: Atom) -> Option<(usize, u8)> {
+        match &o.dict {
+            Some(d) => d.get(&key).map(|&(i, f)| (i as usize, f)),
+            None => {
+                let shape = &self.shapes[o.shape as usize];
+                shape.keys.iter().position(|&k| k == key).map(|i| (i, shape.flags[i]))
+            }
         }
     }
 
     /// Adds a new own property (the caller checked that it is missing).
     pub fn add_prop(&mut self, i: u32, key: Atom, v: Value) {
+        self.add_with(i, key, v, PLAIN);
+    }
+
+    pub fn add_with(&mut self, i: u32, key: Atom, v: Value, flags: u8) {
         self.bytes += 8;
         let (shape, len) = {
             let o = self.obj(i);
             (o.shape, o.slots.len())
         };
         if shape != DICT_SHAPE && len >= MAX_SHAPE_KEYS {
-            let keys = self.shapes[shape as usize].keys.clone();
-            let o = self.obj_mut(i);
-            o.dict = Some(Box::new(keys.iter().enumerate().map(|(n, &k)| (k, n as u32)).collect()));
-            o.shape = DICT_SHAPE;
+            self.make_dict(i);
         }
         if shape == DICT_SHAPE || len >= MAX_SHAPE_KEYS {
             let o = self.obj_mut(i);
-            o.dict.as_mut().expect("dictionary").insert(key, len as u32);
+            o.dict.as_mut().expect("dictionary").insert(key, (len as u32, flags));
             o.slots.push(v);
             self.sync(i);
             return;
         }
-        let next = self.transition(shape, key);
+        let next = self.transition(shape, key, flags);
         let o = self.obj_mut(i);
         o.shape = next;
         o.slots.push(v);
@@ -360,23 +617,68 @@ impl Heap {
     }
 
     /// The shape you get by adding `key` to `shape`, made once and shared.
-    fn transition(&mut self, shape: u32, key: Atom) -> u32 {
-        if let Some(&(_, s)) = self.shapes[shape as usize].next.iter().find(|(k, _)| *k == key) {
+    fn transition(&mut self, shape: u32, key: Atom, flags: u8) -> u32 {
+        if let Some(&s) = self.next_shape.get(&(shape, key, flags)) {
             return s;
         }
-        let mut keys = self.shapes[shape as usize].keys.to_vec();
-        keys.push(key);
+        let old = &self.shapes[shape as usize];
+        let keys = old.keys.iter().copied().chain([key]).collect();
+        let all = old.flags.iter().copied().chain([flags]).collect();
         let id = self.shapes.len() as u32;
-        self.shapes.push(Shape { keys: keys.into(), next: Vec::new() });
-        self.shapes[shape as usize].next.push((key, id));
+        self.shapes.push(Shape { keys, flags: all });
+        self.next_shape.insert((shape, key, flags), id);
         id
     }
 
-    /// Turns an object into a dictionary from the start (used for the
-    /// global object, which gets many properties).
-    pub fn make_dict(&mut self, i: u32) {
+    /// Changes what can be done with own properties: `f` is given each one's
+    /// name and flags. The object gets the shape it would have had if it had
+    /// been made that way.
+    pub fn reflag(&mut self, i: u32, mut f: impl FnMut(Atom, u8) -> u8) {
+        if let Some(d) = &mut self.obj_mut(i).dict {
+            d.iter_mut().for_each(|(k, v)| v.1 = f(*k, v.1));
+            return;
+        }
+        let old = &self.shapes[self.obj(i).shape as usize];
+        let all: Vec<(Atom, u8)> =
+            old.keys.iter().zip(&old.flags).map(|(&k, &v)| (k, f(k, v))).collect();
+        let shape = all.into_iter().fold(0, |s, (k, v)| self.transition(s, k, v));
+        self.obj_mut(i).shape = shape;
+        self.sync(i);
+    }
+
+    /// Takes an own property away.
+    pub fn remove_prop(&mut self, i: u32, key: Atom) {
+        let o = self.obj(i);
+        let Some(off) = self.find(o, key) else { return };
+        // The newest property of a small object: go back to the shape before.
+        if o.dict.is_none() && off + 1 == o.slots.len() {
+            let old = &self.shapes[o.shape as usize];
+            let all: Vec<(Atom, u8)> =
+                old.keys.iter().copied().zip(old.flags.iter().copied()).take(off).collect();
+            let shape = all.into_iter().fold(0, |s, (k, v)| self.transition(s, k, v));
+            let o = self.obj_mut(i);
+            o.shape = shape;
+            o.slots.pop();
+            self.sync(i);
+            return;
+        }
+        self.make_dict(i);
         let o = self.obj_mut(i);
-        o.dict = Some(Box::default());
+        o.dict.as_mut().expect("dictionary").remove(&key);
+        o.slots[off] = Value::UNDEFINED;
+    }
+
+    /// Turns an object into a dictionary, for one with many properties.
+    pub fn make_dict(&mut self, i: u32) {
+        let o = self.obj(i);
+        if o.dict.is_some() {
+            return;
+        }
+        let shape = &self.shapes[o.shape as usize];
+        let all = shape.keys.iter().zip(&shape.flags).enumerate();
+        let dict = all.map(|(n, (&k, &f))| (k, (n as u32, f))).collect();
+        let o = self.obj_mut(i);
+        o.dict = Some(Box::new(dict));
         o.shape = DICT_SHAPE;
         self.sync(i);
     }
@@ -385,7 +687,7 @@ impl Heap {
     pub fn keys(&self, o: &Obj) -> Vec<Atom> {
         match &o.dict {
             Some(d) => {
-                let mut v: Vec<(u32, Atom)> = d.iter().map(|(&k, &i)| (i, k)).collect();
+                let mut v: Vec<(u32, Atom)> = d.iter().map(|(&k, &(i, _))| (i, k)).collect();
                 v.sort_unstable();
                 v.into_iter().map(|(_, k)| k).collect()
             }
@@ -404,7 +706,29 @@ impl Heap {
             }
         }
         let mut work: Vec<Value> = roots.collect();
-        while let Some(v) = work.pop() {
+        let mut weak: Vec<u32> = Vec::new();
+        loop {
+            let Some(v) = work.pop() else {
+                // What a weak map keeps for something still in use is in use.
+                for &i in &weak {
+                    if let Some(Obj { kind: Kind::Table(t), .. }) = &self.objs[i as usize] {
+                        for &(k, v) in t.entries.iter().flatten() {
+                            let used = |v: Value| match (v.as_obj(), v.as_str()) {
+                                (Some(i), _) => obj_mark[i as usize],
+                                (_, Some(s)) => str_mark[s as usize],
+                                _ => true,
+                            };
+                            if used(k) && !used(v) {
+                                work.push(v);
+                            }
+                        }
+                    }
+                }
+                if work.is_empty() {
+                    break;
+                }
+                continue;
+            };
             if let Some(s) = v.as_str() {
                 if !std::mem::replace(&mut str_mark[s as usize], true)
                     && let Some(Str::Rope { left, right, .. }) = &self.strs[s as usize]
@@ -426,8 +750,29 @@ impl Heap {
                     Kind::Array(e) => work.extend_from_slice(e),
                     Kind::Closure { env, this, .. } => work.extend([*env, *this]),
                     Kind::Scope { parent } | Kind::Boxed(parent) => work.push(*parent),
-                    Kind::Plain | Kind::Native(_) | Kind::Node(..) => {}
+                    Kind::Plain | Kind::Native(_) | Kind::Node(..) | Kind::List(_) => {}
+                    Kind::Accessor { get, set } => work.extend([*get, *set]),
+                    Kind::Held(_, v) => work.push(*v),
+                    Kind::Bound(b) => {
+                        work.extend([b.0, b.1]);
+                        work.extend_from_slice(&b.2);
+                    }
+                    Kind::Proxy { target, handler } => work.extend([*target, *handler]),
+                    Kind::Gen(g) => g.trace(&mut work),
+                    Kind::Promise(p) => p.trace(&mut work),
+                    Kind::Iter(it) => work.extend([it.from, it.next]),
+                    Kind::Table(t) if t.weak => weak.push(i),
+                    Kind::Table(t) => {
+                        t.entries.iter().flatten().for_each(|e| work.extend([e.0, e.1]))
+                    }
+                    Kind::View(v) => work.push(v.buffer),
+                    Kind::Regex(_) | Kind::Date(_) | Kind::Bytes(_) => {}
                 }
+            }
+        }
+        for i in weak {
+            if let Some(Obj { kind: Kind::Table(t), .. }) = &mut self.objs[i as usize] {
+                t.retain(|k| k.as_obj().is_none_or(|k| obj_mark[k as usize]));
             }
         }
         let mut freed = (0, 0);
@@ -435,7 +780,12 @@ impl Heap {
         for (i, slot) in self.objs.iter_mut().enumerate() {
             match slot {
                 Some(o) if obj_mark[i] => {
-                    let elems = if let Kind::Array(e) = &o.kind { e.capacity() } else { 0 };
+                    let elems = match &o.kind {
+                        Kind::Array(e) => e.capacity(),
+                        Kind::Bytes(b) => b.weight() / 8,
+                        Kind::Table(t) => t.entries.capacity() * 6,
+                        _ => 0,
+                    };
                     bytes += OBJ_BYTES + (o.slots.capacity() + elems) * 8;
                 }
                 Some(_) => {

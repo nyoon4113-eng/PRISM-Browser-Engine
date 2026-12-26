@@ -18,7 +18,7 @@
 
 use crate::compiler::Func;
 use crate::engine::Engine;
-use crate::heap::{Atom, DICT_SHAPE, Kind};
+use crate::heap::{ACCESSOR, Atom, DICT_SHAPE, Kind, WRITE};
 use crate::trail::Event;
 use crate::value::{Value, color, num_color};
 use std::cell::Cell;
@@ -63,6 +63,10 @@ pub struct SlotFeedback {
     /// Object shape ids seen by property access.
     pub shapes: Vec<u32>,
 }
+
+/// The slot of instructions that got none of their own. Different ones share
+/// it, so no inline cache is kept in it.
+pub(crate) const NO_SLOT: usize = u16::MAX as usize;
 
 impl Engine {
     /// The color of one value.
@@ -127,7 +131,7 @@ impl Engine {
         let new = [old[0] | add[0], old[1] | add[1]];
         cell.set(new);
         if self.trail.on() {
-            let func = f.id;
+            let func = self.script_id(f);
             for side in 0..2 {
                 if new[side] != old[side] {
                     let slot = (slot * 2 + side) as u32;
@@ -176,16 +180,24 @@ impl Engine {
 
     /// What feedback slot `slot` of function `func` has seen.
     pub fn slot_feedback(&self, func: u32, slot: usize) -> SlotFeedback {
+        let func = func + self.library_end;
         let [first, second] = self.funcs[func as usize].slots[slot].colors.get();
         let shapes = self.shapes.get(&(func, slot as u16)).cloned().unwrap_or_default();
         SlotFeedback { first, second, shapes }
     }
 
     /// Fills the inline cache after a full lookup found an own property.
+    /// One with a getter, or that cannot be written, never gets in.
     pub(crate) fn ic_fill(&self, f: &Func, slot: usize, o: Value, key: Atom) {
+        if slot == NO_SLOT {
+            return;
+        }
         if let Some(i) = o.as_obj() {
             let obj = self.heap.obj(i);
-            if let (Some(off), false) = (self.heap.find(obj, key), obj.shape == DICT_SHAPE) {
+            if let (Some((off, flags)), false) =
+                (self.heap.find_with(obj, key), obj.shape == DICT_SHAPE)
+                && flags & (ACCESSOR | WRITE) == WRITE
+            {
                 f.slots[slot].ic.set((obj.shape, off as u32));
             }
         }
@@ -200,7 +212,10 @@ impl Engine {
             return Some(cached as usize);
         }
         let g = self.heap.obj(self.global.as_obj().expect("global"));
-        let off = self.heap.find(g, f.atoms[k])?;
+        let (off, flags) = self.heap.find_with(g, f.atoms[k])?;
+        if flags & (ACCESSOR | WRITE) != WRITE {
+            return None;
+        }
         f.globals[k].set(off as u32);
         Some(off)
     }
@@ -210,7 +225,7 @@ impl Engine {
 fn kind_color(kind: &Kind) -> u8 {
     match kind {
         Kind::Array(_) => color::ARRAY,
-        Kind::Closure { .. } | Kind::Native(_) => color::FUNCTION,
+        Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..) | Kind::Bound(_) => color::FUNCTION,
         _ => color::OBJECT,
     }
 }

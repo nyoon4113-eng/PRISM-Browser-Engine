@@ -218,9 +218,9 @@ fn a_click_reaches_the_listeners_around_it() {
         .expect("runs");
     let out = engine.take_console();
     assert_eq!(out.len(), 5, "{out:?}");
-    assert_eq!(out[0], "attribute d click");
+    assert_eq!(out[1], "attribute d click");
     // One listener failing does not stop the others.
-    assert!(out[1].contains("oops"), "{out:?}");
+    assert!(out[0].contains("oops"), "{out:?}");
     assert_eq!(
         out[4],
         "window down, on 10 b, button!, once!, document, \

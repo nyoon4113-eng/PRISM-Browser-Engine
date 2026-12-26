@@ -1,0 +1,11 @@
+[package]
+name = "prism-canvas"
+description = "The picture behind a page's `<canvas>`: draws what its scripts ask for, on the processor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+kurbo = "0.13"
+tiny-skia = { version = "0.12", default-features = false, features = ["simd", "std"] }

@@ -383,6 +383,14 @@ fn knows(i: &Inst) -> bool {
             | Sub
             | Mul
             | Div
+            | Mod
+            | BitAnd
+            | BitOr
+            | BitXor
+            | Shl
+            | Shr
+            | UShr
+            | BitNot
             | Inc
             | Dec
             | Jmp
@@ -402,6 +410,13 @@ fn knows(i: &Inst) -> bool {
             | Call
             | Ret
     )
+}
+
+/// Whether an instruction works on the bits of whole numbers, and so gives
+/// one.
+fn is_bits(op: Op) -> bool {
+    use Op::*;
+    matches!(op, BitAnd | BitOr | BitXor | Shl | Shr | UShr | BitNot)
 }
 
 /// Where a jump goes: a bytecode instruction, the exit that hands
@@ -472,8 +487,10 @@ fn uses(func: &Func, i: &Inst) -> Option<Uses> {
     match i.op {
         Mov => (u.val_in, u.val_out) = (Some(a[1]), Some(a[0])),
         LoadInt | LoadNum => u.num_out = Some(a[0]),
-        Add | Sub | Mul | Div => (u.nums, u.num_out) = (vec![a[1], a[2]], Some(a[0])),
-        Inc | Dec => (u.nums, u.num_out) = (vec![a[1]], Some(a[0])),
+        Add | Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+            (u.nums, u.num_out) = (vec![a[1], a[2]], Some(a[0]))
+        }
+        Inc | Dec | BitNot => (u.nums, u.num_out) = (vec![a[1]], Some(a[0])),
         Jmp => {}
         JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe => {
             u.nums = vec![a[0], a[1]]
@@ -549,6 +566,7 @@ fn regions(func: &Func, insts: &[Inst], consts: &[(i64, u64)], landings: &[usize
                     u.val_out != Some(r)
                         && (u.num_out != Some(r)
                             || matches!(i.op, Op::LoadInt | Op::IncJmpLt)
+                            || is_bits(i.op)
                             || matches!(i.op, Op::Inc | Op::Dec) && i.args[1] == r)
                 })
             })
@@ -756,7 +774,8 @@ impl Asm {
             Inc | Dec => (Some(a[0]), plain(a[1])),
             IncJmpLt => (Some(a[0]), plain(a[0])),
             Add | Sub => (Some(a[0]), finite(a[1]) && plain(a[2]) || finite(a[2]) && plain(a[1])),
-            Mul | Div => (Some(a[0]), false),
+            Mul | Div | Mod => (Some(a[0]), false),
+            op if is_bits(op) => (Some(a[0]), true),
             _ => (None, false),
         };
         let arith = |op: Op| match op {
@@ -804,6 +823,15 @@ impl Asm {
                     self.sse(op, d, r);
                 }
                 self.num_out(a[0], d);
+            }
+            Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr | BitNot => {
+                let l = self.num_in(a[1], 0, pc);
+                let r = match i.op {
+                    BitNot => 0,
+                    _ => self.num_in(a[2], 1, pc),
+                };
+                self.bits(i, l, r);
+                self.num_out(a[0], 0);
             }
             Jmp => self.jump_from(pc, i.target.expect("target")),
             JmpLt | JmpNotLt | JmpLe | JmpNotLe | JmpGt | JmpNotGt | JmpGe | JmpNotGe => {
@@ -947,6 +975,92 @@ impl Asm {
                 self.rax_next = Some(r);
             }
         }
+    }
+    /// The whole part of xmm`x` in register `to` (rax 0 or rcx 1): all 64
+    /// bits of it, so its low 32 are what JavaScript's bit operators take.
+    /// Glow does the few numbers that have more, and NaN.
+    fn whole(&mut self, to: u8, x: u8, pc: usize) {
+        self.bytes(&[0xF2, 0x48 | (x >> 3), 0x0F, 0x2C, 0xC0 | to << 3 | (x & 7)]); // cvttsd2si
+        self.bytes(&[0x48, 0x83, 0xF8 | to, 0x01]); // cmp to, 1
+        self.jcc(0x80, Target::Exit(pc)); // jo: it was the one for "no such number"
+    }
+    /// xmm0 = xmm`l` and xmm`r` put together by a bit operator, or what is
+    /// left of `l` after dividing by `r`.
+    fn bits(&mut self, i: &Inst, l: u8, r: u8) {
+        use Op::*;
+        let (a, pc) = (&i.args, i.pc);
+        if i.op == Mod {
+            return self.rest(pc, l, r);
+        }
+        self.whole(0, l, pc);
+        let known = |r: i64| self.consts.iter().find(|c| c.0 == r).map(|c| f64::from_bits(c.1));
+        let n = a.get(2).filter(|_| i.op != BitNot).and_then(|&r| known(r));
+        match n.map(crate::convert::to_i32) {
+            _ if i.op == BitNot => self.bytes(&[0xF7, 0xD0]), // not eax
+            // Often there only to make a whole number.
+            Some(0) if matches!(i.op, BitOr | BitXor | Shl | Shr) => {}
+            Some(n) => match i.op {
+                BitAnd | BitOr | BitXor => {
+                    let op = match i.op {
+                        BitAnd => 0x25,
+                        BitOr => 0x0D,
+                        _ => 0x35,
+                    };
+                    self.bytes(&[op]);
+                    self.u32(n as u32);
+                }
+                _ => {
+                    let op = match i.op {
+                        Shl => 0xE0,
+                        Shr => 0xF8,
+                        _ => 0xE8,
+                    };
+                    self.bytes(&[0xC1, op, n as u8 & 31]);
+                }
+            },
+            None => {
+                self.whole(1, r, pc);
+                self.bytes(match i.op {
+                    BitAnd => &[0x21, 0xC8],
+                    BitOr => &[0x09, 0xC8],
+                    BitXor => &[0x31, 0xC8],
+                    Shl => &[0xD3, 0xE0],
+                    Shr => &[0xD3, 0xF8],
+                    _ => &[0xD3, 0xE8],
+                });
+            }
+        }
+        self.bytes(&[0x66, 0x0F, 0xEF, 0xC0]); // pxor xmm0, xmm0
+        if i.op == UShr {
+            self.bytes(&[0x89, 0xC0]); // mov eax, eax: no sign
+            self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+        } else {
+            self.bytes(&[0xF2, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, eax
+        }
+    }
+    /// xmm0 = xmm`l` % xmm`r`, where both are whole and neither is below 0;
+    /// Glow does the others.
+    fn rest(&mut self, pc: usize, l: u8, r: u8) {
+        for (to, x) in [(0, l), (1, r)] {
+            self.whole(to, x, pc);
+            self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xD0 | to]); // cvtsi2sd xmm2, to
+            self.ucomisd(2, x);
+            self.jcc(0x85, Target::Exit(pc)); // jne: there is a fraction
+        }
+        self.bytes(&[0x48, 0x89, 0xC2, 0x48, 0x09, 0xCA]); // mov rdx, rax; or rdx, rcx
+        self.bytes(&[0x48, 0xC1, 0xEA, 0x20]); // shr rdx, 32
+        self.jcc(0x85, Target::Exit(pc)); // jnz: below 0, or too large
+        self.bytes(&[0x85, 0xC9]); // test ecx, ecx
+        self.jcc(0x84, Target::Exit(pc));
+        self.bytes(&[0x31, 0xD2, 0xF7, 0xF1]); // xor edx, edx; div ecx
+        self.bytes(&[0x09, 0xD0]); // or eax, edx: 0 only for 0 and -0,
+        if l != 0 {
+            self.movapd(0, l);
+        }
+        self.bytes(&[0x74, 9]); // jz: of which nothing is taken away
+        self.bytes(&[0x66, 0x0F, 0xEF, 0xC0]); // pxor xmm0, xmm0
+        self.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC2]); // cvtsi2sd xmm0, rdx
+        self.one_into_xmm2();
     }
     /// An SSE2 instruction F2 0F `op` on xmm`d`, xmm`s` (addsd, mulsd ...).
     fn sse(&mut self, op: u8, d: u8, s: u8) {
@@ -1120,7 +1234,8 @@ impl Asm {
         self.rax_is = self.rax_next.take();
         self.redo = self.redo_next.take();
         let number = match i.op {
-            Add | Sub | Mul | Div | Inc | Dec | IncJmpLt | LoadInt | LoadNum => true,
+            Add | Sub | Mul | Div | Mod | Inc | Dec | IncJmpLt | LoadInt | LoadNum => true,
+            op if is_bits(op) => true,
             Mov => self.nums.contains(&a[1]),
             LoadUndef | LoadNull | LoadTrue | LoadFalse | GetProp | GetElem | GetGlobal | Call => {
                 false
@@ -1231,6 +1346,14 @@ impl Asm {
                     _ => 0x5E,
                 };
                 self.bytes(&[0xF2, 0x0F, op, 0xC1]); // addsd/subsd/mulsd/divsd xmm0, xmm1
+                self.store_num(a[0]);
+            }
+            Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr | BitNot => {
+                self.load_num(0, a[1], pc);
+                if i.op != BitNot {
+                    self.load_num(1, a[2], pc);
+                }
+                self.bits(i, 0, 1);
                 self.store_num(a[0]);
             }
             Inc | Dec => {

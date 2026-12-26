@@ -18,6 +18,7 @@
 //! everything is on the page and places absolutely positioned boxes.
 
 mod block;
+mod find;
 mod flex;
 mod grid;
 mod hit;
@@ -39,7 +40,7 @@ pub use layout::{Extra, Out};
 pub use style::{Align, BoxStyle, Display, Lp, Position, Size, VAlign};
 pub use svg::shape_rect;
 pub use table::{CellAt, TableData};
-pub use text::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper, ShaperFonts};
+pub use text::{Break, Edge, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper, ShaperFonts};
 use tree::BLOCK_IN_INLINE;
 pub use tree::{ABS, BoxData, Boxes, FLOAT, Kind, NONE, SKIPPED};
 

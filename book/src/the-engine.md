@@ -18,7 +18,7 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 
 5. **One question at a time changes the page.** A node in JavaScript is a small object that holds only the node's number. Reading `el.textContent`, setting `el.id` or calling `appendChild` each becomes one `Ask` to the host's `page` function, which answers it from the Tiny DOM or edits it. So the whole DOM API needs one function in the host interface and one table of properties in PRISM JS. The same node always gives the same object, so `===` works; an object that nothing refers to is freed and made again when it is needed.
 
-6. **A page is opened by its address.** `Engine::open` fetches the page, then its style sheets and scripts together, so it waits for the slowest one and not for all of them in turn; sheets that import others take one more round for each level. The page shows as soon as these are here. Its pictures come after, and the page is drawn again with them: `<img>`s are listed from the page, and background pictures are listed by the paint stage as it meets them, so only the ones that show are fetched. The network part, `prism-net`, is small: `ureq` and `rustls` do the hard work, and PRISM adds which addresses a page may ask for (a page from the web cannot read files or the private network, not even by being sent there), limits on size and time, and finding a page's encoding.
+6. **A page is opened by its address.** `Engine::open` fetches the page, then its style sheets and scripts together, so it waits for the slowest one and not for all of them in turn; sheets that import others take one more round for each level. The page shows as soon as these are here. Its pictures come after, and the page is drawn again with them: `<img>`s are listed from the page, and background pictures are listed by the paint stage as it meets them, so only the ones that show are fetched. The network part, `prism-net`, is small: `hyper` (HTTP/1.1 and HTTP/2) and `rustls` do the hard work, and PRISM adds asking for the files a page names while the page itself is still coming, which addresses a page may ask for (a page from the web cannot read files or the private network, not even by being sent there), limits on size and time, and finding a page's encoding.
 
 7. **The page has no clock of its own.** The window says what was clicked (`Engine::click`) and what time it is (`Engine::tick`), and the engine says when it next has something to do. So the loader thread sleeps while a page is still, and a page driven with the same clicks and times always does the same.
 
@@ -33,12 +33,20 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 - Every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
 - Building without PRISM JS (the `js` feature), with scripts left unrun or run by another engine.
 
+**Pages that are programs.** `fetch` and `XMLHttpRequest` with the web's rules on what a page may read from other sites, modules and import maps, custom elements, observers, live lists, history, storage, forms and typing. The library behind these is written in JavaScript and lives in `prism-js/src/lib/page/`; what it needs from the engine it asks for by name, and `more.rs` and `web.rs` answer. A function is compiled when it is first called, since a big site calls only some of what it sends. Scripts are read into syntax trees on the threads that fetch them (`prism-js/src/ready.rs`), so the page goes on meanwhile, and a script that two pages share is read once.
+
+**Drawing, and what runs beside the page.** Each of these is a part of its own:
+
+- **Canvas** (`prism-canvas`, `canvas.rs`): scripts write what they draw as a list of numbers, and it is drawn all at once with `tiny-skia` when the turn ends or when they read it. Text goes through PRISM's own shaping. A canvas that shows another site's picture cannot be read.
+- **Workers** (`worker.rs`): a thread with a PRISM JS engine of its own and the same network. It shares nothing with its page. What they say to each other is written as bytes (`prism-js/src/pack.rs`), and an `OffscreenCanvas` sends its picture back after each turn.
+- **WebSocket** (`prism-net/src/socket.rs`): a thread for each, on `tungstenite`, under the same rules as every other request.
+- **Databases** (`prism-net/src/base.rs`, `data.js`): Rust keeps tables of bytes in the order of their keys and can take back what a transaction did; the library makes IndexedDB of them. They last as long as the program does, like cookies.
+- **WebAssembly** (`prism-js/src/wasm.rs`): compiled and run by Wasmtime. A large module is first made quickly (Winch) and made well (Cranelift) in the background, for the next time.
+
 **What it leaves for later**
 
-- Typing and forms.
-- `const` and `let` at the top of one script are not seen by the next, as they should be.
-- Live lists: `children` and `childNodes` give an array of what is there now. `innerText` gives all text, shown or not, and scripts put into the page by other scripts do not run.
-- Modules, cookies, forms and `fetch`, and keeping fetched files for the next page.
+- Showing shadow trees and slots: scripts can make them, but they are not drawn yet.
+- WebGL, service workers, memory shared between workers, and server-sent events.
 - A sandbox. Until then, pages run in the same program as the window.
 - Web fonts, and showing a page while it is still arriving.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.

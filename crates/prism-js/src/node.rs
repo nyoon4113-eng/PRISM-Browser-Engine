@@ -58,6 +58,30 @@ pub(crate) struct Row {
     set: Option<Setter>,
 }
 
+impl Row {
+    /// Which nodes have it, in a word.
+    pub fn place(&self) -> &'static str {
+        match self.on {
+            On::Any => "any",
+            On::Element => "element",
+            On::Document => "document",
+            On::Text => "text",
+        }
+    }
+
+    pub fn settable(&self) -> bool {
+        self.set.is_some()
+    }
+
+    pub fn read(&self, vm: &mut Engine, n: NodeId) -> Got {
+        (self.get)(vm, n, self.attr)
+    }
+
+    pub fn write(&self, vm: &mut Engine, n: NodeId, v: Value) -> Result<(), Throw> {
+        self.set.map_or(Ok(()), |set| set(vm, n, self.attr, v))
+    }
+}
+
 const fn read(name: &'static str, on: On, get: Getter) -> Row {
     Row { name, on, attr: "", get, set: None }
 }
@@ -273,7 +297,7 @@ impl Engine {
             return v;
         }
         let proto = match view {
-            View::Itself => self.intr.node,
+            View::Itself => self.proto_for(node),
             View::Style | View::Computed => self.intr.style,
             View::Classes => self.intr.classes,
             View::Data => self.intr.object,
@@ -290,6 +314,7 @@ impl Engine {
             Answer::Number(n) => Value::num(n.into()),
             Answer::Text(s) => self.str_value(&s),
             Answer::Node(n) => self.node_value(n),
+            Answer::Nodes(list) if self.window.open => self.fixed_list(list),
             Answer::Nodes(list) => {
                 let items = list.into_iter().map(|n| self.node_value(n)).collect();
                 self.new_array(items)
@@ -346,13 +371,22 @@ impl Engine {
 
     /// The first element inside `node` that matches, or null.
     fn first(&mut self, node: NodeId, selectors: &str) -> Got {
-        let found = self.ask_nodes(Ask::Select { node, selectors })?;
-        Ok(self.node_or_null(found.first().copied()))
+        let found = self.ask_first(node, selectors)?;
+        Ok(self.node_or_null(found))
     }
 
     fn title(&mut self) -> Result<Option<NodeId>, Throw> {
-        let ask = Ask::Select { node: crate::host::DOCUMENT, selectors: "head > title" };
-        Ok(self.ask_nodes(ask)?.first().copied())
+        self.ask_first(crate::host::DOCUMENT, "head > title")
+    }
+
+    fn ask_first(&mut self, node: NodeId, selectors: &str) -> Result<Option<NodeId>, Throw> {
+        match self.page(Ask::First { node, selectors }) {
+            Answer::Node(n) => Ok(Some(n)),
+            Answer::Error(name, what) => {
+                Err(Throw::Value(self.named_error(ErrKind::Error, &name, &what)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Reads a value as HTML for inside `node`: a fragment.
@@ -377,6 +411,8 @@ impl Engine {
         key: Atom,
     ) -> Result<Option<Value>, Throw> {
         match view {
+            // In a window the prototypes have these.
+            View::Itself if self.window.open => Ok(None),
             View::Itself => {
                 let Some(&at) = self.node_atoms.get(&key) else { return Ok(None) };
                 let at = at as usize;
@@ -430,6 +466,7 @@ impl Engine {
         v: Value,
     ) -> Result<bool, Throw> {
         match view {
+            View::Itself if self.window.open => Ok(false),
             View::Itself => {
                 let Some(&at) = self.node_atoms.get(&key) else { return Ok(false) };
                 // Setting a layout property, or one that is only read, does
@@ -476,6 +513,34 @@ impl Engine {
         }
     }
 
+    /// `delete el.dataset.name`
+    pub(crate) fn remove_data(&mut self, node: NodeId, key: Atom) -> Result<(), Throw> {
+        let name = format!("data-{}", dashes(&self.heap.atom_text(key)));
+        self.ask(Ask::SetAttr { node, name: &name, value: None }).map(|_| ())
+    }
+
+    /// The names of the properties a view of a node has of its own.
+    pub(crate) fn node_keys(&mut self, node: NodeId, view: View) -> Result<Vec<Atom>, Throw> {
+        let mut out = Vec::new();
+        if view == View::Data
+            && let Answer::Text(names) = self.page(Ask::AttrNames(node))
+        {
+            for name in names.split('\n').filter_map(|n| n.strip_prefix("data-")) {
+                let mut camel = String::new();
+                let mut up = false;
+                for c in name.chars() {
+                    match c {
+                        '-' => up = true,
+                        c if std::mem::take(&mut up) => camel.push(c.to_ascii_uppercase()),
+                        c => camel.push(c),
+                    }
+                }
+                out.push(self.heap.atom(&camel));
+            }
+        }
+        Ok(out)
+    }
+
     fn has_row(&mut self, node: NodeId, row: &Row) -> bool {
         match row.on {
             On::Any => true,
@@ -502,7 +567,7 @@ impl Engine {
     }
 
     /// The node behind a value, seen as `view`.
-    fn node_of(&mut self, v: Value, view: View) -> Result<NodeId, Throw> {
+    pub(crate) fn node_of(&mut self, v: Value, view: View) -> Result<NodeId, Throw> {
         if let Some(i) = v.as_obj()
             && let Kind::Node(n, seen) = self.heap.obj(i).kind
             && seen == view
@@ -629,7 +694,13 @@ methods! { Itself
     };
     by_class |vm, n, a| {
         let names = vm.text_arg(a, 0)?;
-        let quoted = |c: &str| format!("[class~=\"{}\"]", c.replace(['"', '\\'], ""));
+        let plain = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '-';
+        let quoted = |c: &str| match c.starts_with(|c: char| c.is_ascii_alphabetic())
+            && c.chars().all(|c| plain(c) || c.is_ascii_digit())
+        {
+            true => format!(".{c}"),
+            false => format!("[class~=\"{}\"]", c.replace(['"', '\\'], "")),
+        };
         let selectors: String = names.split_ascii_whitespace().map(quoted).collect();
         if selectors.is_empty() {
             return Ok(vm.new_array(Vec::new()));
