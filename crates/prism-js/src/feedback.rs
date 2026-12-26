@@ -18,7 +18,7 @@
 
 use crate::compiler::Func;
 use crate::engine::Engine;
-use crate::heap::{Atom, DICT_SHAPE, Kind};
+use crate::heap::{ACCESSOR, Atom, DICT_SHAPE, Kind, WRITE};
 use crate::trail::Event;
 use crate::value::{Value, color, num_color};
 use std::cell::Cell;
@@ -182,10 +182,14 @@ impl Engine {
     }
 
     /// Fills the inline cache after a full lookup found an own property.
+    /// One with a getter, or that cannot be written, never gets in.
     pub(crate) fn ic_fill(&self, f: &Func, slot: usize, o: Value, key: Atom) {
         if let Some(i) = o.as_obj() {
             let obj = self.heap.obj(i);
-            if let (Some(off), false) = (self.heap.find(obj, key), obj.shape == DICT_SHAPE) {
+            if let (Some((off, flags)), false) =
+                (self.heap.find_with(obj, key), obj.shape == DICT_SHAPE)
+                && flags & (ACCESSOR | WRITE) == WRITE
+            {
                 f.slots[slot].ic.set((obj.shape, off as u32));
             }
         }
@@ -200,7 +204,10 @@ impl Engine {
             return Some(cached as usize);
         }
         let g = self.heap.obj(self.global.as_obj().expect("global"));
-        let off = self.heap.find(g, f.atoms[k])?;
+        let (off, flags) = self.heap.find_with(g, f.atoms[k])?;
+        if flags & (ACCESSOR | WRITE) != WRITE {
+            return None;
+        }
         f.globals[k].set(off as u32);
         Some(off)
     }
@@ -210,7 +217,7 @@ impl Engine {
 fn kind_color(kind: &Kind) -> u8 {
     match kind {
         Kind::Array(_) => color::ARRAY,
-        Kind::Closure { .. } | Kind::Native(_) => color::FUNCTION,
+        Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..) | Kind::Bound(_) => color::FUNCTION,
         _ => color::OBJECT,
     }
 }

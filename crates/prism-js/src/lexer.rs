@@ -27,6 +27,13 @@ impl fmt::Display for SyntaxError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     Num(f64),
+    /// A whole number with an `n` after it: its digits in base ten.
+    Big(String),
+    /// A regular expression: its pattern and flags. Only [`Lexer::regex`]
+    /// gives these, as only the parser knows when a `/` starts one.
+    Regex(String, String),
+    /// `#name`, a private name of a class.
+    Private(String),
     /// A string literal, already decoded to UTF-16.
     Str(Vec<u16>),
     /// An identifier or keyword. The flag says it was written with a
@@ -34,8 +41,11 @@ pub enum Tok {
     Name(String, bool),
     Punct(&'static str),
     /// A piece of a template literal. `tail` is true for the last piece.
+    /// `cooked` is missing when it holds an escape only tagged templates
+    /// may have.
     Template {
-        cooked: Vec<u16>,
+        cooked: Option<Vec<u16>>,
+        raw: Vec<u16>,
         tail: bool,
     },
     Eof,
@@ -72,6 +82,24 @@ fn is_id_start(c: char) -> bool {
 }
 fn is_id_part(c: char) -> bool {
     is_id_start(c) || c.is_alphanumeric() || c == '\u{200C}' || c == '\u{200D}'
+}
+
+/// A whole number in another base, in base ten.
+fn big_text(digits: &str, radix: u32) -> String {
+    let mut out = vec![0u8];
+    for d in digits.chars() {
+        let mut carry = d.to_digit(radix).unwrap_or(0);
+        for place in &mut out {
+            let n = u32::from(*place) * radix + carry;
+            *place = (n % 10) as u8;
+            carry = n / 10;
+        }
+        while carry > 0 {
+            out.push((carry % 10) as u8);
+            carry /= 10;
+        }
+    }
+    out.iter().rev().map(|d| char::from(b'0' + d)).collect()
 }
 
 impl<'a> Lexer<'a> {
@@ -177,6 +205,13 @@ impl<'a> Lexer<'a> {
         if is_id_start(c) || c == '\\' {
             return self.name();
         }
+        if c == '#' && (is_id_start(self.peek(1)) || self.peek(1) == '\\') {
+            self.bump();
+            return Ok(match self.name()? {
+                Tok::Name(n, _) => Tok::Private(n),
+                other => other,
+            });
+        }
         for p in PUNCTS {
             if p.chars().enumerate().all(|(i, pc)| self.peek(i) == pc) {
                 // `?.` followed by a digit is `?` then a number, as in `a?.5:1`.
@@ -188,6 +223,36 @@ impl<'a> Lexer<'a> {
             }
         }
         Err(self.error(format!("unexpected character '{c}'")))
+    }
+
+    /// Reads the rest of a regular expression, after its first `/`
+    /// (`/=` was read as one piece when `eaten` starts with `=`).
+    pub fn regex(&mut self, eaten: &str) -> Result<Tok, SyntaxError> {
+        let (mut body, mut in_class) = (eaten.to_owned(), false);
+        loop {
+            let c = self.peek(0);
+            if self.at_end() || is_line_end(c) {
+                return Err(self.error_at_start("unterminated regular expression"));
+            }
+            self.bump();
+            match c {
+                '/' if !in_class => break,
+                '[' => in_class = true,
+                ']' => in_class = false,
+                '\\' if !self.at_end() && !is_line_end(self.peek(0)) => {
+                    body.push(c);
+                    body.push(self.bump());
+                    continue;
+                }
+                _ => {}
+            }
+            body.push(c);
+        }
+        let mut flags = String::new();
+        while is_id_part(self.peek(0)) {
+            flags.push(self.bump());
+        }
+        Ok(Tok::Regex(body, flags))
     }
 
     fn number(&mut self) -> Result<Tok, SyntaxError> {
@@ -234,8 +299,10 @@ impl<'a> Lexer<'a> {
             }
             text.parse().map_err(|_| self.error("bad number"))?
         };
-        if self.peek(0) == 'n' {
-            return Err(self.error("BigInt is not supported yet"));
+        if self.peek(0) == 'n' && !text.contains(['.', 'e', 'E']) {
+            self.bump();
+            let digits = if radix == 10 { text } else { big_text(&text, radix) };
+            return Ok(Tok::Big(digits));
         }
         if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
             return Err(self.error("identifier starts right after a number"));
@@ -377,30 +444,69 @@ impl<'a> Lexer<'a> {
     /// Reads template text up to the next `${` or the closing backtick.
     /// Called after the opening backtick, or after the `}` of a `${...}`.
     pub fn template(&mut self) -> Result<Tok, SyntaxError> {
-        let mut cooked = Vec::new();
+        let (mut cooked, mut raw) = (Some(Vec::new()), Vec::new());
         loop {
             if self.at_end() {
                 return Err(self.error_at_start("unterminated template"));
             }
             let c = self.bump();
+            let mut buf = [0; 2];
             match c {
-                '`' => return Ok(Tok::Template { cooked, tail: true }),
+                '`' => return Ok(Tok::Template { cooked, raw, tail: true }),
                 '$' if self.peek(0) == '{' => {
                     self.bump();
-                    return Ok(Tok::Template { cooked, tail: false });
+                    return Ok(Tok::Template { cooked, raw, tail: false });
                 }
-                '\\' => self.escape(&mut cooked, true)?,
+                '\\' => {
+                    let from = self.pos;
+                    let mut out = cooked.take().unwrap_or_default();
+                    // One bad escape leaves the whole piece without a value.
+                    cooked = self.escape(&mut out, true).is_ok().then_some(out);
+                    if self.pos == from {
+                        self.bump();
+                    }
+                    raw.push(c as u16);
+                    for &c in &self.src[from..self.pos.min(self.src.len())] {
+                        raw.extend_from_slice(c.encode_utf16(&mut buf));
+                    }
+                    if cooked.is_none() {
+                        self.skip_raw(&mut raw);
+                        let tail = self.src.get(self.pos - 1) == Some(&'`');
+                        return Ok(Tok::Template { cooked, raw, tail });
+                    }
+                }
                 '\r' => {
                     // Line breaks in templates always become "\n".
                     if self.peek(0) == '\n' {
                         self.bump();
                     }
-                    cooked.push(10);
+                    raw.push(10);
+                    cooked.as_mut().expect("read so far").push(10);
                 }
                 _ => {
-                    let mut buf = [0; 2];
-                    cooked.extend_from_slice(c.encode_utf16(&mut buf));
+                    let units = c.encode_utf16(&mut buf);
+                    raw.extend_from_slice(units);
+                    cooked.as_mut().expect("read so far").extend_from_slice(units);
                 }
+            }
+        }
+    }
+
+    /// The rest of a template piece whose escapes do not read.
+    fn skip_raw(&mut self, raw: &mut Vec<u16>) {
+        let mut buf = [0; 2];
+        while !self.at_end() {
+            let c = self.bump();
+            if c == '`' {
+                return;
+            }
+            if c == '$' && self.peek(0) == '{' {
+                self.bump();
+                return;
+            }
+            raw.extend_from_slice(c.encode_utf16(&mut buf));
+            if c == '\\' && !self.at_end() {
+                raw.extend_from_slice(self.bump().encode_utf16(&mut buf));
             }
         }
     }

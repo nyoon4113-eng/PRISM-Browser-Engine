@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Built-in functions, all in one table: `console.log`, `Math`, a few
+//! Built-in functions, all in one table (and more of them in JavaScript, in
+//! `lib/core.js`): `console.log`, `Math`, a few
 //! string and array methods, number parsing, the error types and the
 //! methods of DOM nodes (see [`crate::node`]).
 
@@ -13,6 +14,7 @@ use crate::heap::*;
 use crate::host::{DOCUMENT, Layout};
 use crate::node;
 use crate::value::Value;
+use crate::{big, bytes, collections, date, json, object, regex, text};
 
 type NativeFn = fn(&mut Engine, Value, &[Value]) -> Result<Value, Throw>;
 
@@ -36,6 +38,17 @@ pub(crate) enum Owner {
     StyleProto,
     EventProto,
     Document,
+    ObjectOf,
+    ArrayOf,
+    StringOf,
+    PromiseOf,
+    Reflect,
+    Json,
+    PromiseProto,
+    RegexProto,
+    GeneratorProto,
+    /// The object `lib/core.js` is given: parts it builds others from.
+    Lib,
 }
 
 /// One built-in function.
@@ -47,8 +60,37 @@ pub(crate) struct Native {
     pub f: NativeFn,
 }
 
-pub(crate) const ERROR_NAMES: [&str; 5] =
-    ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError"];
+impl Native {
+    /// Whether `new` works on it.
+    pub fn constructs(&self) -> bool {
+        self.owner == Owner::Global
+            && self.name.as_bytes()[0].is_ascii_uppercase()
+            && !matches!(self.name, "Symbol" | "BigInt")
+    }
+}
+
+/// How many functions at the start of the table only call another, which
+/// `Engine::call_list` does itself.
+pub(crate) const CALLS: u16 = 6;
+
+/// The number of a function of the library's object.
+pub(crate) fn native_id(name: &str) -> u16 {
+    NATIVES.iter().position(|n| n.name == name).expect("a built-in") as u16
+}
+
+fn call_only(vm: &mut Engine, _: Value, _: &[Value]) -> Result<Value, Throw> {
+    Err(vm.error(ErrKind::Type, "this built-in cannot be called this way"))
+}
+
+pub(crate) const ERROR_NAMES: [&str; 7] = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "URIError",
+    "EvalError",
+];
 
 macro_rules! natives {
     ($($owner:ident $name:literal $len:literal $f:expr;)*) => {
@@ -58,11 +100,163 @@ macro_rules! natives {
 }
 
 natives! {
+    // These stay first and in this order: see `CALLS`.
+    FunctionProto "call" 1 call_only;
+    FunctionProto "apply" 2 call_only;
+    Reflect "apply" 3 call_only;
+    GeneratorProto "next" 1 call_only;
+    GeneratorProto "return" 1 call_only;
+    GeneratorProto "throw" 1 call_only;
+    FunctionProto "bind" 1 object::bind;
+    Lib "%resolve" 1 object::settle_kept;
+    Lib "%reject" 1 object::settle_broken;
     Global "Error" 1 |vm, _, a| error_ctor(vm, ErrKind::Error, a);
     Global "TypeError" 1 |vm, _, a| error_ctor(vm, ErrKind::Type, a);
     Global "RangeError" 1 |vm, _, a| error_ctor(vm, ErrKind::Range, a);
     Global "ReferenceError" 1 |vm, _, a| error_ctor(vm, ErrKind::Reference, a);
     Global "SyntaxError" 1 |vm, _, a| error_ctor(vm, ErrKind::Syntax, a);
+    Global "URIError" 1 |vm, _, a| error_ctor(vm, ErrKind::Uri, a);
+    Global "EvalError" 1 |vm, _, a| error_ctor(vm, ErrKind::Eval, a);
+    Global "Symbol" 0 object::symbol;
+    Global "BigInt" 1 big::make;
+    Global "Promise" 1 object::promise;
+    Global "Proxy" 2 object::proxy;
+    Global "ArrayBuffer" 1 bytes::new_buffer;
+    Global "Map" 0 |vm, _, a| new_table(vm, a, false, false);
+    Global "Set" 0 |vm, _, a| new_table(vm, a, false, true);
+    Global "WeakMap" 0 |vm, _, a| new_table(vm, a, true, false);
+    Global "WeakSet" 0 |vm, _, a| new_table(vm, a, true, true);
+    Global "eval" 1 object::eval;
+    Global "queueMicrotask" 1 object::queue;
+    ObjectOf "keys" 1 object::keys;
+    ObjectOf "values" 1 object::values;
+    ObjectOf "entries" 1 object::entries;
+    ObjectOf "assign" 2 object::assign;
+    ObjectOf "create" 2 object::create;
+    ObjectOf "defineProperty" 3 object::define_property;
+    ObjectOf "defineProperties" 2 object::define_all;
+    ObjectOf "getOwnPropertyDescriptor" 2 object::describe;
+    ObjectOf "getOwnPropertyNames" 1 object::names;
+    ObjectOf "getOwnPropertySymbols" 1 object::symbols;
+    ObjectOf "getPrototypeOf" 1 object::get_proto;
+    ObjectOf "setPrototypeOf" 2 object::set_proto;
+    ObjectOf "preventExtensions" 1 object::prevent;
+    ObjectOf "seal" 1 object::seal;
+    ObjectOf "freeze" 1 object::freeze;
+    ObjectOf "isExtensible" 1 object::is_extensible;
+    ObjectOf "isSealed" 1 object::is_sealed;
+    ObjectOf "isFrozen" 1 object::is_frozen;
+    ObjectOf "is" 2 object::is;
+    ObjectOf "hasOwn" 2 object::has_own;
+    ObjectProto "propertyIsEnumerable" 1 object::is_shown;
+    ObjectProto "isPrototypeOf" 1 object::is_proto_of;
+    ObjectProto "__defineGetter__" 2 object::old_getter;
+    ObjectProto "__defineSetter__" 2 object::old_setter;
+    Reflect "get" 2 object::reflect_get;
+    Reflect "set" 3 object::reflect_set;
+    Reflect "has" 2 object::reflect_has;
+    Reflect "deleteProperty" 2 object::reflect_delete;
+    Reflect "construct" 2 object::reflect_construct;
+    Reflect "ownKeys" 1 object::own_keys;
+    Reflect "defineProperty" 3 object::reflect_define;
+    Reflect "getOwnPropertyDescriptor" 2 object::describe;
+    Reflect "getPrototypeOf" 1 object::get_proto;
+    Reflect "setPrototypeOf" 2 object::reflect_set_proto;
+    Reflect "isExtensible" 1 object::is_extensible;
+    Reflect "preventExtensions" 1 |vm, this, a| object::prevent(vm, this, a).map(|_| Value::TRUE);
+    PromiseProto "then" 2 object::then;
+    PromiseOf "resolve" 1 object::promise_of;
+    PromiseOf "reject" 1 object::broken;
+    ArrayOf "isArray" 1 object::array_is;
+    ArrayProto "slice" 2 object::array_slice;
+    ArrayProto "splice" 2 object::array_splice;
+    ArrayProto "shift" 0 object::array_shift;
+    ArrayProto "unshift" 1 object::array_unshift;
+    ArrayProto "reverse" 0 object::array_reverse;
+    ArrayProto "concat" 1 object::array_concat;
+    ArrayProto "includes" 1 object::array_includes;
+    ArrayProto "lastIndexOf" 1 object::array_last_index;
+    ArrayProto "fill" 1 object::array_fill;
+    StringOf "fromCharCode" 1 text::from_codes;
+    StringOf "fromCodePoint" 1 text::from_points;
+    StringProto "at" 1 text::at;
+    StringProto "codePointAt" 1 text::code_point_at;
+    StringProto "substring" 2 text::substring;
+    StringProto "substr" 2 text::substr;
+    StringProto "toLowerCase" 0 text::lower;
+    StringProto "toUpperCase" 0 text::upper;
+    StringProto "toLocaleLowerCase" 0 text::lower;
+    StringProto "toLocaleUpperCase" 0 text::upper;
+    StringProto "trim" 0 text::trim;
+    StringProto "trimStart" 0 text::trim_start;
+    StringProto "trimEnd" 0 text::trim_end;
+    StringProto "trimLeft" 0 text::trim_start;
+    StringProto "trimRight" 0 text::trim_end;
+    StringProto "padStart" 1 text::pad_start;
+    StringProto "padEnd" 1 text::pad_end;
+    StringProto "repeat" 1 text::repeat;
+    StringProto "startsWith" 1 text::starts_with;
+    StringProto "endsWith" 1 text::ends_with;
+    StringProto "includes" 1 text::includes;
+    StringProto "lastIndexOf" 1 text::last_index_of;
+    StringProto "concat" 1 text::concat;
+    StringProto "localeCompare" 1 text::compare;
+    RegexProto "exec" 1 regex::exec;
+    RegexProto "test" 1 regex::test;
+    Json "stringify" 3 json::stringify;
+    Lib "library" 1 object::set_library;
+    Lib "parse" 1 json::parse;
+    Lib "revoke" 1 object::revoke;
+    Lib "classOf" 1 object::class_of;
+    Lib "hide" 1 object::hide;
+    Lib "sortPlain" 1 object::sort_plain;
+    Lib "symbolOf" 1 object::symbol_of;
+    Lib "symbolWords" 1 object::symbol_words;
+    Lib "knownSymbol" 1 object::known_symbol;
+    Lib "plainInstance" 2 |vm, _, a| vm.plain_instance_of(arg(a, 1), arg(a, 0));
+    Lib "mapGet" 1 |vm, this, a| collections::get(vm, this, a);
+    Lib "mapHas" 1 |vm, this, a| collections::has(vm, this, a);
+    Lib "mapSet" 2 |vm, this, a| collections::put(vm, this, a);
+    Lib "mapDelete" 1 |vm, this, a| collections::delete(vm, this, a);
+    Lib "mapClear" 0 |vm, this, a| collections::clear(vm, this, a);
+    Lib "mapSize" 0 |vm, this, a| collections::size(vm, this, a);
+    Lib "mapAfter" 3 collections::after;
+    Lib "regex" 2 |vm, _, a| {
+        let (body, flags) = (vm.to_rust_string(arg(a, 0))?, vm.to_rust_string(arg(a, 1))?);
+        vm.new_regex(&body, &flags)
+    };
+    Lib "regexSource" 1 |vm, _, a| { let s = vm.regex_of(arg(a, 0))?.source.clone(); Ok(vm.str_value(&s)) };
+    Lib "regexFlags" 1 |vm, _, a| { let s = vm.regex_of(arg(a, 0))?.flags.clone(); Ok(vm.str_value(&s)) };
+    Lib "regexAll" 4 regex::all;
+    Lib "regexWidth" 1 regex::width;
+    Lib "split" 3 text::split;
+    Lib "places" 3 text::places;
+    Lib "encode" 2 text::encode;
+    Lib "decode" 2 text::decode;
+    Lib "toUtf8" 1 text::to_utf8;
+    Lib "fromUtf8" 1 text::from_utf8;
+    Lib "digits" 3 text::digits;
+    Lib "bigText" 2 big::text;
+    Lib "bigFit" 3 big::fit;
+    Lib "view" 4 bytes::new_view;
+    Lib "viewAbout" 1 bytes::about;
+    Lib "viewCopy" 5 bytes::copy;
+    Lib "viewData" 5 bytes::data;
+    Lib "bufferSize" 1 |vm, _, a| Ok(Value::num(vm.bytes(arg(a, 0)).len() as f64));
+    Lib "bufferSlice" 3 |vm, _, a| {
+        let (x, y) = (vm.to_number(arg(a, 1))? as usize, vm.to_number(arg(a, 2))? as usize);
+        let part = vm.bytes(arg(a, 0)).get(x..y).unwrap_or(&[]).to_vec();
+        Ok(vm.new_bytes(part))
+    };
+    Lib "now" 0 date::now_value;
+    Lib "date" 1 date::make;
+    Lib "time" 2 date::time;
+    Lib "dateFields" 2 date::fields;
+    Lib "dateFrom" 8 date::from_fields;
+    Lib "stack" 0 |vm, _, _| {
+        let lines: Vec<String> = vm.stack().into_iter().skip(1).map(|(n, l)| format!("    at {n} (line {l})")).collect();
+        Ok(vm.str_value(&lines.join("\n")))
+    };
     Global "parseInt" 2 |vm, _, a| {
         let s = flat_string(vm, arg(a, 0))?;
         let radix = convert::to_i32(vm.to_number(arg(a, 1))?);
@@ -71,12 +265,22 @@ natives! {
     Global "parseFloat" 1 |vm, _, a| Ok(Value::num(convert::parse_float(&flat_string(vm, arg(a, 0))?)));
     Global "Number" 1 |vm, this, a| {
         let new = std::mem::take(&mut vm.constructing);
-        let n = Value::num(if a.is_empty() { 0.0 } else { vm.to_number(a[0])? });
+        let n = match a.first() {
+            None => Value::num(0.0),
+            Some(&v) => {
+                let v = vm.to_primitive(v, false)?;
+                big::number(vm, v)?
+            }
+        };
         Ok(boxed(vm, new, this, n))
     };
     Global "String" 1 |vm, this, a| {
         let new = std::mem::take(&mut vm.constructing);
-        let s = if a.is_empty() { vm.str_value("") } else { vm.to_string_value(a[0])? };
+        let s = match a.first() {
+            None => vm.str_value(""),
+            Some(v) if v.as_sym().is_some() && !new => { let s = vm.describe(*v); vm.str_value(&s) }
+            Some(&v) => vm.to_string_value(v)?,
+        };
         Ok(boxed(vm, new, this, s))
     };
     Global "Boolean" 1 |vm, this, a| {
@@ -97,9 +301,9 @@ natives! {
     Global "Object" 1 |vm, _, a| match arg(a, 0) {
         v if v.is_obj() => Ok(v),
         v if v.is_nullish() => Ok(vm.new_object()),
-        _ => Err(vm.error(ErrKind::Type, "Object() of a primitive is not supported yet")),
+        v => vm.to_object(v),
     };
-    Global "Function" 1 |vm, _, _| Err(vm.error(ErrKind::Type, "Function() from source text is not supported"));
+    Global "Function" 1 object::function;
     Global "isNaN" 1 |vm, _, a| Ok(Value::bool(vm.to_number(arg(a, 0))?.is_nan()));
     Global "isFinite" 1 |vm, _, a| Ok(Value::bool(vm.to_number(arg(a, 0))?.is_finite()));
     Console "log" 0 |vm, _, a| {
@@ -122,6 +326,40 @@ natives! {
     });
     Math "min" 2 |vm, _, a| min_max(vm, a, true);
     Math "max" 2 |vm, _, a| min_max(vm, a, false);
+    Math "sin" 1 |vm, _, a| math(vm, a, f64::sin);
+    Math "cos" 1 |vm, _, a| math(vm, a, f64::cos);
+    Math "tan" 1 |vm, _, a| math(vm, a, f64::tan);
+    Math "asin" 1 |vm, _, a| math(vm, a, f64::asin);
+    Math "acos" 1 |vm, _, a| math(vm, a, f64::acos);
+    Math "atan" 1 |vm, _, a| math(vm, a, f64::atan);
+    Math "sinh" 1 |vm, _, a| math(vm, a, f64::sinh);
+    Math "cosh" 1 |vm, _, a| math(vm, a, f64::cosh);
+    Math "tanh" 1 |vm, _, a| math(vm, a, f64::tanh);
+    Math "asinh" 1 |vm, _, a| math(vm, a, |x| if x == 0.0 || x.is_infinite() { x } else { x.asinh() });
+    Math "acosh" 1 |vm, _, a| math(vm, a, f64::acosh);
+    Math "atanh" 1 |vm, _, a| math(vm, a, f64::atanh);
+    Math "exp" 1 |vm, _, a| math(vm, a, f64::exp);
+    Math "expm1" 1 |vm, _, a| math(vm, a, f64::exp_m1);
+    Math "log" 1 |vm, _, a| math(vm, a, f64::ln);
+    Math "log1p" 1 |vm, _, a| math(vm, a, f64::ln_1p);
+    Math "log2" 1 |vm, _, a| math(vm, a, f64::log2);
+    Math "log10" 1 |vm, _, a| math(vm, a, f64::log10);
+    Math "cbrt" 1 |vm, _, a| math(vm, a, f64::cbrt);
+    Math "trunc" 1 |vm, _, a| math(vm, a, f64::trunc);
+    Math "sign" 1 |vm, _, a| math(vm, a, |x| if x == 0.0 || x.is_nan() { x } else { x.signum() });
+    Math "fround" 1 |vm, _, a| math(vm, a, |x| f64::from(x as f32));
+    Math "clz32" 1 |vm, _, a| math(vm, a, |x| f64::from((convert::to_i32(x) as u32).leading_zeros()));
+    Math "atan2" 2 |vm, _, a| { let (y, x) = (vm.to_number(arg(a, 0))?, vm.to_number(arg(a, 1))?); Ok(Value::num(y.atan2(x))) };
+    Math "pow" 2 |vm, _, a| { let (x, y) = (vm.to_number(arg(a, 0))?, vm.to_number(arg(a, 1))?); Ok(Value::num(convert::pow(x, y))) };
+    Math "imul" 2 |vm, _, a| {
+        let (x, y) = (convert::to_i32(vm.to_number(arg(a, 0))?), convert::to_i32(vm.to_number(arg(a, 1))?));
+        Ok(Value::num(f64::from(x.wrapping_mul(y))))
+    };
+    Math "hypot" 2 |vm, _, a| {
+        let mut sum = 0.0f64;
+        for &v in a { sum = sum.hypot(vm.to_number(v)?); }
+        Ok(Value::num(sum))
+    };
     Math "random" 0 |vm, _, _| {
         // xorshift64*: fast, and the same every run for the same seed.
         let mut x = vm.rng;
@@ -174,9 +412,12 @@ natives! {
     };
     StringProto "toString" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
     StringProto "valueOf" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
-    NumberProto "toString" 0 |vm, this, _| {
+    NumberProto "toString" 1 |vm, this, a| {
         let n = unbox(vm, this, Value::is_num, "Number")?;
-        vm.to_string_value(n)
+        match arg(a, 0) {
+            Value::UNDEFINED => vm.to_string_value(n),
+            r => { let r = vm.to_number(r)?; text::radix(vm, n.as_num(), r) }
+        }
     };
     NumberProto "valueOf" 0 |vm, this, _| unbox(vm, this, Value::is_num, "Number");
     BooleanProto "toString" 0 |vm, this, _| {
@@ -252,17 +493,23 @@ natives! {
     };
     ArrayProto "toString" 0 |vm, this, _| join(vm, this, &[b',' as u16]);
     ObjectProto "toString" 0 |vm, this, _| {
-        let tag = if this == Value::UNDEFINED {
+        let tag = if this.is_nullish() { Value::UNDEFINED } else { vm.get_named(this, S_TO_STRING_TAG)? };
+        let tag = if tag.is_str() {
+            &vm.to_rust_string(tag)?
+        } else if this == Value::UNDEFINED {
             "Undefined"
         } else if this == Value::NULL {
             "Null"
         } else if let Some(i) = this.as_obj() {
             match vm.heap.obj(i).kind {
+                Kind::Array(_) if vm.heap.obj(i).arguments => "Arguments",
                 Kind::Array(_) => "Array",
+                Kind::Date(_) => "Date",
+                Kind::Regex(_) => "RegExp",
                 Kind::Boxed(p) if p.is_str() => "String",
                 Kind::Boxed(p) if p.is_num() => "Number",
-                Kind::Boxed(_) => "Boolean",
-                Kind::Closure { .. } | Kind::Native(_) => "Function",
+                Kind::Boxed(p) if p.is_bool() => "Boolean",
+                _ if vm.is_callable(this) => "Function",
                 _ if is_error(vm, this) => "Error",
                 _ => "Object",
             }
@@ -276,23 +523,23 @@ natives! {
         Ok(vm.str_value(&format!("[object {tag}]")))
     };
     ObjectProto "hasOwnProperty" 1 |vm, this, a| {
-        let Some(i) = this.as_obj() else { return Ok(Value::FALSE) };
-        let key = vm.to_rust_string(arg(a, 0))?;
-        if let (Kind::Array(e), Some(n)) = (&vm.heap.obj(i).kind, convert::array_index(&key.encode_utf16().collect::<Vec<_>>())) {
-            return Ok(Value::bool(e.get(n as usize).is_some_and(|&v| v != Value::HOLE)));
-        }
-        let atom = vm.heap.atom(&key);
-        Ok(Value::bool(vm.heap.find(vm.heap.obj(i), atom).is_some()))
+        object::has_own(vm, this, &[this, arg(a, 0)])
     };
-    ObjectProto "valueOf" 0 |_, this, _| Ok(this);
-    FunctionProto "call" 1 |vm, this, a| {
-        let (this_arg, rest) = a.split_first().map_or((Value::UNDEFINED, &[][..]), |(t, r)| (*t, r));
-        vm.call_value(this, this_arg, rest)
-    };
+    ObjectProto "valueOf" 0 |vm, this, _| vm.to_object(this);
     FunctionProto "toString" 0 |vm, this, _| {
+        let Some(i) = this.as_obj().filter(|_| vm.is_callable(this)) else {
+            return Err(vm.error(ErrKind::Type, "Function.prototype.toString requires that 'this' be a Function"));
+        };
+        let class = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if func.class);
+        let own = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if func.id >= vm.library_end);
         let name = vm.get_named(this, A_NAME)?;
-        let name = vm.to_rust_string(name)?;
-        Ok(vm.str_value(&format!("function {name}() {{ [code] }}")))
+        let name = if name.is_str() { vm.to_rust_string(name)? } else { String::new() };
+        let text = match (own, class) {
+            (false, _) => format!("function {name}() {{ [native code] }}"),
+            (_, true) => format!("class {name} {{ }}"),
+            _ => format!("function {name}() {{ [code] }}"),
+        };
+        Ok(vm.str_value(&text))
     };
     ErrorProto "toString" 0 |vm, this, _| {
         let name = vm.get_named(this, A_NAME)?;
@@ -383,11 +630,59 @@ natives! {
     EventProto "stopImmediatePropagation" 0 events::stop_now;
 }
 
-fn arg(a: &[Value], i: usize) -> Value {
+fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Value, Throw> {
+    if !std::mem::take(&mut vm.constructing) {
+        return Err(vm.error(ErrKind::Type, "Constructor requires 'new'"));
+    }
+    let t = collections::make(vm, weak, set);
+    if arg(a, 0).is_nullish() {
+        return Ok(t);
+    }
+    vm.temp.push(t);
+    let all = vm.all_of(a[0]).and_then(|list| {
+        let list = vm.new_array(list);
+        vm.temp.push(list);
+        for v in vm.list_of(list)? {
+            let pair = match set {
+                true => [v, v],
+                false if v.is_obj() => {
+                    [vm.get_elem(v, Value::num(0.0))?, vm.get_elem(v, Value::num(1.0))?]
+                }
+                false => {
+                    let what = format!("Iterator value {} is not an entry object", vm.describe(v));
+                    return Err(vm.error(ErrKind::Type, &what));
+                }
+            };
+            collections::put(vm, t, &pair)?;
+        }
+        Ok(())
+    });
+    let at = vm.temp.iter().rposition(|&v| v == t).expect("held");
+    vm.temp.truncate(at);
+    all.map(|()| t)
+}
+
+/// Runs the part of the built-ins that is written in JavaScript.
+pub(crate) fn load_library(vm: &mut Engine) {
+    let (feedback, rng) = (vm.feedback_wanted, vm.rng);
+    let trail = std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
+    let full = std::mem::replace(&mut vm.trail_full, false);
+    for source in [include_str!("lib/core.js")] {
+        let made = vm.function_from("N", source).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[vm.library]));
+        if let Err(e) = vm.finish(made) {
+            panic!("the library failed: {e}");
+        }
+    }
+    (vm.feedback_wanted, vm.rng, vm.trail, vm.trail_full) = (feedback, rng, trail, full);
+    vm.library_end = vm.funcs.len() as u32;
+    vm.fuel = vm.opts.fuel;
+}
+
+pub(crate) fn arg(a: &[Value], i: usize) -> Value {
     a.get(i).copied().unwrap_or(Value::UNDEFINED)
 }
 
-fn flat_string(vm: &mut Engine, v: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn flat_string(vm: &mut Engine, v: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
     let s = vm.to_string_value(v)?;
     Ok(vm.heap.flat(s.as_str().expect("string")))
 }
@@ -420,7 +715,7 @@ fn unbox(vm: &mut Engine, this: Value, is: fn(Value) -> bool, ty: &str) -> Resul
     }
 }
 
-fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
     if this.is_nullish() {
         return Err(vm.error(ErrKind::Type, "a string method was called on null or undefined"));
     }
@@ -461,11 +756,11 @@ fn elements(vm: &Engine, i: u32) -> &[Value] {
 
 /// Turns a relative index (negative counts from the end) into 0..=len.
 /// ToIntegerOrInfinity: NaN becomes 0, the rest drop their fraction.
-fn integer(n: f64) -> f64 {
+pub(crate) fn integer(n: f64) -> f64 {
     if n.is_nan() { 0.0 } else { n.trunc() }
 }
 
-fn clamp_index(n: f64, len: f64) -> f64 {
+pub(crate) fn clamp_index(n: f64, len: f64) -> f64 {
     let n = if n.is_nan() { 0.0 } else { n.trunc() };
     if n < 0.0 { (len + n).max(0.0) } else { n.min(len) }
 }
@@ -549,7 +844,14 @@ fn join_elements(vm: &mut Engine, i: u32, sep: &[u16]) -> Result<Value, Throw> {
 
 fn error_ctor(vm: &mut Engine, kind: ErrKind, a: &[Value]) -> Result<Value, Throw> {
     let msg = if arg(a, 0) == Value::UNDEFINED { String::new() } else { vm.to_rust_string(a[0])? };
-    Ok(vm.make_error(kind, &msg))
+    let e = vm.make_error(kind, &msg);
+    if let Some(i) = arg(a, 1).as_obj()
+        && vm.find_prop(i, A_CAUSE)?.is_some()
+    {
+        let cause = vm.get_named(a[1], A_CAUSE)?;
+        vm.heap.add_with(e.as_obj().expect("object"), A_CAUSE, cause, HIDDEN);
+    }
+    Ok(e)
 }
 
 fn is_error(vm: &Engine, v: Value) -> bool {
@@ -586,8 +888,11 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
         let s = vm.to_rust_string(v).unwrap_or_default();
         return if depth == 0 { s } else { quote(&s) };
     }
+    if v.as_big().is_some() {
+        return format!("{}n", vm.to_rust_string(v).unwrap_or_default());
+    }
     let Some(i) = v.as_obj() else {
-        return vm.to_rust_string(v).unwrap_or_default();
+        return vm.describe(v);
     };
     if seen.contains(&i) {
         return "[Circular]".into();
@@ -597,7 +902,26 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
     let label = match &vm.heap.obj(i).kind {
         Kind::Closure { func, .. } if func.name.is_empty() => Some("[Function (anonymous)]".into()),
         Kind::Closure { func, .. } => Some(format!("[Function: {}]", func.name)),
-        Kind::Native(n) => Some(format!("[Function: {}]", NATIVES[*n as usize].name)),
+        Kind::Native(n) | Kind::Held(n, _) => {
+            Some(format!("[Function: {}]", NATIVES[*n as usize].name))
+        }
+        Kind::Regex(r) => Some(format!("/{}/{}", r.source, r.flags)),
+        Kind::Table(t) => {
+            let list: Vec<_> = t.entries.iter().flatten().copied().collect();
+            let (set, name) = (t.set, if t.set { "Set" } else { "Map" });
+            if depth > 2 {
+                return format!("[{name}]");
+            }
+            seen.push(i);
+            let mut parts = Vec::new();
+            for &(k, v) in &list {
+                let k = inspect(vm, k, depth + 1, seen);
+                parts.push(if set { k } else { format!("{k} => {}", inspect(vm, v, depth + 1, seen)) });
+            }
+            seen.pop();
+            let body = if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) };
+            return format!("{name}({}) {body}", list.len());
+        }
         _ => None,
     };
     match &vm.heap.obj(i).kind {
@@ -646,8 +970,20 @@ pub(crate) fn inspect(vm: &mut Engine, v: Value, depth: usize, seen: &mut Vec<u3
     for k in keys {
         let off = vm.heap.find(vm.heap.obj(i), k).expect("own key");
         let val = vm.heap.obj(i).slots[off];
+        let (_, flags) = vm.heap.find_with(vm.heap.obj(i), k).expect("own key");
+        if flags & SHOWN == 0 || vm.heap.is_private(k) {
+            continue;
+        }
         let name = vm.heap.atom_text(k);
-        let name = if is_identifier(&name) { name } else { quote(&name) };
+        let name = match vm.heap.is_name(k) {
+            false => format!("[Symbol({name})]"),
+            true if is_identifier(&name) => name,
+            true => quote(&name),
+        };
+        if flags & ACCESSOR != 0 {
+            parts.push(format!("{name}: [Getter/Setter]"));
+            continue;
+        }
         parts.push(format!("{name}: {}", inspect(vm, val, depth + 1, seen)));
     }
     seen.pop();
@@ -678,9 +1014,19 @@ pub(crate) fn install(vm: &mut Engine) {
     let console = vm.new_object();
     let math = vm.new_object();
     let document = vm.node_value(DOCUMENT);
-    let mut ctors = Vec::new();
+    let (reflect, json) = (vm.new_object(), vm.new_object());
+    vm.library = vm.new_object();
+    let mut ctors: Vec<(&str, Value)> = Vec::new();
+    // Constructors first, as others belong to them.
+    for (n, native) in NATIVES.iter().enumerate().filter(|(_, n)| n.owner == Owner::Global) {
+        ctors.push((native.name, vm.heap.new_obj(vm.intr.function, Kind::Native(n as u16))));
+    }
+    let ctor = |name: &str| ctors.iter().find(|(n, _)| *n == name).expect("constructor").1;
     for (n, native) in NATIVES.iter().enumerate() {
-        let f = vm.heap.new_obj(vm.intr.function, Kind::Native(n as u16));
+        let f = match native.owner {
+            Owner::Global => ctor(native.name),
+            _ => vm.heap.new_obj(vm.intr.function, Kind::Native(n as u16)),
+        };
         let i = &vm.intr;
         let owner = match native.owner {
             Owner::Global => vm.global,
@@ -698,12 +1044,19 @@ pub(crate) fn install(vm: &mut Engine) {
             Owner::StyleProto => i.style,
             Owner::EventProto => i.event,
             Owner::Document => document,
+            Owner::ObjectOf => ctor("Object"),
+            Owner::ArrayOf => ctor("Array"),
+            Owner::StringOf => ctor("String"),
+            Owner::PromiseOf => ctor("Promise"),
+            Owner::Reflect => reflect,
+            Owner::Json => json,
+            Owner::PromiseProto => i.promise,
+            Owner::RegexProto => i.regex,
+            Owner::GeneratorProto => i.generators[0],
+            Owner::Lib => vm.library,
         };
         let a = vm.heap.atom(native.name);
-        vm.heap.add_prop(owner.as_obj().expect("object"), a, f);
-        if native.owner == Owner::Global {
-            ctors.push((native.name, f));
-        }
+        vm.heap.add_with(owner.as_obj().expect("object"), a, f, HIDDEN);
     }
     // Constructors get their `prototype`, which points back with `constructor`.
     let i = &vm.intr;
@@ -715,26 +1068,45 @@ pub(crate) fn install(vm: &mut Engine) {
         ("Boolean", i.boolean),
         ("Array", i.array),
         ("Event", i.event),
+        ("Symbol", i.symbol),
+        ("BigInt", i.bigint),
+        ("Promise", i.promise),
+        ("ArrayBuffer", i.buffer),
+        ("Map", i.tables[0]),
+        ("Set", i.tables[1]),
+        ("WeakMap", i.tables[2]),
+        ("WeakSet", i.tables[3]),
     ];
     protos.extend(ERROR_NAMES.iter().zip(i.errors).map(|(n, p)| (*n, p)));
     for (name, proto) in protos {
-        let ctor = ctors.iter().find(|(n, _)| *n == name).expect("constructor").1;
+        let ctor = ctor(name);
         let (c, p) = (ctor.as_obj().expect("object"), proto.as_obj().expect("object"));
-        vm.heap.add_prop(c, A_PROTOTYPE, proto);
-        vm.heap.add_prop(p, A_CONSTRUCTOR, ctor);
+        vm.heap.add_with(c, A_PROTOTYPE, proto, 0);
+        vm.heap.add_with(p, A_CONSTRUCTOR, ctor, HIDDEN);
         if ERROR_NAMES.contains(&name) {
             let (n, empty) = (vm.str_value(name), vm.str_value(""));
-            vm.heap.add_prop(p, A_NAME, n);
-            vm.heap.add_prop(p, A_MESSAGE, empty);
+            vm.heap.add_with(p, A_NAME, n, HIDDEN);
+            vm.heap.add_with(p, A_MESSAGE, empty, HIDDEN);
         }
     }
-    let custom = ctors.iter().find(|(n, _)| *n == "CustomEvent").expect("CustomEvent").1;
+    let custom = ctor("CustomEvent");
+    // `(function f() {}).__proto__` can be called: it does nothing.
+    for n in 1..7 {
+        let p = ctor("Error");
+        vm.heap.obj_mut(ctor(ERROR_NAMES[n]).as_obj().expect("object")).proto = p;
+    }
     let event = vm.intr.event;
-    vm.heap.add_prop(custom.as_obj().expect("object"), A_PROTOTYPE, event);
-    let number = ctors.iter().find(|(n, _)| *n == "Number").expect("Number").1;
+    vm.heap.add_with(custom.as_obj().expect("object"), A_PROTOTYPE, event, 0);
+    let number = ctor("Number");
     let consts = [
         (math, "PI", std::f64::consts::PI),
         (math, "E", std::f64::consts::E),
+        (math, "LN2", std::f64::consts::LN_2),
+        (math, "LN10", std::f64::consts::LN_10),
+        (math, "LOG2E", std::f64::consts::LOG2_E),
+        (math, "LOG10E", std::f64::consts::LOG10_E),
+        (math, "SQRT2", std::f64::consts::SQRT_2),
+        (math, "SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
         (number, "NaN", f64::NAN),
         (number, "POSITIVE_INFINITY", f64::INFINITY),
         (number, "NEGATIVE_INFINITY", f64::NEG_INFINITY),
@@ -746,11 +1118,13 @@ pub(crate) fn install(vm: &mut Engine) {
     ];
     for (owner, k, v) in consts {
         let a = vm.heap.atom(k);
-        vm.heap.add_prop(owner.as_obj().expect("object"), a, Value::num(v));
+        vm.heap.add_with(owner.as_obj().expect("object"), a, Value::num(v), 0);
     }
     let globals = [
         ("console", console),
         ("Math", math),
+        ("Reflect", reflect),
+        ("JSON", json),
         ("document", document),
         ("globalThis", vm.global),
         ("window", vm.global),
@@ -758,6 +1132,6 @@ pub(crate) fn install(vm: &mut Engine) {
     ];
     for (k, v) in globals {
         let a = vm.heap.atom(k);
-        vm.heap.add_prop(vm.global.as_obj().expect("global"), a, v);
+        vm.heap.add_with(vm.global.as_obj().expect("global"), a, v, HIDDEN);
     }
 }

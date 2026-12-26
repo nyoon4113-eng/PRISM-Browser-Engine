@@ -17,10 +17,11 @@
 //! "not supported yet". Every other test must pass or is counted as a
 //! failure. Set `PRISM_TEST262_SHOW=n` to print the first `n` failures.
 
-use prism_js::{Engine, JsError, Options, StdHost};
+use prism_js::{Engine, Host, JsError, Layout, NodeId, Options, Rect};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The folders under `test/` that cover the supported subset.
 const DIRS: &[&str] = &[
@@ -36,39 +37,70 @@ const DIRS: &[&str] = &[
     "language/statements",
     "language/types",
     "language/white-space",
-    "built-ins/Math/abs",
-    "built-ins/Math/ceil",
-    "built-ins/Math/floor",
-    "built-ins/Math/max",
-    "built-ins/Math/min",
-    "built-ins/Math/random",
-    "built-ins/Math/round",
-    "built-ins/Math/sqrt",
-    "built-ins/parseInt",
-    "built-ins/parseFloat",
-    "built-ins/isNaN",
+    "built-ins/Array",
+    "built-ins/ArrayBuffer",
+    "built-ins/ArrayIteratorPrototype",
+    "built-ins/AsyncFromSyncIteratorPrototype",
+    "built-ins/AsyncGeneratorPrototype",
+    "built-ins/BigInt",
+    "built-ins/Boolean",
+    "built-ins/DataView",
+    "built-ins/Date",
+    "built-ins/Error",
+    "built-ins/Function",
+    "built-ins/GeneratorPrototype",
+    "built-ins/JSON",
+    "built-ins/Map",
+    "built-ins/Math",
+    "built-ins/NativeErrors",
+    "built-ins/Number",
+    "built-ins/Object",
+    "built-ins/Promise",
+    "built-ins/Proxy",
+    "built-ins/Reflect",
+    "built-ins/RegExp",
+    "built-ins/Set",
+    "built-ins/String",
+    "built-ins/Symbol",
+    "built-ins/TypedArray",
+    "built-ins/TypedArrayConstructors",
+    "built-ins/WeakMap",
+    "built-ins/WeakSet",
+    "built-ins/decodeURIComponent",
+    "built-ins/encodeURIComponent",
     "built-ins/isFinite",
-    "built-ins/String/prototype/charAt",
-    "built-ins/String/prototype/indexOf",
-    "built-ins/String/prototype/slice",
-    "built-ins/Array/prototype/push",
-    "built-ins/Array/prototype/pop",
-    "built-ins/Array/prototype/indexOf",
+    "built-ins/isNaN",
+    "built-ins/parseFloat",
+    "built-ins/parseInt",
 ];
 
-/// Feature tags inside the supported subset. A test with any other tag
-/// is skipped.
-const FEATURES: &[&str] = &[
-    "arrow-function",
-    "coalesce-expression",
-    "const",
-    "exponentiation",
-    "globalThis",
-    "let",
-    "logical-assignment-operators",
-    "numeric-separator-literal",
-    "template",
-    "u180e",
+/// Feature tags PRISM JS does not have. A test with one is skipped.
+const MISSING: &[&str] = &[
+    "Atomics",
+    "FinalizationRegistry",
+    "IsHTMLDDA",
+    "ShadowRealm",
+    "SharedArrayBuffer",
+    "Temporal",
+    "Uint8Array",
+    "arraybuffer-transfer",
+    "canonical-tz",
+    "caller",
+    "cross-realm",
+    "decorators",
+    "error-cause",
+    "explicit-resource-management",
+    "import-attributes",
+    "import-defer",
+    "iterator-sequencing",
+    "joint-iteration",
+    "json-parse-with-source",
+    "legacy-regexp",
+    "promise-try",
+    "regexp-modifiers",
+    "resizable-arraybuffer",
+    "source-phase-imports",
+    "tail-call-optimization",
 ];
 
 /// The pass count may not drop below this. Raise it when PRISM gets better.
@@ -152,9 +184,23 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn engine() -> Engine {
+/// Keeps what a test prints.
+struct Said(Arc<Mutex<String>>);
+
+impl Host for Said {
+    fn print(&mut self, line: &str) {
+        let mut said = self.0.lock().expect("output");
+        said.push_str(line);
+        said.push('\n');
+    }
+    fn refract(&mut self, _: NodeId, _: Layout) -> Rect {
+        Rect::default()
+    }
+}
+
+fn engine(said: Arc<Mutex<String>>) -> Engine {
     let opts = Options { fuel: 50_000_000, memory_limit: 256 << 20, ..Options::default() };
-    Engine::new(Box::new(StdHost), opts)
+    Engine::new(Box::new(Said(said)), opts)
 }
 
 fn unsupported(e: &JsError) -> bool {
@@ -163,19 +209,24 @@ fn unsupported(e: &JsError) -> bool {
 
 fn run_test(root: &Path, harness: &BTreeMap<String, Option<String>>, src: &str) -> Outcome {
     let m = meta(src);
-    if let Some(f) = m.features.iter().find(|f| !FEATURES.contains(&f.as_str())) {
-        let _ = f;
+    if m.features.iter().any(|f| MISSING.contains(&f.as_str())) {
         return Outcome::Skip("feature tag");
     }
     if m.flags
         .iter()
-        .any(|f| ["onlyStrict", "module", "async", "CanBlockIsTrue"].contains(&f.as_str()))
+        .any(|f| ["module", "CanBlockIsTrue"].contains(&f.as_str()))
     {
-        return Outcome::Skip("strict, module or async");
+        return Outcome::Skip("module");
     }
-    let mut vm = engine();
+    let flag = |name: &str| m.flags.iter().any(|f| f == name);
+    let strict = format!("\"use strict\";\n{src}");
+    let src = if flag("onlyStrict") { strict.as_str() } else { src };
+    let said = Arc::new(Mutex::new(String::new()));
+    let mut vm = engine(said.clone());
     if !m.flags.iter().any(|f| f == "raw") {
-        for name in ["assert.js", "sta.js"].iter().map(|s| s.to_string()).chain(m.includes) {
+        for name in ["assert.js", "sta.js"].iter().map(|s| s.to_string()).chain(m.includes.clone())
+            .chain(flag("async").then(|| "doneprintHandle.js".to_string()))
+        {
             let text = harness
                 .get(&name)
                 .cloned()
@@ -186,7 +237,16 @@ fn run_test(root: &Path, harness: &BTreeMap<String, Option<String>>, src: &str) 
             }
         }
     }
+    let _ = vm.run("globalThis.print = (s) => console.log(s);");
     let result = vm.run(src);
+    if flag("async") && result.is_ok() && m.negative.is_none() {
+        let said = said.lock().expect("output");
+        return match said.lines().next() {
+            Some("Test262:AsyncTestComplete") => Outcome::Pass,
+            Some(line) => Outcome::Fail(line.to_string()),
+            None => Outcome::Fail("the test never ended".into()),
+        };
+    }
     match (&m.negative, result) {
         (_, Err(e)) if unsupported(&e) => Outcome::Skip("syntax not supported yet"),
         (None, Ok(_)) => Outcome::Pass,

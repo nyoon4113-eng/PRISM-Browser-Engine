@@ -27,6 +27,8 @@ impl std::fmt::Debug for Value {
 const MISC: u64 = 0xFFF9 << 48;
 const STR: u64 = 0xFFFA << 48;
 const OBJ: u64 = 0xFFFB << 48;
+const SYM: u64 = 0xFFFC << 48;
+const BIG: u64 = 0xFFFD << 48;
 const PAYLOAD: u64 = (1 << 48) - 1;
 
 impl Value {
@@ -56,6 +58,20 @@ impl Value {
     }
     pub(crate) fn obj(i: u32) -> Value {
         Value(OBJ | i as u64)
+    }
+    pub(crate) fn sym(a: u32) -> Value {
+        Value(SYM | a as u64)
+    }
+    pub(crate) fn big(i: u32) -> Value {
+        Value(BIG | i as u64)
+    }
+    /// The atom of a symbol, if this is one.
+    pub(crate) fn as_sym(self) -> Option<u32> {
+        (self.0 & !PAYLOAD == SYM).then_some((self.0 & PAYLOAD) as u32)
+    }
+    /// The place of a BigInt in the heap, if this is one.
+    pub(crate) fn as_big(self) -> Option<u32> {
+        (self.0 & !PAYLOAD == BIG).then_some((self.0 & PAYLOAD) as u32)
     }
     /// Is this a number?
     pub fn is_num(self) -> bool {

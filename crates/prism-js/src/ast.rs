@@ -9,14 +9,74 @@
 
 use std::rc::Rc;
 
+/// How a function runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FnKind {
+    #[default]
+    Plain,
+    Generator,
+    Async,
+    AsyncGenerator,
+}
+
 /// A function: its name, parameter names and body.
-#[derive(Debug)]
+///
+/// Parameters that are more than a name (`{ a, b }`, `c = 1`, `...rest`)
+/// become plain ones here, and `body` starts with statements that take
+/// them apart.
+#[derive(Debug, Default)]
 pub struct Function {
     pub name: Option<String>,
     pub params: Vec<String>,
     pub body: Vec<Stmt>,
     pub arrow: bool,
     pub line: u32,
+    pub kind: FnKind,
+    /// How many parameters come before the first with a default or a rest.
+    pub length: u8,
+    /// A method, getter or setter: it cannot be used with `new`.
+    pub method: bool,
+    /// The constructor of a class, which needs `new`.
+    pub class: bool,
+    /// The constructor of a class with `extends`: `this` is set by `super()`.
+    pub derived: bool,
+    pub strict: bool,
+    /// It (or an arrow function in it) mentions `arguments`, or takes a
+    /// rest parameter.
+    pub args: bool,
+    pub rest: bool,
+    /// It (or an arrow function in it) needs `new.target`.
+    pub new_target: bool,
+}
+
+/// What a class body defines, in order.
+#[derive(Debug)]
+pub struct Member {
+    pub key: Key,
+    pub fixed: bool,
+    pub what: Part,
+}
+
+/// One member of a class.
+#[derive(Debug)]
+pub enum Part {
+    Method(Expr),
+    Getter(Expr),
+    Setter(Expr),
+    /// A field, with its value if it has one.
+    Field(Option<Expr>),
+    /// `static { ... }`
+    Block(Expr),
+}
+
+#[derive(Debug)]
+pub struct Class {
+    pub name: Option<String>,
+    pub parent: Option<Expr>,
+    pub constructor: Rc<Function>,
+    pub members: Vec<Member>,
+    /// The private names it declares.
+    pub private: Vec<String>,
 }
 
 /// `var`, `let` or `const`.
@@ -33,12 +93,22 @@ pub struct Stmt {
     pub kind: S,
 }
 
+/// The loops over what something holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Each {
+    In,
+    Of,
+    AwaitOf,
+}
+
 /// Statement kinds.
 #[derive(Debug)]
 pub enum S {
     Expr(Expr),
-    Decl(DeclKind, Vec<(String, Option<Expr>)>),
+    /// Each declares a name or takes a value apart into names.
+    Decl(DeclKind, Vec<(Expr, Option<Expr>)>),
     Func(Rc<Function>),
+    Class(Class),
     Return(Option<Expr>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     Block(Vec<Stmt>),
@@ -50,12 +120,21 @@ pub enum S {
         update: Option<Expr>,
         body: Box<Stmt>,
     },
+    /// `for (target of value)`, or `in` it. `kind` is `None` when the
+    /// target is not declared here.
+    ForEach {
+        how: Each,
+        kind: Option<DeclKind>,
+        target: Expr,
+        value: Expr,
+        body: Box<Stmt>,
+    },
     Break(Option<String>),
     Continue(Option<String>),
     Throw(Expr),
     Try {
         block: Vec<Stmt>,
-        param: Option<String>,
+        param: Option<Expr>,
         catch: Option<Vec<Stmt>>,
         finally: Option<Vec<Stmt>>,
     },
@@ -130,12 +209,26 @@ pub enum AssignOp {
 pub enum Key {
     Name(Vec<u16>),
     Computed(Expr),
+    Private(String),
+}
+
+/// One part of an object literal or pattern.
+#[derive(Debug)]
+pub enum Prop {
+    Value(Key, Expr),
+    Getter(Key, Expr),
+    Setter(Key, Expr),
+    /// `...value`
+    Spread(Expr),
 }
 
 /// Expression kinds.
 #[derive(Debug)]
 pub enum E {
     Num(f64),
+    /// A BigInt's digits.
+    Big(String),
+    Regex(String, String),
     Str(Vec<u16>),
     /// Template text pieces, with one expression between each pair.
     Template(Vec<Vec<u16>>, Vec<Expr>),
@@ -145,8 +238,34 @@ pub enum E {
     Ident(String),
     /// `None` is a hole, as in `[1, , 3]`.
     Array(Vec<Option<Expr>>),
-    Object(Vec<(Key, Expr)>),
+    Object(Vec<Prop>),
     Func(Rc<Function>),
+    Class(Box<Class>),
+    /// `...value` in a call or an array.
+    Spread(Box<Expr>),
+    /// The first, or the second if the first is undefined.
+    Default(Box<Expr>, Box<Expr>),
+    /// What was passed after the first so many parameters.
+    Rest(u8),
+    /// A template with a function before it: each piece as it is meant
+    /// (if it reads) and as it is written.
+    Tagged(Box<Expr>, Vec<(Option<Vec<u16>>, Vec<u16>)>, Vec<Expr>),
+    /// `a?.b`: the whole chain, which gives undefined when a link in it
+    /// is missing.
+    Chain(Box<Expr>),
+    /// A link of a chain: stops it when its value is null or undefined.
+    Link(Box<Expr>),
+    Delete(Box<Expr>),
+    /// `yield value`, and `yield* value` with `true`.
+    Yield(Option<Box<Expr>>, bool),
+    Await(Box<Expr>),
+    /// `super.name` or `super[key]`
+    Super(Box<Key>),
+    SuperCall(Vec<Expr>),
+    /// `obj.#name`, and `#name in obj`
+    Private(Box<Expr>, String),
+    HasPrivate(String, Box<Expr>),
+    Import(Box<Expr>),
     Unary(Unary, Box<Expr>),
     /// `++` (true) or `--` (false), prefix or not, on a target.
     Update {
@@ -166,21 +285,30 @@ pub enum E {
 }
 
 impl Expr {
-    /// Does this expression contain an assignment or `++`/`--`? If not,
-    /// it cannot change a local variable while it runs.
+    /// May this expression change a local variable while it runs? It can if
+    /// it holds an assignment or `++`/`--`, or if other code can run in the
+    /// middle of it.
     pub fn assigns(&self) -> bool {
         match &self.kind {
+            E::Num(_) | E::Str(_) | E::Big(_) | E::Regex(..) | E::Bool(_) | E::Null | E::This => false,
+            E::Ident(_) | E::Func(_) | E::Rest(_) => false,
             E::Assign(..) | E::Update { .. } => true,
             E::Template(_, es) | E::Seq(es) => es.iter().any(Expr::assigns),
             E::Array(es) => es.iter().flatten().any(Expr::assigns),
-            E::Object(ps) => {
-                ps.iter().any(|(k, v)| v.assigns() || matches!(k, Key::Computed(e) if e.assigns()))
+            E::Object(ps) => ps.iter().any(|p| match p {
+                Prop::Value(k, v) | Prop::Getter(k, v) | Prop::Setter(k, v) => {
+                    v.assigns() || matches!(k, Key::Computed(e) if e.assigns())
+                }
+                Prop::Spread(v) => v.assigns(),
+            }),
+            E::Unary(_, a) | E::Member(a, _) | E::Private(a, _) | E::HasPrivate(_, a) => a.assigns(),
+            E::Spread(a) | E::Chain(a) | E::Link(a) | E::Delete(a) => a.assigns(),
+            E::Binary(_, a, b) | E::Logical(_, a, b) | E::Index(a, b) | E::Default(a, b) => {
+                a.assigns() || b.assigns()
             }
-            E::Unary(_, a) | E::Member(a, _) => a.assigns(),
-            E::Binary(_, a, b) | E::Logical(_, a, b) | E::Index(a, b) => a.assigns() || b.assigns(),
             E::Cond(a, b, c) => a.assigns() || b.assigns() || c.assigns(),
             E::Call(f, args) | E::New(f, args) => f.assigns() || args.iter().any(Expr::assigns),
-            _ => false,
+            _ => true,
         }
     }
 }

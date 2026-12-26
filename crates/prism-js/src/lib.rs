@@ -29,9 +29,13 @@
 //! ```
 
 pub mod ast;
+mod big;
 mod builtins;
+mod bytes;
+mod collections;
 pub mod compiler;
 mod convert;
+mod date;
 mod disasm;
 mod engine;
 mod events;
@@ -39,11 +43,18 @@ pub mod feedback;
 mod focus;
 mod heap;
 pub mod host;
+mod iter;
+mod json;
 pub mod lexer;
 mod node;
+mod object;
 pub mod ops;
 pub mod parser;
+mod pause;
+mod props;
 mod ray;
+mod regex;
+mod text;
 pub mod trail;
 pub mod value;
 
@@ -91,6 +102,7 @@ impl Engine {
             .map_err(JsError::Syntax)?;
         self.register(&main);
         let result = self.run_func(main, Value::UNDEFINED, self.global, &[], false);
+        self.end_turn();
         self.finish(result)
     }
 
@@ -98,6 +110,16 @@ impl Engine {
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError> {
         let result = self.call_value(f, this, args);
         self.finish(result)
+    }
+
+    /// After a script, a listener or a timer: does what promises wait for.
+    /// Errors nobody caught go to the console.
+    pub(crate) fn end_turn(&mut self) {
+        for e in self.run_jobs() {
+            if let Err(e) = self.finish(Err(e)) {
+                self.print(&format!("{e} (in promise)"));
+            }
+        }
     }
 
     pub(crate) fn finish(&mut self, result: Result<Value, Throw>) -> Result<Value, JsError> {

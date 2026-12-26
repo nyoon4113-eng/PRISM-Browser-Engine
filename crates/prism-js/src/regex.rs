@@ -1,0 +1,231 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Regular expressions, matched by the `regress` crate. What scripts see
+//! of them (`exec` results, `replace`, `split`) is made here and in the
+//! library.
+
+use crate::builtins::{arg, flat_string};
+use crate::engine::{Engine, ErrKind, Throw};
+use crate::heap::*;
+use crate::value::Value;
+use std::rc::Rc;
+
+type Got = Result<Value, Throw>;
+
+pub(crate) struct Regex {
+    pub source: String,
+    pub flags: String,
+    program: Rc<regress::Regex>,
+    /// The names of its groups, and which group each is.
+    names: Rc<[(String, usize)]>,
+    unicode: bool,
+}
+
+/// One made before: a literal in a loop is not compiled every time.
+pub(crate) type Made = (Rc<regress::Regex>, Rc<[(String, usize)]>);
+
+/// How many groups a pattern has, and the named ones, by the order of
+/// their brackets.
+fn groups(source: &str) -> (usize, Vec<(String, usize)>) {
+    let c: Vec<char> = source.chars().collect();
+    let (mut out, mut n, mut i, mut class) = (Vec::new(), 0, 0, false);
+    while i < c.len() {
+        match c[i] {
+            '\\' => i += 1,
+            '[' => class = true,
+            ']' => class = false,
+            '(' if !class => {
+                if c.get(i + 1) != Some(&'?') {
+                    n += 1;
+                } else if c.get(i + 2) == Some(&'<') && !matches!(c.get(i + 3), Some('=' | '!')) {
+                    n += 1;
+                    let name = c[i + 3..].iter().take_while(|&&c| c != '>').collect();
+                    out.push((name, n));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (n, out)
+}
+
+impl Engine {
+    pub(crate) fn new_regex(&mut self, source: &str, flags: &str) -> Got {
+        let bad = |vm: &mut Engine, why: &str| {
+            let what = format!("Invalid regular expression: /{source}/{flags}: {why}");
+            Err(vm.error(ErrKind::Syntax, &what))
+        };
+        let once = |c: char| flags.matches(c).count() == 1;
+        if !flags.chars().all(|c| "dgimsuvy".contains(c) && once(c)) {
+            return bad(self, "Invalid flags");
+        }
+        let unicode = flags.contains(['u', 'v']);
+        let key = (source.to_owned(), flags.to_owned());
+        let (program, names) = match self.regexes.get(&key) {
+            Some(made) => made.clone(),
+            None => {
+                let made = match regress::Regex::with_flags(source, flags) {
+                    Ok(r) => (Rc::new(r), groups(source).1.into()),
+                    Err(e) => return bad(self, &e.to_string()),
+                };
+                self.regexes.insert(key, Made::clone(&made));
+                made
+            }
+        };
+        let source = if source.is_empty() { "(?:)".into() } else { source.to_owned() };
+        let mut flags: Vec<char> = flags.chars().collect();
+        flags.sort_unstable();
+        let r = Regex { source, flags: flags.into_iter().collect(), program, names, unicode };
+        let r = self.heap.new_obj(self.intr.regex, Kind::Regex(Box::new(r)));
+        let i = r.as_obj().expect("object");
+        self.heap.add_with(i, A_LAST_INDEX, Value::num(0.0), WRITE);
+        Ok(r)
+    }
+
+    pub(crate) fn regex_of(&mut self, v: Value) -> Result<&Regex, Throw> {
+        let ok = v.as_obj().is_some_and(|i| matches!(self.heap.obj(i).kind, Kind::Regex(_)));
+        if !ok {
+            return Err(self.error(ErrKind::Type, "this needs a regular expression"));
+        }
+        match &self.heap.obj(v.as_obj().expect("object")).kind {
+            Kind::Regex(r) => Ok(r),
+            _ => unreachable!("checked"),
+        }
+    }
+
+    /// The first match in `text` from place `from`: each group's start and
+    /// end. With `sticky`, only one right there.
+    fn find_match(
+        &mut self,
+        r: Value,
+        text: &[u16],
+        from: usize,
+    ) -> Result<Option<Vec<Option<(usize, usize)>>>, Throw> {
+        let r = self.regex_of(r)?;
+        let (program, unicode) = (r.program.clone(), r.unicode);
+        let sticky = r.flags.contains('y');
+        if from > text.len() {
+            return Ok(None);
+        }
+        let found = match unicode {
+            true => program.find_from_utf16(text, from).next(),
+            false => program.find_from_ucs2(text, from).next(),
+        };
+        let found = found.filter(|m| !sticky || m.start() == from);
+        self.spend(found.as_ref().map_or(text.len() - from, |m| m.end().max(from) - from))?;
+        Ok(found.map(|m| m.groups().map(|g| g.map(|r| (r.start, r.end))).collect()))
+    }
+}
+
+/// `regex.exec(text)`
+pub(crate) fn exec(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
+    let given = vm.to_string_value(arg(a, 0))?;
+    let text = vm.heap.flat(given.as_str().expect("string"));
+    let r = vm.regex_of(this)?;
+    let (names, indices) = (r.names.clone(), r.flags.contains('d'));
+    let moves = r.flags.contains(['g', 'y']);
+    let from = match moves {
+        true => {
+            let n = vm.get_named(this, A_LAST_INDEX)?;
+            vm.to_number(n)?.max(0.0) as usize
+        }
+        false => 0,
+    };
+    let Some(m) = vm.find_match(this, &text, from)? else {
+        if moves {
+            vm.set_named(this, A_LAST_INDEX, Value::num(0.0))?;
+        }
+        return Ok(Value::NULL);
+    };
+    let (start, end) = m[0].expect("the whole match");
+    if moves {
+        vm.set_named(this, A_LAST_INDEX, Value::num(end as f64))?;
+    }
+    let piece = |vm: &mut Engine, g: &Option<(usize, usize)>| match g {
+        Some((s, e)) => vm.heap.string(&text[*s..*e]),
+        None => Value::UNDEFINED,
+    };
+    let list: Vec<Value> = m.iter().map(|g| piece(vm, g)).collect();
+    let groups = match names.is_empty() {
+        true => Value::UNDEFINED,
+        false => {
+            let o = vm.heap.new_obj(Value::NULL, Kind::Plain);
+            for (name, n) in names.iter() {
+                let k = vm.heap.atom(name);
+                let v = list.get(*n).copied().unwrap_or(Value::UNDEFINED);
+                // Two branches may use one name: the one that matched counts.
+                if vm.heap.find(vm.heap.obj(o.as_obj().expect("object")), k).is_none()
+                    || v != Value::UNDEFINED
+                {
+                    vm.define(o.as_obj().expect("object"), k, v, PLAIN)?;
+                }
+            }
+            o
+        }
+    };
+    let out = vm.new_array(list);
+    let i = out.as_obj().expect("array");
+    vm.heap.add_prop(i, A_INDEX, Value::num(start as f64));
+    let (input, g) = (vm.heap.atom("input"), vm.heap.atom("groups"));
+    vm.heap.add_prop(i, input, given);
+    vm.heap.add_prop(i, g, groups);
+    if indices {
+        let pair = |vm: &mut Engine, g: &Option<(usize, usize)>| match g {
+            Some((s, e)) => vm.new_array(vec![Value::num(*s as f64), Value::num(*e as f64)]),
+            None => Value::UNDEFINED,
+        };
+        let list = m.iter().map(|g| pair(vm, g)).collect();
+        let list = vm.new_array(list);
+        let k = vm.heap.atom("indices");
+        vm.heap.add_prop(i, k, list);
+    }
+    Ok(out)
+}
+
+/// For the library: whether the usual `exec` finds anything, from
+/// `lastIndex` on where that counts.
+pub(crate) fn test(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
+    let text = flat_string(vm, arg(a, 0))?;
+    let moves = vm.regex_of(this)?.flags.contains(['g', 'y']);
+    let mut from = 0;
+    if moves {
+        let n = vm.get_named(this, A_LAST_INDEX)?;
+        from = vm.to_number(n)?.max(0.0) as usize;
+    }
+    let m = vm.find_match(this, &text, from)?;
+    if moves {
+        let end = m.as_ref().map_or(0, |m| m[0].expect("the whole match").1);
+        vm.set_named(this, A_LAST_INDEX, Value::num(end as f64))?;
+    }
+    Ok(Value::bool(m.is_some()))
+}
+
+/// For the library: how many numbers `all` gives for each match.
+pub(crate) fn width(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    let n = groups(&vm.regex_of(arg(a, 0))?.source).0;
+    Ok(Value::num((n * 2 + 2) as f64))
+}
+
+/// For the library: every match in a text, as one flat list of numbers:
+/// for each match the start and end of every group, -1 for none.
+pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    let text = flat_string(vm, arg(a, 1))?;
+    let mut from = vm.to_number(arg(a, 2))? as usize;
+    let most = vm.to_number(arg(a, 3))?;
+    let mut out = Vec::new();
+    let mut n = 0.0;
+    while n < most
+        && let Some(m) = vm.find_match(arg(a, 0), &text, from)?
+    {
+        let (start, end) = m[0].expect("the whole match");
+        let ends = |g: &Option<(usize, usize)>| g.map_or([-1.0; 2], |g| [g.0 as f64, g.1 as f64]);
+        out.extend(m.iter().flat_map(ends).map(Value::num));
+        // After an empty match the next is looked for one letter on.
+        from = if start == end { end + 1 } else { end };
+        n += 1.0;
+    }
+    Ok(vm.new_array(out))
+}

@@ -476,6 +476,34 @@ impl Engine {
         }
     }
 
+    /// `delete el.dataset.name`
+    pub(crate) fn remove_data(&mut self, node: NodeId, key: Atom) -> Result<(), Throw> {
+        let name = format!("data-{}", dashes(&self.heap.atom_text(key)));
+        self.ask(Ask::SetAttr { node, name: &name, value: None }).map(|_| ())
+    }
+
+    /// The names of the properties a view of a node has of its own.
+    pub(crate) fn node_keys(&mut self, node: NodeId, view: View) -> Result<Vec<Atom>, Throw> {
+        let mut out = Vec::new();
+        if view == View::Data
+            && let Answer::Text(names) = self.page(Ask::AttrNames(node))
+        {
+            for name in names.split('\n').filter_map(|n| n.strip_prefix("data-")) {
+                let mut camel = String::new();
+                let mut up = false;
+                for c in name.chars() {
+                    match c {
+                        '-' => up = true,
+                        c if std::mem::take(&mut up) => camel.push(c.to_ascii_uppercase()),
+                        c => camel.push(c),
+                    }
+                }
+                out.push(self.heap.atom(&camel));
+            }
+        }
+        Ok(out)
+    }
+
     fn has_row(&mut self, node: NodeId, row: &Row) -> bool {
         match row.on {
             On::Any => true,

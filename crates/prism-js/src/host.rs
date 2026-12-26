@@ -129,6 +129,8 @@ pub enum Ask<'a> {
         node: NodeId,
         name: &'a str,
     },
+    /// The names of an element's attributes: text, one on each line.
+    AttrNames(NodeId),
     /// Sets an attribute, or takes it away.
     SetAttr {
         node: NodeId,
