@@ -18,8 +18,8 @@
 
 use crate::compiler::Func;
 use crate::engine::Engine;
-use crate::heap::{ONE_MARK, STRING_MARK};
 use crate::heap::{ACCESSOR, Atom, DICT_SHAPE, Kind, WRITE};
+use crate::heap::{NOWHERE, ONE_MARK, STRING_MARK};
 use crate::trail::Event;
 use crate::value::{Value, color, num_color};
 use std::cell::Cell;
@@ -69,16 +69,8 @@ pub struct Far {
     pub times: u32,
 }
 
-const NO_FAR: Far = Far {
-    shape: NO_SHAPE,
-    up: 0,
-    mark: 0,
-    holder: 0,
-    off: 0,
-    turns: 0,
-    getter: false,
-    times: 0,
-};
+const NO_FAR: Far =
+    Far { shape: NO_SHAPE, up: 0, mark: 0, holder: 0, off: 0, turns: 0, getter: false, times: 0 };
 
 /// What adding a property made of objects of one shape, kind and prototype:
 /// objects of another shape. Nothing above them has a say in it while
@@ -94,6 +86,32 @@ pub struct Added {
 
 const NO_ADDED: Added = Added { shape: NO_SHAPE, up: 0, mark: 0, next: 0, turns: 0 };
 const MOST_TIMES: u32 = 64;
+
+/// A property found before: objects of this shape, kind and prototype have
+/// `key` in slot `off` of `holder`, or of their own if that is `NOWHERE`
+/// (then kind and prototype do not count, and it holds forever).
+#[derive(Clone, Copy)]
+pub(crate) struct Stub {
+    shape: u32,
+    key: Atom,
+    off: u32,
+    holder: u32,
+    up: u32,
+    mark: u32,
+    turns: u32,
+}
+
+const STUBS: usize = 2048;
+
+pub(crate) fn no_stubs() -> Box<[Stub]> {
+    let (shape, key, holder) = (NO_SHAPE, 0, NOWHERE);
+    vec![Stub { shape, key, off: 0, holder, up: 0, mark: 0, turns: 0 }; STUBS].into()
+}
+
+fn stub_place(shape: u32, up: u32, key: Atom) -> usize {
+    let h = (shape ^ up.rotate_left(7)).wrapping_mul(0x9e37_79b1) ^ key.wrapping_mul(0x85eb_ca77);
+    (h >> 16) as usize % STUBS
+}
 
 impl Default for Slot {
     fn default() -> Slot {
@@ -240,6 +258,69 @@ impl Engine {
         SlotFeedback { first, second, shapes }
     }
 
+    /// The value of object `i`'s property `key`, if a lookup like it was done
+    /// before.
+    #[inline]
+    pub(crate) fn stub(&self, i: u32, key: Atom) -> Option<Value> {
+        let at = self.heap.fast(i);
+        let s = &self.stubs[stub_place(at.shape, at.up, key)];
+        if s.shape != at.shape || s.key != key {
+            return None;
+        }
+        if s.holder == NOWHERE {
+            return Some(self.heap.obj(i).slots[s.off as usize]);
+        }
+        let same = (s.up, s.mark, s.turns) == (at.up, at.mark, self.heap.turns);
+        same.then(|| self.heap.obj(s.holder).slots[s.off as usize])
+    }
+
+    /// The same for an own property that can be written: where it is.
+    #[inline]
+    pub(crate) fn stub_own(&self, i: u32, key: Atom) -> Option<usize> {
+        let at = self.heap.fast(i);
+        let s = &self.stubs[stub_place(at.shape, at.up, key)];
+        (s.shape == at.shape && s.key == key && s.holder == NOWHERE).then_some(s.off as usize)
+    }
+
+    /// Notes where object `i` has the property `key`, if others like it have
+    /// it there too. Not for one that a function gives.
+    pub(crate) fn note_stub(&mut self, i: u32, key: Atom) {
+        let first = *self.heap.fast(i);
+        if first.shape == DICT_SHAPE {
+            return;
+        }
+        let mut at = i;
+        let mut way = Vec::new();
+        let off = loop {
+            let o = self.heap.obj(at);
+            if let Some((off, flags)) = self.heap.find_with(o, key) {
+                let plain = flags & (ACCESSOR | WRITE) == WRITE;
+                if !plain {
+                    return;
+                }
+                break off as u32;
+            }
+            let fast = *self.heap.fast(at);
+            if fast.mark == 0
+                || fast.up == NOWHERE
+                || way.len() > 16
+                || !matches!(self.own_prop(at, key), Ok(None))
+            {
+                return;
+            }
+            at = fast.up;
+            way.push(at);
+        };
+        let (holder, up, mark) = match at == i {
+            true => (NOWHERE, 0, 0),
+            false => (at, first.up, first.mark),
+        };
+        way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
+        let turns = self.heap.turns;
+        let place = stub_place(first.shape, first.up, key);
+        self.stubs[place] = Stub { shape: first.shape, key, off, holder, up, mark, turns };
+    }
+
     /// The property that `o` has from another object, if the instruction's
     /// cache knows it, and whether it is a function that gives it.
     #[inline(always)]
@@ -295,7 +376,7 @@ impl Engine {
         }
         // From now on, a change above it counts.
         let (mut up, mut way) = (at.up, Vec::new());
-        while up != crate::heap::NOWHERE {
+        while up != NOWHERE {
             if self.heap.fast(up).mark == 0 || way.len() > 16 {
                 return;
             }
@@ -359,7 +440,7 @@ impl Engine {
                 return f.slots[slot].far.set(far);
             }
             // One that its kind gives it, and others not.
-            if fast.up == crate::heap::NOWHERE || !matches!(self.own_prop(at, key), Ok(None)) {
+            if fast.up == NOWHERE || !matches!(self.own_prop(at, key), Ok(None)) {
                 return;
             }
             at = fast.up;
@@ -378,10 +459,21 @@ impl Engine {
                 (self.heap.find_with(obj, key), obj.shape == DICT_SHAPE)
                 && flags & (ACCESSOR | WRITE) == WRITE
             {
-                return f.slots[slot].ic.set((obj.shape, off as u32));
+                f.slots[slot].ic.set((obj.shape, off as u32));
+                let far = f.slots[slot].far.get();
+                if far.times < MOST_TIMES {
+                    return f.slots[slot].far.set(Far { times: far.times + 1, ..far });
+                }
+                return self.note_stub(i, key);
             }
         }
         self.far_fill(f, slot, o, key);
+        // It sees many kinds of object: what is found goes where all look.
+        if f.slots[slot].far.get().times > 8
+            && let Some(i) = o.as_obj()
+        {
+            self.note_stub(i, key);
+        }
     }
 
     /// Where the global object keeps name `k` of the current function, or

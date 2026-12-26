@@ -633,6 +633,11 @@ impl Engine {
         if let Some(a) = k.as_sym() {
             return Ok(Err(a));
         }
+        if k.is_name()
+            && let Some(&a) = self.heap.names.get(&k.as_str().expect("a string"))
+        {
+            return Ok(self.heap.index_of(a).ok_or(a));
+        }
         let s = self.to_string_value(k)?;
         let text = self.heap.flat(s.as_str().expect("string"));
         if let Some(n) = convert::array_index(&text) {
@@ -689,7 +694,15 @@ impl Engine {
                 let a = self.heap.index_atom(n);
                 self.get_named(v, a)
             }
-            Err(a) => self.get_named(v, a),
+            Err(a) => {
+                let Some(i) = v.as_obj() else { return self.get_named(v, a) };
+                if let Some(v) = self.stub(i, a) {
+                    return Ok(v);
+                }
+                let got = self.get_named(v, a)?;
+                self.note_stub(i, a);
+                Ok(got)
+            }
         }
     }
 
@@ -750,7 +763,10 @@ impl Engine {
                 self.set_named(v, a, val)
             }
             // A typed array has only the places it has.
-            Err(_) if k.is_num() && matches!(v.as_obj().map(|i| &self.heap.obj(i).kind), Some(Kind::View(w)) if w.item != crate::bytes::Item::Data) => {
+            Err(_)
+                if k.is_num()
+                    && matches!(v.as_obj().map(|i| &self.heap.obj(i).kind), Some(Kind::View(w)) if w.item != crate::bytes::Item::Data) =>
+            {
                 Ok(())
             }
             Err(a) => self.set_named(v, a, val),

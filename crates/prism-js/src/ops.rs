@@ -302,6 +302,14 @@ macro_rules! ray_here {
                     $st.pc = pc;
                     break;
                 }
+                Some(crate::engine::RayExit::Deep) => {
+                    $st.resume($vm);
+                    $vm.watch(&$st.func);
+                    if let Some(e) = $vm.take_pending() {
+                        t!($vm, $st, Err::<(), _>(e));
+                    }
+                    break;
+                }
                 // Its caller may go on in Ray too.
                 Some(crate::engine::RayExit::Return(v)) => {
                     if let Some(done) = $vm.ret_op(&mut $st, v) {
@@ -587,6 +595,7 @@ instructions! { vm, st, start;
             None if st.func.atoms[name] == crate::heap::A_LENGTH && vm.array_length(o).is_some() => {
                 vm.array_length(o).expect("an array")
             }
+            None if let Some(v) = o.as_obj().and_then(|i| vm.stub(i, st.func.atoms[name])) => v,
             None => match vm.far(&st.func, f, o) {
                 Some((v, false)) => v,
                 Some((getter, true)) => t!(vm, st, vm.run_getter(getter, o)),
@@ -604,6 +613,9 @@ instructions! { vm, st, start;
         match vm.prop_site(&st.func, f, o) {
             Some((i, off)) => vm.heap.obj_mut(i).slots[off] = v,
             None if vm.add_known(&st.func, f, o, v) => {}
+            None if let Some((i, off)) = o.as_obj().and_then(|i| Some((i, vm.stub_own(i, st.func.atoms[name])?))) => {
+                vm.heap.obj_mut(i).slots[off] = v;
+            }
             None => {
                 let was = o.as_obj().map(|i| vm.heap.obj(i).shape);
                 t!(vm, st, vm.set_op(o, st.func.atoms[name], v, st.func.strict));

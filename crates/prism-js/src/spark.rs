@@ -213,7 +213,15 @@ impl Reader<'_> {
                 row.push(node);
                 continue;
             };
-            if !matches!(node, Node::Set(_) | Node::Group(..) | Node::Row(_) | Node::Any(_) | Node::Back(_) | Node::Again { .. }) {
+            if !matches!(
+                node,
+                Node::Set(_)
+                    | Node::Group(..)
+                    | Node::Row(_)
+                    | Node::Any(_)
+                    | Node::Back(_)
+                    | Node::Again { .. }
+            ) {
                 return None;
             }
             let greedy = !self.take('?');
@@ -403,7 +411,8 @@ impl Reader<'_> {
                 break;
             }
             let Some(from) = self.class_one(&mut whole)? else { continue };
-            let range = self.next() == Some('-') && self.text.get(self.at + 1).is_some_and(|&c| c != 93);
+            let range =
+                self.next() == Some('-') && self.text.get(self.at + 1).is_some_and(|&c| c != 93);
             if !range {
                 all.add(from, from);
                 continue;
@@ -450,7 +459,13 @@ enum Step {
     Set(usize),
     /// Characters of a set, as many as there are up to `max`, and then at
     /// least `min`. Without `back` no fewer are tried after.
-    Run { set: usize, min: u32, max: u32, greedy: bool, back: bool },
+    Run {
+        set: usize,
+        min: u32,
+        max: u32,
+        greedy: bool,
+        back: bool,
+    },
     Start,
     End,
     LineStart,
@@ -470,9 +485,20 @@ enum Step {
     /// Counts from 0.
     Count(usize),
     /// The top of a loop: the place of its count, how often, and its end.
-    Again { count: usize, min: u32, max: u32, greedy: bool, end: usize, groups: Range<usize> },
+    Again {
+        count: usize,
+        min: u32,
+        max: u32,
+        greedy: bool,
+        end: usize,
+        groups: Range<usize>,
+    },
     /// The end of a turn: back to the top, unless the turn took nothing.
-    Turn { count: usize, min: u32, top: usize },
+    Turn {
+        count: usize,
+        min: u32,
+        top: usize,
+    },
     Done,
 }
 
@@ -494,9 +520,16 @@ pub(crate) struct Spark {
 enum Mark {
     /// The bottom of a look ahead.
     Floor,
-    Place { step: usize, at: usize },
+    Place {
+        step: usize,
+        at: usize,
+    },
     /// A run that may take fewer (or for a lazy one more) characters.
-    Run { step: usize, least: usize, at: usize },
+    Run {
+        step: usize,
+        least: usize,
+        at: usize,
+    },
     Saved(usize, usize),
 }
 
@@ -745,7 +778,11 @@ impl Spark {
     /// The groups of the match that was found.
     pub fn found<'a>(&self, desk: &'a Desk) -> impl Iterator<Item = Option<(usize, usize)>> + 'a {
         let notes = &desk.notes[..self.groups * 2];
-        notes.as_chunks::<2>().0.iter().map(|&[a, b]| (b != NOWHERE && a != NOWHERE).then_some((a, b)))
+        notes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[a, b]| (b != NOWHERE && a != NOWHERE).then_some((a, b)))
     }
 
     /// Whether there is a match right at `start`.
@@ -950,7 +987,8 @@ impl Spark {
                         Step::Run { set, .. } => {
                             // One more, if there may be.
                             let set = &self.sets[*set];
-                            let more = |a: usize| a < least && text.get(a).is_some_and(|&c| set.has(c));
+                            let more =
+                                |a: usize| a < least && text.get(a).is_some_and(|&c| set.has(c));
                             if more(a) {
                                 let mut a = a + 1;
                                 if let Some(Step::Char(c)) = self.steps.get(s + 1) {
@@ -989,10 +1027,11 @@ impl Spark {
         marks.push(Mark::Saved(k + 1, notes[k + 1]));
         notes[k + 1] = at;
         // The groups inside have matched nothing in this turn.
-        for g in groups.start * 2 + 2..groups.end * 2 + 2 {
-            if notes[g] != NOWHERE {
-                marks.push(Mark::Saved(g, notes[g]));
-                notes[g] = NOWHERE;
+        let first = groups.start * 2 + 2;
+        for (k, n) in notes[first..groups.end * 2 + 2].iter_mut().enumerate() {
+            if *n != NOWHERE {
+                marks.push(Mark::Saved(first + k, *n));
+                *n = NOWHERE;
             }
         }
     }
@@ -1013,10 +1052,12 @@ fn starts(node: &Node, first: &mut Set) -> bool {
         }
         Node::Group(_, node) => starts(node, first),
         Node::Row(row) => row.iter().all(|n| starts(n, first)),
-        Node::Any(all) => all.iter().fold(false, |empty, n| starts(n, first) || empty),
-        Node::Again { node, min, max, .. } => {
-            *max == 0 || starts(node, first) || *min == 0
+        Node::Any(all) => {
+            // Each of them, whatever those before it said.
+            let empty: Vec<bool> = all.iter().map(|n| starts(n, first)).collect();
+            empty.contains(&true)
         }
+        Node::Again { node, min, max, .. } => *max == 0 || starts(node, first) || *min == 0,
     }
 }
 
@@ -1070,16 +1111,36 @@ mod tests {
             "\u{a0}\u{2028}é ü\u{3000}xyzzy XYZZY",
         ];
         let patterns = [
-            ("a*?b", ""), ("(a*)*", ""), ("(a|ab)(c|bcd)(d*)", ""), ("(?:a|b)+?b", ""),
-            (r"(?:\s|\/\/.*|\/\*[^]*?\*\/)*", ""), (r"[\w$]+(?=\()", ""), (r"(\w)\1", ""),
+            ("a*?b", ""),
+            ("(a*)*", ""),
+            ("(a|ab)(c|bcd)(d*)", ""),
+            ("(?:a|b)+?b", ""),
+            (r"(?:\s|\/\/.*|\/\*[^]*?\*\/)*", ""),
+            (r"[\w$]+(?=\()", ""),
+            (r"(\w)\1", ""),
             (r#"^\s*<(\w+)((?:\s+[\w-]+(?:\s*=\s*(?:'[^']*'|"[^"]*"))?)*)\s*(\/?)>"#, ""),
-            (r"<\/?([a-z]+)[^>]*>", "i"), (r"(\d{4})-(\d\d)-(\d{1,2})(?:T|$)", ""),
-            (r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", ""), (r"\b\w+\b", ""), (r"\B.", "s"),
-            (r"^.*$", "m"), (r"(?!foo)\b[a-z]{2,3}", "i"), (r"(?=(a+))a*b\1", ""),
-            (r"(z)((a+)?(b+)?(c))*", ""), (r"[^\s\S]|[^]", ""), (r"xyz{2}y", "i"),
-            (r"[\w.-]+", ""), (r"(?:a?){3}b", ""), (r"(?:){2,}a", ""), (r"(a?)*?b", ""),
-            (r#"'(?:[^'\\\n]|\\.)*'|"(?:[^"\\]|\\[^])*""#, ""), ("a{0}b", ""), (r"\s+$", ""),
-            (r"((?:foo|bar)\.?)+", ""), (r"(?:(a)|b)*", ""), (r"(?:a*?)*?c", ""), ("$^", "m"),
+            (r"<\/?([a-z]+)[^>]*>", "i"),
+            (r"(\d{4})-(\d\d)-(\d{1,2})(?:T|$)", ""),
+            (r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", ""),
+            (r"\b\w+\b", ""),
+            (r"\B.", "s"),
+            (r"^.*$", "m"),
+            (r"(?!foo)\b[a-z]{2,3}", "i"),
+            (r"(?=(a+))a*b\1", ""),
+            (r"(z)((a+)?(b+)?(c))*", ""),
+            (r"[^\s\S]|[^]", ""),
+            (r"xyz{2}y", "i"),
+            (r"[\w.-]+", ""),
+            (r"(?:a?){3}b", ""),
+            (r"(?:){2,}a", ""),
+            (r"(a?)*?b", ""),
+            (r#"'(?:[^'\\\n]|\\.)*'|"(?:[^"\\]|\\[^])*""#, ""),
+            ("a{0}b", ""),
+            (r"\s+$", ""),
+            (r"((?:foo|bar)\.?)+", ""),
+            (r"(?:(a)|b)*", ""),
+            (r"(?:a*?)*?c", ""),
+            ("$^", "m"),
         ];
         for (source, flags) in patterns {
             for text in texts {

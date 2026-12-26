@@ -7,8 +7,8 @@
 use crate::builtins::{arg, flat_string, integer, this_string};
 use crate::convert::{is_space, num_to_string};
 use crate::engine::{Engine, ErrKind, Throw};
-use crate::value::Value;
 use crate::heap::Units;
+use crate::value::Value;
 use std::rc::Rc;
 
 type Got<T = Value> = Result<T, Throw>;

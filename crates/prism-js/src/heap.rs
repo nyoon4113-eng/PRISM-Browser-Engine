@@ -403,8 +403,14 @@ pub(crate) const STRING_MARK: u32 = 101;
 /// The `mark` of an array whose elements can be changed.
 pub(crate) const ARRAY_MARK: u32 = 2;
 
-const FREED: Fast =
-    Fast { shape: DICT_SHAPE, len: 0, slots: std::ptr::null(), elems: std::ptr::null(), up: NOWHERE, mark: 0 };
+const FREED: Fast = Fast {
+    shape: DICT_SHAPE,
+    len: 0,
+    slots: std::ptr::null(),
+    elems: std::ptr::null(),
+    up: NOWHERE,
+    mark: 0,
+};
 
 /// The heap.
 pub(crate) struct Heap {
@@ -443,6 +449,8 @@ pub(crate) struct Heap {
     /// The global object, and where it kept what was deleted from it. Code
     /// remembers the places of globals, so one that comes back gets its own.
     pub global: u32,
+    /// The atoms of the strings that are names.
+    pub names: FxMap<u32, Atom>,
     /// The strings of one letter.
     letters: Box<[Option<Value>; 128]>,
     left: FxMap<Atom, u32>,
@@ -473,6 +481,7 @@ impl Heap {
             next_gc: 1 << 20,
             collections: 0,
             global: NOWHERE,
+            names: FxMap::default(),
             letters: Box::new([None; 128]),
             left: FxMap::default(),
         };
@@ -561,13 +570,15 @@ impl Heap {
 
     /// The string value for an atom. It is made once and never freed.
     pub fn atom_value(&mut self, a: Atom) -> Value {
+        let value = |s: u32, name: bool| if name { Value::name(s) } else { Value::str(s) };
         if let Some(s) = self.atoms[a as usize].1 {
-            return Value::str(s);
+            return value(s, self.is_name(a));
         }
         let units = self.atoms[a as usize].0.clone();
         let s = self.alloc_str(Str::Flat(units.into()));
         self.atoms[a as usize].1 = Some(s);
-        Value::str(s)
+        self.names.insert(s, a);
+        value(s, self.is_name(a))
     }
 
     pub fn alloc_str(&mut self, s: Str) -> u32 {
@@ -975,7 +986,7 @@ impl Heap {
         }
         self.bytes = bytes;
         self.next_gc = (bytes * 2).max(4 << 20);
-        self.collections += 1; 
+        self.collections += 1;
         freed
     }
 }

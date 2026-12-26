@@ -63,8 +63,6 @@ impl ErrKind {
 
 /// How deeply built-ins may call back into JavaScript.
 const MAX_NESTED: usize = 200;
-/// Ray leaves most of that to built-ins that call back.
-const MAX_RAYS: usize = 60;
 /// The room there always is for calls, whatever the options say, as the
 /// library needs some.
 pub(crate) const LEAST_DEPTH: usize = 64;
@@ -115,6 +113,8 @@ impl Default for Options {
 
 /// How Ray code handed back to Glow.
 pub(crate) enum RayExit {
+    /// It stopped in a call it had made: the frames tell where.
+    Deep,
     /// Continue at this bytecode offset.
     At(usize),
     /// The function returned this value.
@@ -471,6 +471,8 @@ pub struct Engine {
     /// The last text a regular expression was used on, as ASCII if it is.
     #[allow(clippy::type_complexity)]
     pub(crate) last_text: Option<(Units, Option<Rc<str>>)>,
+    /// Where properties were found, for instructions that see many shapes.
+    pub(crate) stubs: Box<[crate::feedback::Stub]>,
     /// Where regular expressions are matched.
     pub(crate) desk: crate::spark::Desk,
     /// The array each tagged template gives its function.
@@ -594,6 +596,7 @@ impl Engine {
             regexes: Default::default(),
             last_text: None,
             desk: Default::default(),
+            stubs: crate::feedback::no_stubs(),
             templates: FxMap::default(),
             library: Value::UNDEFINED,
             library_end: 0,
@@ -683,10 +686,7 @@ impl Engine {
     /// settled and Ray knows this whole loop. Returns where Glow goes on.
     #[inline(never)]
     pub(crate) fn ray(&mut self, st: &St) -> Option<RayExit> {
-        if st.func.warm.get() != 0
-            || self.heap.bytes >= self.heap.next_gc
-            || self.nested >= MAX_RAYS
-        {
+        if st.func.warm.get() != 0 || self.heap.bytes >= self.heap.next_gc {
             return None;
         }
         let func = st.func;
@@ -705,6 +705,7 @@ impl Engine {
         Some(match r {
             crate::ray::THROW => RayExit::Throw(self.ray_error.take().expect("a throw")),
             crate::ray::RET => RayExit::Return(self.ray_value),
+            crate::ray::DEEP => RayExit::Deep,
             pc => RayExit::At(pc),
         })
     }
@@ -782,7 +783,7 @@ impl Engine {
 
     /// The same for a function that has settled: straight into its Ray code.
     fn quick(&mut self, f: Value, this: Value, args: &[Value]) -> Option<Result<Value, Throw>> {
-        if !self.ray_on || self.nested >= MAX_RAYS {
+        if !self.ray_on || self.nested >= MAX_NESTED {
             return None;
         }
         let Kind::Closure { func, env, this: captured } = &self.heap.obj(f.as_obj()?).kind else {
@@ -809,6 +810,7 @@ impl Engine {
         let n = args.len().min(func.params as usize);
         self.regs[base..base + n].copy_from_slice(&args[..n]);
         self.fill_frame(func, base, n);
+        let depth = self.frames.len();
         self.push_frame(func, base, env, this, 0, false);
         let frame = self.frames.last_mut().expect("just pushed");
         (frame.callee, frame.new_target) = (f, Value::UNDEFINED);
@@ -821,6 +823,8 @@ impl Engine {
         let r =
             unsafe { code.run((*vm).regs.as_mut_ptr().add(base), &raw mut (*vm).fuel, start, vm) };
         let done = match r {
+            crate::ray::DEEP => self.glow(depth),
+            crate::ray::THROW if self.ray_caught() => self.glow(depth),
             crate::ray::THROW => {
                 self.frames.pop();
                 self.trail_leave();
@@ -833,7 +837,7 @@ impl Engine {
             }
             pc => {
                 self.frames.last_mut().expect("callee").pc = pc;
-                self.glow(self.frames.len() - 1)
+                self.glow(depth)
             }
         };
         self.nested -= 1;
@@ -1189,7 +1193,8 @@ impl Engine {
     /// A `Call`, `CallMethod` or `New` from Ray code. Returns 0 when done
     /// (`regs[dst]` holds the result), 1 when nothing happened and Glow must
     /// make the call, or 2 when the call threw: the throw is in `ray_error`,
-    /// and the caller continues (or catches) at `ray_pc`.
+    /// and the caller continues (or catches) at `ray_pc`. Anything else is
+    /// where the function's machine code starts, for the frame that is made.
     ///
     /// # Safety
     /// `regs` must be the calling frame's registers (inside `self.regs`),
@@ -1200,7 +1205,7 @@ impl Engine {
         call: &crate::ray::Called,
         pc: usize,
         site: Option<(&crate::ray::Ray, usize)>,
-    ) -> u32 {
+    ) -> u64 {
         // SAFETY: the caller vouches for `regs`.
         let reg = |r: usize| unsafe { *regs.add(r) };
         let &crate::ray::Called { dst, callee, this, argc, args, next, new } = call;
@@ -1221,7 +1226,7 @@ impl Engine {
                         0
                     }
                     Ok(_) => unreachable!("a built-in has no frame"),
-                    Err(e) => self.ray_throw(e, next),
+                    Err(e) => self.ray_throw(e, next).into(),
                 };
             }
             _ => return 1,
@@ -1237,73 +1242,84 @@ impl Engine {
             unsafe { *regs.add(dst) = v };
             return 0;
         }
-        if func.warm.get() != 0 || self.nested >= MAX_RAYS || !crate::ray::starts(&func, new) {
+        // A Light Trail notes where calls end, which Ray code would not.
+        if func.warm.get() != 0 || !crate::ray::starts(&func, new) || self.trail.on() {
             return 1;
         }
         let Some(code) = self.ray_of(&func) else { return 1 };
-        let Some(start) = code.enters_at(0) else { return 1 };
-        let top = self.reg_top();
         if top + func.regs as usize > self.regs.len() {
             return 1;
         }
         // From here on this is the call; it happens as in `call_op`.
         self.cur_pc = pc;
         if let Err(e) = self.call_checks(top) {
-            return self.ray_throw(e, next);
+            return self.ray_throw(e, next).into();
         }
         let this = match new {
             true if func.derived => Value::HOLE,
             true => match self.construct_this(callee) {
                 Ok(this) => this,
-                Err(e) => return self.ray_throw(e, next),
+                Err(e) => return self.ray_throw(e, next).into(),
             },
             false if func.arrow => captured,
             false => given,
         };
         let at = At { pc: next, base, top };
-        let base = match self.enter_frame(at, dst, func, env, this, argc, args, new) {
-            Ok(base) => base,
-            Err(e) => return self.ray_throw(e, next),
-        };
+        if let Err(e) = self.enter_frame(at, dst, func, env, this, argc, args, new) {
+            return self.ray_throw(e, next).into();
+        }
         let frame = self.frames.last_mut().expect("just pushed");
         frame.callee = callee;
         frame.new_target = if new { callee } else { Value::UNDEFINED };
         self.warm_tick(&func);
-        // Next time, Ray code can make this call itself. Remembered before
-        // the call runs: if it collects garbage, the site is cleared again.
+        // Next time, Ray code can make this call itself.
         if let Some((caller, k)) = site {
             caller.remember(k, callee, &func, env, this, code, argc);
         }
-        self.nested += 1;
-        let vm: *mut Engine = self;
-        // SAFETY: as in `Engine::ray`: the new frame's registers, and the
-        // engine is used only through `vm` until Ray returns.
-        let r =
-            unsafe { code.run((*vm).regs.as_mut_ptr().add(base), &raw mut (*vm).fuel, start, vm) };
-        self.nested -= 1;
-        let v = if r == crate::ray::THROW {
-            // The throw left the callee: its frame ends here.
-            self.frames.pop();
-            self.trail_leave();
-            self.ray_pc = next;
-            return 2;
-        } else if r == crate::ray::RET {
-            // The callee returned: end its frame as `ret_op` does.
-            let this = self.frames.pop().this;
-            self.trail_leave();
-            let v = self.ray_value;
-            if new && !v.is_obj() { this } else { v }
-        } else {
-            // Ray met something it does not know: Glow finishes the callee.
-            self.frames.last_mut().expect("callee").pc = r;
-            match self.glow(self.frames.len() - 1) {
-                Ok(v) => v,
-                Err(e) => return self.ray_throw(e, next),
+        code.begins()
+    }
+
+    /// A call that Ray code made came back in another way than with a value.
+    /// `code` says how: with `THROW`, or `DEEP`, or stopped at that bytecode
+    /// offset. Returns what the caller, whose next instruction is `next`,
+    /// comes back with.
+    pub(crate) fn ray_back(&mut self, code: usize, next: usize) -> usize {
+        match code {
+            crate::ray::DEEP => code,
+            crate::ray::THROW if !self.ray_caught() => {
+                self.frames.pop();
+                self.trail_leave();
+                self.ray_pc = next;
+                code
             }
-        };
-        // SAFETY: the registers never move (see `grow_regs`).
-        unsafe { *regs.add(dst) = v };
-        0
+            crate::ray::THROW => crate::ray::DEEP,
+            // Glow goes on there, and then in the callers: all that they
+            // need is in their frames and registers.
+            pc => {
+                self.frames.last_mut().expect("callee").pc = pc;
+                crate::ray::DEEP
+            }
+        }
+    }
+
+    /// Whether the innermost frame has somebody to catch what Ray threw. Glow
+    /// throws it there then, as soon as it goes on.
+    fn ray_caught(&mut self) -> bool {
+        let f = self.frames.last_mut().expect("callee");
+        let pc = self.ray_pc as u32;
+        let there = f.func.handlers.iter().any(|h| h.start < pc && pc <= h.end);
+        if there && matches!(self.ray_error, Some(Throw::Value(_))) {
+            f.pc = self.ray_pc;
+            self.pending = self.ray_error.take();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn ray_throw(&mut self, e: Throw, next: usize) -> u32 {
+        self.ray_error = Some(e);
+        self.ray_pc = next;
+        2
     }
 
     /// What `new callee()` makes before the function runs, for a callee that
@@ -1328,41 +1344,6 @@ impl Engine {
                 crate::ray::THROW
             }
         }
-    }
-
-    /// Finishes a call that Ray code made directly, when the callee's Ray
-    /// code threw (`code` is `THROW`) or stopped at bytecode offset `code`
-    /// (Glow runs the rest of the callee). Returns 0 when `regs[dst]` holds
-    /// the result, or 2 when the call threw (see `ray_call`).
-    ///
-    /// # Safety
-    /// As for `ray_call`.
-    pub(crate) unsafe fn ray_finish(
-        &mut self,
-        regs: *mut Value,
-        dst: usize,
-        code: usize,
-        next: usize,
-    ) -> u32 {
-        if code == crate::ray::THROW {
-            self.frames.pop();
-            self.trail_leave();
-            self.ray_pc = next;
-            return 2;
-        }
-        self.frames.last_mut().expect("callee").pc = code;
-        match self.glow(self.frames.len() - 1) {
-            // SAFETY: the registers never move (see `grow_regs`).
-            Ok(v) => unsafe { *regs.add(dst) = v },
-            Err(e) => return self.ray_throw(e, next),
-        }
-        0
-    }
-
-    pub(crate) fn ray_throw(&mut self, e: Throw, next: usize) -> u32 {
-        self.ray_error = Some(e);
-        self.ray_pc = next;
-        2
     }
 
     /// The `Call`, `CallMethod` and `New` instructions. For a JavaScript
@@ -2164,7 +2145,12 @@ impl Engine {
             return a.as_num() == b.as_num();
         }
         if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
-            return x == y || self.heap.flat(x) == self.heap.flat(y);
+            // Names that differ are two.
+            if x == y || a.is_name() && b.is_name() {
+                return x == y;
+            }
+            return self.heap.str_len(x) == self.heap.str_len(y)
+                && self.heap.flat(x) == self.heap.flat(y);
         }
         if let (Some(x), Some(y)) = (a.as_big(), b.as_big()) {
             return self.heap.bigs[x as usize] == self.heap.bigs[y as usize];

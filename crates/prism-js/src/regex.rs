@@ -176,12 +176,7 @@ impl Engine {
 
     /// The first match in `text` from place `from`: each group's start and
     /// end. With `sticky`, only one right there.
-    fn find_match(
-        &mut self,
-        r: Value,
-        text: &Units,
-        from: usize,
-    ) -> Result<Option<Groups>, Throw> {
+    fn find_match(&mut self, r: Value, text: &Units, from: usize) -> Result<Option<Groups>, Throw> {
         let r = self.regex_of(r)?;
         let (program, unicode) = (r.program.clone(), r.unicode);
         let sticky = r.flags.contains('y');
