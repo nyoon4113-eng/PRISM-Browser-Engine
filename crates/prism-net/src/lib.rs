@@ -36,7 +36,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// How many times in a row a server may send PRISM elsewhere.
 const REDIRECTS: usize = 10;
 /// How many files are fetched at once.
-const LANES: usize = 8;
+const LANES: usize = 12;
 /// For how long a page's own files are not asked for again, even if their
 /// server does not say they may be kept: a page may be made twice (without
 /// its scripts the second time).
@@ -99,6 +99,10 @@ fn agent(rules: &Rules) -> Result<ureq::Agent, String> {
         .tls_config(tls)
         .user_agent(if rules.masked { NOBODY } else { AGENT })
         .http_status_as_error(false)
+        // As many as fetch at once: opening one takes longer than most files.
+        .max_idle_connections(64)
+        .max_idle_connections_per_host(LANES)
+        .max_idle_age(Duration::from_secs(60))
         .max_redirects(0)
         .max_redirects_will_error(false)
         .timeout_global(Some(TIMEOUT))

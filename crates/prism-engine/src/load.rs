@@ -25,7 +25,7 @@ const IMPORT_LEVELS: usize = 5;
 /// The most files a page may ask for in one step.
 const MAX_FILES: usize = 400;
 /// Threads that fetch and decode a page's pictures.
-const PICTURE_LANES: usize = 8;
+const PICTURE_LANES: usize = 12;
 
 impl Engine {
     /// Opens the page at `url`: fetches it with the style sheets and
