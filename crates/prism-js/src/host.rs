@@ -76,6 +76,11 @@ pub trait Host {
     fn page(&mut self, _ask: Ask) -> Answer {
         Answer::Nothing
     }
+    /// Whether something that has run for so long without a pause, and is not
+    /// a script that counts its steps, may go on.
+    fn may_go_on(&mut self, ran: std::time::Duration) -> bool {
+        ran.as_secs() < 20
+    }
     /// A script asks the network for something: `about` says what, in JSON
     /// with an `id`. The answer goes to [`Engine::arrived`] with that id.
     fn send(&mut self, _about: &str, _body: Vec<u8>) {}

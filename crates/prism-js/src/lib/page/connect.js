@@ -12,10 +12,10 @@ N.on("pack", (v) => {
   if (v instanceof ImageData) return ["ImageData", [v.data, v.width, v.height]]; const p = paper(v);
   if (v instanceof ImageBitmap) return ["ImageBitmap", { w: p.w, h: p.h, data: N.work("pixels", `${p.id} 0 0 ${p.w} ${p.h}`)?.[1] ?? refused("A tainted ImageBitmap") }];
   if (v instanceof MessagePort) return passing?.list.includes(v) ? ["MessagePort", passing.give(v)] : refused("A MessagePort that is not transferred"); if (v instanceof OffscreenCanvas) return passing?.list.includes(v) ? ["OffscreenCanvas", { w: p.w, h: p.h, shows: p.shows ?? null }] : refused("An OffscreenCanvas that is not transferred");
-  if (v instanceof DOMRectReadOnly) return ["DOMRect", [v.x, v.y, v.width, v.height]]; if (v instanceof DOMMatrixReadOnly) return ["DOMMatrix", [v.a, v.b, v.c, v.d, v.e, v.f]]; if (v[KEEP]) refused(`${v.constructor?.name ?? "This"} object`);
+  if (v instanceof DOMRectReadOnly) return ["DOMRect", [v.x, v.y, v.width, v.height]]; if (v instanceof DOMMatrixReadOnly) return ["DOMMatrix", [v.a, v.b, v.c, v.d, v.e, v.f]]; if (v instanceof WasmModule) return ["WebAssembly.Module", N.wasm("send", numberOf(v))]; if (v[KEEP]) refused(`${v.constructor?.name ?? "This"} object`);
 });
 const made = {
-  DOMException: ([m, n]) => new DOMException(m, n), Error: (v) => { const C = { TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[v.name] ?? Error, e = Object.create(C.prototype); for (const k of ["message", "stack", "cause"]) if (k in v) defineProperty(e, k, { value: v[k], writable: true, configurable: true }); return e; },
+  "WebAssembly.Module": (n) => moduleFor(N.wasm("take", n)), DOMException: ([m, n]) => new DOMException(m, n), Error: (v) => { const C = { TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[v.name] ?? Error, e = Object.create(C.prototype); for (const k of ["message", "stack", "cause"]) if (k in v) defineProperty(e, k, { value: v[k], writable: true, configurable: true }); return e; },
   File: (v) => new File([v.data], v.name, v), Blob: (v) => new Blob([v.data], v), ImageData: (v) => new ImageData(...v), DOMRect: (v) => new DOMRect(...v), DOMMatrix: (v) => new DOMMatrix(v), MessagePort: (id) => passing.take(id),
   ImageBitmap: (v) => { const b = bitmap(v.w, v.h); N.work("putpixels", `${paper(b).id} ${v.w} ${v.h} 0 0 0 0 ${v.w} ${v.h}`, v.data); return b; }, OffscreenCanvas: (v) => { const c = new OffscreenCanvas(v.w, v.h); if (v.shows !== null) { paper(c).shows = v.shows; N.work("shows", `${paper(c).id} ${v.shows}`); } return c; },
 };

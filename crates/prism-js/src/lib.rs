@@ -59,6 +59,8 @@ mod regex;
 mod text;
 pub mod trail;
 pub mod value;
+#[cfg_attr(not(feature = "wasm"), path = "nowasm.rs")]
+mod wasm;
 
 pub use engine::{Abort, Engine, Options};
 pub use feedback::SlotFeedback;

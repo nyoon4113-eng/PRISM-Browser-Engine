@@ -305,3 +305,56 @@ fn elements_are_known_by_their_ids() {
     </script>";
     assert_eq!(run(page, 1), ["1 true 5 undefined"]);
 }
+
+/// `files/numbers.wasm` is made from this, with a function `log` and a
+/// memory `mem` among what it imports:
+/// ```wat
+/// (func (export "add") (param i32 i32) (result i32) ...)
+/// (func (export "fib") (param i32) (result i32) ...)
+/// (func (export "calls") (param i32) (result i32) ...) ;; sums log(n, 0.5)
+/// (func (export "big") (param i64) (result i64) ...)   ;; three times
+/// (func (export "oob") ...) (func (export "un") unreachable)
+/// (func (export "grow") (result i32) ...) (func (export "same") (param externref) (result externref) ...)
+/// (func (export "store") (param i32 i32) ...) (func (export "spin") (loop br 0))
+/// ```
+const NUMBERS: &[u8] = include_bytes!("files/numbers.wasm");
+
+#[test]
+fn web_assembly_runs() {
+    let page = format!(
+        "<script>(async () => {{
+        const bytes = new Uint8Array({NUMBERS:?});
+        const fails = (f) => {{ try {{ return f(); }} catch (e) {{ return e.name; }} }};
+        const mem = new WebAssembly.Memory({{ initial: 1, maximum: 4 }});
+        const env = {{ mem, g: 1, log: (a, b) => a * 2 * b, ref: (x) => x }};
+        const {{ module, instance }} = await WebAssembly.instantiate(bytes, {{ env }});
+        const x = instance.exports;
+        console.log(x.add(2, '3'), x.fib(12), x.calls(4), x.big(5n));
+        console.log(fails(x.oob), fails(x.un), fails(() => x.big(1)));
+        const o = {{}}; console.log(x.same(o) === o, x.tab.get(0) === x.add);
+        const all = new Uint8Array(mem.buffer); x.store(3, 7); console.log(all[3], x.grow(), all.length, mem.buffer.byteLength);
+        env.log = () => {{ throw new RangeError('mine'); }};
+        console.log(fails(() => new WebAssembly.Instance(module, {{ env }}).exports.calls(1)));
+        console.log(fails(() => new WebAssembly.Instance(module, {{ env: {{}} }})), WebAssembly.validate(bytes.slice(0, 20)));
+        const code = `onmessage = async ({{ data }}) => {{
+            const env = {{ mem: new WebAssembly.Memory({{ initial: 1, maximum: 4 }}), g: 1, log() {{}}, ref() {{}} }};
+            const x = (await WebAssembly.instantiate(data, {{ env }})).exports;
+            postMessage(x.fib(10)); x.spin();
+        }}`;
+        const w = new Worker(URL.createObjectURL(new Blob([code])));
+        w.onmessage = (e) => {{ console.log(e.data); w.terminate(); }}; w.postMessage(module);
+        }})()</script>"
+    );
+    assert_eq!(
+        run(page.leak(), 7),
+        [
+            "5 144 10 15n",
+            "RuntimeError RuntimeError TypeError",
+            "true true",
+            "7 1 0 131072",
+            "RangeError",
+            "LinkError false",
+            "55"
+        ]
+    );
+}

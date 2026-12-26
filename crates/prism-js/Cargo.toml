@@ -12,12 +12,16 @@ default = ["jit"]
 # Windows only). Without it every function runs in Glow, for hosts that
 # must not make code at run time.
 jit = []
+# WebAssembly, compiled and run by Wasmtime.
+wasm = ["dep:rayon", "dep:wasmtime"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 num-bigint = "0.4"
 regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+rayon = { version = "1", optional = true }
 unicode-ident = "1"
+wasmtime = { version = "52", optional = true, default-features = false, features = ["cranelift", "winch", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
 
 [[bench]]
 name = "glow"

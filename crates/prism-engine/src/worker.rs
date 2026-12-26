@@ -186,6 +186,11 @@ impl Host for Hand {
         self.0.borrow_mut().print(line.into());
     }
 
+    /// Work that takes long is what a worker is for.
+    fn may_go_on(&mut self, _ran: Duration) -> bool {
+        !self.0.borrow().web.is_over()
+    }
+
     fn refract(&mut self, _node: NodeId, _q: Question) -> Rect {
         Rect::default()
     }

@@ -14,6 +14,7 @@ use crate::heap::*;
 use crate::host::{DOCUMENT, Layout};
 use crate::node;
 use crate::value::Value;
+use crate::wasm;
 use crate::{big, bytes, collections, date, json, object, pack, page, regex, text};
 
 type NativeFn = fn(&mut Engine, Value, &[Value]) -> Result<Value, Throw>;
@@ -250,6 +251,8 @@ natives! {
     Lib "sendNow" 2 page::send_now;
     Lib "soon" 1 events::soon;
     Lib "work" 3 page::work;
+    Lib "wasm" 5 wasm::wasm;
+    Lib "wasmCalled" 0 wasm::called;
     Lib "detach" 1 bytes::detach;
     Lib "draw" 3 page::draw;
     Lib "pack" 1 pack::pack;

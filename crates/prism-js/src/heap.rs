@@ -190,9 +190,70 @@ pub(crate) enum Kind {
     Regex(Box<crate::regex::Regex>),
     Date(f64),
     /// An `ArrayBuffer`.
-    Bytes(Vec<u8>),
+    Bytes(Bytes),
     /// A typed array or a `DataView` on one.
     View(crate::bytes::View),
+}
+
+/// The bytes of a buffer: its own, or those of something outside the heap,
+/// like the memory of a WebAssembly module.
+pub(crate) enum Bytes {
+    Own(Vec<u8>),
+    #[cfg(feature = "wasm")]
+    Outside(std::ptr::NonNull<u8>, usize),
+}
+
+impl Bytes {
+    /// # Safety
+    /// They must stay there, and be changed by nobody while one looks at
+    /// them, for as long as this lives.
+    #[cfg(feature = "wasm")]
+    pub unsafe fn outside(at: *mut u8, size: usize) -> Bytes {
+        match std::ptr::NonNull::new(at) {
+            Some(at) if size > 0 => Bytes::Outside(at, size),
+            _ => Bytes::default(),
+        }
+    }
+
+    /// How many bytes it takes in the heap.
+    fn weight(&self) -> usize {
+        match self {
+            Bytes::Own(b) => b.capacity(),
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(..) => 0,
+        }
+    }
+}
+
+impl Default for Bytes {
+    fn default() -> Bytes {
+        Bytes::Own(Vec::new())
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Own(b) => b,
+            // SAFETY: as `outside` asks.
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(at, size) => unsafe { std::slice::from_raw_parts(at.as_ptr(), *size) },
+        }
+    }
+}
+
+impl std::ops::DerefMut for Bytes {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Bytes::Own(b) => b,
+            // SAFETY: as `outside` asks.
+            #[cfg(feature = "wasm")]
+            Bytes::Outside(at, size) => unsafe {
+                std::slice::from_raw_parts_mut(at.as_ptr(), *size)
+            },
+        }
+    }
 }
 
 /// One object. Named properties live in `slots`, at the offsets their
@@ -721,7 +782,7 @@ impl Heap {
                 Some(o) if obj_mark[i] => {
                     let elems = match &o.kind {
                         Kind::Array(e) => e.capacity(),
-                        Kind::Bytes(b) => b.capacity() / 8,
+                        Kind::Bytes(b) => b.weight() / 8,
                         Kind::Table(t) => t.entries.capacity() * 6,
                         _ => 0,
                     };

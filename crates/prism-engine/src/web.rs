@@ -11,6 +11,7 @@ use crate::worker;
 use prism_layout::Shaper;
 use prism_net::{Ask, Cookies, Fetcher, Reply, Socket, Url, Word, resolve, text};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -69,11 +70,17 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Post {
     tx: Sender<News>,
     waker: Option<Waker>,
+    /// Whether [`News::Over`] was sent, for a worker that is too busy to
+    /// read it.
+    over: Arc<AtomicBool>,
 }
 
 impl Post {
     /// False if nobody is there to read it.
     pub fn send(&self, news: News) -> bool {
+        if matches!(news, News::Over) {
+            self.over.store(true, Ordering::Relaxed);
+        }
         let there = self.tx.send(news).is_ok();
         if let Some(wake) = self.waker.as_ref().filter(|_| there) {
             wake();
@@ -118,7 +125,11 @@ impl Web {
         Web {
             net,
             line: Arc::default(),
-            post: Post { tx, waker },
+            post: Post {
+                tx,
+                waker,
+                over: Arc::default(),
+            },
             rx,
             waiting: 0,
             more: false,
@@ -127,6 +138,12 @@ impl Web {
             shaper,
             open: HashSet::new(),
         }
+    }
+
+    /// Whether this was told to end.
+    #[cfg(feature = "js")]
+    pub fn is_over(&self) -> bool {
+        self.post.over.load(Ordering::Relaxed)
     }
 
     pub fn post(&self) -> Post {

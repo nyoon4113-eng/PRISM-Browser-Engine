@@ -33,6 +33,7 @@ const LIBRARY: &str = concat!(
     include_str!("lib/page/canvas-page.js"),
     include_str!("lib/page/connect.js"),
     include_str!("lib/page/data.js"),
+    include_str!("lib/page/wasm.js"),
     include_str!("lib/page/modules.js"),
     include_str!("lib/page/window.js"),
 );
@@ -46,6 +47,7 @@ const WORKER: &str = concat!(
     include_str!("lib/page/canvas.js"),
     include_str!("lib/page/connect.js"),
     include_str!("lib/page/data.js"),
+    include_str!("lib/page/wasm.js"),
     include_str!("lib/page/modules.js"),
     include_str!("lib/page/worker.js"),
 );

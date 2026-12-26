@@ -10,7 +10,7 @@ authors.workspace = true
 default = ["js", "net"]
 # Runs pages' scripts with PRISM JS. Without it, any engine that
 # implements `Script` plugs in the same way.
-js = ["dep:prism-canvas", "dep:prism-image", "dep:prism-js"]
+js = ["dep:prism-canvas", "dep:prism-image", "dep:prism-js", "prism-js/wasm"]
 # Opens pages by their address, with the files they need.
 net = ["dep:image-webp", "dep:percent-encoding", "dep:prism-image", "dep:prism-net", "dep:zune-jpeg"]
 

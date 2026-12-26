@@ -476,6 +476,7 @@ pub struct Engine {
     pub(crate) nodes: FxMap<(NodeId, View), Value>,
     /// The window of a page, if this engine has one.
     pub(crate) window: crate::page::WindowState,
+    pub(crate) wasm: crate::wasm::Wasm,
 }
 
 // The `to_*` names follow the JavaScript spec (ToNumber, ToPrimitive), and
@@ -572,6 +573,7 @@ impl Engine {
             node_atoms,
             nodes: FxMap::default(),
             window: Default::default(),
+            wasm: Default::default(),
             waiting: Default::default(),
             ready: "loading",
             jobs: Default::default(),
@@ -1502,6 +1504,7 @@ impl Engine {
             .chain(self.temp.iter().copied())
             .chain(self.waiting.values())
             .chain(self.window.values())
+            .chain(self.wasm.values())
             .chain(self.nodes.values().copied().filter(kept))
             .collect::<Vec<_>>();
         let mut roots = roots;

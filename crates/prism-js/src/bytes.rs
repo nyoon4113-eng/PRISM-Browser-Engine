@@ -67,7 +67,7 @@ impl Engine {
         }
     }
 
-    pub(crate) fn bytes_mut(&mut self, buffer: Value) -> &mut Vec<u8> {
+    pub(crate) fn bytes_mut(&mut self, buffer: Value) -> &mut [u8] {
         match &mut self.heap.obj_mut(buffer.as_obj().expect("a buffer")).kind {
             Kind::Bytes(b) => b,
             _ => unreachable!("not a buffer"),
@@ -76,7 +76,7 @@ impl Engine {
 
     pub(crate) fn new_bytes(&mut self, b: Vec<u8>) -> Value {
         self.heap.bytes += b.len();
-        self.heap.new_obj(self.intr.buffer, Kind::Bytes(b))
+        self.heap.new_obj(self.intr.buffer, Kind::Bytes(Bytes::Own(b)))
     }
 
     pub(crate) fn view_len(&self, v: &View) -> usize {
@@ -221,7 +221,7 @@ pub(crate) fn detach(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     if let Some(i) = arg(a, 0).as_obj()
         && let Kind::Bytes(b) = &mut vm.heap.obj_mut(i).kind
     {
-        *b = Vec::new();
+        *b = Bytes::default();
     }
     Ok(Value::UNDEFINED)
 }
