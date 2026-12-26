@@ -49,6 +49,21 @@ def(Error, { captureStackTrace(o) { defineProperty(o, "stack", { value: `${o.nam
 share("AggregateError", class AggregateError extends Error { constructor(errors, message, options) { super(message, options); def(this, { errors: [...errors] }); } });
 def(AggregateError.prototype, { name: "AggregateError", message: "" });
 
+/* ---------- the console ---------- */
+{
+  const { log } = console, counts = new Map(), times = new Map(); let inside = "";
+  /* `%s` and the like take the values that follow. */
+  const fill = (s, rest) => [s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === "%") return k; if (!rest.length) return all; const v = rest.shift(); return k === "c" ? "" : k === "s" ? (typeof v === "symbol" ? v.toString() : `${v}`) : k === "d" || k === "i" ? `${parseInt(v, 10)}` : k === "f" ? `${parseFloat(v)}` : isObj(v) ? JSON.stringify(v) ?? "" : `${v}`; }), ...rest];
+  const plain = { log(...a) { if (typeof a[0] === "string" && a.length > 1 && a[0].includes("%")) a = fill(a.shift(), a); if (inside) a[0] = inside + (typeof a[0] === "string" ? a[0] : JSON.stringify(a[0])); log(...a); } }.log;
+  for (const n of ["log", "info", "warn", "error", "debug", "dirxml"]) def(console, { [n]: { [n](...a) { apply(plain, null, a); } }[n] });
+  def(console, {
+    dir(v) { plain(v); }, table(v) { plain(v); }, trace(...a) { plain("Trace:", ...a); }, assert(ok, ...a) { if (!ok) plain("Assertion failed", ...a); }, clear() {},
+    group(...a) { if (a.length) plain(...a); inside += "  "; }, groupCollapsed(...a) { console.group(...a); }, groupEnd() { inside = inside.slice(2); },
+    count(n = "default") { counts.set(n, (counts.get(n) || 0) + 1); plain(`${n}: ${counts.get(n)}`); }, countReset(n = "default") { counts.delete(n); },
+    time(n = "default") { times.set(n, N.now()); }, timeLog(n = "default", ...a) { if (times.has(n)) plain(`${n}: ${N.now() - times.get(n)}ms`, ...a); }, timeEnd(n = "default") { if (times.has(n)) plain(`${n}: ${N.now() - times.get(n)}ms`); times.delete(n); }, timeStamp() {}, profile() {}, profileEnd() {},
+  });
+}
+
 /* ---------- symbols ---------- */
 const known = new Map();
 def(Symbol, {

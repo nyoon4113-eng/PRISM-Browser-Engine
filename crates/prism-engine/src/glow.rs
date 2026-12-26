@@ -299,7 +299,8 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
         }
         Ask::Element(tag) => {
             let tag = tag.to_ascii_lowercase();
-            let first = tag.chars().next().is_some_and(char::is_alphabetic);
+            let first = |c: char| c.is_alphabetic() || matches!(c, ':' | '_') || !c.is_ascii();
+            let first = tag.chars().next().is_some_and(first);
             if !first || tag.contains(|c: char| c.is_whitespace() || "/>\0".contains(c)) {
                 let what = format!("'{tag}' is not a valid element name");
                 return Some(Answer::Error("InvalidCharacterError".into(), what));

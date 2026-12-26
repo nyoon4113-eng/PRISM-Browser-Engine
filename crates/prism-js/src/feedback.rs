@@ -64,6 +64,10 @@ pub struct SlotFeedback {
     pub shapes: Vec<u32>,
 }
 
+/// The slot of instructions that got none of their own. Different ones share
+/// it, so no inline cache is kept in it.
+pub(crate) const NO_SLOT: usize = u16::MAX as usize;
+
 impl Engine {
     /// The color of one value.
     #[inline]
@@ -185,6 +189,9 @@ impl Engine {
     /// Fills the inline cache after a full lookup found an own property.
     /// One with a getter, or that cannot be written, never gets in.
     pub(crate) fn ic_fill(&self, f: &Func, slot: usize, o: Value, key: Atom) {
+        if slot == NO_SLOT {
+            return;
+        }
         if let Some(i) = o.as_obj() {
             let obj = self.heap.obj(i);
             if let (Some((off, flags)), false) =

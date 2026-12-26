@@ -12,6 +12,7 @@ use crate::builtins::{self, NATIVES};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
+use crate::ops::Op;
 use crate::host::{Host, LAYOUT_PROPS, NodeId};
 use crate::node::{ROWS, View};
 use crate::trail::{Trail, TrailLevel};
@@ -942,8 +943,40 @@ impl Engine {
     }
 
     fn not_a_function(&mut self, f: Value) -> Throw {
-        let what = self.describe(f);
+        let what = match self.callee_name() {
+            Some(name) => name,
+            None => self.describe(f),
+        };
         self.error(ErrKind::Type, &format!("{what} is not a function"))
+    }
+
+    /// What the call that Glow is running calls, as the script writes it:
+    /// `a.b` is `(...).b`. Found by reading back over the instructions.
+    fn callee_name(&self) -> Option<String> {
+        let f = &self.frames.last()?.func;
+        let mut pc = 0;
+        // The last instruction that wrote each register: its name, if it
+        // read one.
+        let mut wrote: FxMap<i64, Option<String>> = FxMap::default();
+        while pc + crate::ops::WINDOW < f.code.len() {
+            let (op, operands, next) = crate::ops::read(&f.code, pc);
+            let n = |i: usize| operands.get(i).map(|o| o.1);
+            if pc == self.cur_pc {
+                let calls = [Op::Call as usize, Op::CallMethod as usize, Op::New as usize];
+                return wrote.remove(&n(1).filter(|_| calls.contains(&op))?)?;
+            }
+            let name = |i: usize| self.heap.atom_text(f.atoms[n(i).unwrap_or(0) as usize]);
+            if let Some(dst) = n(0) {
+                let read = match op {
+                    _ if op == Op::GetProp as usize => Some(format!("(...).{}", name(2))),
+                    _ if op == Op::GetGlobal as usize => Some(name(1)),
+                    _ => None,
+                };
+                wrote.insert(dst, read);
+            }
+            pc = next;
+        }
+        None
     }
 
     /// The `this` object for `new f()`: a fresh object whose prototype is

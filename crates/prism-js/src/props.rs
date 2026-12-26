@@ -255,6 +255,10 @@ impl Engine {
     /// it may not be set.
     pub(crate) fn set_on(&mut self, i: u32, key: Atom, val: Value, receiver: Value) -> Got<bool> {
         let own = Value::obj(i) == receiver;
+        // A function's `prototype` is made when it is first needed.
+        if key == A_PROTOTYPE && matches!(self.heap.obj(i).kind, Kind::Closure { .. }) {
+            self.own_prop(i, key)?;
+        }
         let mut at = i;
         loop {
             let o = self.heap.obj(at);

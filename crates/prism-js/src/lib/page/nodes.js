@@ -12,6 +12,7 @@ const as = (C, n) => { if (getPrototypeOf(n) !== C.prototype) { setPrototypeOf(n
 /* `extends Node` calls `super()`: give it something to be. */
 const Element = nodeClass("Element", Node), CharacterData = nodeClass("CharacterData", Node);
 const Text = nodeClass("Text", CharacterData), Comment = nodeClass("Comment", CharacterData), ProcessingInstruction = nodeClass("ProcessingInstruction", CharacterData);
+const CDATASection = nodeClass("CDATASection", Text);
 const Document = nodeClass("Document", Node), HTMLDocument = nodeClass("HTMLDocument", Document), DocumentType = nodeClass("DocumentType", Node);
 const DocumentFragment = nodeClass("DocumentFragment", Node), ShadowRoot = nodeClass("ShadowRoot", DocumentFragment);
 const HTMLElement = nodeClass("HTMLElement", Element), SVGElement = nodeClass("SVGElement", Element), MathMLElement = nodeClass("MathMLElement", Element);
@@ -157,7 +158,8 @@ def(HTMLElement.prototype, {
 });
 on(HTMLElement.prototype, COMMON); on(SVGElement.prototype, COMMON);
 def(SVGElement.prototype, { focus() { }, blur() { }, get ownerSVGElement() { return this.parentNode?.closest?.("svg") ?? null; }, get tabIndex() { return -1; } });
-getter(SVGElement.prototype, "className", function () { const el = this; return { get baseVal() { return el.getAttribute("class") ?? ""; }, set baseVal(v) { el.setAttribute("class", v); }, get animVal() { return this.baseVal; }, toString() { return this.baseVal; } }; });
+const SVGAnimatedString = share("SVGAnimatedString", class SVGAnimatedString { }); for (const n of ["SVGLength", "SVGAnimatedLength", "SVGNumber", "SVGRect", "SVGPoint", "SVGMatrix", "SVGTransform"]) share(n, { [n]: class { } }[n]);
+getter(SVGElement.prototype, "className", function () { const el = this; return { __proto__: SVGAnimatedString.prototype, get baseVal() { return el.getAttribute("class") ?? ""; }, set baseVal(v) { el.setAttribute("class", v); }, get animVal() { return this.baseVal; }, toString() { return this.baseVal; } }; });
 def(SVG.Graphics.prototype, { getBBox() { const r = box(this); return new DOMRect(0, 0, r.width, r.height); }, getCTM() { return new DOMMatrix(); }, getScreenCTM() { return new DOMMatrix(); } }); def(SVG.Geometry.prototype, { getTotalLength() { return 0; }, getPointAtLength() { return new DOMPoint(); } }); def(SVG.SVG.prototype, { createSVGPoint() { return new DOMPoint(); }, createSVGRect() { return new DOMRect(); }, createSVGMatrix() { return new DOMMatrix(); }, get viewBox() { const [x, y, width, height] = (this.getAttribute("viewBox") || "0 0 0 0").split(/[\s,]+/).map(Number), v = { x, y, width, height }; return { baseVal: v, animVal: v }; } });
 
 /* Attributes that are properties too. */
@@ -182,3 +184,4 @@ getter(HTML.Anchor.prototype, "text", function () { return this.textContent; }, 
 for (const [C, p, a] of [[HTML.Link, "relList", "rel"], [HTML.Anchor, "relList", "rel"], [HTML.Link, "sizes", "sizes"], [HTML.IFrame, "sandbox", "sandbox"]]) getter(C.prototype, p, function () { return tokens(this, a); }, function (v) { this.setAttribute(a, v); });
 for (const k of ["contentWindow", "contentDocument"]) getter(HTML.IFrame.prototype, k, () => null);
 getter(HTML.Template.prototype, "content", function () { return (keep(this).content ||= N.ask("content", this)); });
+getter(HTML.Template.prototype, "innerHTML", function () { return N.ask("html", this.content); }, function (h) { this.content.replaceChildren(N.ask("read", this, h === null ? "" : h)); });

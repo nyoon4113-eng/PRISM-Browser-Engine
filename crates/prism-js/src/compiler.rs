@@ -12,7 +12,7 @@
 
 use crate::ast::*;
 use crate::parser::{Module, pattern_names};
-use crate::feedback::Slot;
+use crate::feedback::{NO_SLOT, Slot};
 use crate::heap::{Atom, FxMap, Heap};
 use crate::lexer::SyntaxError;
 use crate::ops::{Op, Operand, TABLE, WINDOW};
@@ -676,7 +676,9 @@ impl<'h> Compiler<'h> {
             match kind {
                 Operand::Fb => {
                     code.extend_from_slice(&(c.fb_len as u16).to_le_bytes());
-                    c.fb_len += 1;
+                    // A huge function's later instructions share the last
+                    // slot, which keeps nothing: see `NO_SLOT`.
+                    c.fb_len = (c.fb_len + 1).min(NO_SLOT);
                 }
                 Operand::Reg | Operand::Count => code.push(*a.next().expect("operand") as u8),
                 Operand::Small => code.push(*a.next().expect("operand") as i8 as u8),
@@ -982,11 +984,8 @@ impl<'h> Compiler<'h> {
         }
         self.emit(Op::Ret, &[r as i64]);
         let mut c = self.fns.pop().expect("function");
-        if c.fb_len > u16::MAX as usize + 1 {
-            return syntax("function is too long", f.line);
-        }
         c.f.regs = c.max_reg;
-        c.f.slots = (0..c.fb_len).map(|_| Slot::default()).collect();
+        c.f.slots = (0..=c.fb_len).map(|_| Slot::default()).collect();
         c.f.globals = c.f.atoms.iter().map(|_| Cell::new(u32::MAX)).collect();
         c.f.code.extend([0; WINDOW]);
         crate::ops::check(&c.f);
@@ -1045,15 +1044,17 @@ impl<'h> Compiler<'h> {
             self.emit(Op::PushScope, &[slots as i64]);
             block.runtime = true;
             let m = self.mark();
+            let mut unset = None;
             for (reg, slot, kind) in copies {
                 // Parameters and `var`s start with a value; `let`s stay "not set".
                 if kind == DeclKind::Var {
-                    let r = match reg {
+                    let r = match reg.or(unset) {
                         Some(r) => r,
                         None => {
+                            // One register does for all of them.
                             let t = self.alloc()?;
                             self.emit(Op::LoadUndef, &[t as i64]);
-                            t
+                            *unset.insert(t)
                         }
                     };
                     self.emit(Op::SetSlot, &[r as i64, 0, slot as i64]);

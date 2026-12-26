@@ -580,7 +580,7 @@ pub(crate) fn array_splice(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     let count = match a.len() {
         0 => 0.0,
         1 => len - start as f64,
-        _ => integer(vm.to_number(a[1])?).clamp(0.0, len - start as f64),
+        _ => integer(vm.to_number(a[1])?).min(len - start as f64).max(0.0),
     };
     let (mut list, array) = list_and_array(vm, this)?;
     let new = a.get(2..).unwrap_or(&[]);

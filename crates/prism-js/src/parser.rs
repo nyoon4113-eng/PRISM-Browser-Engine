@@ -163,6 +163,22 @@ pub fn parse_function(params: &str, body: &str) -> Result<Rc<Function>, SyntaxEr
     Ok(Rc::new(f))
 }
 
+/// Calls inside the arguments of calls, `a(b(c(...)))`, hold a register for
+/// each. Every so many, what is inside gets a function of its own.
+const CALLS_IN_ONE: u32 = 32;
+
+/// `x` as `(() => x)()`, which means the same unless `x` waits.
+fn apart(x: Expr) -> Expr {
+    let line = x.line;
+    if !matches!(x.kind, E::Call(..)) {
+        return x;
+    }
+    let body = vec![Stmt { line, kind: S::Return(Some(x)) }];
+    let f = Function { body, arrow: true, line, ..Function::default() };
+    let f = Expr { line, kind: E::Func(Rc::new(f)) };
+    Expr { line, kind: E::Call(Box::new(f), Vec::new()) }
+}
+
 /// What the code being read is inside of.
 #[derive(Clone, Copy, Default)]
 struct Ctx {
@@ -188,6 +204,8 @@ impl<'a> Parser<'a> {
         ctx: Ctx::default(),
         no_in: false,
         bare_logic: None,
+            calls: 0,
+            waits: 0,
         depth: 0,
         cover: None,
         module: None,
@@ -213,6 +231,10 @@ struct Parser<'a> {
     /// The `&&`, `||` or `??` that the last [`Parser::binary`] built its
     /// result with, outside parentheses (`??` may not mix with the others).
     bare_logic: Option<Logic>,
+    /// How many calls' arguments this is in, and how many times something
+    /// waited (`await`, `yield`) so far.
+    calls: u32,
+    waits: u32,
     /// Where a `{ a = 1 }` was read, which only a pattern may hold.
     cover: Option<(u32, u32)>,
     module: Option<Module>,
@@ -1183,10 +1205,12 @@ impl Parser<'_> {
             self.advance()?;
             let done = [")", "]", "}", ",", ";", ":", "in", "of"].iter().any(|t| self.is(t));
             if self.nl || done || self.tok == Tok::Eof {
+                self.waits += 1;
                 return Ok(Expr { line, kind: E::Yield(None, false) });
             }
             let all = self.eat("*")?;
             let value = Box::new(self.assign()?);
+            self.waits += 1;
             return Ok(Expr { line, kind: E::Yield(Some(value), all) });
         }
         // `async x => ...`; with parentheses it first looks like a call.
@@ -1333,6 +1357,7 @@ impl Parser<'_> {
         if self.is("await") && self.ctx.is_async {
             self.advance()?;
             let arg = self.unary()?;
+            self.waits += 1;
             return Ok(Expr { line, kind: E::Await(Box::new(arg)) });
         }
         if self.is("++") || self.is("--") {
@@ -1359,12 +1384,19 @@ impl Parser<'_> {
         self.expect("(")?;
         let no_in = std::mem::replace(&mut self.no_in, false);
         let mut args = Vec::new();
+        self.calls += 1;
         while !self.eat(")")? {
-            args.push(self.element()?);
+            let waits = self.waits;
+            let arg = self.element()?;
+            args.push(match self.calls.is_multiple_of(CALLS_IN_ONE) && waits == self.waits {
+                true => apart(arg),
+                false => arg,
+            });
             if !self.is(")") {
                 self.expect(",")?;
             }
         }
+        self.calls -= 1;
         self.no_in = no_in;
         Ok(args)
     }
