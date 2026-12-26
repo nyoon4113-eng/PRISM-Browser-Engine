@@ -84,6 +84,13 @@ impl Keep {
 
     /// The file at `url`: the kept one if it is still good or came less than
     /// `least` ago, and otherwise what `fetch` gives, which also says how
+    /// Lets go of everything.
+    pub fn clear(&self) {
+        let mut shelf = self.shelf();
+        shelf.kept.clear();
+        shelf.bytes = 0;
+    }
+
     /// long it may be kept.
     pub fn get(
         &self,

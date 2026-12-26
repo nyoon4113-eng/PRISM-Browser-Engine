@@ -38,10 +38,10 @@ mod load;
 
 #[cfg(feature = "net")]
 pub use form::{Field, Press};
-#[cfg(feature = "net")]
-pub use load::Coming;
 #[cfg(feature = "js")]
 pub use glow::glow;
+#[cfg(feature = "net")]
+pub use load::Coming;
 
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId, NodeKind};

@@ -5,7 +5,7 @@
 //! Fetching from a small server on this computer, and which addresses a
 //! page may ask for.
 
-use prism_net::{Fetcher, Url, resolve, typed};
+use prism_net::{Fetcher, Route, Rules, Url, resolve, typed};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
@@ -170,4 +170,65 @@ fn a_file_is_fetched_once_while_it_is_good() {
         }
     });
     assert_eq!(ASKED.load(SeqCst), before + 1);
+}
+
+/// A proxy that writes down whom it is asked for, and answers for them.
+#[test]
+fn a_private_way_is_the_only_one_taken() {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = format!("http://{}", server.local_addr().expect("an address"));
+    let (tx, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            let mut read = BufReader::new(stream.try_clone().expect("a stream"));
+            let mut head = || {
+                let mut all = String::new();
+                while read.read_line(&mut all).is_ok_and(|n| n > 2) {}
+                all
+            };
+            let _ = tx.send(head());
+            let _ = (&stream).write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let _ = tx.send(head());
+            let _ = (&stream).write_all(page("text/plain", "hidden").as_bytes());
+        }
+    });
+    let net = Fetcher::new();
+    let copy = net.clone();
+    let rules = |route| Rules {
+        route,
+        masked: true,
+        ..Rules::default()
+    };
+    // While the way is closed nothing goes out.
+    net.follow(rules(Route::Closed("not yet".into())))
+        .expect("rules");
+    // No such name exists, so whoever looked it up here would fail.
+    let url = Url::parse("http://nobody.invalid/x?utm_source=me").expect("reads");
+    assert_eq!(copy.get(&url).err().as_deref(), Some("not yet"));
+    assert!(asked.try_recv().is_err());
+    net.follow(rules(Route::Through(at))).expect("rules");
+    let got = copy.get(&url).expect("arrives");
+    assert_eq!(got.bytes, b"hidden");
+    let connect = asked.recv().expect("a line");
+    assert!(
+        connect.starts_with("CONNECT nobody.invalid:80 "),
+        "{connect}"
+    );
+    let request = asked.recv().expect("a line").to_lowercase();
+    assert!(request.starts_with("get /x http/1.1"), "{request}");
+    assert!(request.contains("sec-gpc: 1"), "{request}");
+    assert!(!request.contains("prism") && !connect.to_lowercase().contains("prism"));
+}
+
+#[test]
+fn barred_files_are_not_asked_for() {
+    let net = Fetcher::new();
+    let rules = Rules {
+        no_trackers: true,
+        ..Rules::default()
+    };
+    net.follow(rules).expect("rules");
+    let url = Url::parse("https://www.google-analytics.com/a.js").expect("reads");
+    assert!(net.get_for_page(&url).is_none());
+    assert_eq!(net.barred(), 1);
 }
