@@ -97,6 +97,20 @@ impl Engine {
                 }
                 None => Ok(None),
             },
+            Kind::List(_) => {
+                if key == A_LENGTH {
+                    let n = self.list_items(i).len();
+                    return has(Value::num(n as f64), CONFIG);
+                }
+                let Some(n) = self.heap.index_of(key) else { return Ok(None) };
+                match self.list_items(i).get(n as usize) {
+                    Some(&node) => {
+                        let value = self.node_value(node);
+                        has(value, SHOWN | CONFIG)
+                    }
+                    None => Ok(None),
+                }
+            }
             Kind::Node(node, view) => {
                 let (node, view) = (*node, *view);
                 Ok(self.node_prop(node, view, key)?.map(|value| Prop { value, flags: PLAIN }))
@@ -449,6 +463,10 @@ impl Engine {
                 let n = self.view_len(v);
                 first = (0..n as u32).map(|n| self.heap.index_atom(n)).collect();
             }
+            Kind::List(_) => {
+                let n = self.list_items(i).len();
+                first = (0..n as u32).map(|n| self.heap.index_atom(n)).collect();
+            }
             Kind::Node(node, view) => {
                 let (node, view) = (*node, *view);
                 first = self.node_keys(node, view)?;
@@ -626,6 +644,10 @@ impl Engine {
                     match &self.heap.obj(i).kind {
                         Kind::Array(e) if e.get(n as usize).is_some_and(|&x| x != Value::HOLE) => {
                             return Ok(e[n as usize]);
+                        }
+                        Kind::List(_) => {
+                            let node = self.list_items(i).get(n as usize).copied();
+                            return Ok(node.map_or(Value::UNDEFINED, |n| self.node_value(n)));
                         }
                         Kind::View(view) => {
                             let view = *view;

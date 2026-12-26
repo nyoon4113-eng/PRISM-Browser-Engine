@@ -128,6 +128,15 @@ impl Dom {
         to
     }
 
+    /// Reads `html` as a whole page of its own: a fragment with everything
+    /// in it. Its scripts are never run.
+    pub fn page_from_html(&mut self, html: &str) -> NodeId {
+        let from = Dom::from_html_scripting(html, false);
+        let to = self.create_fragment();
+        self.copy_children(&from, Dom::ROOT, to);
+        to
+    }
+
     /// A copy of `node`, outside the page, with everything in it if `deep`.
     pub fn clone_node(&mut self, node: NodeId, deep: bool) -> NodeId {
         let mut todo = Vec::new();

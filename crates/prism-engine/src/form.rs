@@ -312,15 +312,24 @@ impl Engine {
             let n = doc.dom.node_at(node)?;
             (n, form_of(&doc.dom, n)?)
         };
-        if let Some(script) = &mut self.script
-            && !script.event(&Event::new("submit", Some(form.index() as u32), true))
-        {
-            return None;
+        if let Some(script) = &mut self.script {
+            let mut event = Event::new("submit", Some(form.index() as u32), true);
+            event.more = Some(format!("\"submitter\":{node}"));
+            if !script.event(&event) {
+                return None;
+            }
         }
+        self.form_visit(form, Some(by))
+    }
+
+    /// Where a form leads, sent by `by`; what goes in the request's body is
+    /// kept for [`Engine::take_form`].
+    pub(crate) fn form_visit(&mut self, form: NodeId, by: Option<NodeId>) -> Option<Url> {
+        self.form = None;
         let doc = self.doc.borrow();
         let (dom, here) = (&doc.dom, doc.url.as_ref()?);
         let own = |name: &str, over: &str| {
-            let by = sends(dom, by).then(|| dom.attr(by, over)).flatten();
+            let by = by.filter(|&n| sends(dom, n)).and_then(|n| dom.attr(n, over));
             by.or_else(|| dom.attr(form, name)).unwrap_or("").trim()
         };
         let method = own("method", "formmethod");
@@ -331,7 +340,7 @@ impl Engine {
             action => prism_net::resolve(doc.base.as_ref()?, action)?,
         };
         to.set_fragment(None);
-        let entries = entries(dom, form, Some(by));
+        let entries = entries(dom, form, by);
         if !post {
             to.query_pairs_mut().clear().extend_pairs(entries);
             return Some(to);

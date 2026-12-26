@@ -106,14 +106,17 @@ fn failing_scripts_report_and_the_rest_still_run() {
     engine.load(
         "<script>var n = 1; missing()</script>
          <script>console.log('second', n)</script>
-         <script type=module>console.log('modules wait')</script>
+         <script type=module>console.log('modules come last', import.meta.url)</script>
          <script src=a.js>console.log('fetched scripts wait')</script>
          <script type='TEXT/JavaScript'>console.log('third')</script>",
     );
     let console = engine.take_console();
-    assert_eq!(console.len(), 3, "{console:?}");
+    assert_eq!(console.len(), 4, "{console:?}");
     assert!(console[0].contains("missing is not defined"), "{console:?}");
-    assert_eq!(console[1..], ["second 1", "third"]);
+    assert_eq!(
+        console[1..],
+        ["second 1", "third", "modules come last about:blank"]
+    );
 }
 
 #[test]

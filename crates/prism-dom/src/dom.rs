@@ -531,6 +531,14 @@ impl Dom {
         self.mark(node, Edit::Attr);
     }
 
+    /// Lets go of that text: the element's own counts again.
+    pub fn drop_loaded(&mut self, node: NodeId) {
+        if let Ok(at) = self.loaded.binary_search_by_key(&node, |l| l.0) {
+            self.loaded.remove(at);
+            self.mark(node, Edit::Attr);
+        }
+    }
+
     /// Takes the attribute `name` away, if `node` has it.
     pub fn remove_attr(&mut self, node: NodeId, name: &str) {
         let Some(atom) = self.words.find(name) else {

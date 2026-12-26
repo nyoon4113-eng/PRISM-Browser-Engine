@@ -467,6 +467,8 @@ pub struct Engine {
     pub(crate) arrays_usual: bool,
     /// The object made for each view of each node.
     pub(crate) nodes: FxMap<(NodeId, View), Value>,
+    /// The window of a page, if this engine has one.
+    pub(crate) window: crate::page::WindowState,
 }
 
 // The `to_*` names follow the JavaScript spec (ToNumber, ToPrimitive), and
@@ -560,6 +562,7 @@ impl Engine {
             joining: Vec::new(),
             node_atoms,
             nodes: FxMap::default(),
+            window: Default::default(),
             waiting: Default::default(),
             ready: "loading",
             jobs: Default::default(),
@@ -1415,6 +1418,7 @@ impl Engine {
             .chain(i.errors)
             .chain(self.temp.iter().copied())
             .chain(self.waiting.values())
+            .chain(self.window.values())
             .chain(self.nodes.values().copied().filter(kept))
             .collect::<Vec<_>>();
         let mut roots = roots;
@@ -1981,6 +1985,8 @@ impl Engine {
             .iter()
             .enumerate()
             .rev()
+            // The library's own functions tell a page nothing.
+            .filter(|(_, f)| f.func.id >= self.library_end)
             .take(STACK_LIMIT)
             .map(|(k, f)| {
                 let pc = if k + 1 == n { self.cur_pc } else { f.pc.saturating_sub(1) };

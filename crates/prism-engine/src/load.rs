@@ -88,6 +88,8 @@ impl Engine {
         for (n, name) in doc.images() {
             wanted.push((place(n).map_or(f32::MAX, |r| r[1]), name));
         }
+        let loose = std::mem::take(&mut doc.around.loose);
+        wanted.extend(loose.into_iter().map(|name| (f32::MAX, name)));
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut seen = HashSet::new();
         let wanted: Vec<(String, Url)> = (wanted.into_iter())
@@ -123,6 +125,14 @@ impl Engine {
     /// Puts the pictures that have come into the page, waiting up to `wait`
     /// for the first. Returns whether any did.
     pub fn take_pictures(&mut self, coming: &mut Coming, wait: Duration) -> bool {
+        let any = self.put_pictures(coming, wait);
+        if let Some(script) = self.script.as_mut().filter(|_| any) {
+            script.tell("pictures", 0.0);
+        }
+        any
+    }
+
+    fn put_pictures(&mut self, coming: &mut Coming, wait: Duration) -> bool {
         let mut any = false;
         let mut next = coming.pictures.recv_timeout(wait);
         loop {
@@ -250,7 +260,7 @@ impl Files {
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
-                "script" if dom.scripting() => {
+                "script" if dom.scripting() && is_classic(dom, n) => {
                     if let Some(src) = dom.attr(n, "src")
                         && let Some(url) = resolve(&base, src)
                     {
@@ -303,6 +313,25 @@ impl Files {
     pub fn script(&self, src: &str) -> Option<&String> {
         self.scripts.get(src)
     }
+}
+
+/// Whether a `<script>` is one that is fetched before the page shows.
+/// Modules fetch theirs themselves, and with what they need.
+fn is_classic(dom: &Dom, n: NodeId) -> bool {
+    let kind = dom.attr(n, "type").unwrap_or("").trim();
+    dom.attr(n, "nomodule").is_none()
+        && crate::JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
+}
+
+/// A style sheet that came from `from`, with what it imports written in
+/// place and every address in it made whole.
+pub(crate) fn sheet(net: &Fetcher, from: &Url, css: &str) -> String {
+    let mut all = Sheets::default();
+    all.0.insert(from.to_string(), (from.clone(), whole_urls(css, from)));
+    if css.contains("@import") {
+        all.fetch_imports(net, from, std::iter::empty());
+    }
+    all.whole(from, 0)
 }
 
 /// Where relative links on the page start from: its address, or what its

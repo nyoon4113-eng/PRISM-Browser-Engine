@@ -747,6 +747,7 @@ pub(crate) fn class_of(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
         Kind::View(_) => "View",
         Kind::Proxy { .. } => "Proxy",
         Kind::Node(..) => "Node",
+        Kind::List(_) => "List",
         Kind::Boxed(_) => "Boxed",
         _ if vm.is_callable(a[0]) => "Function",
         _ => "Object",

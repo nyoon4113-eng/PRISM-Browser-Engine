@@ -72,7 +72,7 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
 /// Every element inside `root` that matches, or `None` for a selector list
 /// that does not parse.
 pub fn select_in(dom: &Dom, root: NodeId, selectors: &str) -> Option<Vec<NodeId>> {
-    let list = selector::parse_list(&tokens::tokenize(selectors))?;
+    let list = selector::parse_list(&lexer::tokenize(selectors))?;
     let found = dom.descendants(root).filter(|&n| fits(dom, n, &list));
     Some(found.collect())
 }
@@ -80,12 +80,22 @@ pub fn select_in(dom: &Dom, root: NodeId, selectors: &str) -> Option<Vec<NodeId>
 /// Whether `node` matches the selector list, or `None` for one that does
 /// not parse.
 pub fn matches(dom: &Dom, node: NodeId, selectors: &str) -> Option<bool> {
-    let list = selector::parse_list(&tokens::tokenize(selectors))?;
+    let list = selector::parse_list(&lexer::tokenize(selectors))?;
     Some(fits(dom, node, &list))
 }
 
 fn fits(dom: &Dom, node: NodeId, list: &[selector::Selector]) -> bool {
     dom.kind(node) == NodeKind::Element && list.iter().any(|s| s.matches(node, dom))
+}
+
+/// Whether a `@supports` condition holds: `(display: grid)`, or a plain
+/// declaration.
+pub fn supports_holds(text: &str) -> bool {
+    let tokens = lexer::tokenize(text);
+    media::supports(&tokens) || {
+        let tokens = lexer::tokenize(&format!("({text})"));
+        media::supports(&tokens)
+    }
 }
 
 /// Whether a media query list, like a `<source>`'s `media`, holds for a

@@ -48,6 +48,7 @@ mod json;
 pub mod lexer;
 mod node;
 mod object;
+mod page;
 pub mod ops;
 pub mod parser;
 mod pause;
@@ -115,9 +116,21 @@ impl Engine {
     /// After a script, a listener or a timer: does what promises wait for.
     /// Errors nobody caught go to the console.
     pub(crate) fn end_turn(&mut self) {
-        for e in self.run_jobs() {
-            if let Err(e) = self.finish(Err(e)) {
-                self.print(&format!("{e} (in promise)"));
+        // What the page is told of can leave more to do.
+        for _ in 0..100 {
+            let errors = self.run_jobs();
+            if errors.is_empty() {
+                return;
+            }
+            for e in errors {
+                if let Throw::Value(v) = e
+                    && self.complain_of_promise(v)
+                {
+                    continue;
+                }
+                if let Err(e) = self.finish(Err(e)) {
+                    self.print(&format!("{e} (in promise)"));
+                }
             }
         }
     }

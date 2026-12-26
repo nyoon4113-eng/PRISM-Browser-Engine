@@ -127,7 +127,11 @@ impl Engine {
             self.temp.extend(&args);
             let done = self.call_value(f, self.global, &args);
             self.temp.truncate(held);
-            errors.extend(self.finish(done).err());
+            match done {
+                Err(e) if self.window.open => self.complain(e),
+                done => errors.extend(self.finish(done).err()),
+            }
+            self.end_turn();
         }
     }
 
@@ -329,7 +333,7 @@ impl Engine {
     }
 
     /// Runs `source` inside the running page, giving its value.
-    fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
+    pub(crate) fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
         let read = crate::parser::parse(source).and_then(|ast| {
             let first = self.funcs.len() as u32;
             crate::compiler::compile(&mut self.heap, &ast, first)

@@ -167,6 +167,8 @@ pub(crate) enum Kind {
     },
     /// A DOM node, or one view of it (see [`crate::node`]).
     Node(u32, crate::node::View),
+    /// A list of nodes (see [`crate::page`]).
+    List(Box<crate::page::List>),
     /// A number, string or boolean wrapped in an object (`new Number(1)`).
     Boxed(Value),
     /// The functions behind a property (see [`ACCESSOR`]).
@@ -691,7 +693,7 @@ impl Heap {
                     Kind::Array(e) => work.extend_from_slice(e),
                     Kind::Closure { env, this, .. } => work.extend([*env, *this]),
                     Kind::Scope { parent } | Kind::Boxed(parent) => work.push(*parent),
-                    Kind::Plain | Kind::Native(_) | Kind::Node(..) => {}
+                    Kind::Plain | Kind::Native(_) | Kind::Node(..) | Kind::List(_) => {}
                     Kind::Accessor { get, set } => work.extend([*get, *set]),
                     Kind::Held(_, v) => work.push(*v),
                     Kind::Bound(b) => {

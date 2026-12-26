@@ -58,6 +58,30 @@ pub(crate) struct Row {
     set: Option<Setter>,
 }
 
+impl Row {
+    /// Which nodes have it, in a word.
+    pub fn place(&self) -> &'static str {
+        match self.on {
+            On::Any => "any",
+            On::Element => "element",
+            On::Document => "document",
+            On::Text => "text",
+        }
+    }
+
+    pub fn settable(&self) -> bool {
+        self.set.is_some()
+    }
+
+    pub fn read(&self, vm: &mut Engine, n: NodeId) -> Got {
+        (self.get)(vm, n, self.attr)
+    }
+
+    pub fn write(&self, vm: &mut Engine, n: NodeId, v: Value) -> Result<(), Throw> {
+        self.set.map_or(Ok(()), |set| set(vm, n, self.attr, v))
+    }
+}
+
 const fn read(name: &'static str, on: On, get: Getter) -> Row {
     Row { name, on, attr: "", get, set: None }
 }
@@ -273,7 +297,7 @@ impl Engine {
             return v;
         }
         let proto = match view {
-            View::Itself => self.intr.node,
+            View::Itself => self.proto_for(node),
             View::Style | View::Computed => self.intr.style,
             View::Classes => self.intr.classes,
             View::Data => self.intr.object,
@@ -290,6 +314,7 @@ impl Engine {
             Answer::Number(n) => Value::num(n.into()),
             Answer::Text(s) => self.str_value(&s),
             Answer::Node(n) => self.node_value(n),
+            Answer::Nodes(list) if self.window.open => self.fixed_list(list),
             Answer::Nodes(list) => {
                 let items = list.into_iter().map(|n| self.node_value(n)).collect();
                 self.new_array(items)
@@ -377,6 +402,8 @@ impl Engine {
         key: Atom,
     ) -> Result<Option<Value>, Throw> {
         match view {
+            // In a window the prototypes have these.
+            View::Itself if self.window.open => Ok(None),
             View::Itself => {
                 let Some(&at) = self.node_atoms.get(&key) else { return Ok(None) };
                 let at = at as usize;
@@ -430,6 +457,7 @@ impl Engine {
         v: Value,
     ) -> Result<bool, Throw> {
         match view {
+            View::Itself if self.window.open => Ok(false),
             View::Itself => {
                 let Some(&at) = self.node_atoms.get(&key) else { return Ok(false) };
                 // Setting a layout property, or one that is only read, does
@@ -530,7 +558,7 @@ impl Engine {
     }
 
     /// The node behind a value, seen as `view`.
-    fn node_of(&mut self, v: Value, view: View) -> Result<NodeId, Throw> {
+    pub(crate) fn node_of(&mut self, v: Value, view: View) -> Result<NodeId, Throw> {
         if let Some(i) = v.as_obj()
             && let Kind::Node(n, seen) = self.heap.obj(i).kind
             && seen == view

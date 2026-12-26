@@ -73,6 +73,17 @@ impl Jar {
         (!all.is_empty()).then(|| all.join("; "))
     }
 
+    /// The cookies scripts may read, as `document.cookie` gives them.
+    pub fn shown(&self, url: &Url) -> String {
+        let jar = self.open();
+        let all = jar.matches(url).into_iter();
+        let all = all.filter(|c| c.http_only() != Some(true));
+        let all: Vec<String> = all
+            .map(|c| format!("{}={}", c.name(), c.value()))
+            .collect();
+        all.join("; ")
+    }
+
     /// Keeps a cookie the server at `url` set.
     pub fn keep(&self, set: &str, url: &Url) {
         let Ok(cookie) = RawCookie::parse(set.to_owned()) else {
@@ -116,8 +127,24 @@ impl Fetcher {
         Ok(file)
     }
 
-    /// Forgets every cookie: everybody is signed out everywhere.
+    fn shelf(&self) -> MutexGuard<'_, std::collections::HashMap<String, String>> {
+        self.shelf.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the scripts of a site kept (`localStorage`). It is kept as long
+    /// as cookies are: until PRISM closes.
+    pub fn kept(&self, site: &str) -> Option<String> {
+        self.shelf().get(site).cloned()
+    }
+
+    pub fn keep_for(&self, site: &str, all: &str) {
+        self.shelf().insert(site.into(), all.into());
+    }
+
+    /// Forgets every cookie, and what sites kept: everybody is signed out
+    /// everywhere.
     pub fn sign_out(&self) {
         self.jar.clear();
+        self.shelf().clear();
     }
 }

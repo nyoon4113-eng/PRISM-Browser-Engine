@@ -14,7 +14,7 @@ use crate::heap::*;
 use crate::host::{DOCUMENT, Layout};
 use crate::node;
 use crate::value::Value;
-use crate::{big, bytes, collections, date, json, object, regex, text};
+use crate::{big, bytes, collections, date, json, object, page, regex, text};
 
 type NativeFn = fn(&mut Engine, Value, &[Value]) -> Result<Value, Throw>;
 
@@ -249,13 +249,31 @@ natives! {
         let part = vm.bytes(arg(a, 0)).get(x..y).unwrap_or(&[]).to_vec();
         Ok(vm.new_bytes(part))
     };
+    Lib "on" 2 page::on;
+    Lib "ask" 3 page::ask;
+    Lib "send" 2 page::send;
+    Lib "sendNow" 2 page::send_now;
+    Lib "id" 1 page::id;
+    Lib "node" 1 page::node;
+    Lib "isNode" 1 page::is_node;
+    Lib "report" 1 page::report;
+    Lib "run" 1 page::run;
+    Lib "compile" 2 page::compile;
+    Lib "module" 1 page::module;
+    Lib "nodeProto" 2 page::node_proto;
+    Lib "listProtos" 2 page::list_protos;
+    Lib "live" 3 page::live;
+    Lib "watch" 1 page::watch;
+    Lib "rows" 0 page::rows;
+    Lib "nodeGet" 0 page::node_get;
+    Lib "nodeSet" 1 page::node_set;
     Lib "now" 0 date::now_value;
     Lib "date" 1 date::make;
     Lib "time" 2 date::time;
     Lib "dateFields" 2 date::fields;
     Lib "dateFrom" 8 date::from_fields;
     Lib "stack" 0 |vm, _, _| {
-        let lines: Vec<String> = vm.stack().into_iter().skip(1).map(|(n, l)| format!("    at {n} (line {l})")).collect();
+        let lines: Vec<String> = vm.stack().into_iter().map(|(n, l)| format!("    at {n} (line {l})")).collect();
         Ok(vm.str_value(&lines.join("\n")))
     };
     Global "parseInt" 2 |vm, _, a| {
@@ -665,6 +683,12 @@ fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Valu
 
 /// Runs the part of the built-ins that is written in JavaScript.
 pub(crate) fn load_library(vm: &mut Engine) {
+    load_source(vm, "N", include_str!("lib/core.js"), vm.library);
+}
+
+/// Runs a file of the library, as a function that is given `given` as
+/// `name`.
+pub(crate) fn load_source(vm: &mut Engine, name: &str, source: &str, given: Value) {
     let (feedback, rng) = (vm.feedback_wanted, vm.rng);
     // The limits are for scripts.
     let opts = vm.opts.clone();
@@ -673,11 +697,9 @@ pub(crate) fn load_library(vm: &mut Engine) {
     vm.fuel = u64::MAX;
     let trail = std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
     let full = std::mem::replace(&mut vm.trail_full, false);
-    for source in [include_str!("lib/core.js")] {
-        let made = vm.function_from("N", source).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[vm.library]));
-        if let Err(e) = vm.finish(made) {
-            panic!("the library failed: {e}");
-        }
+    let made = vm.function_from(name, source).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[given]));
+    if let Err(e) = vm.finish(made) {
+        panic!("the library failed: {e}");
     }
     (vm.feedback_wanted, vm.rng, vm.trail, vm.trail_full) = (feedback, rng, trail, full);
     vm.library_end = vm.funcs.len() as u32;

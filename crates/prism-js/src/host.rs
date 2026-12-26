@@ -76,6 +76,14 @@ pub trait Host {
     fn page(&mut self, _ask: Ask) -> Answer {
         Answer::Nothing
     }
+    /// A script asks the network for something: `about` says what, in JSON
+    /// with an `id`. The answer goes to [`Engine::arrived`] with that id.
+    fn send(&mut self, _about: &str, _body: Vec<u8>) {}
+    /// The same, but the script waits for the answer: its description in
+    /// JSON (empty if it failed) and its bytes.
+    fn send_now(&mut self, _about: &str, _body: Vec<u8>) -> (String, Vec<u8>) {
+        Default::default()
+    }
 }
 
 /// The node number of the document itself.
@@ -185,6 +193,14 @@ pub enum Ask<'a> {
         value: &'a str,
         important: bool,
     },
+    /// Anything else, by name: what `lib/page/` needs of a browser. `text`
+    /// says more about it. A host may answer nothing to those it does not
+    /// know.
+    More {
+        what: &'a str,
+        node: NodeId,
+        text: &'a str,
+    },
     /// A property as styled and laid out: text or nothing.
     Computed {
         node: NodeId,
@@ -275,7 +291,7 @@ impl Engine {
 
     /// Asks the host about the page, or to change it. Like a layout read,
     /// the answer goes into the Light Trail and comes back on replay.
-    pub(crate) fn page(&mut self, ask: Ask) -> Answer {
+    pub(crate) fn page_now(&mut self, ask: Ask) -> Answer {
         let answer = match &mut self.replaying {
             Some(saved) => saved.page.pop_front().unwrap_or(Answer::Nothing),
             None => self.host.page(ask),

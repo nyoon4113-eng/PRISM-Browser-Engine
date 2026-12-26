@@ -294,7 +294,7 @@ fn a_page_beyond_the_script_engine_opens_without_scripts() {
             .unwrap();
         engine.text(1000)
     };
-    assert_eq!(words("/beyond"), "made by scripts\nmade without\n");
+    assert_eq!(words("/beyond"), "made by scripts\n");
     assert_eq!(words("/beyond-file"), "made without\n");
     // A mistake is a mistake in every browser, and changes nothing.
     assert_eq!(words("/broken"), "here\n");

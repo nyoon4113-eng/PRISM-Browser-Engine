@@ -16,11 +16,13 @@
 //! [`MAX_BYTES`] long and take [`TIMEOUT`], and a page from the web can
 //! read neither the computer's files nor its private network.
 
+mod ask;
 mod encoding;
 mod keep;
 mod rules;
 mod visit;
 
+pub use ask::{Ask, Cookies, Reply};
 pub use encoding::text;
 pub use rules::{Route, Rules};
 pub use url::Url;
@@ -78,6 +80,7 @@ impl Resource {
 /// Fetches files. Copies share their open connections and the files kept.
 #[derive(Clone)]
 pub struct Fetcher {
+    shelf: Arc<Mutex<std::collections::HashMap<String, String>>>,
     way: Arc<RwLock<Way>>,
     keep: Arc<keep::Keep>,
     barred: Arc<AtomicU64>,
@@ -133,6 +136,7 @@ impl Fetcher {
             keep: Arc::default(),
             barred: Arc::default(),
             jar: Arc::default(),
+            shelf: Arc::default(),
         }
     }
 
@@ -146,7 +150,7 @@ impl Fetcher {
         let agent = agent(&rules)?;
         *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, agent };
         self.keep.clear();
-        self.jar.clear();
+        self.sign_out();
         Ok(())
     }
 
@@ -321,6 +325,24 @@ impl Fetcher {
         });
         done.into_inner().expect("no lane panics")
     }
+}
+
+/// Fills `bytes` with numbers nobody can guess.
+pub fn random(bytes: &mut [u8]) {
+    aws_lc_rs::rand::fill(bytes).expect("the system gives random numbers");
+}
+
+/// The digest of `bytes` that the web knows as `name`, like `SHA-256`.
+pub fn digest(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    use aws_lc_rs::digest;
+    let how = match name {
+        "SHA-1" => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        "SHA-256" => &digest::SHA256,
+        "SHA-384" => &digest::SHA384,
+        "SHA-512" => &digest::SHA512,
+        _ => return None,
+    };
+    Some(digest::digest(how, bytes).as_ref().to_vec())
 }
 
 fn read_file(url: &Url) -> Result<Resource, String> {
