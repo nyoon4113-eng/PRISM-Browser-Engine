@@ -470,7 +470,9 @@ pub struct Engine {
     pub(crate) regexes: std::collections::HashMap<(String, String), crate::regex::Made>,
     /// The last text a regular expression was used on, as ASCII if it is.
     #[allow(clippy::type_complexity)]
-    pub(crate) last_text: Option<(Rc<[u16]>, Option<Rc<str>>)>,
+    pub(crate) last_text: Option<(Units, Option<Rc<str>>)>,
+    /// Where regular expressions are matched.
+    pub(crate) desk: crate::spark::Desk,
     /// The array each tagged template gives its function.
     templates: FxMap<(u32, u32), Value>,
     /// The library's functions that this engine calls itself.
@@ -520,6 +522,7 @@ impl Engine {
             ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
                 .map(|n| heap.atom(n));
         let global = heap.new_obj(object, Kind::Plain);
+        heap.global = global.as_obj().expect("global");
         heap.make_dict(global.as_obj().expect("object"));
         let names = LAYOUT_PROPS.iter().map(|p| p.0).chain(ROWS.iter().map(|r| r.name));
         let node_atoms = names.zip(0..).map(|(n, at)| (heap.atom(n), at)).collect();
@@ -590,6 +593,7 @@ impl Engine {
             held: Value::UNDEFINED,
             regexes: Default::default(),
             last_text: None,
+            desk: Default::default(),
             templates: FxMap::default(),
             library: Value::UNDEFINED,
             library_end: 0,
@@ -785,7 +789,7 @@ impl Engine {
             return None;
         };
         let (func, env) = (FuncRef::new(func), *env);
-        if func.warm.get() != 0 || !crate::ray::starts(&func, false) {
+        if func.warm.get() != 0 || func.asleep.is_some() || !crate::ray::starts(&func, false) {
             return None;
         }
         let this = if func.arrow { *captured } else { this };
@@ -1222,6 +1226,10 @@ impl Engine {
             }
             _ => return 1,
         };
+        // Nobody called it before: Glow wakes it.
+        if func.asleep.is_some() {
+            return 1;
+        }
         // A number-only function runs as Focus code when it can.
         let top = self.reg_top();
         if !new && let Some(v) = crate::focus::call(self, &func, base + args, argc, top) {
@@ -2075,7 +2083,7 @@ impl Engine {
         }
         let (mut out, mut len) = ([0u16; 64], 0);
         for v in [a, b] {
-            let (flat, text, mut digits): (Rc<[u16]>, Vec<u16>, _);
+            let (flat, text, mut digits): (Units, Vec<u16>, _);
             digits = [0u16; 24];
             let units: &[u16] = if let Some(s) = v.as_str() {
                 if self.heap.str_len(s) > 24 {

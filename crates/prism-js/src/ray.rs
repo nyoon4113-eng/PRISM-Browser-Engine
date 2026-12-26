@@ -26,7 +26,7 @@
 
 use crate::compiler::Func;
 use crate::engine::{Engine, layout as L};
-use crate::heap::{ARRAY_MARK, Heap};
+use crate::heap::{ARRAY_MARK, Heap, ONE_MARK, STRING_MARK};
 use crate::ops::{Op, Operand, TABLE, WINDOW, read};
 use crate::value::Value;
 use std::cell::Cell;
@@ -2031,7 +2031,15 @@ impl Asm {
             return;
         }
         let mut miss = Vec::new();
-        self.fast_entry(obj, &mut miss);
+        let far = get.and_then(|_| self.far(func, slot)).filter(|_| shape == crate::feedback::NO_SHAPE);
+        if far.is_some_and(|f| f.mark == STRING_MARK) {
+            self.load(0, 7, 8 * obj);
+            self.bytes(&[0x48, 0xC1, 0xE8, 0x30, 0x3D]); // shr rax, 48; cmp eax, the kind
+            self.u32((Value::str(0).0 >> 48) as u32);
+            miss.push(self.forward(Some(0x85)));
+        } else {
+            self.fast_entry(obj, &mut miss);
+        }
         if shape != crate::feedback::NO_SHAPE && self.reuse.contains(&pc) {
             // A later instruction relies on this shape, so a miss goes back
             // to Glow (which redoes this instruction) instead of a helper
@@ -2078,15 +2086,22 @@ impl Asm {
                 }
                 _ => unreachable!("a get or a set"),
             }
-        } else if let (Some(dst), Some(far)) = (get, self.far(func, slot)) {
+        } else if let (Some(dst), Some(far)) = (get, far) {
             // It has the property from another object: the same shape, kind
-            // and prototype, and nothing changed above.
-            self.bytes(&[0x81]);
-            self.mem(7, 1, L::FAST_SHAPE as i64);
-            self.u32(far.shape);
-            miss.push(self.forward(Some(0x85)));
-            self.imm64(0, u64::from(far.mark) << 32 | u64::from(far.up));
-            self.cmp_mem(0, 1, L::FAST_UP as i64);
+            // and prototype (or the same object), and nothing changed above.
+            if far.mark == STRING_MARK {
+                self.bytes(&[0x39, 0xC0]); // cmp eax, eax: it is one
+            } else if far.mark == ONE_MARK {
+                self.bytes(&[0x3D]);
+                self.u32(far.up); // cmp eax, the object
+            } else {
+                self.bytes(&[0x81]);
+                self.mem(7, 1, L::FAST_SHAPE as i64);
+                self.u32(far.shape);
+                miss.push(self.forward(Some(0x85)));
+                self.imm64(0, u64::from(far.mark) << 32 | u64::from(far.up));
+                self.cmp_mem(0, 1, L::FAST_UP as i64);
+            }
             miss.push(self.forward(Some(0x85)));
             self.bytes(&[0x81]);
             self.mem(7, 3, L::TURNS as i64);
@@ -2695,7 +2710,9 @@ extern "sysv64" fn get_length(
     _: u32,
 ) -> u32 {
     let vm = unsafe { &*vm };
-    let Some(n) = vm.array_length(unsafe { *regs.add(arr as usize) }) else { return 1 };
+    let v = unsafe { *regs.add(arr as usize) };
+    let text = || v.as_str().map(|s| Value::num(vm.heap.str_len(s) as f64));
+    let Some(n) = vm.array_length(v).or_else(text) else { return 1 };
     unsafe { *regs.add(dst as usize) = n };
     0
 }

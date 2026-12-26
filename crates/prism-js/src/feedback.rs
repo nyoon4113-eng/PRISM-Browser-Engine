@@ -18,6 +18,7 @@
 
 use crate::compiler::Func;
 use crate::engine::Engine;
+use crate::heap::{ONE_MARK, STRING_MARK};
 use crate::heap::{ACCESSOR, Atom, DICT_SHAPE, Kind, WRITE};
 use crate::trail::Event;
 use crate::value::{Value, color, num_color};
@@ -50,7 +51,9 @@ pub struct Slot {
 
 /// Where objects of one shape, kind and prototype find a property that they
 /// have not themselves: in slot `off` of the object `holder`. It holds
-/// while nothing changed above any object (see `Heap::turns`).
+/// while nothing changed above any object (see `Heap::turns`). With the
+/// mark `ONE_MARK` it is for the object `up` alone, and with `STRING_MARK`
+/// for strings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Far {
     pub shape: u32,
@@ -241,8 +244,17 @@ impl Engine {
     /// cache knows it, and whether it is a function that gives it.
     #[inline(always)]
     pub(crate) fn far(&self, f: &Func, slot: usize, o: Value) -> Option<(Value, bool)> {
-        let (far, at) = (f.slots[slot].far.get(), self.heap.fast(o.as_obj()?));
-        let same = far.shape == at.shape && (far.up, far.mark) == (at.up, at.mark);
+        let far = f.slots[slot].far.get();
+        let same = match o.as_obj() {
+            Some(i) => {
+                let at = self.heap.fast(i);
+                match far.mark {
+                    ONE_MARK => far.up == i,
+                    _ => far.shape == at.shape && (far.up, far.mark) == (at.up, at.mark),
+                }
+            }
+            None => far.mark == STRING_MARK && o.is_str(),
+        };
         if !same || far.turns != self.heap.turns {
             return None;
         }
@@ -295,34 +307,49 @@ impl Engine {
         f.slots[slot].added.set(Added { shape, up, mark, next, turns });
     }
 
-    /// Fills that cache, after a full lookup, if `i` has the property from
+    /// Fills that cache, after a full lookup, if `o` has the property from
     /// an object above it and none on the way could have another.
     #[cold]
-    fn far_fill(&mut self, f: &Func, slot: usize, i: u32, key: Atom) {
+    fn far_fill(&mut self, f: &Func, slot: usize, o: Value, key: Atom) {
         let was = f.slots[slot].far.get();
         if was.times >= MOST_TIMES || self.heap.index_of(key).is_some() {
             return;
         }
-        let (mut at, first) = (i, *self.heap.fast(i));
-        let mut way = Vec::new();
+        f.slots[slot].far.set(Far { times: was.times + 1, ..was });
+        // Whom it is for, and where to look first.
+        let (shape, up, mark, first) = match o.as_obj() {
+            Some(i) => {
+                let at = *self.heap.fast(i);
+                match at.shape {
+                    // A dictionary is like no other object.
+                    DICT_SHAPE => (at.shape, i, ONE_MARK, i),
+                    _ => (at.shape, at.up, at.mark, i),
+                }
+            }
+            None if o.is_str() && key != crate::heap::A_LENGTH => {
+                (NO_SHAPE - 1, 0, STRING_MARK, self.intr.string.as_obj().expect("object"))
+            }
+            None => return,
+        };
+        let (mut at, mut way) = (first, Vec::new());
         loop {
-            let fast = self.heap.fast(at);
-            if fast.mark == 0 || fast.shape == DICT_SHAPE || way.len() > 16 {
+            let fast = *self.heap.fast(at);
+            if fast.mark == 0 && mark != STRING_MARK || way.len() > 16 {
                 return;
             }
-            if at != i {
+            if at != first || mark == ONE_MARK || mark == STRING_MARK {
                 way.push(at);
             }
             let o = self.heap.obj(at);
             if let Some((off, flags)) = self.heap.find_with(o, key) {
-                if at == i {
+                if way.is_empty() {
                     return;
                 }
                 way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
                 let far = Far {
-                    shape: first.shape,
-                    up: first.up,
-                    mark: first.mark,
+                    shape,
+                    up,
+                    mark,
                     holder: at,
                     off: off as u32,
                     turns: self.heap.turns,
@@ -332,11 +359,10 @@ impl Engine {
                 return f.slots[slot].far.set(far);
             }
             // One that its kind gives it, and others not.
-            if matches!(self.own_prop(at, key), Ok(None)) && fast_up(&self.heap, at) {
-                at = self.heap.fast(at).up;
-            } else {
+            if fast.up == crate::heap::NOWHERE || !matches!(self.own_prop(at, key), Ok(None)) {
                 return;
             }
+            at = fast.up;
         }
     }
 
@@ -352,11 +378,10 @@ impl Engine {
                 (self.heap.find_with(obj, key), obj.shape == DICT_SHAPE)
                 && flags & (ACCESSOR | WRITE) == WRITE
             {
-                f.slots[slot].ic.set((obj.shape, off as u32));
-            } else {
-                self.far_fill(f, slot, i, key);
+                return f.slots[slot].ic.set((obj.shape, off as u32));
             }
         }
+        self.far_fill(f, slot, o, key);
     }
 
     /// Where the global object keeps name `k` of the current function, or
@@ -375,10 +400,6 @@ impl Engine {
         f.globals[k].set(off as u32);
         Some(off)
     }
-}
-
-fn fast_up(heap: &crate::heap::Heap, i: u32) -> bool {
-    heap.fast(i).up != crate::heap::NOWHERE
 }
 
 /// The color of an object, by its kind.

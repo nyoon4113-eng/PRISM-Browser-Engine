@@ -57,6 +57,7 @@ mod props;
 mod ray;
 pub mod ready;
 mod regex;
+mod spark;
 mod text;
 pub mod trail;
 pub mod value;

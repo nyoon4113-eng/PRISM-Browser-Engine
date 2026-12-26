@@ -434,7 +434,7 @@ natives! {
     StringProto "slice" 2 |vm, this, a| {
         let s = this_string(vm, this)?;
         let (start, end) = slice_range(vm, a, s.len())?;
-        Ok(vm.heap.string(&s[start..end.max(start)]))
+        Ok(vm.heap.piece(&s, start, end.max(start)))
     };
     StringProto "toString" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
     StringProto "valueOf" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
@@ -745,7 +745,7 @@ pub(crate) fn arg(a: &[Value], i: usize) -> Value {
     a.get(i).copied().unwrap_or(Value::UNDEFINED)
 }
 
-pub(crate) fn flat_string(vm: &mut Engine, v: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn flat_string(vm: &mut Engine, v: Value) -> Result<Units, Throw> {
     let s = vm.to_string_value(v)?;
     Ok(vm.heap.flat(s.as_str().expect("string")))
 }
@@ -778,7 +778,7 @@ fn unbox(vm: &mut Engine, this: Value, is: fn(Value) -> bool, ty: &str) -> Resul
     }
 }
 
-pub(crate) fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn this_string(vm: &mut Engine, this: Value) -> Result<Units, Throw> {
     if this.is_nullish() {
         return Err(vm.error(ErrKind::Type, "a string method was called on null or undefined"));
     }

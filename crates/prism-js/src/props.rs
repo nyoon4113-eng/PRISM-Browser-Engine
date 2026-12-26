@@ -749,6 +749,10 @@ impl Engine {
                 let a = self.heap.index_atom(n);
                 self.set_named(v, a, val)
             }
+            // A typed array has only the places it has.
+            Err(_) if k.is_num() && matches!(v.as_obj().map(|i| &self.heap.obj(i).kind), Some(Kind::View(w)) if w.item != crate::bytes::Item::Data) => {
+                Ok(())
+            }
             Err(a) => self.set_named(v, a, val),
         }
     }

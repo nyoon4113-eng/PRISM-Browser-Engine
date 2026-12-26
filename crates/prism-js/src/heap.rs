@@ -138,10 +138,57 @@ const NAME: u8 = 0;
 const SYMBOL: u8 = 1;
 const PRIVATE: u8 = 2;
 
+/// The text of a string, or a part of a longer one that it shares.
+#[derive(Clone)]
+pub(crate) struct Units {
+    all: Rc<[u16]>,
+    from: u32,
+    to: u32,
+}
+
+impl Units {
+    /// Whether both are the same text in memory.
+    pub fn is(&self, other: &Units) -> bool {
+        Rc::ptr_eq(&self.all, &other.all) && (self.from, self.to) == (other.from, other.to)
+    }
+
+    /// The bytes it keeps, as far as nobody else does.
+    fn weight(&self) -> usize {
+        match self.len() < self.all.len() {
+            true if Rc::strong_count(&self.all) > 1 => 0,
+            _ => self.all.len() * 2,
+        }
+    }
+}
+
+impl std::ops::Deref for Units {
+    type Target = [u16];
+    #[inline]
+    fn deref(&self) -> &[u16] {
+        &self.all[self.from as usize..self.to as usize]
+    }
+}
+
+impl PartialEq for Units {
+    fn eq(&self, other: &Units) -> bool {
+        self.is(other) || **self == **other
+    }
+}
+
+impl From<Rc<[u16]>> for Units {
+    fn from(all: Rc<[u16]>) -> Units {
+        let to = all.len() as u32;
+        Units { all, from: 0, to }
+    }
+}
+
+/// Parts of a string from this long on share its text.
+const SHARED: usize = 128;
+
 /// A string's text: either flat UTF-16, or a "rope" that joins two
 /// strings without copying them (flattened the first time it is read).
 pub(crate) enum Str {
-    Flat(Rc<[u16]>),
+    Flat(Units),
     Rope { left: u32, right: u32, len: u32 },
 }
 
@@ -349,6 +396,10 @@ fn mark(o: &Obj) -> u32 {
     }
 }
 
+/// In an instruction's cache, for one object only, and for any string.
+pub(crate) const ONE_MARK: u32 = 100;
+pub(crate) const STRING_MARK: u32 = 101;
+
 /// The `mark` of an array whose elements can be changed.
 pub(crate) const ARRAY_MARK: u32 = 2;
 
@@ -389,6 +440,12 @@ pub(crate) struct Heap {
     /// Collect once `bytes` passes this.
     pub next_gc: usize,
     pub collections: u64,
+    /// The global object, and where it kept what was deleted from it. Code
+    /// remembers the places of globals, so one that comes back gets its own.
+    pub global: u32,
+    /// The strings of one letter.
+    letters: Box<[Option<Value>; 128]>,
+    left: FxMap<Atom, u32>,
 }
 
 const OBJ_BYTES: usize = std::mem::size_of::<Obj>() + 16;
@@ -415,6 +472,9 @@ impl Heap {
             atom_bytes: 0,
             next_gc: 1 << 20,
             collections: 0,
+            global: NOWHERE,
+            letters: Box::new([None; 128]),
+            left: FxMap::default(),
         };
         for w in WELL_KNOWN {
             h.atom(w);
@@ -505,13 +565,13 @@ impl Heap {
             return Value::str(s);
         }
         let units = self.atoms[a as usize].0.clone();
-        let s = self.alloc_str(Str::Flat(units));
+        let s = self.alloc_str(Str::Flat(units.into()));
         self.atoms[a as usize].1 = Some(s);
         Value::str(s)
     }
 
     pub fn alloc_str(&mut self, s: Str) -> u32 {
-        self.bytes += 32 + if let Str::Flat(u) = &s { u.len() * 2 } else { 0 };
+        self.bytes += 32 + if let Str::Flat(u) = &s { u.weight() } else { 0 };
         if let Some(i) = self.free_strs.pop() {
             self.strs[i as usize] = Some(s);
             i
@@ -523,7 +583,28 @@ impl Heap {
 
     /// Makes a new string value from UTF-16 text.
     pub fn string(&mut self, units: &[u16]) -> Value {
-        Value::str(self.alloc_str(Str::Flat(units.into())))
+        match *units {
+            // Those of one letter are made once.
+            [c] if c < 128 => match self.letters[usize::from(c)] {
+                Some(v) => v,
+                None => {
+                    let a = self.atom16(units);
+                    let v = self.atom_value(a);
+                    self.letters[usize::from(c)] = Some(v);
+                    v
+                }
+            },
+            _ => Value::str(self.alloc_str(Str::Flat(Rc::<[u16]>::from(units).into()))),
+        }
+    }
+
+    /// A part of a string's text as a string.
+    pub fn piece(&mut self, text: &Units, from: usize, to: usize) -> Value {
+        if to - from < SHARED {
+            return self.string(&text[from..to]);
+        }
+        let (from, to) = (text.from + from as u32, text.from + to as u32);
+        Value::str(self.alloc_str(Str::Flat(Units { all: text.all.clone(), from, to })))
     }
 
     /// The number of UTF-16 units in a string.
@@ -535,7 +616,7 @@ impl Heap {
     }
 
     /// The flat text of a string, flattening a rope first if needed.
-    pub fn flat(&mut self, s: u32) -> Rc<[u16]> {
+    pub fn flat(&mut self, s: u32) -> Units {
         if let Some(Str::Flat(u)) = &self.strs[s as usize] {
             return u.clone();
         }
@@ -553,7 +634,7 @@ impl Heap {
             }
         }
         self.bytes += out.len() * 2;
-        let rc: Rc<[u16]> = out.into();
+        let rc: Units = Rc::<[u16]>::from(out).into();
         self.strs[s as usize] = Some(Str::Flat(rc.clone()));
         rc
     }
@@ -662,7 +743,13 @@ impl Heap {
             self.make_dict(i);
         }
         if shape == DICT_SHAPE || len >= MAX_SHAPE_KEYS {
+            let back = if i == self.global { self.left.remove(&key) } else { None };
             let o = self.obj_mut(i);
+            if let Some(at) = back {
+                o.dict.as_mut().expect("dictionary").insert(key, (at, flags));
+                o.slots[at as usize] = v;
+                return self.sync(i);
+            }
             o.dict.as_mut().expect("dictionary").insert(key, (len as u32, flags));
             o.slots.push(v);
             self.sync(i);
@@ -705,7 +792,7 @@ impl Heap {
     pub fn reflag(&mut self, i: u32, mut f: impl FnMut(Atom, u8) -> u8) {
         if let Some(d) = &mut self.obj_mut(i).dict {
             d.iter_mut().for_each(|(k, v)| v.1 = f(*k, v.1));
-            return;
+            return self.sync(i);
         }
         let old = &self.shapes[self.obj(i).shape as usize];
         let all: Vec<(Atom, u8)> =
@@ -720,7 +807,7 @@ impl Heap {
         let o = self.obj(i);
         let Some(off) = self.find(o, key) else { return };
         // The newest property of a small object: go back to the shape before.
-        if o.dict.is_none() && off + 1 == o.slots.len() {
+        if o.dict.is_none() && off + 1 == o.slots.len() && i != self.global {
             let old = &self.shapes[o.shape as usize];
             let all: Vec<(Atom, u8)> =
                 old.keys.iter().copied().zip(old.flags.iter().copied()).take(off).collect();
@@ -732,9 +819,13 @@ impl Heap {
             return;
         }
         self.make_dict(i);
+        if i == self.global {
+            self.left.insert(key, off as u32);
+        }
         let o = self.obj_mut(i);
         o.dict.as_mut().expect("dictionary").remove(&key);
         o.slots[off] = Value::UNDEFINED;
+        self.sync(i);
     }
 
     /// Turns an object into a dictionary, for one with many properties.
@@ -872,7 +963,7 @@ impl Heap {
         for (i, slot) in self.strs.iter_mut().enumerate() {
             match slot {
                 Some(s) if str_mark[i] => {
-                    bytes += 32 + if let Str::Flat(u) = s { u.len() * 2 } else { 0 }
+                    bytes += 32 + if let Str::Flat(u) = s { u.weight() } else { 0 }
                 }
                 Some(_) => {
                     *slot = None;
@@ -883,8 +974,8 @@ impl Heap {
             }
         }
         self.bytes = bytes;
-        self.next_gc = (bytes * 2).max(1 << 20);
-        self.collections += 1;
+        self.next_gc = (bytes * 2).max(4 << 20);
+        self.collections += 1; 
         freed
     }
 }

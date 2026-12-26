@@ -31,10 +31,10 @@
 
 #[cfg(feature = "js")]
 mod canvas;
-#[cfg(feature = "webgl")]
-mod glass;
 #[cfg(feature = "net")]
 mod form;
+#[cfg(feature = "webgl")]
+mod glass;
 #[cfg(feature = "js")]
 mod glow;
 #[cfg(feature = "net")]

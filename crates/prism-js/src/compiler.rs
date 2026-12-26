@@ -27,12 +27,12 @@ use std::sync::Arc;
 /// shown its types, and recording them on every instruction after that
 /// would cost a third of Glow's time in hot loops. Colors never change a
 /// result, so this only changes what is recorded, not what a script does.
-pub const WARM_UP: u32 = 10_000;
+pub const WARM_UP: u32 = 1_000;
 
 /// How often (in calls and loop turns) a warming function checks whether
 /// every one of its feedback slots has seen a value, and settles early if
 /// so (see `Engine::warm_tick`).
-pub const SETTLE_STEP: u32 = 1_000;
+pub const SETTLE_STEP: u32 = 100;
 
 /// Most number literals one function keeps in registers (see `Func::consts`).
 const MAX_CONSTS: usize = 16;
