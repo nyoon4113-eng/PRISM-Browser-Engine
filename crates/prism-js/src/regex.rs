@@ -174,6 +174,13 @@ impl Engine {
         }
     }
 
+    /// Keeps the last match, for `RegExp.$1` and its like.
+    fn matched(&mut self, text: &Units, groups: impl Iterator<Item = Option<(usize, usize)>>) {
+        self.matched.clear();
+        self.matched.extend(groups);
+        self.matched_in = Some(text.clone());
+    }
+
     /// The first match in `text` from place `from`: each group's start and
     /// end. With `sticky`, only one right there.
     fn find_match(&mut self, r: Value, text: &Units, from: usize) -> Result<Option<Groups>, Throw> {
@@ -224,6 +231,7 @@ pub(crate) fn exec(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
         }
         return Ok(Value::NULL);
     };
+    vm.matched(&text, m.iter().copied());
     let (start, end) = m[0].expect("the whole match");
     if moves {
         vm.set_named(this, A_LAST_INDEX, Value::num(end as f64))?;
@@ -280,6 +288,9 @@ pub(crate) fn test(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
         from = vm.to_number(n)?.max(0.0) as usize;
     }
     let m = vm.find_match(this, &text, from)?;
+    if let Some(m) = &m {
+        vm.matched(&text, m.iter().copied());
+    }
     if moves {
         let end = m.as_ref().map_or(0, |m| m[0].expect("the whole match").1);
         vm.set_named(this, A_LAST_INDEX, Value::num(end as f64))?;
@@ -295,8 +306,33 @@ pub(crate) fn width(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 
 /// For the library: every match in a text, as one flat list of numbers:
 /// for each match the start and end of every group, -1 for none.
-pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+pub(crate) fn all(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     let text = flat_string(vm, arg(a, 1))?;
+    let out = every(vm, &text, a)?;
+    let wide = width(vm, this, a)?.as_num() as usize;
+    if out.len() >= wide {
+        let place = |v: &Value| (v.as_num() >= 0.0).then(|| v.as_num() as usize);
+        let last = out[out.len() - wide..].chunks(2);
+        vm.matched(&text, last.map(|g| Some((place(&g[0])?, place(&g[1])?))));
+    }
+    Ok(vm.new_array(out))
+}
+
+/// For the library: the text of the last match anywhere, and where each of
+/// its groups starts and ends, as [`all`] says it.
+pub(crate) fn last(vm: &mut Engine, _: Value, _: &[Value]) -> Got {
+    let text = match vm.matched_in.clone() {
+        Some(text) => vm.heap.piece(&text, 0, text.len()),
+        None => vm.heap.string(&[]),
+    };
+    let mut out = vec![text];
+    for g in &vm.matched {
+        out.extend(g.map_or([-1.0; 2], |g| [g.0 as f64, g.1 as f64]).map(Value::num));
+    }
+    Ok(vm.new_array(out))
+}
+
+fn every(vm: &mut Engine, text: &Units, a: &[Value]) -> Result<Vec<Value>, Throw> {
     let mut from = vm.to_number(arg(a, 2))? as usize;
     let most = vm.to_number(arg(a, 3))?;
     let mut out = Vec::new();
@@ -310,7 +346,7 @@ pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
         let program = match program {
             Program::Regress(r) => r,
             Program::Spark(s) => {
-                while n < most && s.find(&text, from, false, &mut vm.desk) {
+                while n < most && s.find(text, from, false, &mut vm.desk) {
                     out.extend(s.found(&vm.desk).flat_map(|g| ends(g.map(|g| g.0..g.1))));
                     let (start, end) = s.found(&vm.desk).next().flatten().expect("the match");
                     // After an empty match the next is looked for one letter on.
@@ -321,7 +357,7 @@ pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
                     }
                 }
                 vm.spend(text.len() + out.len())?;
-                return Ok(vm.new_array(out));
+                return Ok(out);
             }
         };
         let mut put = |m: regress::Match| {
@@ -329,16 +365,16 @@ pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
             n += 1.0;
             n < most
         };
-        match (vm.ascii(&text), unicode) {
+        match (vm.ascii(text), unicode) {
             (Some(bytes), _) => program.find_from_ascii(&bytes, from).all(&mut put),
-            (_, true) => program.find_from_utf16(&text, from).all(&mut put),
-            (_, false) => program.find_from_ucs2(&text, from).all(&mut put),
+            (_, true) => program.find_from_utf16(text, from).all(&mut put),
+            (_, false) => program.find_from_ucs2(text, from).all(&mut put),
         };
         vm.spend(text.len() + out.len())?;
-        return Ok(vm.new_array(out));
+        return Ok(out);
     }
     while n < most
-        && let Some(m) = vm.find_match(arg(a, 0), &text, from)?
+        && let Some(m) = vm.find_match(arg(a, 0), text, from)?
     {
         let (start, end) = m[0].expect("the whole match");
         out.extend(m.iter().flat_map(|g| ends(g.map(|g| g.0..g.1))));
@@ -346,5 +382,5 @@ pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
         from = if start == end { end + 1 } else { end };
         n += 1.0;
     }
-    Ok(vm.new_array(out))
+    Ok(out)
 }

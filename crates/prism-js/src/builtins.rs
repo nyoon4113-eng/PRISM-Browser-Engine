@@ -226,6 +226,7 @@ natives! {
     Lib "regexFlags" 1 |vm, _, a| { let s = vm.regex_of(arg(a, 0))?.flags.clone(); Ok(vm.str_value(&s)) };
     Lib "regexAll" 4 regex::all;
     Lib "regexWidth" 1 regex::width;
+    Lib "regexLast" 0 regex::last;
     Lib "split" 3 text::split;
     Lib "places" 3 text::places;
     Lib "encode" 2 text::encode;

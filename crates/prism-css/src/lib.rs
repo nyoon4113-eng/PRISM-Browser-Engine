@@ -75,14 +75,18 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
 /// that does not parse.
 pub fn select_in(dom: &Dom, root: NodeId, selectors: &str) -> Option<Vec<NodeId>> {
     let list = selector::parse_list(&lexer::tokenize(selectors))?;
-    Some(found(dom, root, &list).collect())
+    Some(selector::in_scope(dom, root, || {
+        found(dom, root, &list).collect()
+    }))
 }
 
 /// The first of them in the page's order. The outer `None` is for a selector
 /// list that does not parse.
 pub fn select_first(dom: &Dom, root: NodeId, selectors: &str) -> Option<Option<NodeId>> {
     let list = selector::parse_list(&lexer::tokenize(selectors))?;
-    Some(found(dom, root, &list).next())
+    Some(selector::in_scope(dom, root, || {
+        found(dom, root, &list).next()
+    }))
 }
 
 /// The names an element must have to match, as the page keeps them: they are
@@ -139,7 +143,7 @@ fn found<'a>(
 /// not parse.
 pub fn matches(dom: &Dom, node: NodeId, selectors: &str) -> Option<bool> {
     let list = selector::parse_list(&lexer::tokenize(selectors))?;
-    Some(fits(dom, node, &list))
+    Some(selector::in_scope(dom, node, || fits(dom, node, &list)))
 }
 
 fn fits(dom: &Dom, node: NodeId, list: &[selector::Selector]) -> bool {

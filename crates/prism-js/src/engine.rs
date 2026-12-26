@@ -471,6 +471,9 @@ pub struct Engine {
     /// The last text a regular expression was used on, as ASCII if it is.
     #[allow(clippy::type_complexity)]
     pub(crate) last_text: Option<(Units, Option<Rc<str>>)>,
+    /// The last match: its text, and where each of its groups is in it.
+    pub(crate) matched_in: Option<Units>,
+    pub(crate) matched: Vec<Option<(usize, usize)>>,
     /// Where properties were found, for instructions that see many shapes.
     pub(crate) stubs: Box<[crate::feedback::Stub]>,
     /// Where regular expressions are matched.
@@ -594,6 +597,8 @@ impl Engine {
             new_target: Value::UNDEFINED,
             held: Value::UNDEFINED,
             regexes: Default::default(),
+            matched_in: None,
+            matched: Vec::new(),
             last_text: None,
             desk: Default::default(),
             stubs: crate::feedback::no_stubs(),

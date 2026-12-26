@@ -176,6 +176,12 @@ pub struct Engine {
     read_at: f64,
     /// What the mouse is over.
     over: Option<NodeId>,
+    /// What it went down on, if it is down, and how many clicks this one
+    /// makes in a row.
+    pressed: Option<NodeId>,
+    clicks: u32,
+    /// Where and when the last click was.
+    clicked: Option<([f32; 2], f64)>,
     /// The page is here and its scripts have not run yet.
     pending: Option<Pending>,
     /// What to open if the page's scripts leave it empty.
@@ -329,6 +335,9 @@ impl Engine {
             now: 0.0,
             read_at: 0.0,
             over: None,
+            pressed: None,
+            clicks: 0,
+            clicked: None,
             pending: None,
             #[cfg(feature = "net")]
             again: None,
@@ -708,11 +717,18 @@ impl Engine {
             (new.first().copied(), only(&old, &new), only(&new, &old))
         };
         let was = std::mem::replace(&mut self.over, node);
+        let buttons = u8::from(self.pressed.is_some());
         let script = self.script.as_mut().expect("just seen");
         let mut tell = |kind: &'static str, node: NodeId, bubbles, other: Option<NodeId>| {
             let mut event = Event::new(kind, Some(node.index() as u32), bubbles);
             event.mouse = Some([x, y]);
-            event.more = other.map(|n| format!("\"relatedTarget\":{}", n.index()));
+            // A pointer that moves has no button of its own; a mouse the first.
+            let button = -i32::from(kind.starts_with("pointer"));
+            let mut more = format!("\"buttons\":{buttons},\"button\":{button}");
+            if let Some(n) = other {
+                more += &format!(",\"relatedTarget\":{}", n.index());
+            }
+            event.more = Some(more);
             script.event(&event);
         };
         if was != node {
@@ -747,6 +763,87 @@ impl Engine {
         doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
     }
 
+    /// The element at this point of the page. Text is part of the one it is
+    /// in.
+    fn element_at(&self, x: f32, y: f32, scroll: f32) -> Option<NodeId> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+        std::iter::successors(Some(hit), |&n| doc.dom.parent(n))
+            .find(|&n| doc.dom.kind(n) == NodeKind::Element)
+    }
+
+    /// Tells the page of the mouse's main button. Whether the usual thing may
+    /// follow.
+    fn mouse(&mut self, kind: &'static str, node: NodeId, at: [f32; 2], held: Held) -> bool {
+        let buttons = u8::from(kind.ends_with("down"));
+        let detail = if kind.starts_with("pointer") { 0 } else { self.clicks };
+        let Some(script) = &mut self.script else {
+            return true;
+        };
+        let mut event = Event::new(kind, Some(node.index() as u32), true);
+        event.mouse = Some(at);
+        event.more = Some(format!(
+            "\"buttons\":{buttons},\"detail\":{detail},\"ctrlKey\":{},\"shiftKey\":{},\
+             \"altKey\":{},\"metaKey\":{}",
+            held.ctrl, held.shift, held.alt, held.meta
+        ));
+        script.event(&event)
+    }
+
+    /// The mouse's main button went down at this point of the page, as
+    /// [`Engine::click`] takes it.
+    pub fn press(&mut self, x: f32, y: f32, scroll: f32, held: Held) {
+        self.pressed = self.element_at(x, y, scroll);
+        let Some(node) = self.pressed else { return };
+        let near = |&([a, b], when): &([f32; 2], f64)| {
+            (a - x).abs() < 5.0 && (b - y).abs() < 5.0 && self.now - when < 500.0
+        };
+        let again = self.clicked.as_ref().is_some_and(near);
+        self.clicks = if again { self.clicks + 1 } else { 1 };
+        for kind in ["pointerdown", "mousedown"] {
+            self.mouse(kind, node, [x, y - scroll], held);
+        }
+    }
+
+    /// The button went up again. If that makes a click, what [`Engine::click`]
+    /// says.
+    pub fn release(&mut self, x: f32, y: f32, scroll: f32, held: Held) -> Option<String> {
+        let down = self.pressed.take()?;
+        let node = self.element_at(x, y, scroll).unwrap_or(down);
+        for kind in ["pointerup", "mouseup"] {
+            self.mouse(kind, node, [x, y - scroll], held);
+        }
+        // A click is on what holds both ends.
+        let node = {
+            let dom = &self.doc.borrow().dom;
+            let up = |n| std::iter::successors(Some(n), |&n| dom.parent(n));
+            let both = up(node).find(|&n| up(down).any(|d| d == n))?;
+            (dom.kind(both) == NodeKind::Element).then_some(both)?
+        };
+        self.clicked = Some(([x, y], self.now));
+        self.click_on(node, x, y, scroll, held)
+    }
+
+    /// The page asks for the mouse's wheel, which turned over this point of
+    /// the window. Returns whether the page may scroll by it.
+    pub fn wheel(&mut self, at: [f32; 2], scroll: f32, by: [f32; 2], held: Held) -> bool {
+        let Some(node) = self.element_at(at[0], at[1] + scroll, scroll) else {
+            return true;
+        };
+        let Some(script) = &mut self.script else {
+            return true;
+        };
+        let mut event = Event::new("wheel", Some(node.index() as u32), true);
+        event.mouse = Some(at);
+        event.more = Some(format!(
+            "\"deltaX\":{},\"deltaY\":{},\"ctrlKey\":{},\"shiftKey\":{},\"altKey\":{},\
+             \"metaKey\":{}",
+            by[0], by[1], held.ctrl, held.shift, held.alt, held.meta
+        ));
+        script.event(&event)
+    }
+
     /// The mouse was clicked at this point of the page, in CSS pixels from
     /// its top left, with the page scrolled down by `scroll`. The page's
     /// listeners hear of it first; then, unless they said no, the usual
@@ -754,23 +851,24 @@ impl Engine {
     /// and the address of a link, or of a form its button sends, is given
     /// for the caller to open.
     pub fn click(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
-        let node = {
-            let mut doc = self.doc.borrow_mut();
-            doc.lay_out();
-            let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
-            // Text is part of the element it is in.
-            std::iter::successors(Some(hit), |&n| doc.dom.parent(n))
-                .find(|&n| doc.dom.kind(n) == NodeKind::Element)?
-        };
-        if let Some(script) = &mut self.script {
-            let kinds = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
-            for kind in kinds {
-                let mut event = Event::new(kind, Some(node.index() as u32), true);
-                event.mouse = Some([x, y - scroll]);
-                if !script.event(&event) && kind == "click" {
-                    return None;
-                }
-            }
+        self.press(x, y, scroll, Held::default());
+        self.release(x, y, scroll, Held::default())
+    }
+
+    fn click_on(
+        &mut self,
+        node: NodeId,
+        x: f32,
+        y: f32,
+        scroll: f32,
+        held: Held,
+    ) -> Option<String> {
+        let go_on = self.mouse("click", node, [x, y - scroll], held);
+        if self.clicks == 2 {
+            self.mouse("dblclick", node, [x, y - scroll], held);
+        }
+        if !go_on {
+            return None;
         }
         #[cfg(feature = "net")]
         {

@@ -180,12 +180,16 @@ const look = () => {
 
 /* ---------- what the engine calls ---------- */
 const kindOf = (t) => (/^(click|auxclick|contextmenu|pointer)/.test(t) ? PointerEvent : /^(dblclick|mouse)/.test(t) ? MouseEvent : /^wheel/.test(t) ? WheelEvent : /^key/.test(t) ? KeyboardEvent : t === "submit" ? SubmitEvent : t === "input" || t === "beforeinput" ? InputEvent : Event);
+const place = { x: null, y: null, dx: 0, dy: 0 };      // where the mouse was last
 N.on("fire", (node, type, bubbles, more) => {
   if (type === "scroll") { lookSoon(); return fire(document, "scroll", Event, { bubbles: true }); } if (type === "resize") { for (const l of lists) { const k = keep(l), m = l.matches; if (k.was !== m) { k.was = m; fire(l, "change", MediaQueryListEvent, { media: l.media, matches: m }); } } fire(visual, "resize"); lookSoon(); }
   if (type === "readystatechange") return fire(document, type); if (type === "DOMContentLoaded") NAV.domInteractive = NAV.domContentLoadedEventStart = NAV.domContentLoadedEventEnd = now(); if (type === "load" && !node) { NAV.domComplete = NAV.loadEventStart = NAV.loadEventEnd = now(); fire(window, "load"); fire(window, "pageshow", PageTransitionEvent); return true; }
   if (type === "focus") { node.focus(); return true; } if (type === "blur") { (node ?? focused)?.blur?.(); return true; }
   const fields = more ? JSON.parse(more) : {}; for (const k of ["relatedTarget", "submitter"]) if (fields[k]) fields[k] = N.node(fields[k]);
-  return fire(node ?? window, type, kindOf(type), { bubbles, cancelable: !/^(load|scroll|resize|input|change|mouseenter|mouseleave|pointerenter|pointerleave|DOMContentLoaded)$/.test(type), composed: /^(click|dblclick|auxclick|contextmenu|mouse|pointer|key|input|wheel)/.test(type), view: window, detail: /click$/.test(type) ? 1 : 0, pointerType: "mouse", isPrimary: true, pointerId: 1, ...fields });
+  const held = /^(pointer(move|up|cancel)|mouse(move|up))$/.test(type) && holds.node?.isConnected ? holds.node : null; if (held) node = held;
+  if (/^(pointer|mouse)/.test(type)) { if (type === "pointermove") { place.dx = fields.clientX - (place.x ?? fields.clientX); place.dy = fields.clientY - (place.y ?? fields.clientY); place.x = fields.clientX; place.y = fields.clientY; } if (/move$/.test(type)) { fields.movementX = place.dx; fields.movementY = place.dy; } if (type[0] === "p" && fields.buttons) fields.pressure = 0.5; }
+  const went = fire(node ?? window, type, kindOf(type), { bubbles, cancelable: !/^(load|scroll|resize|input|change|mouseenter|mouseleave|pointerenter|pointerleave|DOMContentLoaded)$/.test(type), composed: /^(click|dblclick|auxclick|contextmenu|mouse|pointer|key|input|wheel)/.test(type), view: window, detail: /click$/.test(type) ? 1 : 0, pointerType: "mouse", isPrimary: true, pointerId: 1, ...fields });
+  if (type === "pointerup" || type === "pointercancel") letGo(); return went;
 });
 /* A script of the page itself, at its turn. */
 N.on("script", (el, code) => { started(el); const type = (el.getAttribute("type") ?? "").trim().toLowerCase(), src = el.getAttribute("src"); if (type === "importmap") addMap(code); else if (type === "module") runModule(el, src, code); else { runScript(el, code); if (src !== null) outcome(el, true); } });

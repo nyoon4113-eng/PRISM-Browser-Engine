@@ -62,7 +62,7 @@ event("MouseEvent", "UIEvent", { ...mods, screenX: 0, screenY: 0, clientX: 0, cl
   ...modKey, initMouseEvent(t, b, c) { this.initEvent(t, b, c); }, get which() { return this.button + 1; }, get x() { return this.clientX; }, get y() { return this.clientY; }, get layerX() { return this.clientX; }, get layerY() { return this.clientY; },
   get pageX() { return this.clientX + window.scrollX; }, get pageY() { return this.clientY + window.scrollY; }, get offsetX() { return this.clientX - (this.target?.getBoundingClientRect?.().x || 0); }, get offsetY() { return this.clientY - (this.target?.getBoundingClientRect?.().y || 0); },
 });
-event("PointerEvent", "MouseEvent", { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false }, { getCoalescedEvents() { return []; }, getPredictedEvents() { return []; } });
+event("PointerEvent", "MouseEvent", { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false }, { getCoalescedEvents() { return [this]; }, getPredictedEvents() { return []; } });
 event("WheelEvent", "MouseEvent", { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }); event("DragEvent", "MouseEvent", { dataTransfer: null });
 event("KeyboardEvent", "UIEvent", { ...mods, key: "", code: "", location: 0, repeat: false, isComposing: false, keyCode: 0, charCode: 0 }, modKey);
 event("InputEvent", "UIEvent", { data: null, isComposing: false, inputType: "", dataTransfer: null }); event("CompositionEvent", "UIEvent", { data: "" });
