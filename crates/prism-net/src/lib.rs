@@ -17,13 +17,14 @@
 //! read neither the computer's files nor its private network.
 
 mod encoding;
+mod keep;
 
 pub use encoding::text;
 pub use url::Url;
 
 use std::net::IpAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The most bytes one file may have.
@@ -34,6 +35,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 const REDIRECTS: usize = 10;
 /// How many files are fetched at once.
 const LANES: usize = 8;
+/// For how long a page's own files are not asked for again, even if their
+/// server does not say they may be kept: a page may be made twice (without
+/// its scripts the second time).
+const SAME_PAGE: Duration = Duration::from_secs(10);
 
 /// How PRISM names itself to servers.
 const AGENT: &str =
@@ -61,10 +66,11 @@ impl Resource {
     }
 }
 
-/// Fetches files. Copies share their open connections.
+/// Fetches files. Copies share their open connections and the files kept.
 #[derive(Clone)]
 pub struct Fetcher {
     agent: ureq::Agent,
+    keep: Arc<keep::Keep>,
 }
 
 impl Default for Fetcher {
@@ -91,19 +97,40 @@ impl Fetcher {
             .build();
         Fetcher {
             agent: config.into(),
+            keep: Arc::default(),
         }
     }
 
-    /// Fetches one file, or says why it could not.
+    /// Fetches one file, or says why it could not. One its server lets
+    /// PRISM keep is not fetched again while it is good.
     pub fn get(&self, url: &Url) -> Result<Resource, String> {
+        self.get_kept(url, Duration::ZERO)
+    }
+
+    /// Lets go of the kept file at `url`, so it is fetched anew next time,
+    /// as when a person reloads a page.
+    pub fn forget(&self, url: &Url) {
+        let mut key = url.clone();
+        key.set_fragment(None);
+        self.keep.forget(&key);
+    }
+
+    fn get_kept(&self, url: &Url, least: Duration) -> Result<Resource, String> {
         if url.scheme() == "file" {
             return read_file(url);
         }
+        let mut key = url.clone();
+        key.set_fragment(None);
+        self.keep.get(&key, least, || self.fetch(&key))
+    }
+
+    /// Fetches one file from the web, and says how long it may be kept.
+    fn fetch(&self, url: &Url) -> Result<(Resource, Option<Duration>), String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
         }
         let mut address = url.clone();
-        for _ in 0..=REDIRECTS {
+        for step in 0..=REDIRECTS {
             address.set_fragment(None);
             let mut answer = self
                 .agent
@@ -121,14 +148,18 @@ impl Fetcher {
                 continue;
             }
             let (mime, charset) = media_type(header("content-type").unwrap_or(""));
+            let good = keep::keep_for(header("cache-control").unwrap_or(""), header("age"));
+            // Where a server sends PRISM may change sooner than the file.
+            let good = good.map(|g| if step == 0 { g } else { Duration::ZERO });
             let body = answer.body_mut().with_config().limit(MAX_BYTES);
-            return Ok(Resource {
+            let file = Resource {
                 url: address,
                 status,
                 mime,
                 charset,
                 bytes: body.read_to_vec().map_err(|e| e.to_string())?,
-            });
+            };
+            return Ok((file, good));
         }
         Err("it leads from place to place without end".into())
     }
@@ -145,7 +176,7 @@ impl Fetcher {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         urls.get(i).map(|u| (i, u))
                     } {
-                        let got = self.get(url).ok().filter(Resource::ok);
+                        let got = self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok);
                         done.lock().expect("no lane panics")[i] = got;
                     }
                 });
