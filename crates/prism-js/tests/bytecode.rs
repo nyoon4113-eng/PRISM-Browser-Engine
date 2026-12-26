@@ -47,12 +47,12 @@ fn a_captured_variable_lives_in_a_scope_slot() {
         "\
 function counter (id 1, line 1): 0 params, 1 registers
      0  PushScope     1
-     2  LoadInt       r0, 0
-     5  SetSlot       r0, 0, 0
-     9  Closure       r0, <function 2>
-    13  Ret           r0
-    15  LoadUndef     r0
-    17  Ret           r0"
+     3  LoadInt       r0, 0
+     6  SetSlot       r0, 0, 0
+    11  Closure       r0, <function 2>
+    15  Ret           r0
+    17  LoadUndef     r0
+    19  Ret           r0"
     );
 }
 

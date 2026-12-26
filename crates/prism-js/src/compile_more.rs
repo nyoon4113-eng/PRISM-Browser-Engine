@@ -340,7 +340,9 @@ impl Compiler<'_> {
                             self.bind(t, v, init)?;
                         }
                         Prop::Spread(t) => {
-                            let list = taken.expect("the keys taken");
+                            let Some(list) = taken else {
+                                return self.err("'...' must come last in a pattern");
+                            };
                             self.emit(Op::RestProps, &[v as i64, src as i64, list as i64]);
                             self.bind(t, v, init)?;
                         }

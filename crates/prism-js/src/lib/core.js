@@ -150,6 +150,12 @@ const flatten = (out, list, depth) => { const n = lengthOf(list); for (let i = 0
 /* Merges sorted halves, so equal values stay in order. */
 const sorted = (list, by) => {
   let n = list.length, a = list, b = newArray(n);
+  // Often it is in order already, or just the other way round.
+  if (n > 1) {
+    const first = by(a[0], a[1]); let i = 1;
+    if (first <= 0) { while (i < n && by(a[i - 1], a[i]) <= 0) i++; if (i === n) return a; }
+    else { while (i < n && by(a[i - 1], a[i]) > 0) i++; if (i === n) return a.reverse(); }
+  }
   const RUN = 8;
   for (let s = 0; s < n; s += RUN) {
     const e = Math.min(s + RUN, n);
@@ -391,10 +397,10 @@ def(Number, {
   isInteger(n) { return typeof n === "number" && n - n === 0 && Math.trunc(n) === n; }, isSafeInteger(n) { return Number.isInteger(n) && Math.abs(n) <= 9007199254740991; },
   isFinite(n) { return typeof n === "number" && n - n === 0; }, isNaN(n) { return typeof n === "number" && n !== n; }, parseFloat, parseInt,
 });
-const num = (v) => (typeof v === "number" ? v : N.classOf(v) === "Boxed" && typeof v.valueOf() === "number" ? v.valueOf() : fail("this is not a number"));
+const num = (v) => { v = N.unbox(v); return typeof v === "number" ? v : fail("this is not a number"); }, big = (v) => { v = N.unbox(v); return typeof v === "bigint" ? v : fail("this is not a BigInt"); };
 def(Number.prototype, { toFixed(d) { return N.digits(num(this), d, 0); }, toExponential(d) { return N.digits(num(this), d, 1); }, toPrecision(d) { return d === undefined ? `${num(this)}` : N.digits(num(this), d, 2); }, toLocaleString(l, o) { return new Intl.NumberFormat(l, o).format(num(this)); } });
 def(BigInt, { asUintN(b, n) { return N.bigFit(b, n, false); }, asIntN(b, n) { return N.bigFit(b, n, true); } });
-def(BigInt.prototype, { toString(r) { return N.bigText(typeof this === "bigint" ? this : this.valueOf(), r); }, valueOf() { return this; }, toLocaleString() { return this.toString().replace(/\B(?=(\d{3})+$)/g, ","); } });
+def(BigInt.prototype, { toString(r) { return N.bigText(big(this), r); }, valueOf() { return big(this); }, toLocaleString() { return this.toString().replace(/\B(?=(\d{3})+$)/g, ","); } });
 tag(BigInt.prototype, "BigInt");
 make("encodeURIComponent", { encodeURIComponent(s) { return N.encode(s, ""); } }.encodeURIComponent);
 make("encodeURI", { encodeURI(s) { return N.encode(s, ";/?:@&=+$,#"); } }.encodeURI);
@@ -420,7 +426,7 @@ const readDate = (s) => {
   let y, mo, d, h = 0, mi = 0, se = 0, zone; const nums = [];
   m = /(\d{1,2}):(\d\d)(?::(\d\d))?(?:\.\d+)?\s*([ap]m)?/i.exec(s); if (m) { h = +m[1]; mi = +m[2]; se = +(m[3] || 0); if (m[4]) h = (h % 12) + (/p/i.test(m[4]) ? 12 : 0); s = s.replace(m[0], " "); }
   m = /(?:GMT|UTC|\bZ\b)?\s*([+-]\d{4}|[+-]\d\d:\d\d)?\s*(?:\(.*\))?$/i.exec(s); if (m && /GMT|UTC|Z|[+-]\d/i.test(m[0])) { const o = m[1] ? m[1].replace(":", "") : "+0000"; zone = (o[0] === "-" ? -1 : 1) * (+o.slice(1, 3) * 60 + +o.slice(3)); s = s.slice(0, m.index); }
-  for (const w of s.match(/[a-z]+|\d+/gi) || []) { if (/\d/.test(w)) nums.push(w); else { const i = MONTHS.findIndex((x) => w.slice(0, 3).toLowerCase() === x.toLowerCase()); if (i >= 0) mo = i; } }
+  for (const w of s.match(/[a-z]+|\d+/gi) || []) { if (/\d/.test(w)) nums.push(w); else { const i = MONTHS.findIndex((x) => w.slice(0, 3).toLowerCase() === x.toLowerCase()); if (i >= 0) mo = i; else if (!DAYS.some((x) => w.slice(0, 3).toLowerCase() === x.toLowerCase())) return NaN; } }
   if (mo === undefined) { if (nums.length < 3) return NaN; if (nums[0].length > 2) [y, mo, d] = nums; else [mo, d, y] = nums; mo = +mo - 1; } else { if (nums.length < 1) return NaN; if (nums.length === 1) nums.unshift("1"); [d, y] = nums[0].length > 2 ? [nums[1], nums[0]] : nums; }
   y = +y; if (y < 50) y += 2000; else if (y < 100) y += 1900; if (mo > 11 || d > 31 || d < 1) return NaN;
   const t = N.dateFrom(y, mo, +d, h, mi, se, 0, zone !== undefined); return zone === undefined ? t : t - zone * 60000;
@@ -580,7 +586,7 @@ make("structuredClone", { structuredClone(v) {
   const seen = new Map(), copy = (v) => {
     if (!isObj(v)) { if (typeof v === "symbol") no(v); return v; } if (seen.has(v)) return seen.get(v);
     const put = (o) => { seen.set(v, o); return o; }, k = N.classOf(v);
-    if (k === "Date") return put(new Date(N.time(v))); if (k === "RegExp") return put(new RegExp(v)); if (k === "Boxed") return put(Object(v.valueOf()));
+    if (k === "Date") return put(new Date(N.time(v))); if (k === "RegExp") return put(new RegExp(v)); if (k === "Boxed") return put(Object(N.unbox(v)));
     if (k === "ArrayBuffer") return put(v.slice(0)); if (k === "View") return put(new (v.constructor)(copy(v.buffer), v.byteOffset, v.length ?? v.byteLength));
     if (k === "Map") { const o = put(new Map()); for (const [a, b] of [...v]) o.set(copy(a), copy(b)); return o; } if (k === "Set") { const o = put(new Set()); for (const a of [...v]) o.add(copy(a)); return o; }
     if (k !== "Array" && k !== "Object") no(v);

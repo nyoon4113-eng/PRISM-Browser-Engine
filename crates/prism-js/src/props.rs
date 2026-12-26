@@ -730,6 +730,9 @@ impl Engine {
         let Some(mut i) = obj.as_obj() else {
             return Err(self.error(ErrKind::Type, "the right side of 'in' must be an object"));
         };
+        if self.array_get(obj, k).is_some() {
+            return Ok(Value::TRUE);
+        }
         let key = self.key_atom(k)?;
         loop {
             if let Kind::Proxy { .. } = self.heap.obj(i).kind {

@@ -35,6 +35,10 @@ fn every_instruction_runs() {
         let file = vm.trail_file(&source);
         for e in decode(&file.events).expect("trail decodes") {
             if let Event::Step { func, pc } = e {
+                // The library's own functions are not listed.
+                if func > 1 << 30 {
+                    continue;
+                }
                 let at = names
                     .iter()
                     .find(|(f, p, _, _)| *f == func && *p == pc as usize)

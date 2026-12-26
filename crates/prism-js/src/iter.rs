@@ -255,6 +255,18 @@ impl Engine {
         }
     }
 
+    /// `o.key = v`, which in strict code fails aloud.
+    #[inline(never)]
+    pub(crate) fn set_op(&mut self, o: Value, key: Atom, v: Value, strict: bool) -> Got<()> {
+        let Some(i) = o.as_obj() else { return self.set_named(o, key, v) };
+        if !self.set_on(i, key, v, o)? && strict {
+            let name = self.heap.atom_text(key);
+            let what = format!("Cannot assign to read only property '{name}' of object");
+            return Err(self.error(ErrKind::Type, &what));
+        }
+        Ok(())
+    }
+
     pub(crate) fn define_op(&mut self, o: Value, k: Value, v: Value, how: usize) -> Got<()> {
         let i = o.as_obj().expect("object");
         let key = self.key_atom(k)?;

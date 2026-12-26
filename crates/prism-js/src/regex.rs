@@ -85,6 +85,20 @@ impl Engine {
         Ok(r)
     }
 
+    /// A text as bytes, if it is plain ASCII: those are searched several
+    /// times faster. The last one is kept, for loops around `exec`.
+    fn ascii(&mut self, text: &Rc<[u16]>) -> Option<Rc<str>> {
+        if let Some((t, bytes)) = &self.last_text
+            && Rc::ptr_eq(t, text)
+        {
+            return bytes.clone();
+        }
+        let plain = text.iter().all(|&c| c < 128);
+        let bytes = plain.then(|| text.iter().map(|&c| c as u8 as char).collect::<String>().into());
+        self.last_text = Some((text.clone(), bytes));
+        self.last_text.as_ref()?.1.clone()
+    }
+
     pub(crate) fn regex_of(&mut self, v: Value) -> Result<&Regex, Throw> {
         let ok = v.as_obj().is_some_and(|i| matches!(self.heap.obj(i).kind, Kind::Regex(_)));
         if !ok {
@@ -101,7 +115,7 @@ impl Engine {
     fn find_match(
         &mut self,
         r: Value,
-        text: &[u16],
+        text: &Rc<[u16]>,
         from: usize,
     ) -> Result<Option<Vec<Option<(usize, usize)>>>, Throw> {
         let r = self.regex_of(r)?;
@@ -110,9 +124,10 @@ impl Engine {
         if from > text.len() {
             return Ok(None);
         }
-        let found = match unicode {
-            true => program.find_from_utf16(text, from).next(),
-            false => program.find_from_ucs2(text, from).next(),
+        let found = match (self.ascii(text), unicode) {
+            (Some(bytes), _) => program.find_from_ascii(&bytes, from).next(),
+            (_, true) => program.find_from_utf16(text, from).next(),
+            (_, false) => program.find_from_ucs2(text, from).next(),
         };
         let found = found.filter(|m| !sticky || m.start() == from);
         self.spend(found.as_ref().map_or(text.len() - from, |m| m.end().max(from) - from))?;
@@ -217,12 +232,30 @@ pub(crate) fn all(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let most = vm.to_number(arg(a, 3))?;
     let mut out = Vec::new();
     let mut n = 0.0;
+    let ends = |g: Option<std::ops::Range<usize>>| {
+        g.map_or([-1.0; 2], |g| [g.start as f64, g.end as f64]).map(Value::num)
+    };
+    let r = vm.regex_of(arg(a, 0))?;
+    if !r.flags.contains('y') && from <= text.len() {
+        let (program, unicode) = (r.program.clone(), r.unicode);
+        let mut put = |m: regress::Match| {
+            out.extend(m.groups().flat_map(ends));
+            n += 1.0;
+            n < most
+        };
+        match (vm.ascii(&text), unicode) {
+            (Some(bytes), _) => program.find_from_ascii(&bytes, from).all(&mut put),
+            (_, true) => program.find_from_utf16(&text, from).all(&mut put),
+            (_, false) => program.find_from_ucs2(&text, from).all(&mut put),
+        };
+        vm.spend(text.len() + out.len())?;
+        return Ok(vm.new_array(out));
+    }
     while n < most
         && let Some(m) = vm.find_match(arg(a, 0), &text, from)?
     {
         let (start, end) = m[0].expect("the whole match");
-        let ends = |g: &Option<(usize, usize)>| g.map_or([-1.0; 2], |g| [g.0 as f64, g.1 as f64]);
-        out.extend(m.iter().flat_map(ends).map(Value::num));
+        out.extend(m.iter().flat_map(|g| ends(g.map(|g| g.0..g.1))));
         // After an empty match the next is looked for one letter on.
         from = if start == end { end + 1 } else { end };
         n += 1.0;

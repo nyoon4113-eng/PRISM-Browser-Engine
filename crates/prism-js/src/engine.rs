@@ -8,7 +8,7 @@
 //! Glow (in [`crate::ops`]) decodes instructions; everything an
 //! instruction needs that is more than a line or two lives here.
 
-use crate::builtins::{self, NATIVES, Owner};
+use crate::builtins::{self, NATIVES};
 use crate::compiler::Func;
 use crate::convert;
 use crate::heap::*;
@@ -62,6 +62,9 @@ impl ErrKind {
 
 /// How deeply built-ins may call back into JavaScript.
 const MAX_NESTED: usize = 200;
+/// The room there always is for calls, whatever the options say, as the
+/// library needs some.
+pub(crate) const LEAST_DEPTH: usize = 64;
 /// How many calls an error's `stack` lists (Node also shows 10).
 const STACK_LIMIT: usize = 10;
 
@@ -451,6 +454,9 @@ pub struct Engine {
     pub(crate) new_target: Value,
     pub(crate) held: Value,
     pub(crate) regexes: std::collections::HashMap<(String, String), crate::regex::Made>,
+    /// The last text a regular expression was used on, as ASCII if it is.
+    #[allow(clippy::type_complexity)]
+    pub(crate) last_text: Option<(Rc<[u16]>, Option<Rc<str>>)>,
     /// The array each tagged template gives its function.
     templates: FxMap<(u32, u32), Value>,
     /// The library's functions that this engine calls itself.
@@ -501,8 +507,8 @@ impl Engine {
         let node_atoms = names.zip(0..).map(|(n, at)| (heap.atom(n), at)).collect();
         let mut vm = Engine {
             heap,
-            regs: new_registers(opts.max_depth.max(1) * 256),
-            frames: Frames::new(opts.max_depth),
+            regs: new_registers(opts.max_depth.max(LEAST_DEPTH) * 256),
+            frames: Frames::new(opts.max_depth.max(LEAST_DEPTH)),
             global,
             intr: Intrinsics {
                 object,
@@ -562,6 +568,7 @@ impl Engine {
             new_target: Value::UNDEFINED,
             held: Value::UNDEFINED,
             regexes: Default::default(),
+            last_text: None,
             templates: FxMap::default(),
             library: Value::UNDEFINED,
             library_end: 0,
@@ -686,6 +693,12 @@ impl Engine {
         self.feedback_on = self.feedback_wanted && w > 1;
     }
 
+    /// A function's number among those of scripts, which the Light Trail and
+    /// the disassembler go by. The library's come out as very large ones.
+    pub(crate) fn script_id(&self, f: &Func) -> u32 {
+        f.id.wrapping_sub(self.library_end)
+    }
+
     /// Starts a call's frame.
     #[inline(always)]
     pub(crate) fn push_frame(
@@ -697,7 +710,7 @@ impl Engine {
         ret: usize,
         construct: bool,
     ) {
-        self.trail_enter(func.id);
+        self.trail_enter(self.script_id(&func));
         self.frames.push(func, base, env, this, ret, construct);
     }
 

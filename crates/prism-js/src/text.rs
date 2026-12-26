@@ -206,7 +206,7 @@ pub(crate) fn repeat(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
 
 /// The text to look for, which may be no regular expression.
 fn wanted(vm: &mut Engine, v: Value) -> Got<Rc<[u16]>> {
-    if vm.regex_of(v).is_ok() {
+    if v.as_obj().is_some_and(|i| matches!(vm.heap.obj(i).kind, crate::heap::Kind::Regex(_))) {
         return Err(vm.error(ErrKind::Type, "First argument must not be a regular expression"));
     }
     flat_string(vm, v)

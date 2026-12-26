@@ -680,7 +680,7 @@ impl<'h> Compiler<'h> {
                 }
                 Operand::Reg | Operand::Count => code.push(*a.next().expect("operand") as u8),
                 Operand::Small => code.push(*a.next().expect("operand") as i8 as u8),
-                Operand::Idx => {
+                Operand::Idx | Operand::Wide => {
                     code.extend_from_slice(&(*a.next().expect("operand") as u16).to_le_bytes())
                 }
                 Operand::Jmp => {

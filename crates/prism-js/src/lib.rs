@@ -181,9 +181,10 @@ impl Engine {
         self.heap.objs.iter().filter(|o| o.is_some()).count()
     }
 
-    /// The names and ids of every compiled function.
+    /// The names and ids of every function compiled from scripts.
     pub fn functions(&self) -> Vec<(u32, String)> {
-        self.funcs.iter().map(|f| (f.id, f.name.clone())).collect()
+        let own = &self.funcs[self.library_end as usize..];
+        own.iter().map(|f| (self.script_id(f), f.name.clone())).collect()
     }
 
     /// Answers questions about the page and its layout with the answers recorded in `file`, in

@@ -217,7 +217,8 @@ pub(crate) fn data(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let at = vm.to_number(arg(a, 2))?;
     let little = vm.truthy(arg(a, 3));
     let at = if at.is_nan() { 0.0 } else { at };
-    if at < 0.0 || at as usize + item.size() > vm.view_len(&v) {
+    let at = at.trunc();
+    if at < 0.0 || (at as usize).saturating_add(item.size()) > vm.view_len(&v) {
         return Err(vm.error(ErrKind::Range, "Offset is outside the bounds of the DataView"));
     }
     let at = v.offset + at as usize;

@@ -127,7 +127,7 @@ impl Engine {
         let new = [old[0] | add[0], old[1] | add[1]];
         cell.set(new);
         if self.trail.on() {
-            let func = f.id;
+            let func = self.script_id(f);
             for side in 0..2 {
                 if new[side] != old[side] {
                     let slot = (slot * 2 + side) as u32;
@@ -176,6 +176,7 @@ impl Engine {
 
     /// What feedback slot `slot` of function `func` has seen.
     pub fn slot_feedback(&self, func: u32, slot: usize) -> SlotFeedback {
+        let func = func + self.library_end;
         let [first, second] = self.funcs[func as usize].slots[slot].colors.get();
         let shapes = self.shapes.get(&(func, slot as u16)).cloned().unwrap_or_default();
         SlotFeedback { first, second, shapes }

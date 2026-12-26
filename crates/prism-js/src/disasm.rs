@@ -12,11 +12,11 @@ use crate::value::color;
 use std::fmt::Write;
 
 impl Engine {
-    /// Prints every function compiled so far. After a run, instructions
+    /// Prints every function compiled from scripts so far. After a run, instructions
     /// that record Rainbow typing show their colors after a `;`.
     pub fn disassemble(&self) -> String {
         let mut out = String::new();
-        for f in &self.funcs {
+        for f in &self.funcs[self.library_end as usize..] {
             self.disassemble_func(f, &mut out);
         }
         out
@@ -27,7 +27,7 @@ impl Engine {
         let _ = writeln!(
             out,
             "function {name} (id {}, line {}): {} params, {} registers",
-            f.id, f.line, f.params, f.regs
+            self.script_id(f), f.line, f.params, f.regs
         );
         // Number constants sit in registers right after the parameters.
         if !f.consts.is_empty() {
@@ -56,12 +56,12 @@ impl Engine {
             for (kind, n) in operands {
                 match kind {
                     Operand::Reg => args.push(format!("r{n}")),
-                    Operand::Count | Operand::Small => args.push(n.to_string()),
+                    Operand::Count | Operand::Small | Operand::Wide => args.push(n.to_string()),
                     Operand::Idx if op == Op::LoadNum as usize => {
                         args.push(crate::convert::num_to_string(f.nums[n as usize]))
                     }
                     Operand::Idx if op == Op::Closure as usize => {
-                        args.push(format!("<function {}>", f.funcs[n as usize].id))
+                        args.push(format!("<function {}>", self.script_id(&f.funcs[n as usize])))
                     }
                     Operand::Idx => {
                         args.push(format!("{:?}", self.heap.atom_text(f.atoms[n as usize])))
@@ -72,7 +72,7 @@ impl Engine {
             }
             let mut line = format!("  {start:4}  {:<14}{}", info.name, args.join(", "));
             if let Some(s) = slot {
-                let fb = self.slot_feedback(f.id, s);
+                let fb = self.slot_feedback(self.script_id(f), s);
                 let mut colors = color::describe(fb.first);
                 if info.feedback == Feedback::Two {
                     colors = format!("{colors}, {}", color::describe(fb.second));

@@ -31,6 +31,8 @@ pub enum Operand {
     Jmp,
     /// A small count, like a number of arguments (1 byte).
     Count,
+    /// A count that may be larger, like a scope's slots (2 bytes).
+    Wide,
     /// A small signed number (1 byte).
     Small,
 }
@@ -40,7 +42,7 @@ impl Operand {
     pub fn size(self) -> usize {
         match self {
             Operand::Reg | Operand::Count | Operand::Small => 1,
-            Operand::Idx | Operand::Fb => 2,
+            Operand::Idx | Operand::Fb | Operand::Wide => 2,
             Operand::Jmp => 4,
         }
     }
@@ -74,6 +76,7 @@ mod kinds {
     pub const fb: Operand = Operand::Fb;
     pub const jmp: Operand = Operand::Jmp;
     pub const count: Operand = Operand::Count;
+    pub const wide: Operand = Operand::Wide;
     pub const small: Operand = Operand::Small;
 }
 /// Glow reads each instruction as one window of this many bytes (no
@@ -119,7 +122,7 @@ mod decode {
         *p += 2;
         u16::from_le_bytes([c.byte(*p - 2), c.byte(*p - 1)]) as usize
     }
-    pub use idx as fb;
+    pub use {idx as fb, idx as wide};
     #[inline(always)]
     pub fn jmp(c: Window, p: &mut usize) -> isize {
         *p += 4;
@@ -142,7 +145,9 @@ pub fn read(code: &[u8], pc: usize) -> (usize, Vec<(Operand, i64)>, usize) {
             let n = match kind {
                 Operand::Reg | Operand::Count => b[0] as i64,
                 Operand::Small => b[0] as i8 as i64,
-                Operand::Idx | Operand::Fb => u16::from_le_bytes([b[0], b[1]]) as i64,
+                Operand::Idx | Operand::Fb | Operand::Wide => {
+                    u16::from_le_bytes([b[0], b[1]]) as i64
+                }
                 Operand::Jmp => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i64,
             };
             (kind, n)
@@ -347,7 +352,7 @@ macro_rules! instructions {
                 }
                 loop {
                     if $vm.trail_full {
-                        $vm.trail_step($st.func.id, $st.pc);
+                        $vm.trail_step($vm.script_id(&$st.func), $st.pc);
                     }
                     let $start = $st.pc;
                     $vm.cur_pc = $start;
@@ -420,15 +425,15 @@ instructions! { vm, st, start;
     /// Declare a global `var`: set it to `undefined` if it does not exist yet.
     DefGlobal(name: idx) Zero { vm.def_global(st.func.atoms[name]); }
     /// Open a new scope with `n` slots for captured variables.
-    PushScope(n: idx) Zero { vm.push_scope(n); }
+    PushScope(n: wide) Zero { vm.push_scope(n); }
     /// Close the innermost scope.
     PopScope() Zero { vm.pop_scope(); }
     /// Replace the innermost scope with a fresh copy (each loop turn gets its own `let`).
     CopyScope() Zero { vm.copy_scope(); }
     /// Read slot `i` of the scope `depth` steps out.
-    GetSlot(dst: reg, depth: count, i: idx) Zero { reg!(vm, st, dst) = vm.slot(depth, i); }
+    GetSlot(dst: reg, depth: count, i: wide) Zero { reg!(vm, st, dst) = vm.slot(depth, i); }
     /// Write slot `i` of the scope `depth` steps out.
-    SetSlot(src: reg, depth: count, i: idx) Zero { let v = reg!(vm, st, src); vm.set_slot(depth, i, v); }
+    SetSlot(src: reg, depth: count, i: wide) Zero { let v = reg!(vm, st, src); vm.set_slot(depth, i, v); }
     /// Save the current scope in a register (at the start of a `try`).
     GetEnv(dst: reg) Zero { reg!(vm, st, dst) = vm.frames.last().expect("frame").env; }
     /// Restore the current scope from a register (in a `catch` or `finally`).
@@ -558,7 +563,7 @@ instructions! { vm, st, start;
         match vm.prop_site(&st.func, f, o) {
             Some((i, off)) => vm.heap.obj_mut(i).slots[off] = v,
             None => {
-                t!(vm, st, vm.set_named(o, st.func.atoms[name], v));
+                t!(vm, st, vm.set_op(o, st.func.atoms[name], v, st.func.strict));
                 vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
             }
         }
@@ -747,7 +752,7 @@ instructions! { vm, st, start;
         reg!(vm, st, dst) = Value::sym(vm.heap.private(&n));
     }
     /// The array of a tagged template's pieces.
-    Template(dst: reg, n: idx) Zero { reg!(vm, st, dst) = vm.template(&st.func, n); }
+    Template(dst: reg, n: wide) Zero { reg!(vm, st, dst) = vm.template(&st.func, n); }
     /// Make the object this generator or async function pauses in.
     Begin() Zero { t!(vm, st, vm.begin()); }
     /// Pause a generator before its body: the caller gets the generator.

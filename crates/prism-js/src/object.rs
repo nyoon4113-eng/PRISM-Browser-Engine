@@ -422,6 +422,14 @@ pub(crate) fn symbol_of(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     }
 }
 
+/// For the library: the primitive in a `new Number(1)` or the like.
+pub(crate) fn unbox(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    Ok(match arg(a, 0).as_obj().map(|i| &vm.heap.obj(i).kind) {
+        Some(Kind::Boxed(v)) => *v,
+        _ => arg(a, 0),
+    })
+}
+
 /// For the library: a symbol's words.
 pub(crate) fn symbol_words(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let text = arg(a, 0).as_sym().map(|s| vm.heap.atom_text(s)).unwrap_or_default();

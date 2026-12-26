@@ -211,6 +211,7 @@ natives! {
     Lib "hide" 1 object::hide;
     Lib "sortPlain" 1 object::sort_plain;
     Lib "symbolOf" 1 object::symbol_of;
+    Lib "unbox" 1 object::unbox;
     Lib "symbolWords" 1 object::symbol_words;
     Lib "knownSymbol" 1 object::known_symbol;
     Lib "plainInstance" 2 |vm, _, a| vm.plain_instance_of(arg(a, 1), arg(a, 0));
@@ -480,7 +481,7 @@ natives! {
         let from = clamp_index(vm.to_number(arg(a, 1))?, len as f64) as usize;
         vm.spend(len - from.min(len))?;
         for k in from..len {
-            let v = elements(vm, i)[k];
+            let Some(&v) = elements(vm, i).get(k) else { break };
             if v != Value::HOLE && vm.strict_equals(v, arg(a, 0)) {
                 return Ok(Value::num(k as f64));
             }
@@ -665,6 +666,11 @@ fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Valu
 /// Runs the part of the built-ins that is written in JavaScript.
 pub(crate) fn load_library(vm: &mut Engine) {
     let (feedback, rng) = (vm.feedback_wanted, vm.rng);
+    // The limits are for scripts.
+    let opts = vm.opts.clone();
+    vm.opts.max_depth = opts.max_depth.max(crate::engine::LEAST_DEPTH);
+    vm.opts.memory_limit = usize::MAX;
+    vm.fuel = u64::MAX;
     let trail = std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
     let full = std::mem::replace(&mut vm.trail_full, false);
     for source in [include_str!("lib/core.js")] {
@@ -675,6 +681,7 @@ pub(crate) fn load_library(vm: &mut Engine) {
     }
     (vm.feedback_wanted, vm.rng, vm.trail, vm.trail_full) = (feedback, rng, trail, full);
     vm.library_end = vm.funcs.len() as u32;
+    vm.opts = opts;
     vm.fuel = vm.opts.fuel;
 }
 
@@ -762,6 +769,7 @@ pub(crate) fn integer(n: f64) -> f64 {
 
 pub(crate) fn clamp_index(n: f64, len: f64) -> f64 {
     let n = if n.is_nan() { 0.0 } else { n.trunc() };
+    let len = if len.is_nan() { 0.0 } else { len };
     if n < 0.0 { (len + n).max(0.0) } else { n.min(len) }
 }
 
@@ -1088,6 +1096,14 @@ pub(crate) fn install(vm: &mut Engine) {
             vm.heap.add_with(p, A_NAME, n, HIDDEN);
             vm.heap.add_with(p, A_MESSAGE, empty, HIDDEN);
         }
+    }
+    let empty = vm.str_value("");
+    for (p, v) in [
+        (vm.intr.number, Value::num(0.0)),
+        (vm.intr.boolean, Value::FALSE),
+        (vm.intr.string, empty),
+    ] {
+        vm.heap.obj_mut(p.as_obj().expect("object")).kind = Kind::Boxed(v);
     }
     let custom = ctor("CustomEvent");
     // `(function f() {}).__proto__` can be called: it does nothing.
