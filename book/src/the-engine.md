@@ -33,12 +33,12 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 - Every layout property PRISM JS knows (`offset...`, `client...`, `scroll...`, `getBoundingClientRect()`).
 - Building without PRISM JS (the `js` feature), with scripts left unrun or run by another engine.
 
+**Pages that are programs.** `fetch` and `XMLHttpRequest` with the web's rules on what a page may read from other sites, modules and import maps, custom elements, observers, live lists, history, storage, forms and typing. The library behind these is written in JavaScript and lives in `prism-js/src/lib/page/`; what it needs from the engine it asks for by name, and `more.rs` and `web.rs` answer. A function is compiled when it is first called, since a big site calls only some of what it sends.
+
 **What it leaves for later**
 
-- Typing and forms.
-- `const` and `let` at the top of one script are not seen by the next, as they should be.
-- Live lists: `children` and `childNodes` give an array of what is there now. `innerText` gives all text, shown or not, and scripts put into the page by other scripts do not run.
-- Modules, cookies, forms and `fetch`, and keeping fetched files for the next page.
+- Showing shadow trees and slots: scripts can make them, but they are not drawn yet.
+- Canvas drawing, workers, WebSocket, databases and WebAssembly.
 - A sandbox. Until then, pages run in the same program as the window.
 - Web fonts, and showing a page while it is still arriving.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.
