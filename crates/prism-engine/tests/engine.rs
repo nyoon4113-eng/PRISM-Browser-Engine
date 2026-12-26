@@ -152,3 +152,41 @@ fn other_script_engines_plug_in_the_same_way() {
     engine.load("<div id=a style='height: 10px'></div><script>a</script><script>b</script>");
     assert_eq!(engine.take_console(), ["a: 8 8 384 10", "no such element"]);
 }
+
+/// After every kind of change, a page styled only where it changed looks the
+/// same as one styled from scratch (which a new window size asks for).
+#[test]
+fn changes_are_styled_as_if_from_scratch() {
+    let (mut engine, _) = engine(Some(prism_engine::glow()));
+    engine.load(
+        "<style id=s>.a { color: red } .b > p { margin-left: 9px } .a + .c { font-size: 30px }
+           li:first-child { color: blue } li:last-child { font-weight: bold }
+           .d .e { display: none } [data-x='1'] { padding: 4px } #t { width: 90px }</style>
+         <div id=box class=b><p id=p class=a>One</p><p id=q class=c>Two</p></div>
+         <ul id=list><li>1<li>2<li>3</ul><div id=out class=d><b id=e>Bold</b></div><div id=t>T</div>",
+    );
+    engine.frame();
+    let changes = [
+        "document.getElementById('p').setAttribute('class', 'c')",
+        "document.getElementById('q').setAttribute('class', 'a c')",
+        "document.getElementById('box').setAttribute('class', '')",
+        "document.getElementById('e').setAttribute('class', 'e')",
+        "document.getElementById('out').setAttribute('class', '')",
+        "document.getElementById('q').setAttribute('data-x', '1')",
+        "document.getElementById('p').setAttribute('style', 'color: green; height: 50px')",
+        "const li = document.createElement('li'); li.textContent = '4'; document.getElementById('list').appendChild(li)",
+        "document.getElementById('list').firstChild.remove()",
+        "document.getElementById('q').textContent = 'Three words here'",
+        "document.getElementById('s').textContent = '.a { color: purple } p { padding: 3px }'",
+        "document.getElementById('p').setAttribute('id', 't')",
+        "document.getElementById('s').remove()",
+    ];
+    for change in changes {
+        engine.run_script(change).expect(change);
+        let quick = engine.frame();
+        engine.resize([401.0, 300.0]);
+        engine.frame();
+        engine.resize([400.0, 300.0]);
+        assert_eq!(quick, engine.frame(), "after {change}");
+    }
+}

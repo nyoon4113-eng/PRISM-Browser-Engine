@@ -13,12 +13,19 @@ use crate::Engine;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
 use prism_net::{Fetcher, Resource, Url, resolve, text};
+use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
 /// How deep style sheets may import each other.
 const IMPORT_LEVELS: usize = 5;
 /// The most files a page may ask for in one step.
 const MAX_FILES: usize = 400;
+/// Threads that fetch and decode a page's pictures.
+const PICTURE_LANES: usize = 8;
 
 impl Engine {
     /// Opens the page at `url`: fetches it with the style sheets and
@@ -33,39 +40,89 @@ impl Engine {
         Ok(())
     }
 
-    /// Fetches the pictures the page shows that have not come yet. Returns
-    /// whether any did, so the page should be drawn again.
+    /// Fetches the pictures the page shows that have not come yet, and waits
+    /// for them all. Returns whether any did, so the page should be drawn
+    /// again.
     pub fn load_pictures(&mut self, net: &Fetcher) -> bool {
-        let mut doc = self.doc.borrow_mut();
-        let Some(base) = doc.base.clone() else {
+        let Some(mut coming) = self.fetch_pictures(net) else {
             return false;
         };
+        while !coming.done() {
+            self.take_pictures(&mut coming, Duration::from_secs(1));
+        }
+        true
+    }
+
+    /// Starts to fetch the pictures the page shows that have not come yet,
+    /// if there are any. They are fetched and decoded on threads of their
+    /// own, those nearest the top first; [`Engine::take_pictures`] puts them
+    /// in the page as they come.
+    pub fn fetch_pictures(&mut self, net: &Fetcher) -> Option<Coming> {
+        let mut doc = self.doc.borrow_mut();
+        let base = doc.base.clone()?;
         doc.lay_out();
-        let mut wanted = doc.pictures.take_missing();
-        wanted.extend(doc.image_urls());
-        let seen = &mut HashSet::new();
-        wanted.retain(|u| !doc.pictures.knows(u) && seen.insert(u.clone()));
-        wanted.truncate(MAX_FILES);
-        let (names, urls): (Vec<String>, Vec<Url>) = wanted
-            .into_iter()
-            .filter_map(|name| resolve(&base, &name).map(|url| (name, url)))
-            .unzip();
+        // Backgrounds are only missed where the page draws them, and have
+        // no place of their own here.
+        let mut wanted: Vec<(f32, String)> = (doc.pictures.take_missing().into_iter())
+            .map(|name| (0.0, name))
+            .collect();
+        let place = |n| doc.page.as_ref()?.rect(n);
+        for (n, name) in doc.images() {
+            wanted.push((place(n).map_or(f32::MAX, |r| r[1]), name));
+        }
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen = HashSet::new();
+        let wanted: Vec<(String, Url)> = (wanted.into_iter())
+            .filter(|(_, name)| !doc.pictures.knows(name) && seen.insert(name.clone()))
+            .filter_map(|(_, name)| Some((resolve(&base, &name)?, name)))
+            .map(|(url, name)| (name, url))
+            .take(MAX_FILES)
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let (tx, pictures) = channel();
+        let work = Arc::new(Work {
+            left: AtomicUsize::new(0),
+            wanted,
+            stopped: AtomicBool::new(false),
+        });
+        for _ in 0..PICTURE_LANES.min(work.wanted.len()) {
+            let (work, net, tx) = (work.clone(), net.clone(), tx.clone());
+            // Without the thread the others do its part; without any of
+            // them the channel closes, and the page keeps its gaps.
+            let _ = std::thread::Builder::new()
+                .name("pictures".into())
+                .spawn(move || work.run(&net, &tx));
+        }
+        Some(Coming {
+            pictures,
+            work,
+            open: true,
+        })
+    }
+
+    /// Puts the pictures that have come into the page, waiting up to `wait`
+    /// for the first. Returns whether any did.
+    pub fn take_pictures(&mut self, coming: &mut Coming, wait: Duration) -> bool {
         let mut any = false;
-        for (name, got) in names.iter().zip(net.get_all(&urls)) {
-            // One that did not come is remembered too, and not asked again.
-            match got {
-                Some(got) => match decode(&got.bytes) {
-                    Some(picture) => doc.pictures.add(name, picture),
-                    None => doc.pictures.add_file(name, &got.bytes, &got.mime),
-                },
-                None => doc.pictures.add_file(name, &[], ""),
+        let mut next = coming.pictures.recv_timeout(wait);
+        loop {
+            match next {
+                Ok((name, picture)) => {
+                    let mut doc = self.doc.borrow_mut();
+                    doc.pictures.put(&name, picture);
+                    doc.page = None;
+                    any = true;
+                }
+                Err(RecvTimeoutError::Timeout) => return any,
+                Err(RecvTimeoutError::Disconnected) => {
+                    coming.open = false;
+                    return any;
+                }
             }
-            any = true;
+            next = coming.pictures.recv_timeout(Duration::ZERO);
         }
-        if any {
-            doc.page = None;
-        }
-        any
     }
 
     /// The address of the open page, if it was opened by one.
@@ -97,6 +154,54 @@ impl Engine {
     /// there.
     pub fn resolve(&self, link: &str) -> Option<Url> {
         resolve(self.doc.borrow().base.as_ref()?, link)
+    }
+}
+
+/// Pictures on their way to a page. Letting go of it stops the fetching.
+pub struct Coming {
+    pictures: Receiver<(String, Ready)>,
+    work: Arc<Work>,
+    open: bool,
+}
+
+impl Coming {
+    /// Whether all of them have come and been taken.
+    pub fn done(&self) -> bool {
+        !self.open
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        self.work.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The pictures to fetch, shared by the threads that do.
+struct Work {
+    wanted: Vec<(String, Url)>,
+    /// The first one nobody has taken.
+    left: AtomicUsize,
+    stopped: AtomicBool,
+}
+
+impl Work {
+    fn run(&self, net: &Fetcher, tx: &Sender<(String, Ready)>) {
+        while !self.stopped.load(Ordering::Relaxed) {
+            let i = self.left.fetch_add(1, Ordering::Relaxed);
+            let Some((name, url)) = self.wanted.get(i) else {
+                return;
+            };
+            // One that did not come is remembered too, and not asked again.
+            let got = net.get_for_page(url);
+            let ready = got.map_or_else(Ready::broken, |got| match decode(&got.bytes) {
+                Some(picture) => Ready::picture(picture),
+                None => Ready::file(&got.bytes, &got.mime),
+            });
+            if tx.send((name.clone(), ready)).is_err() {
+                return;
+            }
+        }
     }
 }
 

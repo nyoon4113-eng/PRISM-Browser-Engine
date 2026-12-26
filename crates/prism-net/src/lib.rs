@@ -164,6 +164,12 @@ impl Fetcher {
         Err("it leads from place to place without end".into())
     }
 
+    /// Fetches a file that is part of a page: one that came moments ago is
+    /// not asked for again. `None` if it did not arrive or was not found.
+    pub fn get_for_page(&self, url: &Url) -> Option<Resource> {
+        self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok)
+    }
+
     /// Fetches every file in `urls`, several at once, and gives them in the
     /// same order. One that did not arrive, or was not found, is `None`.
     pub fn get_all(&self, urls: &[Url]) -> Vec<Option<Resource>> {
@@ -176,7 +182,7 @@ impl Fetcher {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         urls.get(i).map(|u| (i, u))
                     } {
-                        let got = self.get_kept(url, SAME_PAGE).ok().filter(Resource::ok);
+                        let got = self.get_for_page(url);
                         done.lock().expect("no lane panics")[i] = got;
                     }
                 });

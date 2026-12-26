@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// What to draw on a page, front to back in `items`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
     /// How big the page is: at least the window, more if it scrolls.
     pub size: [f32; 2],

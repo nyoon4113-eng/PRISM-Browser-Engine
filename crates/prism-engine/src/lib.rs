@@ -38,6 +38,8 @@ mod load;
 
 #[cfg(feature = "net")]
 pub use form::{Field, Press};
+#[cfg(feature = "net")]
+pub use load::Coming;
 #[cfg(feature = "js")]
 pub use glow::glow;
 
@@ -139,6 +141,9 @@ struct Doc {
     viewport: [f32; 2],
     /// The last pass's boxes; `None` once the page or the window changed.
     page: Option<Page>,
+    /// The window the page was styled for; `None` until it is. Later only
+    /// what changes is styled again.
+    styled_for: Option<[f32; 2]>,
     /// What the page's scripts printed, and their errors.
     console: Vec<String>,
     /// The pictures fetched for the page.
@@ -154,13 +159,22 @@ impl Doc {
     /// Styles the page and lays it out, unless nothing changed since the
     /// last pass.
     fn lay_out(&mut self) {
-        if !self.dom.take_changes().is_empty() {
-            self.page = None;
-        }
-        if self.page.is_none() {
+        let changed = self.dom.changed();
+        if self.styled_for != Some(self.viewport) {
             let [w, h] = self.viewport;
             self.styler.set_viewport(w, h);
             self.styler.style_page(&mut self.dom);
+            self.styled_for = Some(self.viewport);
+            self.page = None;
+        } else if changed {
+            // Only what the changes reach.
+            self.styler.restyle(&mut self.dom);
+            self.page = None;
+        }
+        if changed {
+            self.dom.take_changes();
+        }
+        if self.page.is_none() {
             let images = self.image_sizes();
             self.layout.set_images(images);
             let laid = self
@@ -185,11 +199,6 @@ impl Doc {
             .filter_map(|(n, url)| Some((n, self.pictures.size(&url)?)))
             .collect()
     }
-
-    #[cfg(feature = "net")]
-    fn image_urls(&self) -> Vec<String> {
-        self.images().into_iter().map(|i| i.1).collect()
-    }
 }
 
 /// A styler that measures `ch` and the like in the fonts of `shaper`.
@@ -211,6 +220,7 @@ impl Engine {
             layout,
             viewport,
             page: None,
+            styled_for: None,
             console: Vec::new(),
             pictures: Pictures::default(),
             #[cfg(feature = "net")]
@@ -312,6 +322,7 @@ impl Engine {
             doc.dom = dom;
             doc.styler = styler(self.beams, &self.shaper);
             doc.page = None;
+            doc.styled_for = None;
             doc.pictures = Pictures::default();
             doc.console.clear();
             #[cfg(feature = "net")]
