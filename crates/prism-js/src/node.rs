@@ -371,13 +371,22 @@ impl Engine {
 
     /// The first element inside `node` that matches, or null.
     fn first(&mut self, node: NodeId, selectors: &str) -> Got {
-        let found = self.ask_nodes(Ask::Select { node, selectors })?;
-        Ok(self.node_or_null(found.first().copied()))
+        let found = self.ask_first(node, selectors)?;
+        Ok(self.node_or_null(found))
     }
 
     fn title(&mut self) -> Result<Option<NodeId>, Throw> {
-        let ask = Ask::Select { node: crate::host::DOCUMENT, selectors: "head > title" };
-        Ok(self.ask_nodes(ask)?.first().copied())
+        self.ask_first(crate::host::DOCUMENT, "head > title")
+    }
+
+    fn ask_first(&mut self, node: NodeId, selectors: &str) -> Result<Option<NodeId>, Throw> {
+        match self.page(Ask::First { node, selectors }) {
+            Answer::Node(n) => Ok(Some(n)),
+            Answer::Error(name, what) => {
+                Err(Throw::Value(self.named_error(ErrKind::Error, &name, &what)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Reads a value as HTML for inside `node`: a fragment.
@@ -685,7 +694,13 @@ methods! { Itself
     };
     by_class |vm, n, a| {
         let names = vm.text_arg(a, 0)?;
-        let quoted = |c: &str| format!("[class~=\"{}\"]", c.replace(['"', '\\'], ""));
+        let plain = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '-';
+        let quoted = |c: &str| match c.starts_with(|c: char| c.is_ascii_alphabetic())
+            && c.chars().all(|c| plain(c) || c.is_ascii_digit())
+        {
+            true => format!(".{c}"),
+            false => format!("[class~=\"{}\"]", c.replace(['"', '\\'], "")),
+        };
         let selectors: String = names.split_ascii_whitespace().map(quoted).collect();
         if selectors.is_empty() {
             return Ok(vm.new_array(Vec::new()));

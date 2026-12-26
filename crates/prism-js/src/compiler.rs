@@ -20,6 +20,7 @@ use crate::value::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// How many calls and loop turns a function records Rainbow typing colors
 /// for. By then its colors have settled: code that ran this often has
@@ -113,7 +114,7 @@ pub struct Func {
 /// A function that is compiled when it is first called. Most of a big
 /// page's functions never are.
 pub struct Asleep {
-    f: Rc<Function>,
+    f: Arc<Function>,
     /// The blocks around it, from the outermost in.
     around: Vec<Rc<Block>>,
     /// The nearest function around it that is no arrow function: what
@@ -197,37 +198,15 @@ pub(crate) fn compile_function(
     c.function(f, Body::Stmts(&f.body), &name, false)
 }
 
-/// Compiles a module to an async function. It takes `import.meta`, a
-/// function to say what it exports with, and each module it imports.
-pub(crate) fn compile_module(heap: &mut Heap, m: Module, first_id: u32) -> R<Rc<Func>> {
-    let ident = |n: &str| Expr { line: 1, kind: E::Ident(n.into()) };
-    let getters = m.exports.iter().map(|(outside, local)| {
-        let body = vec![Stmt { line: 1, kind: S::Return(Some(ident(local))) }];
-        let f = Function { body, arrow: true, line: 1, strict: true, ..Function::default() };
-        let f = Expr { line: 1, kind: E::Func(Rc::new(f)) };
-        Prop::Value(Key::Name(outside.encode_utf16().collect()), f)
-    });
-    let getters = Expr { line: 1, kind: E::Object(getters.collect()) };
-    let give = E::Call(Box::new(ident("%export")), vec![getters]);
-    let mut body = vec![Stmt { line: 1, kind: S::Expr(Expr { line: 1, kind: give }) }];
-    body.extend(m.body);
-    let mut params = vec!["%meta".to_owned(), "%export".to_owned()];
-    params.extend((0..m.from.len()).map(|n| format!("%m{n}")));
+/// Compiles a module, which is an async function (see [`Module`]).
+pub(crate) fn compile_module(heap: &mut Heap, m: &Module, first_id: u32) -> R<Rc<Func>> {
     let mut c = Compiler::new(heap, first_id);
     let mut aliases = Aliases::default();
-    for (local, n, there) in m.imports {
-        aliases.insert(local, (format!("%m{n}"), there));
+    for (local, n, there) in &m.imports {
+        aliases.insert(local.clone(), (format!("%m{n}"), there.clone()));
     }
     c.aliases = Rc::new(aliases);
-    let f = Function {
-        params,
-        body,
-        line: 1,
-        strict: true,
-        kind: FnKind::Async,
-        ..Function::default()
-    };
-    c.function(&f, Body::Stmts(&f.body), "module", false)
+    c.function(&m.function, Body::Stmts(&m.function.body), "module", false)
 }
 
 /// What a function runs: statements, or the fields of a class.
@@ -1238,7 +1217,7 @@ impl<'h> Compiler<'h> {
     }
 
     /// Compiles an inner function and makes a closure for it.
-    fn closure(&mut self, f: &Rc<Function>, hint: &str, is_expr: bool, dst: Option<u8>) -> R<u8> {
+    fn closure(&mut self, f: &Arc<Function>, hint: &str, is_expr: bool, dst: Option<u8>) -> R<u8> {
         let name = f.name.clone().unwrap_or_else(|| hint.to_string());
         // A named function expression can call itself by name: the name
         // lives in a small scope of its own around the closure.
@@ -1288,7 +1267,7 @@ impl<'h> Compiler<'h> {
     }
 
     /// A stand-in for a function, to be compiled if it is ever called.
-    fn put_off(&mut self, f: &Rc<Function>, name: &str) -> Rc<Func> {
+    fn put_off(&mut self, f: &Arc<Function>, name: &str) -> Rc<Func> {
         let id = self.next_id;
         self.next_id += 1;
         let around = self.fns.iter().flat_map(|f| f.blocks.iter().cloned()).collect();

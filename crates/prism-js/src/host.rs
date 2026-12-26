@@ -124,6 +124,11 @@ pub enum Ask<'a> {
         node: NodeId,
         selectors: &'a str,
     },
+    /// The first of them only.
+    First {
+        node: NodeId,
+        selectors: &'a str,
+    },
     /// Whether `node` matches a selector list: a number, 1 or 0.
     Matches {
         node: NodeId,

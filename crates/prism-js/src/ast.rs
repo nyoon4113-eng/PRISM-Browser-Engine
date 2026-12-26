@@ -7,7 +7,7 @@
 //! Every statement and expression keeps its line number, so errors can
 //! say where they happened.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// How a function runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct Function {
 /// class from its name on.
 #[derive(Clone)]
 pub struct Text {
-    pub source: Rc<str>,
+    pub source: Arc<str>,
     /// Counted in characters.
     pub from: usize,
     pub to: usize,
@@ -98,7 +98,7 @@ pub enum Part {
 pub struct Class {
     pub name: Option<String>,
     pub parent: Option<Expr>,
-    pub constructor: Rc<Function>,
+    pub constructor: Arc<Function>,
     pub members: Vec<Member>,
     /// The private names it declares.
     pub private: Vec<String>,
@@ -132,7 +132,7 @@ pub enum S {
     Expr(Expr),
     /// Each declares a name or takes a value apart into names.
     Decl(DeclKind, Vec<(Expr, Option<Expr>)>),
-    Func(Rc<Function>),
+    Func(Arc<Function>),
     Class(Class),
     Return(Option<Expr>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
@@ -266,7 +266,7 @@ pub enum E {
     /// `None` is a hole, as in `[1, , 3]`.
     Array(Vec<Option<Expr>>),
     Object(Vec<Prop>),
-    Func(Rc<Function>),
+    Func(Arc<Function>),
     Class(Box<Class>),
     /// `...value` in a call or an array.
     Spread(Box<Expr>),

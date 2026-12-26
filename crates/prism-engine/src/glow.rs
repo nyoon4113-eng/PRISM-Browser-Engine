@@ -233,6 +233,12 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
             Answer::Text(names.join("\n"))
         }
         Ask::ById(id) => node(dom.element_by_id(id)?),
+        Ask::First { node: n, selectors } => {
+            match prism_css::select_first(dom, dom.node_at(n)?, selectors) {
+                Some(found) => node(found?),
+                None => bad(selectors),
+            }
+        }
         Ask::Select { node: n, selectors } => {
             match prism_css::select_in(dom, dom.node_at(n)?, selectors) {
                 Some(list) => nodes(list),

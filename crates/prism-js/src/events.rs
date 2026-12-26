@@ -366,7 +366,7 @@ impl Engine {
 
     /// Runs `source` inside the running page, giving its value.
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
-        let read = crate::parser::parse(source).and_then(|ast| {
+        let read = crate::ready::script(source).and_then(|ast| {
             let first = self.funcs.len() as u32;
             crate::compiler::compile(&mut self.heap, &ast, first)
         });

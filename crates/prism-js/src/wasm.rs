@@ -347,7 +347,7 @@ fn with<R>(vm: &mut Engine, f: impl FnOnce(&mut Engine, Context) -> R) -> R {
 
 impl Engine {
     /// A script's value as one of WebAssembly.
-    fn to_raw(&mut self, v: Value, ty: Ty) -> Got<Raw> {
+    fn as_raw(&mut self, v: Value, ty: Ty) -> Got<Raw> {
         Ok(match ty {
             Ty::I32 if v.is_num() => Raw::I32(to_i32(v.as_num())),
             Ty::I32 => Raw::I32(to_i32(self.to_number(v)?)),
@@ -519,10 +519,10 @@ impl Engine {
         }
         let mut raws = Vec::with_capacity(sig.takes.len());
         for (i, &ty) in sig.takes.iter().enumerate() {
-            raws.push(self.to_raw(arg(args, i), ty)?);
+            raws.push(self.as_raw(arg(args, i), ty)?);
         }
         if sig.gives.contains(&Ty::Other) {
-            self.to_raw(Value::UNDEFINED, Ty::Other)?;
+            self.as_raw(Value::UNDEFINED, Ty::Other)?;
         }
         with(self, |vm, mut ctx| {
             vm.enter(&mut ctx);
@@ -565,7 +565,7 @@ impl Engine {
     fn call_plain(&mut self, f: w::Func, sig: &Sig, most: usize, args: &[Value]) -> Got {
         let mut room = [w::ValRaw::i32(0); 16];
         for (i, &ty) in sig.takes.iter().enumerate() {
-            room[i] = self.to_raw(arg(args, i), ty)?.plain();
+            room[i] = self.as_raw(arg(args, i), ty)?.plain();
         }
         with(self, |vm, mut ctx| {
             vm.enter(&mut ctx);
@@ -653,7 +653,7 @@ fn from_wasm(
         };
         let mut raws = Vec::with_capacity(sig.gives.len());
         for (i, &ty) in sig.gives.iter().enumerate() {
-            raws.push(vm.to_raw(arg(&list, i), ty)?);
+            raws.push(vm.as_raw(arg(&list, i), ty)?);
         }
         Ok(raws)
     };
@@ -684,7 +684,7 @@ fn plain_from_wasm(
     let f = vm.wasm.given[at];
     let gave = vm.call_value(f, Value::UNDEFINED, &given[..sig.takes.len()]);
     let raw = match (gave, sig.gives.first()) {
-        (Ok(v), Some(&ty)) => vm.to_raw(v, ty).map(Some),
+        (Ok(v), Some(&ty)) => vm.as_raw(v, ty).map(Some),
         (gave, _) => gave.map(|_| None),
     };
     vm.wasm.lent = was;
@@ -814,7 +814,7 @@ pub(crate) fn wasm(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
             let (first, most) = (number(vm, 2)? as u32, arg(a, 3));
             let most = most.is_num().then(|| most.as_num() as u32);
             let func = vm.to_rust_string(arg(a, 1))? == "anyfunc";
-            let init = vm.to_raw(arg(a, 4), if func { Ty::Func } else { Ty::Extern })?;
+            let init = vm.as_raw(arg(a, 4), if func { Ty::Func } else { Ty::Extern })?;
             let of = if func { w::RefType::FUNCREF } else { w::RefType::EXTERNREF };
             let made = with(vm, |vm, ctx| {
                 let mut scope = w::RootScope::new(ctx);
@@ -842,7 +842,7 @@ pub(crate) fn wasm(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
             };
             let change =
                 if vm.truthy(arg(a, 2)) { w::Mutability::Var } else { w::Mutability::Const };
-            let first = vm.to_raw(arg(a, 3), ty)?;
+            let first = vm.as_raw(arg(a, 3), ty)?;
             let made = with(vm, |vm, ctx| {
                 let mut scope = w::RootScope::new(ctx);
                 let first = vm.raw_to_val(&mut scope, first)?;
@@ -928,7 +928,7 @@ fn table(vm: &mut Engine, what: &str, t: w::Table, a: &[Value]) -> Got {
         }
         "set" | "growtable" => {
             let n = vm.to_number(arg(a, 2))? as u64;
-            let v = vm.to_raw(arg(a, 3), of)?;
+            let v = vm.as_raw(arg(a, 3), of)?;
             let done = with(vm, |vm, ctx| {
                 let mut scope = w::RootScope::new(ctx);
                 let v = vm.raw_to_val(&mut scope, v)?.ref_().expect("a reference");
@@ -960,7 +960,7 @@ fn global(vm: &mut Engine, what: &str, g: w::Global, a: &[Value]) -> Got {
         let what = "set WebAssembly.Global.value: Can't set the value of an immutable global.";
         return Err(vm.error(ErrKind::Type, what));
     }
-    let v = vm.to_raw(arg(a, 2), ty_of(ty.content()))?;
+    let v = vm.as_raw(arg(a, 2), ty_of(ty.content()))?;
     with(vm, |vm, ctx| {
         let mut scope = w::RootScope::new(ctx);
         let v = vm.raw_to_val(&mut scope, v)?;
@@ -984,7 +984,7 @@ fn start(vm: &mut Engine, module: &w::Module, given: &[Value]) -> Got {
             w::ExternType::Func(_) => vm.wasm_number(given).map(|n| Raw::Func(Some(n))),
             // A plain number is a global too.
             w::ExternType::Global(g) if !arg(a_pair(vm, given), 0).is_num() => {
-                Some(vm.to_raw(given, ty_of(g.content()))?)
+                Some(vm.as_raw(given, ty_of(g.content()))?)
             }
             _ => None,
         };

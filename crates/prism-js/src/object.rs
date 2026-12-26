@@ -851,7 +851,7 @@ impl Engine {
     /// The same; `library` is for the engine's own.
     pub(crate) fn made_from(&mut self, params: &str, body: &str, library: bool) -> Got {
         let first = self.funcs.len() as u32;
-        let func = crate::parser::parse_function(params, body)
+        let func = crate::ready::function(params, body)
             .and_then(|f| crate::compiler::compile_function(&mut self.heap, &f, first, library));
         let func = match func {
             Ok(f) => f,
@@ -871,7 +871,7 @@ pub(crate) fn eval(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let text = vm.to_rust_string(a[0])?;
     let first = vm.funcs.len() as u32;
     let func =
-        crate::parser::parse(&text).and_then(|s| crate::compiler::compile(&mut vm.heap, &s, first));
+        crate::ready::script(&text).and_then(|s| crate::compiler::compile(&mut vm.heap, &s, first));
     let func = match func {
         Ok(f) => f,
         Err(e) => return Err(vm.error(ErrKind::Syntax, &e.message)),

@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// How deep style sheets may import each other.
@@ -27,6 +26,8 @@ const IMPORT_LEVELS: usize = 5;
 const MAX_FILES: usize = 400;
 /// Threads that fetch and decode a page's pictures.
 const PICTURE_LANES: usize = 12;
+/// Threads that fetch scripts, and read them.
+const LANES: usize = 12;
 
 impl Engine {
     /// Opens the page at `url`: fetches it with the style sheets and
@@ -251,18 +252,49 @@ pub(crate) struct Files {
 /// The page's script files, on their way.
 pub(crate) struct Scripts {
     asked: Vec<String>,
-    coming: Option<JoinHandle<Vec<Option<Resource>>>>,
+    coming: Receiver<(usize, String)>,
 }
 
 impl Scripts {
     /// Those that came, by the `src` they are named with, once all did.
     pub fn wait(self) -> HashMap<String, String> {
-        let came = self.coming.and_then(|c| c.join().ok()).unwrap_or_default();
-        let read = |(src, file): (String, Option<Resource>)| {
-            let file = file?;
-            Some((src, text(&file.bytes, file.charset.as_deref())))
-        };
-        self.asked.into_iter().zip(came).filter_map(read).collect()
+        let came = self.coming.into_iter();
+        came.map(|(i, text)| (self.asked[i].clone(), text))
+            .collect()
+    }
+
+    /// Starts to fetch them. Each is read by the script engine right where it
+    /// arrives, while the page goes on.
+    fn fetch(net: &Fetcher, scripts: Vec<(String, Url)>) -> Scripts {
+        let (asked, from): (Vec<String>, Vec<Url>) = scripts.into_iter().unzip();
+        let (tx, coming) = channel();
+        let work = Arc::new((from, AtomicUsize::new(0)));
+        for _ in 0..work.0.len().min(LANES) {
+            let (net, work, tx) = (net.clone(), work.clone(), tx.clone());
+            let lane = move || {
+                while let i = work.1.fetch_add(1, Ordering::Relaxed)
+                    && let Some(url) = work.0.get(i)
+                {
+                    let Some(file) = net.get_as(url, Rank::Script) else {
+                        continue;
+                    };
+                    let source = text(&file.bytes, file.charset.as_deref());
+                    #[cfg(feature = "js")]
+                    let ahead = prism_js::ready::Ahead::new(&source, false);
+                    if tx.send((i, source)).is_err() {
+                        return;
+                    }
+                    #[cfg(feature = "js")]
+                    if let Some(ahead) = ahead {
+                        ahead.read();
+                    }
+                }
+            };
+            let thread = std::thread::Builder::new().name("scripts".into());
+            // The script engine needs room to read deep programs.
+            let _ = thread.stack_size(16 << 20).spawn(lane);
+        }
+        Scripts { asked, coming }
     }
 }
 
@@ -274,6 +306,8 @@ impl Files {
         let mut sheets: Vec<(NodeId, Url)> = Vec::new();
         let mut inline: Vec<NodeId> = Vec::new();
         let mut scripts: Vec<(String, Url)> = Vec::new();
+        #[cfg(feature = "js")]
+        let mut own = Vec::new();
         for n in dom.descendants(Dom::ROOT) {
             if dom.kind(n) != NodeKind::Element {
                 continue;
@@ -287,23 +321,28 @@ impl Files {
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
                 "script" if dom.scripting() && is_classic(dom, n) => {
-                    if let Some(src) = dom.attr(n, "src")
-                        && let Some(url) = resolve(&base, src)
-                    {
-                        scripts.push((src.to_owned(), url));
+                    let src = dom.attr(n, "src");
+                    if let Some(url) = src.and_then(|src| resolve(&base, src)) {
+                        scripts.push((src.unwrap_or("").to_owned(), url));
+                    }
+                    #[cfg(feature = "js")]
+                    if src.is_none() {
+                        own.extend(prism_js::ready::Ahead::new(&dom.text_content(n), false));
                     }
                 }
                 _ => {}
             }
         }
+        #[cfg(feature = "js")]
+        if !own.is_empty() {
+            let read = || own.into_iter().for_each(prism_js::ready::Ahead::read);
+            let thread = std::thread::Builder::new().name("scripts".into());
+            let _ = thread.stack_size(16 << 20).spawn(read);
+        }
         sheets.truncate(MAX_FILES);
         scripts.truncate(MAX_FILES);
         // The scripts come at the same time, but nothing waits for them yet.
-        let (asked, from): (Vec<String>, Vec<Url>) = scripts.into_iter().unzip();
-        let coming = (!from.is_empty()).then(|| {
-            let net = net.clone();
-            std::thread::spawn(move || net.get_all(&from, Rank::Script))
-        });
+        let scripts = Scripts::fetch(net, scripts);
         let first: Vec<Url> = sheets.iter().map(|s| s.1.clone()).collect();
         let got = net.get_all(&first, Rank::Sheet);
         let mut css = Sheets::default();
@@ -323,7 +362,6 @@ impl Files {
             let whole = css.with_imports(&own, &base, 0);
             dom.set_loaded(n, &whole);
         }
-        let scripts = Scripts { asked, coming };
         Files { base, scripts }
     }
 }

@@ -30,8 +30,9 @@ struct Wanted {
 }
 
 enum Kind {
-    /// A part of the page, like a script: it comes as text.
-    File(Url),
+    /// A part of the page: it comes as text. With whether it is a module, if
+    /// it is a script.
+    File(Url, Option<bool>),
     Data(Ask),
     /// It may not be asked for.
     Refused,
@@ -197,13 +198,30 @@ impl Web {
                     next
                 };
                 let Some(wanted) = next else { return };
-                if !post.send(News::Answer(fetch(&net, wanted))) {
+                #[cfg(feature = "js")]
+                let module = match wanted.kind {
+                    Kind::File(_, script) => script,
+                    _ => None,
+                };
+                let answer = fetch(&net, wanted);
+                // A script is read here, while the page goes on.
+                #[cfg(feature = "js")]
+                let ahead = module.and_then(|module| {
+                    prism_js::ready::Ahead::new(std::str::from_utf8(&answer.2).ok()?, module)
+                });
+                if !post.send(News::Answer(answer)) {
                     return;
+                }
+                #[cfg(feature = "js")]
+                if let Some(ahead) = ahead {
+                    ahead.read();
                 }
             }
         };
         if std::thread::Builder::new()
             .name("scripts".into())
+            // The script engine needs room to read deep programs.
+            .stack_size(16 << 20)
             .spawn(lane)
             .is_err()
         {
@@ -436,7 +454,14 @@ fn read(from: &Url, about: &str, body: Vec<u8>) -> Wanted {
         };
     };
     let kind = match how {
-        "script" | "style" => Kind::File(url),
+        "script" | "style" | "module" => Kind::File(
+            url,
+            match how {
+                "script" => Some(false),
+                "module" => Some(true),
+                _ => None,
+            },
+        ),
         _ => Kind::Data(Ask {
             url,
             method: method.into(),
@@ -460,7 +485,7 @@ fn fetch(net: &Fetcher, wanted: Wanted) -> Arrival {
     let id = wanted.id;
     match wanted.kind {
         Kind::Refused => (id, String::new(), Vec::new()),
-        Kind::File(url) => match net.get_as(&url, Rank::Script) {
+        Kind::File(url, _) => match net.get_as(&url, Rank::Script) {
             Some(file) => {
                 let body = text(&file.bytes, file.charset.as_deref()).into_bytes();
                 let reply = Reply {

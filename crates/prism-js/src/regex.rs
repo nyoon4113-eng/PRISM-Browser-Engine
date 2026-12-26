@@ -10,21 +10,70 @@ use crate::builtins::{arg, flat_string};
 use crate::engine::{Engine, ErrKind, Throw};
 use crate::heap::*;
 use crate::value::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 type Got = Result<Value, Throw>;
 
 pub(crate) struct Regex {
     pub source: String,
     pub flags: String,
-    program: Rc<regress::Regex>,
+    program: Arc<regress::Regex>,
     /// The names of its groups, and which group each is.
-    names: Rc<[(String, usize)]>,
+    names: Arc<[(String, usize)]>,
     unicode: bool,
 }
 
 /// One made before: a literal in a loop is not compiled every time.
-pub(crate) type Made = (Rc<regress::Regex>, Rc<[(String, usize)]>);
+pub(crate) type Made = (Arc<regress::Regex>, Arc<[(String, usize)]>);
+
+/// Those made for any page, by pattern and flags: the next page has mostly
+/// the same.
+static SHELF: LazyLock<Mutex<HashMap<(String, String), Made>>> = LazyLock::new(Mutex::default);
+/// The most of them kept.
+const MOST: usize = 8192;
+
+thread_local! {
+    /// The literals the parser met on this thread, if somebody wants them.
+    static MET: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+/// The parser met a literal.
+pub(crate) fn met(body: &str, flags: &str) {
+    MET.with_borrow_mut(|met| {
+        if let Some(met) = met {
+            met.push((body.into(), flags.into()));
+        }
+    });
+}
+
+/// Does `read`, and then compiles the literals it met.
+pub(crate) fn compile_all_in<T>(read: impl FnOnce() -> T) -> T {
+    MET.set(Some(Vec::new()));
+    let done = read();
+    for key in MET.take().unwrap_or_default() {
+        // A wrong one is an error where the script runs it.
+        let _ = compile(&key);
+    }
+    done
+}
+
+fn compile(key: &(String, String)) -> Result<Made, regress::Error> {
+    let shelf = || SHELF.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(made) = shelf().get(key) {
+        return Ok(made.clone());
+    }
+    let r = regress::Regex::with_flags(&key.0, &*key.1)?;
+    let made: Made = (Arc::new(r), groups(&key.0).1.into());
+    let mut shelf = shelf();
+    if shelf.len() >= MOST {
+        shelf.clear();
+    }
+    shelf.insert(key.clone(), made.clone());
+    Ok(made)
+}
 
 /// How many groups a pattern has, and the named ones, by the order of
 /// their brackets.
@@ -70,8 +119,8 @@ impl Engine {
         let (program, names) = match self.regexes.get(&key) {
             Some(made) => made.clone(),
             None => {
-                let made = match regress::Regex::with_flags(source, flags) {
-                    Ok(r) => (Rc::new(r), groups(source).1.into()),
+                let made = match compile(&key) {
+                    Ok(made) => made,
                     Err(e) => return bad(self, &e.to_string()),
                 };
                 self.regexes.insert(key, Made::clone(&made));

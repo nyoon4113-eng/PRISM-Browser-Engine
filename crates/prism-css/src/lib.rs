@@ -62,7 +62,7 @@ pub use values::{
 };
 pub use vars::Customs;
 
-use prism_dom::{Dom, NodeId, NodeKind};
+use prism_dom::{Atom, Dom, NodeId, NodeKind};
 
 /// Every element in `dom` that matches the selector list `selectors`, in
 /// page order, like `querySelectorAll`. A list that does not parse
@@ -75,8 +75,64 @@ pub fn select(dom: &Dom, selectors: &str) -> Vec<NodeId> {
 /// that does not parse.
 pub fn select_in(dom: &Dom, root: NodeId, selectors: &str) -> Option<Vec<NodeId>> {
     let list = selector::parse_list(&lexer::tokenize(selectors))?;
-    let found = dom.descendants(root).filter(|&n| fits(dom, n, &list));
-    Some(found.collect())
+    Some(found(dom, root, &list).collect())
+}
+
+/// The first of them in the page's order. The outer `None` is for a selector
+/// list that does not parse.
+pub fn select_first(dom: &Dom, root: NodeId, selectors: &str) -> Option<Option<NodeId>> {
+    let list = selector::parse_list(&lexer::tokenize(selectors))?;
+    Some(found(dom, root, &list).next())
+}
+
+/// The names an element must have to match, as the page keeps them: they are
+/// compared at once, before all else a selector asks for.
+struct Names {
+    tag: Option<Atom>,
+    id: Option<Atom>,
+    classes: Vec<Atom>,
+}
+
+impl Names {
+    /// `None` if nothing on the page has one of them.
+    fn of(selector: &selector::Selector, dom: &Dom) -> Option<Names> {
+        let last = &selector.compounds[0];
+        let atom = |name: &Option<Box<str>>| match name {
+            Some(name) => dom.words().find(name).map(Some),
+            None => Some(None),
+        };
+        Some(Names {
+            tag: atom(&last.tag)?,
+            id: atom(&last.id)?,
+            classes: (last.classes.iter())
+                .map(|c| dom.words().find(c))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn fit(&self, dom: &Dom, node: NodeId) -> bool {
+        self.tag.is_none_or(|t| dom.name_atom(node) == t)
+            && self.id.is_none_or(|i| dom.id_atom(node) == Some(i))
+            && (self.classes.iter()).all(|c| dom.class_atoms(node).contains(c))
+    }
+}
+
+fn found<'a>(
+    dom: &'a Dom,
+    root: NodeId,
+    list: &'a [selector::Selector],
+) -> impl Iterator<Item = NodeId> + 'a {
+    let list: Vec<(Names, &selector::Selector)> = (list.iter())
+        .filter_map(|s| Some((Names::of(s, dom)?, s)))
+        .collect();
+    // With nothing to look for there is no need to look.
+    let nodes = (!list.is_empty()).then(|| dom.descendants(root));
+    nodes.into_iter().flatten().filter(move |&n| {
+        dom.kind(n) == NodeKind::Element
+            && list
+                .iter()
+                .any(|(names, s)| names.fit(dom, n) && s.matches(n, dom))
+    })
 }
 
 /// Whether `node` matches the selector list, or `None` for one that does

@@ -11,7 +11,7 @@
 
 use crate::ast::*;
 use crate::lexer::{Lexer, SyntaxError, Tok};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Words that can never be variable names.
 const RESERVED: &[&str] = &[
@@ -110,7 +110,9 @@ const UNARY: &[(&str, Unary)] = &[
 /// What a module asks of others and gives to them.
 #[derive(Debug, Default)]
 pub struct Module {
-    pub body: Vec<Stmt>,
+    /// What it does, as an async function. It takes `import.meta`, a function
+    /// to say what it exports with, and each module it imports.
+    pub function: Function,
     /// The other modules it names, in order.
     pub from: Vec<String>,
     /// Its names that stand for another module's: the name, which module of
@@ -147,20 +149,38 @@ pub fn parse_module(source: &str) -> Result<Module, SyntaxError> {
     }
     p.no_cover()?;
     let mut m = p.module.take().expect("a module");
-    m.body = body;
+    let ident = |n: &str| Expr { line: 1, kind: E::Ident(n.into()) };
+    let getters = m.exports.iter().map(|(outside, local)| {
+        let body = vec![Stmt { line: 1, kind: S::Return(Some(ident(local))) }];
+        let f = Function { body, arrow: true, line: 1, strict: true, ..Function::default() };
+        let f = Expr { line: 1, kind: E::Func(Arc::new(f)) };
+        Prop::Value(Key::Name(outside.encode_utf16().collect()), f)
+    });
+    let getters = Expr { line: 1, kind: E::Object(getters.collect()) };
+    let give = E::Call(Box::new(ident("%export")), vec![getters]);
+    body.insert(0, Stmt { line: 1, kind: S::Expr(Expr { line: 1, kind: give }) });
+    let mut params = vec!["%meta".to_owned(), "%export".to_owned()];
+    params.extend((0..m.from.len()).map(|n| format!("%m{n}")));
+    m.function = Function {
+        params,
+        body,
+        line: 1,
+        strict: true,
+        kind: FnKind::Async,
+        ..Function::default()
+    };
     Ok(m)
 }
 
-/// Parses the parameters and body `new Function` is given.
-pub fn parse_function(params: &str, body: &str) -> Result<Rc<Function>, SyntaxError> {
-    let source = format!("({params}\n) {{\n{body}\n}}");
+/// Parses a function from its `(` on.
+pub fn parse_function(source: &str) -> Result<Arc<Function>, SyntaxError> {
     let chars: Vec<char> = source.chars().collect();
-    let mut p = Parser::new(&chars, &source)?;
+    let mut p = Parser::new(&chars, source)?;
     let f = p.function_rest(Some("anonymous".into()), FnKind::Plain, 1)?;
     if p.tok != Tok::Eof {
         return p.err("unexpected text after the function");
     }
-    Ok(Rc::new(f))
+    Ok(Arc::new(f))
 }
 
 /// Calls inside the arguments of calls, `a(b(c(...)))`, hold a register for
@@ -175,7 +195,7 @@ fn apart(x: Expr) -> Expr {
     }
     let body = vec![Stmt { line, kind: S::Return(Some(x)) }];
     let f = Function { body, arrow: true, line, ..Function::default() };
-    let f = Expr { line, kind: E::Func(Rc::new(f)) };
+    let f = Expr { line, kind: E::Func(Arc::new(f)) };
     Expr { line, kind: E::Call(Box::new(f), Vec::new()) }
 }
 
@@ -246,7 +266,7 @@ struct Parser<'a> {
     /// expression being read begins.
     done: usize,
     begins: usize,
-    source: Rc<str>,
+    source: Arc<str>,
     /// Where a `{ a = 1 }` was read, which only a pattern may hold.
     cover: Option<(u32, u32)>,
     module: Option<Module>,
@@ -725,7 +745,7 @@ impl Parser<'_> {
 
     /// Parses a function after the `function` keyword (and `async` before
     /// it).
-    fn function(&mut self, needs_name: bool, is_async: bool, line: u32) -> R<Rc<Function>> {
+    fn function(&mut self, needs_name: bool, is_async: bool, line: u32) -> R<Arc<Function>> {
         let kind = fn_kind(is_async, self.eat("*")?);
         let name = if matches!(self.tok, Tok::Name(..)) && !self.is("(") {
             Some(self.binding_name()?)
@@ -734,7 +754,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(Rc::new(self.function_rest(name, kind, line)?))
+        Ok(Arc::new(self.function_rest(name, kind, line)?))
     }
 
     /// Parses a function from its `(` on.
@@ -877,7 +897,7 @@ impl Parser<'_> {
         self.ctx = outer;
         self.ctx.args |= args;
         self.ctx.new_target |= new_target;
-        Ok(Expr { line, kind: E::Func(Rc::new(f)) })
+        Ok(Expr { line, kind: E::Func(Arc::new(f)) })
     }
 
     // ----- classes -----
@@ -906,7 +926,7 @@ impl Parser<'_> {
                 && matches!(&m.key, Key::Name(k) if String::from_utf16_lossy(k) == "constructor");
             match m.what {
                 Part::Method(Expr { kind: E::Func(f), .. }) if is_constructor => {
-                    let mut f = Rc::try_unwrap(f).expect("just made");
+                    let mut f = Arc::try_unwrap(f).expect("just made");
                     (f.name, f.method, f.class) = (name.clone(), false, true);
                     f.derived = parent.is_some();
                     constructor = Some(f);
@@ -923,7 +943,7 @@ impl Parser<'_> {
         let mut constructor = constructor;
         constructor.text = self.text(from);
         let private = self.private.pop().expect("this class");
-        Ok(Class { name, parent, constructor: Rc::new(constructor), members, private })
+        Ok(Class { name, parent, constructor: Arc::new(constructor), members, private })
     }
 
     /// The constructor of a class that has none: with a parent it passes
@@ -963,7 +983,7 @@ impl Parser<'_> {
                     std::mem::replace(&mut self.ctx, Ctx { strict: true, ..Ctx::default() });
                 self.body_into(&mut f)?;
                 self.ctx = outer;
-                let f = Expr { line, kind: E::Func(Rc::new(f)) };
+                let f = Expr { line, kind: E::Func(Arc::new(f)) };
                 let key = Key::Name(Vec::new());
                 return Ok(Member { key, fixed, what: Part::Block(f) });
             }
@@ -1031,7 +1051,7 @@ impl Parser<'_> {
         f.method = true;
         // Unlike `function f() {}`, its name is no variable in it.
         f.name = None;
-        Ok(Expr { line, kind: E::Func(Rc::new(f)) })
+        Ok(Expr { line, kind: E::Func(Arc::new(f)) })
     }
 
     /// The name of a property or member.
@@ -1540,6 +1560,7 @@ impl Parser<'_> {
         if let Tok::Punct(p @ ("/" | "/=")) = self.tok {
             let Tok::Regex(body, flags) = self.lx.regex(&p[1..])? else { unreachable!() };
             self.advance()?;
+            crate::regex::met(&body, &flags);
             return Ok(Expr { line, kind: E::Regex(body, flags) });
         }
         let kind = match self.advance()? {

@@ -566,9 +566,9 @@ pub(crate) fn compile(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 pub(crate) fn module(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let source = vm.to_rust_string(arg(a, 0))?;
     let first = vm.funcs.len() as u32;
-    let read = crate::parser::parse_module(&source).and_then(|m| {
-        let (from, stars) = (m.from.clone(), m.stars.clone());
-        crate::compiler::compile_module(&mut vm.heap, m, first).map(|f| (f, from, stars))
+    let read = crate::ready::module(&source).and_then(|m| {
+        let func = crate::compiler::compile_module(&mut vm.heap, &m, first)?;
+        Ok((func, m.from.clone(), m.stars.clone()))
     });
     let (func, from, stars) = match read {
         Ok(read) => read,

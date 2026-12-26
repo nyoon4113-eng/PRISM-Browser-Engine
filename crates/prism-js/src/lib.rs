@@ -55,6 +55,7 @@ pub mod parser;
 mod pause;
 mod props;
 mod ray;
+pub mod ready;
 mod regex;
 mod text;
 pub mod trail;
@@ -101,7 +102,7 @@ impl Engine {
     /// Runs a script and returns the value of its last expression
     /// statement (or `undefined`).
     pub fn run(&mut self, source: &str) -> Result<Value, JsError> {
-        let ast = parser::parse(source).map_err(JsError::Syntax)?;
+        let ast = ready::script(source).map_err(JsError::Syntax)?;
         let main = compiler::compile(&mut self.heap, &ast, self.funcs.len() as u32)
             .map_err(JsError::Syntax)?;
         self.register(&main);

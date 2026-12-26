@@ -6,7 +6,7 @@ const find = (name, from) => {
   const p = /^(\.{0,2}\/|[a-z][a-z\d+.-]*:)/i.test(name) ? parse(name, from) : null; return p ? p[0] : fail(`Failed to resolve module specifier "${name}"`);
 };
 const modules = new Map(), moduleOf = (url, source) => { const [run_, from, stars] = N.module(source), space = Object.create(null), meta = { url, resolve: (n) => find(n, url) }; tag(space, "Module"); return { url, space, meta, run: run_, needs: from.map((n) => find(n, url)), stars, state: 0, done: null }; };
-const loadModule = (url) => { let r = modules.get(url); if (!r) modules.set(url, (r = { ready: new Promise((y, n) => file(url, "script", (code) => { if (code === null) return n(new TypeError(`Failed to fetch dynamically imported module: ${url}`)); try { y((r.rec = moduleOf(url, code))); } catch (e) { n(e); } })) })); return r.ready; };
+const loadModule = (url) => { let r = modules.get(url); if (!r) modules.set(url, (r = { ready: new Promise((y, n) => file(url, "module", (code) => { if (code === null) return n(new TypeError(`Failed to fetch dynamically imported module: ${url}`)); try { y((r.rec = moduleOf(url, code))); } catch (e) { n(e); } })) })); return r.ready; };
 const graph = async (rec, seen = new Set()) => { if (seen.has(rec)) return; seen.add(rec); await Promise.all(rec.needs.map(async (u) => graph(await loadModule(u), seen))); };
 /* Runs a module after those it needs. One already on its way further up is
    not waited for: that is a circle. */
