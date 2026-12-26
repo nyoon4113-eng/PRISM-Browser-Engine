@@ -878,7 +878,7 @@ impl Engine {
                 }
             }
         }
-        let mut read = |vm: &mut Engine, key| {
+        let read = |vm: &mut Engine, key| {
             Ok(match vm.find_prop(i, key)? {
                 Some(_) => Some(vm.get_named(d, key)?),
                 None => None,

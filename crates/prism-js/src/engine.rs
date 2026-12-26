@@ -90,6 +90,9 @@ pub struct Options {
     pub warm_up: u32,
     /// Let Ray blocks run hot loops as machine code.
     pub ray: bool,
+    /// Compile functions only when they are first called. Mistakes that
+    /// only compiling finds then show later.
+    pub lazy: bool,
 }
 
 impl Default for Options {
@@ -103,6 +106,7 @@ impl Default for Options {
             max_depth: 2000,
             warm_up: crate::compiler::WARM_UP,
             ray: true,
+            lazy: false,
         }
     }
 }
@@ -479,6 +483,7 @@ impl Engine {
     /// Makes an engine that talks to `host`.
     pub fn new(host: Box<dyn Host>, opts: Options) -> Engine {
         let mut heap = Heap::new();
+        heap.lazy = opts.lazy;
         let object = heap.new_obj(Value::NULL, Kind::Plain);
         let function = heap.new_obj(object, Kind::Plain);
         let new_proto = |h: &mut Heap| h.new_obj(object, Kind::Plain);
@@ -599,6 +604,31 @@ impl Engine {
         for inner in &f.funcs {
             self.register(inner);
         }
+    }
+
+    /// Compiles the function of closure `i`, which was put off until now.
+    #[cold]
+    fn wake(&mut self, i: u32) -> Result<(), Throw> {
+        let Kind::Closure { func, .. } = &self.heap.obj(i).kind else { return Ok(()) };
+        let func = func.clone();
+        let awake = &func.asleep.as_ref().expect("asleep").awake;
+        let made = match awake.get() {
+            Some(made) => made.clone(),
+            None => {
+                let first = self.funcs.len() as u32;
+                match crate::compiler::wake(&mut self.heap, &func, first) {
+                    Ok(made) => {
+                        self.register(&made);
+                        awake.get_or_init(|| made).clone()
+                    }
+                    Err(e) => return Err(self.error(ErrKind::Syntax, &e.to_string())),
+                }
+            }
+        };
+        if let Kind::Closure { func, .. } = &mut self.heap.obj_mut(i).kind {
+            *func = made;
+        }
+        Ok(())
     }
 
     /// Pushes a frame for `func` and runs it to the end.
@@ -791,6 +821,10 @@ impl Engine {
             let Some(i) = f.as_obj() else { return Err(self.not_a_function(f)) };
             match &self.heap.obj(i).kind {
                 Kind::Closure { func, env, this: captured } => {
+                    if func.asleep.is_some() {
+                        self.wake(i)?;
+                        continue;
+                    }
                     let (func, env, captured) = (FuncRef::new(func), *env, *captured);
                     self.can_call(&func, new.is_some())?;
                     let held = self.temp.len();
@@ -1202,6 +1236,10 @@ impl Engine {
             return Err(self.not_a_function(callee));
         };
         match &self.heap.obj(i).kind {
+            Kind::Closure { func, .. } if func.asleep.is_some() => {
+                self.wake(i)?;
+                self.call_op(st, dst, callee, this, argc, args, construct)
+            }
             Kind::Closure { func, env, this: captured } => {
                 let (func, env, captured) = (FuncRef::new(func), *env, *captured);
                 // A number-only function runs as Focus code when it can.
@@ -2019,7 +2057,7 @@ impl Engine {
             .enumerate()
             .rev()
             // The library's own functions tell a page nothing.
-            .filter(|(_, f)| f.func.id >= self.library_end)
+            .filter(|(_, f)| !f.func.library)
             .take(STACK_LIMIT)
             .map(|(k, f)| {
                 let pc = if k + 1 == n { self.cur_pc } else { f.pc.saturating_sub(1) };

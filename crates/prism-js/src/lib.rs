@@ -197,7 +197,7 @@ impl Engine {
     /// The names and ids of every function compiled from scripts.
     pub fn functions(&self) -> Vec<(u32, String)> {
         let own = &self.funcs[self.library_end as usize..];
-        own.iter().map(|f| (self.script_id(f), f.name.clone())).collect()
+        own.iter().filter(|f| !f.library).map(|f| (self.script_id(f), f.name.clone())).collect()
     }
 
     /// Answers questions about the page and its layout with the answers recorded in `file`, in
@@ -285,6 +285,7 @@ pub fn replay(source: &str, saved: &TrailFile) -> Result<(), String> {
         max_depth: saved.max_depth as usize,
         warm_up: saved.warm_up as u32,
         ray: true,
+        lazy: false,
     };
     let events = trail::decode(&saved.events)?;
     let mut vm = Engine::new(Box::new(BufferHost::default()), opts);

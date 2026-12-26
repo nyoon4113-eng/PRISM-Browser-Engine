@@ -263,6 +263,8 @@ const FREED: Fast =
 
 /// The heap.
 pub(crate) struct Heap {
+    /// Functions are compiled when they are first called.
+    pub lazy: bool,
     pub objs: Vec<Option<Obj>>,
     /// One `Fast` per entry of `objs` (a freed object has `DICT_SHAPE`,
     /// which no inline cache holds).
@@ -297,6 +299,7 @@ const OBJ_BYTES: usize = std::mem::size_of::<Obj>() + 16;
 impl Heap {
     pub fn new() -> Heap {
         let mut h = Heap {
+            lazy: false,
             objs: Vec::new(),
             fast: Vec::new(),
             fast_ptr: 0,

@@ -9,6 +9,9 @@ use prism_engine::{Engine, Parts, glow};
 use prism_net::{Fetcher, typed};
 use prism_text::TextShaper;
 use std::sync::Arc;
+
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -28,6 +31,7 @@ fn main() {
     println!("opened in {:?}, {} bytes of words", start.elapsed(), engine.text(1 << 20).len());
     let start = Instant::now();
     let (mut turns, mut longest) = (0, Duration::ZERO);
+    let (mut words, mut looked) = (engine.text(1 << 20).len(), 0.0);
     while start.elapsed().as_secs_f64() < seconds {
         let now = start.elapsed().as_secs_f64() * 1000.0;
         let Some(next) = engine.next_tick() else { break };
@@ -39,6 +43,13 @@ fn main() {
         engine.tick(now);
         if engine.changed() {
             engine.frame();
+        }
+        if now > looked + 100.0 {
+            looked = now;
+            let now_there = engine.text(1 << 20).len();
+            if now_there != std::mem::replace(&mut words, now_there) {
+                println!("  after {now:.0} ms: {now_there} bytes of words");
+            }
         }
         turns += 1;
         longest = longest.max(turn.elapsed());

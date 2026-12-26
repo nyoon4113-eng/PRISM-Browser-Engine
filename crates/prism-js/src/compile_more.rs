@@ -254,10 +254,11 @@ impl Compiler<'_> {
             name: n.clone(),
             loc: Loc::Slot(i as u16),
             kind: DeclKind::Var,
-            declared: true,
+            declared: Cell::new(true),
         });
         let bindings = bindings.collect();
-        self.c().blocks.push(Block { bindings, runtime: true, always_check: false, mark });
+        let block = Block { bindings, runtime: true, always_check: false, mark };
+        self.c().blocks.push(Rc::new(block));
     }
 
     /// A property's key in a register, and its name for functions.
@@ -552,10 +553,10 @@ impl Compiler<'_> {
         self.emit(Op::SuperCall, &[made as i64, class as i64, list as i64, new as i64]);
         self.store_var("%this", made, true)?;
         // Until the end of the constructor `super()` may still be to come.
-        for f in &mut self.fns {
-            for b in f.blocks.iter_mut().flat_map(|b| &mut b.bindings) {
+        for f in &self.fns {
+            for b in f.blocks.iter().flat_map(|b| &b.bindings.list) {
                 if b.name == "%this" {
-                    b.declared = false;
+                    b.declared.set(false);
                 }
             }
         }

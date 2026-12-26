@@ -781,9 +781,14 @@ pub(crate) fn function(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
 impl Engine {
     /// Makes a function from source text, seeing only global names.
     pub(crate) fn function_from(&mut self, params: &str, body: &str) -> Got {
+        self.made_from(params, body, false)
+    }
+
+    /// The same; `library` is for the engine's own.
+    pub(crate) fn made_from(&mut self, params: &str, body: &str, library: bool) -> Got {
         let first = self.funcs.len() as u32;
         let func = crate::parser::parse_function(params, body)
-            .and_then(|f| crate::compiler::compile_function(&mut self.heap, &f, first));
+            .and_then(|f| crate::compiler::compile_function(&mut self.heap, &f, first, library));
         let func = match func {
             Ok(f) => f,
             Err(e) => return Err(self.error(ErrKind::Syntax, &e.message)),

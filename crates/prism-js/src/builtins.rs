@@ -550,7 +550,7 @@ natives! {
             return Err(vm.error(ErrKind::Type, "Function.prototype.toString requires that 'this' be a Function"));
         };
         let class = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if func.class);
-        let own = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if func.id >= vm.library_end);
+        let own = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if !func.library);
         let name = vm.get_named(this, A_NAME)?;
         let name = if name.is_str() { vm.to_rust_string(name)? } else { String::new() };
         let text = match (own, class) {
@@ -697,7 +697,7 @@ pub(crate) fn load_source(vm: &mut Engine, name: &str, source: &str, given: Valu
     vm.fuel = u64::MAX;
     let trail = std::mem::replace(&mut vm.trail, crate::trail::Trail::new(crate::trail::TrailLevel::Off));
     let full = std::mem::replace(&mut vm.trail_full, false);
-    let made = vm.function_from(name, source).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[given]));
+    let made = vm.made_from(name, source, true).and_then(|f| vm.call_value(f, Value::UNDEFINED, &[given]));
     if let Err(e) = vm.finish(made) {
         panic!("the library failed: {e}");
     }

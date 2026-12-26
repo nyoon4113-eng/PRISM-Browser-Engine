@@ -16,7 +16,7 @@ impl Engine {
     /// that record Rainbow typing show their colors after a `;`.
     pub fn disassemble(&self) -> String {
         let mut out = String::new();
-        for f in &self.funcs[self.library_end as usize..] {
+        for f in self.funcs[self.library_end as usize..].iter().filter(|f| !f.library) {
             self.disassemble_func(f, &mut out);
         }
         out

@@ -111,7 +111,7 @@ fn cased(vm: &mut Engine, this: Value, upper: bool) -> Got {
     // Lone surrogates have no case: text is turned around them.
     let mut out = Vec::with_capacity(s.len());
     let mut part = String::new();
-    let mut flush = |part: &mut String, out: &mut Vec<u16>| {
+    let flush = |part: &mut String, out: &mut Vec<u16>| {
         let t = if upper { part.to_uppercase() } else { part.to_lowercase() };
         out.extend(t.encode_utf16());
         part.clear();

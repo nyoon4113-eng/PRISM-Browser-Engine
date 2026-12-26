@@ -199,7 +199,7 @@ impl Host for Said {
 }
 
 fn engine(said: Arc<Mutex<String>>) -> Engine {
-    let opts = Options { fuel: 50_000_000, memory_limit: 256 << 20, ..Options::default() };
+    let opts = Options { fuel: 50_000_000, memory_limit: 256 << 20, lazy: true, ..Options::default() };
     Engine::new(Box::new(Said(said)), opts)
 }
 

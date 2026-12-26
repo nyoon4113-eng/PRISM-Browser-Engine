@@ -27,6 +27,7 @@ image-webp = { version = "0.2", optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 
 [dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
 prism-text = { path = "../prism-text" }
 
 [[bench]]

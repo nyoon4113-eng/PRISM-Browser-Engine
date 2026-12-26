@@ -21,6 +21,7 @@ pub fn glow() -> ScriptMaker {
         let opts = Options {
             fuel: FUEL,
             memory_limit: MEMORY,
+            lazy: true,
             ..Options::default()
         };
         let mut js = Js::new(Box::new(Page(window.clone())), opts);

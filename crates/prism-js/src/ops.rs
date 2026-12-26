@@ -614,7 +614,7 @@ instructions! { vm, st, start;
         }
     }
     /// Make a closure from inner function `k`, closing over the current scope.
-    Closure(dst: reg, k: idx) Zero { reg!(vm, st, dst) = vm.closure(st.func.funcs[k].clone()); }
+    Closure(dst: reg, k: idx) Zero { reg!(vm, st, dst) = vm.closure(st.func.funcs[k].awake().clone()); }
     /// Throw `v`.
     Throw(v: reg) Zero { let v = reg!(vm, st, v); t!(vm, st, Err::<(), _>(Throw::Value(v))); }
     /// Throw a new error of type `kind` (see `ErrKind`) with message `msg`.

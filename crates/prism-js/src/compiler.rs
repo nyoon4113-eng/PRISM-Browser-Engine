@@ -102,9 +102,65 @@ pub struct Func {
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,
+    /// It is one of the engine's own, and not a script's.
+    pub library: bool,
+    /// It has no code yet: nobody called it.
+    pub asleep: Option<Box<Asleep>>,
 }
 
+/// A function that is compiled when it is first called. Most of a big
+/// page's functions never are.
+pub struct Asleep {
+    f: Rc<Function>,
+    /// The blocks around it, from the outermost in.
+    around: Vec<Rc<Block>>,
+    /// The nearest function around it that is no arrow function: what
+    /// `this` and `super` go by.
+    owner: Option<Owner>,
+    aliases: Rc<Aliases>,
+    /// What it is itself (see [`FnCtx`]).
+    fixed: bool,
+    fields: bool,
+    /// The function with its code, once it was called.
+    pub awake: std::cell::OnceCell<Rc<Func>>,
+}
+
+impl std::fmt::Debug for Asleep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "asleep")
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Owner {
+    derived: bool,
+    fixed: bool,
+    fields: bool,
+}
+
+/// Compiles a function that was put off.
+pub(crate) fn wake(heap: &mut Heap, func: &Func, first_id: u32) -> R<Rc<Func>> {
+    let a = func.asleep.as_ref().expect("asleep");
+    let mut c = Compiler::new(heap, first_id);
+    c.aliases = a.aliases.clone();
+    let mut around = FnCtx { blocks: a.around.clone(), ..FnCtx::default() };
+    // With no owner around it there is only the script.
+    let owner = a.owner.unwrap_or(Owner { derived: false, fixed: false, fields: false });
+    around.f.derived = owner.derived;
+    (around.fixed, around.fields) = (owner.fixed, owner.fields);
+    c.fns.push(around);
+    (c.library, c.next_fixed, c.next_fields) = (func.library, a.fixed, a.fields);
+    c.function(&a.f, Body::Stmts(&a.f.body), &func.name, false)
+}
+
+type Aliases = std::collections::HashMap<String, (String, Option<String>)>;
+
 impl Func {
+    /// The function with its code, if it was put off and called since.
+    pub(crate) fn awake(self: &Rc<Func>) -> &Rc<Func> {
+        self.asleep.as_ref().and_then(|a| a.awake.get()).unwrap_or(self)
+    }
+
     /// The source line of the instruction at byte `pc`.
     pub fn line_at(&self, pc: usize) -> u32 {
         let i = self.lines.partition_point(|&(at, _)| at as usize <= pc);
@@ -127,9 +183,16 @@ pub(crate) fn compile(heap: &mut Heap, script: &[Stmt], first_id: u32) -> R<Rc<F
 }
 
 /// Compiles one function, as `new Function` makes them.
-pub(crate) fn compile_function(heap: &mut Heap, f: &Function, first_id: u32) -> R<Rc<Func>> {
+pub(crate) fn compile_function(
+    heap: &mut Heap,
+    f: &Function,
+    first_id: u32,
+    library: bool,
+) -> R<Rc<Func>> {
     let name = f.name.clone().unwrap_or_default();
-    Compiler::new(heap, first_id).function(f, Body::Stmts(&f.body), &name, false)
+    let mut c = Compiler::new(heap, first_id);
+    c.library = library;
+    c.function(f, Body::Stmts(&f.body), &name, false)
 }
 
 /// Compiles a module to an async function. It takes `import.meta`, a
@@ -149,9 +212,11 @@ pub(crate) fn compile_module(heap: &mut Heap, m: Module, first_id: u32) -> R<Rc<
     let mut params = vec!["%meta".to_owned(), "%export".to_owned()];
     params.extend((0..m.from.len()).map(|n| format!("%m{n}")));
     let mut c = Compiler::new(heap, first_id);
+    let mut aliases = Aliases::default();
     for (local, n, there) in m.imports {
-        c.aliases.insert(local, (format!("%m{n}"), there));
+        aliases.insert(local, (format!("%m{n}"), there));
     }
+    c.aliases = Rc::new(aliases);
     let f = Function { params, body, line: 1, strict: true, kind: FnKind::Async, ..Function::default() };
     c.function(&f, Body::Stmts(&f.body), "module", false)
 }
@@ -488,22 +553,31 @@ fn declared(list: &[(Expr, Option<Expr>)]) -> Vec<String> {
 /// Lexical names that the block may read before their declaration runs,
 /// so their registers must start out "not set".
 fn read_early(ss: &[Stmt], names: &[(String, DeclKind)]) -> HashSet<String> {
-    let mut declared = HashSet::new();
     let mut early = HashSet::new();
+    let lexical = names.iter().filter(|(_, k)| *k != DeclKind::Var);
+    // Those not declared yet at the statement being looked at.
+    let mut open: HashSet<&str> = lexical.map(|(n, _)| n.as_str()).collect();
     for s in ss {
+        if open.is_empty() {
+            break;
+        }
         walk_stmt(s, 0, &mut |n, _| {
             if let Seen::Name(n) = n
-                && !declared.contains(n)
-                && names.iter().any(|(m, _)| m == n)
+                && open.contains(n)
+                && !early.contains(n)
             {
                 early.insert(n.to_string());
             }
         });
         if let S::Decl(_, list) = &s.kind {
-            declared.extend(self::declared(list));
+            for n in declared(list) {
+                open.remove(n.as_str());
+            }
         }
-        if let S::Class(c) = &s.kind {
-            declared.extend(c.name.clone());
+        if let S::Class(c) = &s.kind
+            && let Some(n) = &c.name
+        {
+            open.remove(n.as_str());
         }
     }
     early
@@ -525,11 +599,51 @@ struct Binding {
     name: String,
     loc: Loc,
     kind: DeclKind,
-    declared: bool,
+    declared: Cell<bool>,
+}
+
+/// The variables of a block. Many of them get an index by name: a bundled
+/// program can have thousands in one.
+#[derive(Default)]
+struct Bindings {
+    list: Vec<Binding>,
+    index: FxMap<String, u32>,
+}
+
+/// How many variables are still searched one by one.
+const FEW: usize = 8;
+
+impl Bindings {
+    fn push(&mut self, b: Binding) {
+        if self.list.len() == FEW {
+            let names = self.list.iter().zip(0..).map(|(b, i)| (b.name.clone(), i));
+            self.index = names.collect();
+        }
+        if self.list.len() >= FEW {
+            self.index.insert(b.name.clone(), self.list.len() as u32);
+        }
+        self.list.push(b);
+    }
+
+    /// Where the newest one called `name` is.
+    fn at(&self, name: &str) -> Option<usize> {
+        match self.list.len() > FEW {
+            true => self.index.get(name).map(|&i| i as usize),
+            false => self.list.iter().rposition(|b| b.name == name),
+        }
+    }
+}
+
+impl FromIterator<Binding> for Bindings {
+    fn from_iter<T: IntoIterator<Item = Binding>>(all: T) -> Bindings {
+        let mut out = Bindings::default();
+        all.into_iter().for_each(|b| out.push(b));
+        out
+    }
 }
 
 struct Block {
-    bindings: Vec<Binding>,
+    bindings: Bindings,
     /// True if this block has a scope object at run time.
     runtime: bool,
     /// Reads always check for "not set" (used in `switch`).
@@ -580,7 +694,7 @@ struct FnCtx {
     /// Feedback slots handed out so far.
     fb_len: usize,
     captured: HashSet<String>,
-    blocks: Vec<Block>,
+    blocks: Vec<Rc<Block>>,
     next_reg: u16,
     max_reg: u16,
     jumps: Vec<JumpCtx>,
@@ -605,7 +719,9 @@ struct Compiler<'h> {
     next_id: u32,
     /// Names a module imports: the variable that has the other module, and
     /// what the name is called there.
-    aliases: std::collections::HashMap<String, (String, Option<String>)>,
+    aliases: Rc<Aliases>,
+    /// It compiles the engine's own functions.
+    library: bool,
     /// What the next function compiled is (see [`FnCtx`]).
     next_fixed: bool,
     next_fields: bool,
@@ -622,6 +738,7 @@ impl<'h> Compiler<'h> {
             fns: Vec::new(),
             next_id,
             aliases: Default::default(),
+            library: false,
             next_fixed: false,
             next_fields: false,
         }
@@ -814,7 +931,7 @@ impl<'h> Compiler<'h> {
         let mut consts: Vec<f64> = Vec::new();
         let room = MAX_CONSTS.min(200usize.saturating_sub(f.params.len()));
         let mut seen = |n: Seen, d: u32| match n {
-            Seen::Name(n) if d > 0 => {
+            Seen::Name(n) if d > 0 && !captured.contains(n) => {
                 captured.insert(n.to_string());
             }
             // Number literals of this function (up to MAX_CONSTS) get
@@ -856,6 +973,7 @@ impl<'h> Compiler<'h> {
             line,
             params,
             arrow,
+            library: self.library,
             kind: f.kind,
             strict: f.strict,
             method: f.method || f.arrow || f.kind != FnKind::Plain,
@@ -880,10 +998,14 @@ impl<'h> Compiler<'h> {
         let mut vars = Vec::new();
         collect_vars(body, &mut vars);
         let lex = lexical(body);
+        let lexical_: HashSet<&str> = (lex.iter())
+            .filter(|(_, k)| *k != DeclKind::Var)
+            .map(|(n, _)| n.as_str())
+            .collect();
         let annex: Vec<String> = block_funcs(body)
             .into_iter()
             .filter(|n| {
-                !f.params.contains(n) && !lex.iter().any(|(m, k)| m == n && *k != DeclKind::Var)
+                !f.params.contains(n) && !lexical_.contains(n.as_str())
             })
             .collect();
         vars.extend(annex.iter().cloned());
@@ -898,9 +1020,10 @@ impl<'h> Compiler<'h> {
             let lex: Vec<_> = lex.into_iter().filter(|(_, k)| *k != DeclKind::Var).collect();
             self.enter_block(body, lex, Vec::new(), false)?;
         } else {
+            let known: HashSet<&str> = vars.iter().chain(&f.params).map(String::as_str).collect();
             if let Some((n, _)) = lex
                 .iter()
-                .find(|(n, k)| *k != DeclKind::Var && (vars.contains(n) || f.params.contains(n)))
+                .find(|(n, k)| *k != DeclKind::Var && known.contains(n.as_str()))
             {
                 return self.redeclared(body, n);
             }
@@ -926,7 +1049,8 @@ impl<'h> Compiler<'h> {
                 vars.push("%new".into());
             }
             let this = f.derived.then(|| ("%this".to_owned(), DeclKind::Let));
-            vars.retain(|v| !f.params.contains(v) && !lex.iter().any(|(n, _)| n == v));
+            let taken: HashSet<&str> = lex.iter().map(|(n, _)| n.as_str()).collect();
+            vars.retain(|v| !f.params.contains(v) && !taken.contains(v.as_str()));
             vars.sort();
             vars.dedup();
             let vars = vars.into_iter().map(|v| (v, DeclKind::Var));
@@ -985,7 +1109,7 @@ impl<'h> Compiler<'h> {
         self.emit(Op::Ret, &[r as i64]);
         let mut c = self.fns.pop().expect("function");
         c.f.regs = c.max_reg;
-        c.f.slots = (0..=c.fb_len).map(|_| Slot::default()).collect();
+        c.f.slots = (0..c.fb_len + usize::from(c.fb_len == NO_SLOT)).map(|_| Slot::default()).collect();
         c.f.globals = c.f.atoms.iter().map(|_| Cell::new(u32::MAX)).collect();
         c.f.code.extend([0; WINDOW]);
         crate::ops::check(&c.f);
@@ -1004,6 +1128,7 @@ impl<'h> Compiler<'h> {
         let mut seen = HashSet::new();
         let mut vars = Vec::new();
         collect_vars(stmts, &mut vars);
+        let vars: HashSet<String> = vars.into_iter().collect();
         for (n, k) in &names {
             if *k != DeclKind::Var && (!seen.insert(n.as_str()) || vars.contains(n)) {
                 return self.redeclared(stmts, n);
@@ -1011,7 +1136,7 @@ impl<'h> Compiler<'h> {
         }
         let early = read_early(stmts, &names);
         let mark = self.mark();
-        let mut block = Block { bindings: Vec::new(), runtime: false, always_check, mark };
+        let mut block = Block { bindings: Bindings::default(), runtime: false, always_check, mark };
         let mut slots = 0u16;
         let mut copies = Vec::new();
         let all = params
@@ -1038,7 +1163,7 @@ impl<'h> Compiler<'h> {
             {
                 self.emit(Op::LoadHole, &[r as i64]);
             }
-            block.bindings.push(Binding { name, loc, kind, declared: false });
+            block.bindings.push(Binding { name, loc, kind, declared: Cell::new(false) });
         }
         if slots > 0 {
             self.emit(Op::PushScope, &[slots as i64]);
@@ -1062,7 +1187,7 @@ impl<'h> Compiler<'h> {
             }
             self.release(m);
         }
-        self.c().blocks.push(block);
+        self.c().blocks.push(Rc::new(block));
         // Function declarations are ready before the block's first statement.
         for s in stmts {
             if let S::Func(f) = &s.kind {
@@ -1089,7 +1214,7 @@ impl<'h> Compiler<'h> {
     }
 
     /// Compiles an inner function and makes a closure for it.
-    fn closure(&mut self, f: &Function, hint: &str, is_expr: bool, dst: Option<u8>) -> R<u8> {
+    fn closure(&mut self, f: &Rc<Function>, hint: &str, is_expr: bool, dst: Option<u8>) -> R<u8> {
         let name = f.name.clone().unwrap_or_else(|| hint.to_string());
         // A named function expression can call itself by name: the name
         // lives in a small scope of its own around the closure.
@@ -1101,19 +1226,24 @@ impl<'h> Compiler<'h> {
         if self_scope {
             let mark = self.mark();
             self.emit(Op::PushScope, &[1]);
-            self.c().blocks.push(Block {
-                bindings: vec![Binding {
-                    name: name.clone(),
-                    loc: Loc::Slot(0),
-                    kind: DeclKind::Var,
-                    declared: true,
-                }],
+            let mut bindings = Bindings::default();
+            bindings.push(Binding {
+                name: name.clone(),
+                loc: Loc::Slot(0),
+                kind: DeclKind::Var,
+                declared: Cell::new(true),
+            });
+            self.c().blocks.push(Rc::new(Block {
+                bindings,
                 runtime: true,
                 always_check: false,
                 mark,
-            });
+            }));
         }
-        let func = self.function(f, Body::Stmts(&f.body), &name, false)?;
+        let func = match self.heap.lazy {
+            true => self.put_off(f, &name),
+            false => self.function(f, Body::Stmts(&f.body), &name, false)?,
+        };
         let c = self.c();
         let k = c.f.funcs.len();
         if k > u16::MAX as usize {
@@ -1131,6 +1261,42 @@ impl<'h> Compiler<'h> {
         Ok(d)
     }
 
+    /// A stand-in for a function, to be compiled if it is ever called.
+    fn put_off(&mut self, f: &Rc<Function>, name: &str) -> Rc<Func> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let around = self.fns.iter().flat_map(|f| f.blocks.iter().cloned()).collect();
+        let owner = self.fns.iter().rev().find(|f| !f.f.arrow);
+        let owner =
+            owner.map(|f| Owner { derived: f.f.derived, fixed: f.fixed, fields: f.fields });
+        let asleep = Asleep {
+            f: f.clone(),
+            around,
+            owner,
+            aliases: self.aliases.clone(),
+            fixed: std::mem::take(&mut self.next_fixed),
+            fields: std::mem::take(&mut self.next_fields),
+            awake: Default::default(),
+        };
+        Rc::new(Func {
+            id,
+            name: name.into(),
+            line: f.line,
+            params: f.params.len() as u8,
+            arrow: f.arrow,
+            library: self.library,
+            kind: f.kind,
+            strict: f.strict,
+            method: f.method || f.arrow || f.kind != FnKind::Plain,
+            class: f.class,
+            derived: f.derived,
+            length: f.length,
+            warm: Cell::new(WARM_UP),
+            asleep: Some(Box::new(asleep)),
+            ..Func::default()
+        })
+    }
+
     // ----- variables -----
 
     fn resolve(&mut self, name: &str) -> Var {
@@ -1143,7 +1309,8 @@ impl<'h> Compiler<'h> {
         let last = self.fns.len() - 1;
         for (fi, f) in self.fns.iter().enumerate().rev() {
             for b in f.blocks.iter().rev() {
-                if let Some(bd) = b.bindings.iter().rev().find(|bd| bd.name == name) {
+                if let Some(at) = b.bindings.at(name) {
+                    let bd = &b.bindings.list[at];
                     if skip > 0 {
                         skip -= 1;
                         if b.runtime {
@@ -1154,12 +1321,12 @@ impl<'h> Compiler<'h> {
                     let lexical = bd.kind != DeclKind::Var;
                     return match bd.loc {
                         Loc::Reg(r) => {
-                            Var::Reg(r, lexical && (!bd.declared || b.always_check), bd.kind)
+                            Var::Reg(r, lexical && (!bd.declared.get() || b.always_check), bd.kind)
                         }
                         Loc::Slot(i) => Var::Slot(
                             depth,
                             i,
-                            lexical && (fi != last || !bd.declared || b.always_check),
+                            lexical && (fi != last || !bd.declared.get() || b.always_check),
                             bd.kind,
                         ),
                     };
@@ -1174,9 +1341,9 @@ impl<'h> Compiler<'h> {
 
     /// Marks the newest binding called `name` as declared (its `let` ran).
     fn declare(&mut self, name: &str) {
-        for b in self.c().blocks.iter_mut().rev() {
-            if let Some(bd) = b.bindings.iter_mut().rev().find(|bd| bd.name == name) {
-                bd.declared = true;
+        for b in self.c().blocks.iter().rev() {
+            if let Some(at) = b.bindings.at(name) {
+                b.bindings.list[at].declared.set(true);
                 return;
             }
         }
