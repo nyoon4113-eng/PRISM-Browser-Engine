@@ -69,6 +69,9 @@ pub struct Far {
     pub times: u32,
 }
 
+/// In place of an object that holds a property: none of them does.
+pub(crate) const NOBODY: u32 = u32::MAX - 1;
+
 const NO_FAR: Far =
     Far { shape: NO_SHAPE, up: 0, mark: 0, holder: 0, off: 0, turns: 0, getter: false, times: 0 };
 
@@ -99,13 +102,14 @@ pub(crate) struct Stub {
     up: u32,
     mark: u32,
     turns: u32,
+    getter: bool,
 }
 
 const STUBS: usize = 2048;
 
 pub(crate) fn no_stubs() -> Box<[Stub]> {
     let (shape, key, holder) = (NO_SHAPE, 0, NOWHERE);
-    vec![Stub { shape, key, off: 0, holder, up: 0, mark: 0, turns: 0 }; STUBS].into()
+    vec![Stub { shape, key, off: 0, holder, up: 0, mark: 0, turns: 0, getter: false }; STUBS].into()
 }
 
 fn stub_place(shape: u32, up: u32, key: Atom) -> usize {
@@ -259,19 +263,24 @@ impl Engine {
     }
 
     /// The value of object `i`'s property `key`, if a lookup like it was done
-    /// before.
+    /// before, and whether it is a function that gives it.
     #[inline]
-    pub(crate) fn stub(&self, i: u32, key: Atom) -> Option<Value> {
+    pub(crate) fn stub(&self, i: u32, key: Atom) -> Option<(Value, bool)> {
         let at = self.heap.fast(i);
         let s = &self.stubs[stub_place(at.shape, at.up, key)];
         if s.shape != at.shape || s.key != key {
             return None;
         }
         if s.holder == NOWHERE {
-            return Some(self.heap.obj(i).slots[s.off as usize]);
+            return Some((self.heap.obj(i).slots[s.off as usize], false));
         }
-        let same = (s.up, s.mark, s.turns) == (at.up, at.mark, self.heap.turns);
-        same.then(|| self.heap.obj(s.holder).slots[s.off as usize])
+        if (s.up, s.mark, s.turns) != (at.up, at.mark, self.heap.turns) {
+            return None;
+        }
+        Some(match s.holder {
+            NOBODY => (Value::UNDEFINED, false),
+            h => (self.heap.obj(h).slots[s.off as usize], s.getter),
+        })
     }
 
     /// The same for an own property that can be written: where it is.
@@ -283,42 +292,45 @@ impl Engine {
     }
 
     /// Notes where object `i` has the property `key`, if others like it have
-    /// it there too. Not for one that a function gives.
+    /// it there too, or that none has it.
     pub(crate) fn note_stub(&mut self, i: u32, key: Atom) {
         let first = *self.heap.fast(i);
-        if first.shape == DICT_SHAPE {
+        if first.shape == DICT_SHAPE || self.heap.index_of(key).is_some() {
             return;
         }
-        let mut at = i;
+        let (mut at, mut holder, mut getter) = (i, NOWHERE, false);
         let mut way = Vec::new();
         let off = loop {
             let o = self.heap.obj(at);
             if let Some((off, flags)) = self.heap.find_with(o, key) {
-                let plain = flags & (ACCESSOR | WRITE) == WRITE;
-                if !plain {
+                getter = flags & ACCESSOR != 0;
+                if at == i && flags & (ACCESSOR | WRITE) != WRITE {
                     return;
+                }
+                if at != i {
+                    holder = at;
                 }
                 break off as u32;
             }
             let fast = *self.heap.fast(at);
-            if fast.mark == 0
-                || fast.up == NOWHERE
-                || way.len() > 16
-                || !matches!(self.own_prop(at, key), Ok(None))
-            {
+            if fast.mark == 0 || way.len() > 16 || !matches!(self.own_prop(at, key), Ok(None)) {
                 return;
+            }
+            if fast.up == NOWHERE {
+                if Value::obj(i) == self.global {
+                    return;
+                }
+                holder = NOBODY;
+                break 0;
             }
             at = fast.up;
             way.push(at);
         };
-        let (holder, up, mark) = match at == i {
-            true => (NOWHERE, 0, 0),
-            false => (at, first.up, first.mark),
-        };
+        let (up, mark) = (first.up, first.mark);
         way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
         let turns = self.heap.turns;
         let place = stub_place(first.shape, first.up, key);
-        self.stubs[place] = Stub { shape: first.shape, key, off, holder, up, mark, turns };
+        self.stubs[place] = Stub { shape: first.shape, key, off, holder, up, mark, turns, getter };
     }
 
     /// The property that `o` has from another object, if the instruction's
@@ -338,6 +350,9 @@ impl Engine {
         };
         if !same || far.turns != self.heap.turns {
             return None;
+        }
+        if far.holder == NOBODY {
+            return Some((Value::UNDEFINED, false));
         }
         Some((self.heap.obj(far.holder).slots[far.off as usize], far.getter))
     }
@@ -413,6 +428,7 @@ impl Engine {
             None => return,
         };
         let (mut at, mut way) = (first, Vec::new());
+        let o_is_global = o == self.global;
         loop {
             let fast = *self.heap.fast(at);
             if fast.mark == 0 && mark != STRING_MARK || way.len() > 16 {
@@ -440,8 +456,19 @@ impl Engine {
                 return f.slots[slot].far.set(far);
             }
             // One that its kind gives it, and others not.
-            if fast.up == NOWHERE || !matches!(self.own_prop(at, key), Ok(None)) {
+            if !matches!(self.own_prop(at, key), Ok(None)) {
                 return;
+            }
+            if fast.up == NOWHERE {
+                // Nobody has it. (The page's elements are the window's too.)
+                if o_is_global || way.is_empty() {
+                    return;
+                }
+                way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
+                let (turns, times) = (self.heap.turns, was.times + 1);
+                let (holder, off, getter) = (NOBODY, 0, false);
+                let far = Far { shape, up, mark, holder, off, turns, getter, times };
+                return f.slots[slot].far.set(far);
             }
             at = fast.up;
         }

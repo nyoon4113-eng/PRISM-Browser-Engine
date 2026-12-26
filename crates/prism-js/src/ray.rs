@@ -2107,9 +2107,14 @@ impl Asm {
             self.mem(7, 3, L::TURNS as i64);
             self.u32(far.turns);
             miss.push(self.forward(Some(0x85)));
-            self.load(1, 3, L::FAST_PTR as i64);
-            self.load(1, 1, i64::from(far.holder) * L::FAST_SIZE as i64 + L::FAST_SLOTS as i64);
-            self.load(0, 1, 8 * i64::from(far.off));
+            if far.holder == crate::feedback::NOBODY {
+                self.imm64(0, Value::UNDEFINED.0);
+            } else {
+                self.load(1, 3, L::FAST_PTR as i64);
+                let holder = i64::from(far.holder) * L::FAST_SIZE as i64;
+                self.load(1, 1, holder + L::FAST_SLOTS as i64);
+                self.load(0, 1, 8 * i64::from(far.off));
+            }
             self.store(7, 8 * dst, 0);
         } else {
             self.ic_dynamic(ic, get, set, &mut miss);
@@ -2514,23 +2519,24 @@ extern "sysv64" fn get_prop(
     let (vm, f) = unsafe { (&mut *vm, &*f) };
     let (dst, obj, slot) = ((x & 0xFF) as usize, (x >> 8) as usize, slot as usize);
     let o = unsafe { *regs.add(obj) };
-    let v = match vm.prop_site(f, slot, o) {
-        Some((i, off)) => vm.heap.obj(i).slots[off],
-        None => match vm.far(f, slot, o) {
-            Some((v, false)) => v,
-            Some((getter, true)) => match vm.run_getter(getter, o) {
-                Ok(v) => v,
-                Err(e) => return vm.ray_throw(e, next as usize),
-            },
-            // The name is the third operand, of two bytes.
-            None => {
-                let at = next as usize - 4;
-                let name = u16::from_le_bytes([f.code[at], f.code[at + 1]]) as usize;
-                match o.as_obj().and_then(|i| vm.stub(i, f.atoms[name])) {
-                    Some(v) => v,
-                    None => return 1,
-                }
+    let found = match vm.prop_site(f, slot, o) {
+        Some((i, off)) => (vm.heap.obj(i).slots[off], false),
+        // The name is the third operand, of two bytes.
+        None => {
+            let at = next as usize - 4;
+            let name = u16::from_le_bytes([f.code[at], f.code[at + 1]]) as usize;
+            let stub = || vm.stub(o.as_obj()?, f.atoms[name]);
+            match vm.far(f, slot, o).or_else(stub) {
+                Some(found) => found,
+                None => return 1,
             }
+        }
+    };
+    let v = match found {
+        (v, false) => v,
+        (getter, true) => match vm.run_getter(getter, o) {
+            Ok(v) => v,
+            Err(e) => return vm.ray_throw(e, next as usize),
         },
     };
     unsafe { *regs.add(dst) = v };

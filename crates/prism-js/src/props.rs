@@ -696,8 +696,10 @@ impl Engine {
             }
             Err(a) => {
                 let Some(i) = v.as_obj() else { return self.get_named(v, a) };
-                if let Some(v) = self.stub(i, a) {
-                    return Ok(v);
+                match self.stub(i, a) {
+                    Some((v, false)) => return Ok(v),
+                    Some((getter, true)) => return self.run_getter(getter, v),
+                    None => {}
                 }
                 let got = self.get_named(v, a)?;
                 self.note_stub(i, a);

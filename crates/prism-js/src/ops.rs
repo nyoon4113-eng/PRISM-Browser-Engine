@@ -595,7 +595,7 @@ instructions! { vm, st, start;
             None if st.func.atoms[name] == crate::heap::A_LENGTH && vm.array_length(o).is_some() => {
                 vm.array_length(o).expect("an array")
             }
-            None if let Some(v) = o.as_obj().and_then(|i| vm.stub(i, st.func.atoms[name])) => v,
+            None if let Some((v, false)) = o.as_obj().and_then(|i| vm.stub(i, st.func.atoms[name])) => v,
             None => match vm.far(&st.func, f, o) {
                 Some((v, false)) => v,
                 Some((getter, true)) => t!(vm, st, vm.run_getter(getter, o)),
