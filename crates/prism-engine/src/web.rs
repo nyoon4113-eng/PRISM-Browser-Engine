@@ -2,13 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What a page's scripts fetch: requests go out on threads of their own,
-//! and their answers wait here for the page's next turn.
+//! What a page's scripts fetch, and what stays open for them: requests,
+//! sockets and workers have threads of their own, and what comes from them
+//! waits here for the page's next turn.
 
-use prism_net::{Ask, Cookies, Fetcher, Reply, Url, resolve, text};
-use std::collections::VecDeque;
+#[cfg(feature = "js")]
+use crate::worker;
+use prism_layout::Shaper;
+use prism_net::{Ask, Cookies, Fetcher, Reply, Socket, Url, Word, resolve, text};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Requests of one page under way at once.
 const LANES: usize = 16;
@@ -38,26 +43,105 @@ struct Line {
     over: bool,
 }
 
+/// What comes for a page's scripts.
+pub(crate) enum News {
+    Answer(Arrival),
+    /// Something from a socket or worker (`what`) with this number.
+    Heard {
+        what: &'static str,
+        id: u32,
+        text: String,
+        body: Vec<u8>,
+    },
+    /// What a worker drew for the canvas `node`.
+    Frame(u32, prism_image::Picture),
+    /// A line for the console.
+    Print(String),
+    /// The worker that reads this is to end.
+    Over,
+}
+
+/// Called from any thread when there is something for a page's next turn.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Where news for one page or worker go.
+#[derive(Clone)]
+pub(crate) struct Post {
+    tx: Sender<News>,
+    waker: Option<Waker>,
+}
+
+impl Post {
+    /// False if nobody is there to read it.
+    pub fn send(&self, news: News) -> bool {
+        let there = self.tx.send(news).is_ok();
+        if let Some(wake) = self.waker.as_ref().filter(|_| there) {
+            wake();
+        }
+        there
+    }
+}
+
+/// Who asks: whose cookies and databases, and where its links start from.
+pub(crate) struct From<'a> {
+    pub url: &'a Url,
+    pub base: &'a Url,
+}
+
+/// What [`Web::work`] knows.
+pub(crate) const WORK: [&str; 6] = ["db", "socket", "say", "worker", "post", "dismiss"];
+
+/// Workers of one page at once.
+const CREW: usize = 16;
+
 /// The network as one page has it.
 pub(crate) struct Web {
     pub net: Fetcher,
     line: Arc<Mutex<Line>>,
-    tx: Sender<Arrival>,
-    rx: Receiver<Arrival>,
+    post: Post,
+    rx: Receiver<News>,
     /// How many answers are still to come.
     pub waiting: usize,
+    /// More came than was read in the last turn.
+    pub more: bool,
+    sockets: HashMap<u32, Socket>,
+    crew: HashMap<u32, Post>,
+    /// For the text its workers draw.
+    shaper: Arc<dyn Shaper>,
+    /// The transactions that are not over, with the site they are of.
+    open: HashSet<(String, u32)>,
 }
 
 impl Web {
-    pub fn new(net: Fetcher) -> Web {
+    pub fn new(net: Fetcher, waker: Option<Waker>, shaper: Arc<dyn Shaper>) -> Web {
         let (tx, rx) = channel();
         Web {
             net,
             line: Arc::default(),
-            tx,
+            post: Post { tx, waker },
             rx,
             waiting: 0,
+            more: false,
+            sockets: HashMap::new(),
+            crew: HashMap::new(),
+            shaper,
+            open: HashSet::new(),
         }
+    }
+
+    pub fn post(&self) -> Post {
+        self.post.clone()
+    }
+
+    /// Whether something may come still.
+    pub fn is_live(&self) -> bool {
+        self.waiting > 0 || !self.sockets.is_empty() || !self.crew.is_empty()
+    }
+
+    /// Whether the page has to look for news by itself, as nobody tells it
+    /// when some come.
+    pub fn is_watched(&self) -> bool {
+        self.post.waker.is_none() && self.is_live()
     }
 
     /// Sends a request on its way.
@@ -70,7 +154,7 @@ impl Web {
             return;
         }
         line.lanes += 1;
-        let (net, tx, shared) = (self.net.clone(), self.tx.clone(), self.line.clone());
+        let (net, post, shared) = (self.net.clone(), self.post(), self.line.clone());
         let lane = move || {
             loop {
                 let next = {
@@ -82,7 +166,7 @@ impl Web {
                     next
                 };
                 let Some(wanted) = next else { return };
-                if tx.send(fetch(&net, wanted)).is_err() {
+                if !post.send(News::Answer(fetch(&net, wanted))) {
                     return;
                 }
             }
@@ -102,18 +186,209 @@ impl Web {
         (about, body)
     }
 
-    /// The next answer that has come.
-    pub fn arrived(&mut self) -> Option<Arrival> {
-        let got = self.rx.try_recv().ok()?;
-        self.waiting = self.waiting.saturating_sub(1);
+    /// The next of what has come, waiting for it as long as `wait`.
+    pub fn news(&mut self, wait: Option<Duration>) -> Option<News> {
+        let got = match wait {
+            None => self.rx.try_recv().ok()?,
+            Some(wait) => self.rx.recv_timeout(wait).ok()?,
+        };
+        match &got {
+            News::Answer(_) => self.waiting = self.waiting.saturating_sub(1),
+            News::Heard { what, id, text, .. } => match *what {
+                "socket" if text.starts_with("closed") => {
+                    self.sockets.remove(id);
+                }
+                "worker" if text == "over" => {
+                    self.crew.remove(id);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         Some(got)
     }
+
+    /// Does what `lib/page/connect.js` and `data.js` ask by name.
+    pub fn work(
+        &mut self,
+        from: &From,
+        what: &str,
+        text: &str,
+        body: Vec<u8>,
+    ) -> Option<(String, Vec<u8>)> {
+        let done = || Some(Default::default());
+        let mut lines = text.split('\n');
+        let mut words = text.split(' ');
+        let mut id = || words.next()?.parse::<u32>().ok();
+        match what {
+            "db" => self.base(from.url, text, &body),
+            "socket" => {
+                let id = lines.next()?.parse().ok()?;
+                let url = Url::parse(lines.next()?).ok()?;
+                let protocols: Vec<String> = lines.map(str::to_owned).collect();
+                let post = self.post();
+                let hear = move |word| {
+                    let (text, body) = match word {
+                        Word::Open(protocol) => ("open".into(), protocol.into_bytes()),
+                        Word::Text(s) => ("text".into(), s.into_bytes()),
+                        Word::Bytes(b) => ("bytes".into(), b),
+                        Word::Closed(code, why, clean) => (
+                            format!("closed {code} {}", u8::from(clean)),
+                            why.into_bytes(),
+                        ),
+                    };
+                    let what = "socket";
+                    post.send(News::Heard {
+                        what,
+                        id,
+                        text,
+                        body,
+                    });
+                };
+                let socket = self.net.socket(from.url, &url, &protocols, hear);
+                self.sockets.insert(id, socket);
+                done()
+            }
+            "say" => {
+                let socket = self.sockets.get(&id()?)?;
+                let words_ = String::from_utf8_lossy(&body);
+                match words.next()? {
+                    "text" => socket.text(words_.into()),
+                    "bytes" => socket.bytes(body),
+                    _ => socket.close(words.next()?.parse().ok()?, &words_),
+                }
+                done()
+            }
+            #[cfg(feature = "js")]
+            "worker" => {
+                let id = lines.next()?.parse().ok()?;
+                let (url, kind) = (lines.next()?.to_owned(), lines.next()?);
+                if self.crew.len() >= CREW {
+                    return None;
+                }
+                let post = worker::start(worker::Job {
+                    id,
+                    module: kind == "module",
+                    name: lines.next().unwrap_or("").into(),
+                    source: String::from_utf8_lossy(&body).into(),
+                    site: from.url.clone(),
+                    base: Url::parse(&url).ok().filter(|u| u.has_host()),
+                    from: from.base.clone(),
+                    url,
+                    net: self.net.clone(),
+                    shaper: self.shaper.clone(),
+                    post: self.post(),
+                })?;
+                self.crew.insert(id, post);
+                done()
+            }
+            "post" => {
+                let (id, port) = text.split_once(' ')?;
+                self.crew.get(&id.parse().ok()?)?.send(News::Heard {
+                    what: "parent",
+                    id: 0,
+                    text: port.into(),
+                    body,
+                });
+                done()
+            }
+            "dismiss" => {
+                self.crew.remove(&id()?)?.send(News::Over);
+                done()
+            }
+            _ => None,
+        }
+    }
+
+    /// The databases of the page's site.
+    fn base(&mut self, url: &Url, text: &str, body: &[u8]) -> Option<(String, Vec<u8>)> {
+        let site = match url.scheme() {
+            "file" => "file:".to_owned(),
+            _ if url.origin().is_tuple() => url.origin().ascii_serialization(),
+            _ => return None,
+        };
+        let mut lines = text.split('\n');
+        let (what, table, args) = (lines.next()?, lines.next()?, lines.next()?);
+        let mut args = args.split(' ').map(|n| n.parse::<u32>().unwrap_or(0));
+        let first = args.next().unwrap_or(0);
+        let parts = unframed(body)?;
+        let base = self.net.base(&site);
+        let mut base = base.lock().unwrap_or_else(|e| e.into_inner());
+        let done = || Some(Default::default());
+        match (what, &parts[..]) {
+            ("there", _) => done(),
+            ("begin", _) => {
+                let scope = table.split(' ').map(str::to_owned).collect();
+                let id = base.begin(scope, first == 1)?;
+                self.open.insert((site, id));
+                Some((id.to_string(), Vec::new()))
+            }
+            ("end", _) => {
+                let keep = args.next() == Some(1);
+                if self.open.remove(&(site, first)) {
+                    base.end(first, keep);
+                }
+                done()
+            }
+            ("put", &[key, value]) => base.put(first, table, key, value).then(Default::default),
+            ("get", &[key]) => match base.get(table, key) {
+                Some(value) => Some(("1".into(), value.into())),
+                None => done(),
+            },
+            ("rows", &[from, to]) => {
+                let most = args
+                    .next()
+                    .filter(|&n| n != 0)
+                    .map_or(usize::MAX, |n| n as usize);
+                let mut out = Vec::new();
+                for (key, value) in base.rows(table, [from, to], first == 1, most) {
+                    for part in [key, value] {
+                        out.extend((part.len() as u32).to_le_bytes());
+                        out.extend(part);
+                    }
+                }
+                Some((String::new(), out))
+            }
+            ("count", &[from, to]) => Some((base.count(table, [from, to]).to_string(), Vec::new())),
+            ("remove", &[from, to]) => {
+                base.remove(first, table, [from, to]);
+                done()
+            }
+            ("drop", _) => {
+                base.drop_tables(first, table);
+                done()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The parts of what `framed` in `lib/page/data.js` put in one piece: each
+/// after its length.
+fn unframed(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut parts = Vec::new();
+    while !bytes.is_empty() {
+        let (size, rest) = bytes.split_first_chunk::<4>()?;
+        let (part, rest) = rest.split_at_checked(u32::from_le_bytes(*size) as usize)?;
+        parts.push(part);
+        bytes = rest;
+    }
+    Some(parts)
 }
 
 impl Drop for Web {
     fn drop(&mut self) {
         if let Ok(mut line) = self.line.lock() {
             line.over = true;
+        }
+        for post in self.crew.values() {
+            post.send(News::Over);
+        }
+        for (site, id) in self.open.drain() {
+            let base = self.net.base(&site);
+            base.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .end(id, false);
         }
     }
 }

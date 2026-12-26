@@ -158,3 +158,150 @@ fn bytes_are_packed_and_unpacked() {
         ]
     );
 }
+
+#[test]
+fn scripts_draw() {
+    let page = "<canvas id=c width=8 height=4></canvas><script>
+        const at = (x, y) => [...c.getContext('2d').getImageData(x, y, 1, 1).data].join();
+        const g = c.getContext('2d');
+        g.fillStyle = 'red'; g.fillRect(0, 0, 4, 4);
+        g.globalAlpha = 0.5; g.fillStyle = '#00f'; g.fillRect(2, 0, 4, 4);
+        console.log(at(0, 0), at(3, 0), at(5, 0), at(7, 0));
+        const p = new Path2D('M0 0H4V4H0Z');
+        console.log(g.isPointInPath(p, 1, 1), g.isPointInPath(p, 5, 1), g.measureText('ab').width > 0);
+        const other = new OffscreenCanvas(2, 2), o = other.getContext('2d');
+        o.fillStyle = 'lime'; o.fillRect(0, 0, 2, 2);
+        g.globalAlpha = 1; g.setTransform(2, 0, 0, 2, 0, 0); g.drawImage(other, 0, 0);
+        console.log(at(3, 3), c.toDataURL().slice(0, 22));
+        c.width = 8; console.log(at(0, 0));
+    </script>";
+    assert_eq!(
+        run(page, 4),
+        [
+            "255,0,0,255 127,0,128,255 0,0,255,128 0,0,0,0",
+            "true false true",
+            "0,255,0,255 data:image/png;base64,",
+            "0,0,0,0"
+        ]
+    );
+}
+
+#[test]
+fn workers_answer() {
+    let page = "<canvas id=c width=8 height=4></canvas><script>(async () => {
+        const code = `onmessage = async ({ data }) => {
+            if (data.canvas) {
+                const g = data.canvas.getContext('2d'); g.fillRect(0, 0, 8, 4);
+                return postMessage(data.canvas.transferToImageBitmap ? 'drew' : 'no');
+            }
+            if (data.port) return data.port.postMessage(typeof document + ' ' + self.name);
+            if (data.bytes) { data.bytes[0]++; return postMessage(data.bytes, [data.bytes.buffer]); }
+            if (data === 'fail') throw new Error('oh');
+            data.set.add(3); postMessage(data);
+        }`;
+        const w = new Worker(URL.createObjectURL(new Blob([code])), { name: 'ann' });
+        const next = (on, kind) => new Promise((r) => on.addEventListener(kind, r, { once: true }));
+        const ask = async (m, t) => { w.postMessage(m, t); return (await next(w, 'message')).data; };
+        const o = { set: new Set([1]), when: new Date(7) }; o.me = o;
+        const got = await ask(o);
+        console.log(got.me === got, [...got.set], got.when.getTime(), o.set.size);
+        const bytes = new Uint8Array([1, 2]);
+        console.log([...await ask({ bytes }, [bytes.buffer])], bytes.length);
+        const { port1, port2 } = new MessageChannel(); port1.start();
+        w.postMessage({ port: port2 }, [port2]);
+        console.log((await next(port1, 'message')).data);
+        const canvas = c.transferControlToOffscreen();
+        console.log(await ask({ canvas }, [canvas]));
+        w.onerror = (e) => { e.preventDefault(); console.log(e.message); };
+        w.postMessage('fail'); await next(w, 'error');
+        try { w.postMessage(() => 1); } catch (e) { console.log(e.name); }
+        w.terminate();
+    })()</script>";
+    assert_eq!(
+        run(page, 6),
+        [
+            "true [ 1, 3 ] 7 1",
+            "[ 2, 2 ] 0",
+            "undefined ann",
+            "drew",
+            "Uncaught Error: oh",
+            "DataCloneError"
+        ]
+    );
+}
+
+#[test]
+fn sockets_stay_open() {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = server.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        let (stream, _) = server.accept().expect("a caller");
+        let mut line = tungstenite::accept(stream).expect("a socket");
+        while let Ok(m) = line.read() {
+            if m.is_text() || m.is_binary() {
+                line.send(m).expect("still there");
+            }
+        }
+    });
+    let page = format!(
+        "<script>
+        const s = new WebSocket('ws://127.0.0.1:{port}/'); s.binaryType = 'arraybuffer';
+        try {{ s.send('early'); }} catch (e) {{ console.log(e.name); }}
+        s.onopen = () => {{ s.send('hé'); s.send(new Uint8Array([1, 2])); }};
+        s.onmessage = ({{ data }}) => {{
+            if (typeof data === 'string') return console.log(data);
+            console.log(data.byteLength); s.close(3001, 'enough');
+        }};
+        s.onclose = (e) => console.log(e.code, e.reason, e.wasClean, s.readyState);
+        </script>"
+    );
+    let out = run(page.leak(), 4);
+    assert_eq!(out, ["InvalidStateError", "hé", "2", "3001 enough true 3"]);
+}
+
+#[test]
+fn databases_keep_and_take_back() {
+    let page = "<script>(async () => {
+        const done = (r) => new Promise((y, n) => {
+            r.onsuccess = () => y(r.result); r.onerror = (e) => { e.preventDefault(); n(r.error); };
+        });
+        const ended = (t) => new Promise((y) => { t.oncomplete = () => y('kept'); t.onabort = () => y('gone'); });
+        const open = indexedDB.open('d', 2);
+        open.onupgradeneeded = (e) => {
+            console.log(e.oldVersion, e.newVersion);
+            open.result.createObjectStore('s', { keyPath: 'id', autoIncrement: true })
+                .createIndex('name', 'name', { unique: true });
+        };
+        const db = await done(open);
+        const at = (mode) => db.transaction('s', mode).objectStore('s');
+        let s = at('readwrite'); s.add({ name: 'b' }); s.add({ name: 'a', more: new Map([[1, 2]]) });
+        console.log(await ended(s.transaction));
+        console.log((await done(at().index('name').getAll())).map((r) => r.id + r.name));
+        s = at('readwrite');
+        console.log(await done(s.add({ name: 'a' })).catch((e) => e.name));
+        s.delete(1); s.transaction.abort();
+        console.log(await ended(s.transaction), await done(at().count()));
+        const keys = []; at().openCursor(IDBKeyRange.lowerBound(1), 'prev').onsuccess = ({ target }) => {
+            const c = target.result; if (c) { keys.push(c.key); c.continue(); } else console.log(keys);
+        };
+    })()</script>";
+    assert_eq!(
+        run(page, 6),
+        [
+            "0 2",
+            "kept",
+            "[ '2a', '1b' ]",
+            "ConstraintError",
+            "gone 2",
+            "[ 2, 1 ]"
+        ]
+    );
+}
+
+#[test]
+fn elements_are_known_by_their_ids() {
+    let page = "<p id=one>1</p><p id=two>2</p><script>
+        var two = 5; console.log(one.textContent, window.one === one, two, typeof three);
+    </script>";
+    assert_eq!(run(page, 1), ["1 true 5 undefined"]);
+}

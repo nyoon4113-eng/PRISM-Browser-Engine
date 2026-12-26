@@ -6,8 +6,8 @@
 
 use crate::fonts::{Face, FontDb};
 use prism_core::{Fx, Map};
-use prism_layout::{Break, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
-use rustybuzz::{BufferFlags, Direction, UnicodeBuffer};
+use prism_layout::{Break, Edge, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
+use rustybuzz::{BufferFlags, Direction, UnicodeBuffer, ttf_parser};
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -141,6 +141,43 @@ impl Shaper for TextShaper {
             .iter()
             .find_map(|&f| self.face_metrics(f, font.size))
             .unwrap_or_else(|| Fixed.metrics(font))
+    }
+
+    fn outline(&self, face: u32, glyph: u32, to: &mut dyn FnMut(Edge)) -> bool {
+        struct Out<'a>(f32, &'a mut dyn FnMut(Edge));
+        impl Out<'_> {
+            fn give<const N: usize>(&mut self, all: [f32; N], edge: impl Fn([f32; N]) -> Edge) {
+                let mut all = all.map(|n| n * self.0);
+                all.iter_mut().skip(1).step_by(2).for_each(|y| *y = -*y);
+                (self.1)(edge(all));
+            }
+        }
+        impl ttf_parser::OutlineBuilder for Out<'_> {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.give([x, y], Edge::Move);
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.give([x, y], Edge::Line);
+            }
+            fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+                self.give([a, b, x, y], |[a, b, x, y]| Edge::Quad([a, b], [x, y]));
+            }
+            fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+                self.give([a, b, c, d, x, y], |[a, b, c, d, x, y]| {
+                    Edge::Cubic([a, b], [c, d], [x, y])
+                });
+            }
+            fn close(&mut self) {
+                (self.1)(Edge::Close);
+            }
+        }
+        let (Some(face), Ok(glyph)) = (self.fonts.face(face), u16::try_from(glyph)) else {
+            return false;
+        };
+        let font: &ttf_parser::Face = &face.hb;
+        let mut out = Out(face.scale, to);
+        font.outline_glyph(ttf_parser::GlyphId(glyph), &mut out)
+            .is_some()
     }
 
     fn face_metrics(&self, face: u32, size: f32) -> Option<Metrics> {

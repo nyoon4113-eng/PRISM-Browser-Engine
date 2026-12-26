@@ -84,6 +84,14 @@ pub trait Host {
     fn send_now(&mut self, _about: &str, _body: Vec<u8>) -> (String, Vec<u8>) {
         Default::default()
     }
+    /// Does something with bytes for a script, by name: draws a picture on
+    /// a canvas, looks in a database, starts a worker. Nothing if it cannot.
+    fn work(&mut self, _what: &str, _text: &str, _body: Vec<u8>) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    /// Makes the calls in `ops` on the canvas `id`; `texts` are those the
+    /// calls name by number.
+    fn draw(&mut self, _id: u32, _ops: &[f64], _texts: &[String]) {}
 }
 
 /// The node number of the document itself.

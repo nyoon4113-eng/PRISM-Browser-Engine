@@ -269,6 +269,7 @@ pub(crate) fn more(doc: &mut Doc, what: &str, n: u32, text: &str) -> Option<Answ
                 .find(|&n| element(&doc.dom, n))
                 .map(is)
         }
+        "color" | "font" | "measure" => doc.canvases.say(what, text).map(Answer::Text),
         "reload" => want(Want::Reload),
         "back" => want(Want::Back(text.parse().ok()?)),
         "alert" => want(Want::Say(text.into())),
@@ -334,44 +335,70 @@ fn set_part(url: &mut prism_net::Url, part: &str, value: &str) -> Option<()> {
     Some(())
 }
 
+/// The questions about the web whose answers are alike in a page and in a
+/// worker. The outer `None` is for one that is not among them.
+#[cfg(all(feature = "js", feature = "net"))]
+pub(crate) fn known(
+    net: Option<&prism_net::Fetcher>,
+    here: &str,
+    base: Option<&prism_net::Url>,
+    what: &str,
+    text: &str,
+) -> Option<Option<String>> {
+    use prism_net::Url;
+    Some(match what {
+        "url" => text.split_once('\n').and_then(|(base, link)| {
+            let url = match base {
+                "" => Url::parse(link.trim()),
+                base => Url::parse(base).and_then(|b| b.join(link.trim())),
+            };
+            Some(parts(&url.ok()?))
+        }),
+        "urlset" => {
+            let changed = || {
+                let mut lines = text.splitn(3, '\n');
+                let mut url = Url::parse(lines.next()?).ok()?;
+                set_part(&mut url, lines.next()?, lines.next()?)?;
+                Some(parts(&url))
+            };
+            changed()
+        }
+        "address" => Some(here.into()),
+        "base" => Some(base.map_or("about:blank", |u| u.as_str()).into()),
+        "agent" => net.map(|n| n.agent_name().to_owned()),
+        "random" => text.parse::<usize>().ok().map(|n| {
+            let mut bytes = vec![0; n.min(1 << 16)];
+            prism_net::random(&mut bytes);
+            hex(&bytes)
+        }),
+        "digest" => text
+            .split_once('\n')
+            .and_then(|(name, data)| prism_net::digest(name, &unhex(data)?).map(|d| hex(&d))),
+        "pack" | "unpack" => text.split_once('\n').and_then(|(how, data)| {
+            prism_net::squeeze(how, what == "pack", &unhex(data)?).map(|d| hex(&d))
+        }),
+        _ => return None,
+    })
+}
+
 /// The questions that have to do with the web.
 #[cfg(all(feature = "js", feature = "net"))]
 fn web(doc: &mut Doc, what: &str, node: NodeId, text: &str) -> Option<String> {
     use prism_net::Url;
     let net = doc.web.as_ref().map(|w| &w.net);
     let here = doc.url.as_ref();
+    let address = here.map_or("about:blank", |u| u.as_str());
+    if let Some(known) = known(net, address, doc.base.as_ref(), what, text) {
+        return known;
+    }
     let site = here.map(|u| u.origin().ascii_serialization());
     let wants = &mut doc.around.wants;
     match what {
-        "url" => {
-            let (base, link) = text.split_once('\n')?;
-            let url = match base {
-                "" => Url::parse(link.trim()),
-                base => Url::parse(base).and_then(|b| b.join(link.trim())),
-            };
-            return Some(parts(&url.ok()?));
-        }
-        "urlset" => {
-            let mut lines = text.splitn(3, '\n');
-            let mut url = Url::parse(lines.next()?).ok()?;
-            set_part(&mut url, lines.next()?, lines.next()?)?;
-            return Some(parts(&url));
-        }
-        "address" => return Some(here.map_or("about:blank", |u| u.as_str()).into()),
-        "base" => {
-            return Some(
-                doc.base
-                    .as_ref()
-                    .map_or("about:blank", |u| u.as_str())
-                    .into(),
-            );
-        }
         // Another site does not learn what was read before it.
         "referrer" => {
             let from = doc.around.from.as_ref()?;
             return (from.origin() == here?.origin()).then(|| from.to_string());
         }
-        "agent" => return net.map(|n| n.agent_name().to_owned()),
         "cookie" => return Some(net?.cookies(here?)),
         "setcookie" => net?.set_cookie(text, here?),
         "storage" => {
@@ -390,19 +417,6 @@ fn web(doc: &mut Doc, what: &str, node: NodeId, text: &str) -> Option<String> {
                     doc.around.session.insert(site, all.into());
                 }
             }
-        }
-        "random" => {
-            let mut bytes = vec![0; text.parse::<usize>().ok()?.min(1 << 16)];
-            prism_net::random(&mut bytes);
-            return Some(hex(&bytes));
-        }
-        "digest" => {
-            let (name, data) = text.split_once('\n')?;
-            return prism_net::digest(name, &unhex(data)?).map(|d| hex(&d));
-        }
-        "pack" | "unpack" => {
-            let (how, data) = text.split_once('\n')?;
-            return prism_net::squeeze(how, what == "pack", &unhex(data)?).map(|d| hex(&d));
         }
         "sheet" => {
             let (from, css) = text.split_once('\n')?;

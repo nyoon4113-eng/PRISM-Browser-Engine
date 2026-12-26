@@ -1589,11 +1589,13 @@ impl Engine {
         match self.find_prop(g, name)? {
             Some(p) if p.flags & ACCESSOR != 0 => self.get_from(g, name, self.global),
             Some(p) => Ok(p.value),
-            None if must_exist => {
-                let n = self.heap.atom_text(name);
-                Err(self.error(ErrKind::Reference, &format!("{n} is not defined")))
-            }
-            None => Ok(Value::UNDEFINED),
+            None => match self.by_id(name) {
+                Value::UNDEFINED if must_exist => {
+                    let n = self.heap.atom_text(name);
+                    Err(self.error(ErrKind::Reference, &format!("{n} is not defined")))
+                }
+                v => Ok(v),
+            },
         }
     }
 

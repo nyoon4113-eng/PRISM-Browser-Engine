@@ -578,7 +578,8 @@ intl("Locale", (o, l) => ({ r: {} }), { get language() { return this[own].l.spli
 
 /* ---------- typed arrays ---------- */
 const buffers = ArrayBuffer.prototype;
-def(buffers, { get byteLength() { return N.bufferSize(this); }, slice(a, b) { const n = N.bufferSize(this); a = place(a, n, 0); return N.bufferSlice(this, a, Math.max(a, place(b, n, n))); }, get maxByteLength() { return N.bufferSize(this); }, get resizable() { return false; }, get detached() { return false; } });
+def(buffers, { get byteLength() { return N.bufferSize(this); }, slice(a, b) { const n = N.bufferSize(this); a = place(a, n, 0); return N.bufferSlice(this, a, Math.max(a, place(b, n, n))); }, get maxByteLength() { return N.bufferSize(this); }, get resizable() { return false; }, get detached() { return gone.has(this); }, transfer(n) { return moved(this, n); }, transferToFixedLength(n) { return moved(this, n); } });
+const gone = new WeakSet(), moved = (b, n) => { const size = N.bufferSize(b); if (gone.has(b)) throw new TypeError("The buffer is detached"); n = n === undefined ? size : place(n, Infinity, 0); const to = N.bufferSlice(b, 0, Math.min(n, size)), out = n > size ? new ArrayBuffer(n) : to; if (out !== to) new Uint8Array(out).set(new Uint8Array(to)); detach(b); return out; }, detach = (b) => { gone.add(b); N.detach(b); };
 def(ArrayBuffer, { isView(v) { return N.viewAbout(v) !== undefined; }, get [S.species]() { return this; } }); tag(buffers, "ArrayBuffer");
 const SIZES = [1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8], KINDS = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
 const TypedArray = function TypedArray() { fail("Abstract class TypedArray not directly constructable"); };
@@ -630,4 +631,4 @@ make("structuredClone", { structuredClone(v) {
   }, no = (v) => { const e = new Error(`${typeof v === "function" ? "a function" : "this"} could not be cloned.`); e.name = "DataCloneError"; throw e; };
   return copy(v);
 } }.structuredClone);
-N.library({ asyncFrom, import() { return Promise.reject(new TypeError("import() has no modules here")); }, def, tag, share, make, own, walk, arrayWalk, S, N });
+N.library({ asyncFrom, detach, import() { return Promise.reject(new TypeError("import() has no modules here")); }, def, tag, share, make, own, walk, arrayWalk, S, N });

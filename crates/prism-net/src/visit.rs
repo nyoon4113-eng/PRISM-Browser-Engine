@@ -135,6 +135,12 @@ impl Fetcher {
         self.shelf().get(site).cloned()
     }
 
+    /// The databases of a site.
+    pub fn base(&self, site: &str) -> std::sync::Arc<Mutex<crate::Base>> {
+        let mut all = self.bases.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(site.into()).or_default().clone()
+    }
+
     pub fn keep_for(&self, site: &str, all: &str) {
         self.shelf().insert(site.into(), all.into());
     }
@@ -144,5 +150,7 @@ impl Fetcher {
     pub fn sign_out(&self) {
         self.jar.clear();
         self.shelf().clear();
+        let mut bases = self.bases.lock().unwrap_or_else(|e| e.into_inner());
+        bases.clear();
     }
 }

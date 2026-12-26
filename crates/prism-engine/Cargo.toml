@@ -10,11 +10,12 @@ authors.workspace = true
 default = ["js", "net"]
 # Runs pages' scripts with PRISM JS. Without it, any engine that
 # implements `Script` plugs in the same way.
-js = ["dep:prism-js"]
+js = ["dep:prism-canvas", "dep:prism-image", "dep:prism-js"]
 # Opens pages by their address, with the files they need.
 net = ["dep:image-webp", "dep:percent-encoding", "dep:prism-image", "dep:prism-net", "dep:zune-jpeg"]
 
 [dependencies]
+prism-canvas = { path = "../prism-canvas", optional = true }
 prism-css = { path = "../prism-css" }
 prism-dom = { path = "../prism-dom" }
 prism-image = { path = "../prism-image", optional = true }
@@ -29,6 +30,7 @@ zune-jpeg = { version = "0.5", optional = true }
 [dev-dependencies]
 mimalloc = { version = "0.1", default-features = false }
 prism-text = { path = "../prism-text" }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [[bench]]
 name = "frame"

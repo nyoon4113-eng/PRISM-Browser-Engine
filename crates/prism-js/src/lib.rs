@@ -49,6 +49,7 @@ pub mod lexer;
 mod node;
 mod object;
 pub mod ops;
+mod pack;
 mod page;
 pub mod parser;
 mod pause;

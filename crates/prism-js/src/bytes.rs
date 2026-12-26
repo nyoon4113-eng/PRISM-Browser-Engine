@@ -36,7 +36,11 @@ const ITEMS: [Item; 12] = {
 };
 
 impl Item {
-    fn size(self) -> usize {
+    pub fn at(n: u8) -> Option<Item> {
+        ITEMS.get(n as usize).copied()
+    }
+
+    pub fn size(self) -> usize {
         match self {
             Item::I8 | Item::U8 | Item::U8Clamped | Item::Data => 1,
             Item::I16 | Item::U16 => 2,
@@ -194,6 +198,9 @@ pub(crate) fn copy(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let end = end.min(vm.view_len(&from)).max(start);
     let count = (end - start).min(vm.view_len(&to).saturating_sub(at));
     vm.spend(count)?;
+    if count == 0 {
+        return Ok(Value::UNDEFINED);
+    }
     if from.item == to.item {
         let size = from.item.size();
         let s = from.offset + start * size;
@@ -205,6 +212,16 @@ pub(crate) fn copy(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     for k in 0..count {
         let v = vm.view_get(&from, start + k).unwrap_or(Value::UNDEFINED);
         vm.view_set(&to, at + k, v)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// For the library: takes the bytes out of a buffer that goes elsewhere.
+pub(crate) fn detach(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    if let Some(i) = arg(a, 0).as_obj()
+        && let Kind::Bytes(b) = &mut vm.heap.obj_mut(i).kind
+    {
+        *b = Vec::new();
     }
     Ok(Value::UNDEFINED)
 }

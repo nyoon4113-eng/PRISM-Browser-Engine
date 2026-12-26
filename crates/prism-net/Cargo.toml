@@ -12,6 +12,8 @@ psl = { version = "2", default-features = false, features = ["helpers"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 encoding_rs = "0.8"
 flate2 = "1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rustls-platform-verifier = "0.7"
 url = "2.5"
 
 # The HTTP client: small, one request per thread, with no async runtime.

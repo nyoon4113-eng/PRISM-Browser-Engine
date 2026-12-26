@@ -43,7 +43,14 @@ pub struct Canvas {
 }
 
 /// Pictures made ready for vello_cpu, by the identity of their pixels.
-type Pictures = Arc<Mutex<HashMap<u64, ImageSource>>>;
+type Pictures = Arc<Mutex<Kept>>;
+
+/// With how many bytes they have together.
+#[derive(Default)]
+struct Kept {
+    all: HashMap<u64, ImageSource>,
+    bytes: usize,
+}
 
 impl Canvas {
     /// A canvas `side` pixels wide and `rows` tall, keeping pictures in
@@ -120,8 +127,17 @@ impl Canvas {
                 // Turned into vello_cpu's form once; the pixels are shared
                 // when it is drawn again.
                 let mut images = self.images.lock().unwrap_or_else(|e| e.into_inner());
+                let size = picture.image.data.len();
+                let id = picture.image.data.id();
+                if !images.all.contains_key(&id) {
+                    if images.bytes > crate::draw::MOST_KEPT {
+                        *images = Kept::default();
+                    }
+                    images.bytes += size;
+                }
                 let image = images
-                    .entry(picture.image.data.id())
+                    .all
+                    .entry(id)
                     .or_insert_with(|| ImageSource::from_peniko_image_data(picture.image))
                     .clone();
                 drop(images);

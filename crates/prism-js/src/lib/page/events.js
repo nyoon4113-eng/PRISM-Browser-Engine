@@ -4,7 +4,7 @@
 "use strict";
 const { def, tag, share, make, N } = L;
 const { apply, defineProperty, setPrototypeOf, getPrototypeOf, ownKeys, getOwnPropertyDescriptor } = Reflect;
-const window = globalThis, document = window.document;
+let failures = 0;                                             // errors nobody caught
 const isFn = (f) => typeof f === "function", isObj = (v) => (v !== null && typeof v === "object") || isFn(v);
 const fail = (what) => { throw new TypeError(what); };
 const text = (v) => `${v}`;
@@ -16,9 +16,9 @@ const OWN = Symbol("own");                                    // given to constr
 /* What the library keeps on an object, out of sight. */
 const KEEP = Symbol("keep");
 const keep = (o) => { let k = o[KEEP]; if (!k || k.of !== o) defineProperty(o, KEEP, { value: k = { of: o } }); return k; };
-const say = (e) => { try { window.reportError(e); } catch { N.report(e); } };
+const say = (e) => { failures++; try { window.reportError(e); } catch { N.report(e); } };
 const run = (f, on, ...a) => { try { return apply(f, on, a); } catch (e) { say(e); } };
-const soon = (f) => { setTimeout0(f, 0); }, setTimeout0 = window.setTimeout;
+const soon = (f) => { N.soon(f); };
 
 const CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 const DOMException = share("DOMException", class DOMException extends Error {

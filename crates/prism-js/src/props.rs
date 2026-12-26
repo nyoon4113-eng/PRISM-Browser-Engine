@@ -176,8 +176,23 @@ impl Engine {
             }
             match self.heap.obj(i).proto.as_obj() {
                 Some(p) => i = p,
+                None if receiver == self.global => return Ok(self.by_id(key)),
                 None => return Ok(Value::UNDEFINED),
             }
+        }
+    }
+
+    /// The element of the page with this id: scripts know it by its name,
+    /// unless they have another thing of that name.
+    #[cold]
+    pub(crate) fn by_id(&mut self, name: Atom) -> Value {
+        if !self.window.open {
+            return Value::UNDEFINED;
+        }
+        let name = self.heap.atom_text(name).to_string();
+        match self.page(crate::host::Ask::ById(&name)) {
+            crate::host::Answer::Node(n) => self.node_value(n),
+            _ => Value::UNDEFINED,
         }
     }
 

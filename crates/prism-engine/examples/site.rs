@@ -75,7 +75,16 @@ fn main() {
     println!("wants {:?}", engine.take_wants());
     println!("--- console, {} lines", console.len());
     for line in console.iter().take(40) {
-        println!("{}", line.chars().take(600).collect::<String>());
+        println!(
+            "{}",
+            line.chars()
+                .take(if line.contains("URLdata") {
+                    usize::MAX
+                } else {
+                    600
+                })
+                .collect::<String>()
+        );
     }
     let words = engine.text(1 << 20);
     println!("--- {} bytes of words", words.len());

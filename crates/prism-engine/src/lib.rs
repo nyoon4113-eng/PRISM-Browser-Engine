@@ -29,6 +29,8 @@
 //! page or the window's size. A script that reads layout a thousand times
 //! from a page it has not changed pays for one pass.
 
+#[cfg(feature = "js")]
+mod canvas;
 #[cfg(feature = "net")]
 mod form;
 #[cfg(feature = "js")]
@@ -38,6 +40,8 @@ mod load;
 mod more;
 #[cfg(feature = "net")]
 mod web;
+#[cfg(all(feature = "js", feature = "net"))]
+mod worker;
 
 #[cfg(feature = "net")]
 pub use form::{Field, Press};
@@ -46,6 +50,8 @@ pub use glow::glow;
 #[cfg(feature = "net")]
 pub use load::Coming;
 pub use more::Want;
+#[cfg(feature = "net")]
+pub use web::Waker;
 
 use prism_css::Styler;
 use prism_dom::{Dom, NodeId, NodeKind};
@@ -87,6 +93,10 @@ pub trait Script {
 
     /// The answer to a request of the page's scripts came.
     fn arrived(&mut self, _id: u32, _about: &str, _body: Vec<u8>) {}
+
+    /// Something came from a socket or a worker of the page (`what`) with
+    /// this number.
+    fn heard(&mut self, _what: &str, _id: u32, _text: &str, _body: Vec<u8>) {}
 
     /// Tells the engine of something by name, with a number, for a number:
     /// `modules` asks how many of the page's modules have not run yet,
@@ -172,6 +182,8 @@ pub struct Engine {
     /// The form to send with the address given last.
     #[cfg(feature = "net")]
     form: Option<prism_net::Form>,
+    #[cfg(feature = "net")]
+    waker: Option<Waker>,
 }
 
 /// The keys held down while another is pressed.
@@ -202,6 +214,9 @@ struct Doc {
     /// What the page's scripts fetch.
     #[cfg(feature = "net")]
     web: Option<web::Web>,
+    /// What scripts drew.
+    #[cfg(feature = "js")]
+    canvases: canvas::Canvases,
     /// It was laid out anew since the scripts were last told.
     looked: bool,
     /// The page's address, and where its links start from.
@@ -238,6 +253,16 @@ impl Doc {
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
             self.looked = false;
+        }
+    }
+
+    /// Gives what was drawn on the page's canvases to the page.
+    #[cfg(feature = "js")]
+    fn hang_canvases(&mut self) {
+        for id in std::mem::take(&mut self.canvases.drawn) {
+            if let (Some(n), Some(p)) = (self.dom.node_at(id), self.canvases.picture(id)) {
+                self.pictures.draw(&prism_paint::canvas_name(n), p);
+            }
         }
     }
 
@@ -284,6 +309,8 @@ impl Engine {
             #[cfg(feature = "net")]
             web: None,
             looked: true,
+            #[cfg(feature = "js")]
+            canvases: canvas::Canvases::new(parts.shaper.clone()),
             #[cfg(feature = "net")]
             url: None,
             #[cfg(feature = "net")]
@@ -305,7 +332,18 @@ impl Engine {
             again: None,
             #[cfg(feature = "net")]
             form: None,
+            #[cfg(feature = "net")]
+            waker: None,
         }
+    }
+
+    /// Says what to call, from any thread, when something came for a page's
+    /// scripts and [`Engine::tick`] has work. Without it, [`Engine::next_tick`]
+    /// asks to look every few milliseconds while something may come. It
+    /// holds for pages opened from now on.
+    #[cfg(feature = "net")]
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 
     /// Opens a page: reads its HTML, then runs its inline scripts in
@@ -339,13 +377,7 @@ impl Engine {
     /// is better than that. `wait` is for scripts that may still be busy.
     #[cfg(feature = "net")]
     fn open_plain(&mut self, waited: bool) {
-        let busy = self.reading
-            || self
-                .doc
-                .borrow()
-                .web
-                .as_ref()
-                .is_some_and(|w| w.waiting > 0);
+        let busy = self.reading || self.doc.borrow().web.as_ref().is_some_and(|w| w.is_live());
         let timers = self.script.as_ref().and_then(|s| s.next_tick()).is_some();
         if self.again.is_none() || busy || (timers && !waited) {
             return;
@@ -392,6 +424,8 @@ impl Engine {
             doc.page = None;
             doc.styled_for = None;
             doc.pictures = Pictures::default();
+            #[cfg(feature = "js")]
+            doc.canvases.clear();
             doc.console.clear();
             doc.around.next();
             #[cfg(feature = "net")]
@@ -399,7 +433,10 @@ impl Engine {
                 doc.around.from = doc.url.take();
                 doc.base = base;
                 doc.url = url;
-                doc.web = from.map(|(net, _)| web::Web::new(net.clone()));
+                let new = |net: &prism_net::Fetcher| {
+                    web::Web::new(net.clone(), self.waker.clone(), self.shaper.clone())
+                };
+                doc.web = from.map(|(net, _)| new(net));
             }
         }
         self.opened = true;
@@ -477,13 +514,7 @@ impl Engine {
         // New answers can come as fast as old ones are read; the rest wait
         // for the next time.
         #[cfg(feature = "net")]
-        for _ in 0..64 {
-            let next = self.doc.borrow_mut().web.as_mut().and_then(|w| w.arrived());
-            let (Some((id, about, body)), Some(script)) = (next, &mut self.script) else {
-                break;
-            };
-            script.arrived(id, &about, body);
-        }
+        self.hear_news();
         if let Some(script) = &mut self.script {
             script.tick(now);
         }
@@ -498,16 +529,54 @@ impl Engine {
         }
     }
 
+    /// Hands the scripts what came for them, for a few milliseconds.
+    #[cfg(feature = "net")]
+    fn hear_news(&mut self) {
+        use web::News;
+        let start = std::time::Instant::now();
+        while let Some(script) = &mut self.script {
+            let mut doc = self.doc.borrow_mut();
+            let late = start.elapsed().as_millis() >= 8;
+            let Some(web) = &mut doc.web else { return };
+            web.more = late;
+            if late {
+                return;
+            }
+            match web.news(None) {
+                None => return,
+                #[cfg(feature = "js")]
+                Some(News::Frame(node, picture)) => doc.canvases.put_picture(node, &picture),
+                Some(News::Print(line)) => doc.console.push(line),
+                Some(News::Answer((id, about, body))) => {
+                    drop(doc);
+                    script.arrived(id, &about, body);
+                }
+                Some(News::Heard {
+                    what,
+                    id,
+                    text,
+                    body,
+                }) => {
+                    drop(doc);
+                    script.heard(what, id, &text, body);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
     /// When [`Engine::tick`] has something to do next, on its clock.
     pub fn next_tick(&self) -> Option<f64> {
         let script = self.script.as_ref()?;
         let doc = self.doc.borrow();
         #[cfg(feature = "net")]
-        let waiting = doc.web.as_ref().is_some_and(|w| w.waiting > 0);
+        let web = doc.web.as_ref();
+        #[cfg(feature = "net")]
+        let (more, waiting) = web.map_or((false, false), |w| (w.more, w.is_watched()));
         #[cfg(not(feature = "net"))]
-        let waiting = false;
+        let (more, waiting) = (false, false);
         let soon = match () {
-            _ if !doc.looked && doc.around.looks => Some(self.now),
+            _ if more || (!doc.looked && doc.around.looks) => Some(self.now),
             // Looking whether something came costs next to nothing.
             _ if waiting => Some(self.now + 6.0),
             _ => None,
@@ -666,6 +735,10 @@ impl Engine {
     /// Whether the page or the window changed since the last frame.
     pub fn changed(&self) -> bool {
         let doc = self.doc.borrow();
+        #[cfg(feature = "js")]
+        if !doc.canvases.drawn.is_empty() {
+            return true;
+        }
         doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
     }
 
@@ -834,6 +907,8 @@ impl Engine {
     pub fn frame(&mut self) -> DisplayList {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
+        #[cfg(feature = "js")]
+        doc.hang_canvases();
         let Doc {
             dom,
             page,

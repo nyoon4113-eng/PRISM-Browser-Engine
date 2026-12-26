@@ -233,10 +233,7 @@ impl Work {
             };
             // One that did not come is remembered too, and not asked again.
             let got = net.get_for_page(url);
-            let ready = got.map_or_else(Ready::broken, |got| match decode(&got.bytes) {
-                Some(picture) => Ready::picture(picture),
-                None => Ready::file(&got.bytes, &got.mime),
-            });
+            let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
             if tx.send((name.clone(), ready)).is_err() {
                 return;
             }
@@ -599,6 +596,19 @@ fn as_html(file: &Resource) -> String {
             escape(m)
         ),
     }
+}
+
+/// A picture file, read for the page.
+pub(crate) fn ready(bytes: &[u8], mime: &str) -> Ready {
+    match decode(bytes) {
+        Some(picture) => Ready::picture(picture),
+        None => Ready::file(bytes, mime),
+    }
+}
+
+/// Any picture file with pixels, for a script.
+pub(crate) fn decode_any(bytes: &[u8]) -> Option<Picture> {
+    prism_image::decode(bytes).or_else(|| decode(bytes))
 }
 
 /// Decodes a JPEG or WebP picture; the other kinds are PRISM's own work.

@@ -17,14 +17,18 @@
 //! read neither the computer's files nor its private network.
 
 mod ask;
+mod base;
 mod encoding;
 mod keep;
 mod rules;
+mod socket;
 mod visit;
 
 pub use ask::{Ask, Cookies, Reply};
+pub use base::Base;
 pub use encoding::text;
 pub use rules::{Route, Rules};
+pub use socket::{Socket, Word};
 pub use url::Url;
 pub use visit::{Form, Visit};
 
@@ -81,6 +85,8 @@ impl Resource {
 #[derive(Clone)]
 pub struct Fetcher {
     shelf: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// What sites keep in databases, each apart from the others.
+    bases: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<Base>>>>>,
     way: Arc<RwLock<Way>>,
     keep: Arc<keep::Keep>,
     barred: Arc<AtomicU64>,
@@ -137,6 +143,7 @@ impl Fetcher {
             barred: Arc::default(),
             jar: Arc::default(),
             shelf: Arc::default(),
+            bases: Arc::default(),
         }
     }
 

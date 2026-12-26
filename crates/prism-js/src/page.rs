@@ -23,11 +23,31 @@ type Got = Result<Value, Throw>;
 
 /// The window's library: one function, in parts.
 const LIBRARY: &str = concat!(
+    "const window = globalThis, document = window.document;",
     include_str!("lib/page/events.js"),
     include_str!("lib/page/nodes.js"),
     include_str!("lib/page/forms.js"),
     include_str!("lib/page/net.js"),
+    include_str!("lib/page/shared.js"),
+    include_str!("lib/page/canvas.js"),
+    include_str!("lib/page/canvas-page.js"),
+    include_str!("lib/page/connect.js"),
+    include_str!("lib/page/data.js"),
+    include_str!("lib/page/modules.js"),
     include_str!("lib/page/window.js"),
+);
+
+/// That of a worker, which has no page.
+const WORKER: &str = concat!(
+    "const window = globalThis;",
+    include_str!("lib/page/events.js"),
+    include_str!("lib/page/net.js"),
+    include_str!("lib/page/shared.js"),
+    include_str!("lib/page/canvas.js"),
+    include_str!("lib/page/connect.js"),
+    include_str!("lib/page/data.js"),
+    include_str!("lib/page/modules.js"),
+    include_str!("lib/page/worker.js"),
 );
 
 /// The state of an open window.
@@ -96,6 +116,19 @@ impl Engine {
     pub fn open_window(&mut self) {
         self.window.open = true;
         crate::builtins::load_source(self, "L", LIBRARY, self.library);
+    }
+
+    /// Makes this engine a worker's, and runs `source` in it. Its host is
+    /// asked for nothing of a page.
+    pub fn open_worker(&mut self, source: &str, module: bool) {
+        self.window.open = true;
+        crate::builtins::load_source(self, "L", WORKER, self.library);
+        self.fuel = self.opts.fuel;
+        let source = self.str_value(source);
+        if let Err(e) = self.ask_hook("start", &[source, Value::bool(module)]) {
+            self.complain(e);
+        }
+        self.end_turn();
     }
 
     pub(crate) fn has_hook(&self, name: &str) -> Option<Value> {
@@ -170,6 +203,26 @@ impl Engine {
         self.hook("arrived", &[Value::num(id.into()), about, body]);
         self.temp.pop();
         self.end_turn();
+    }
+
+    /// Something came that the scripts did not ask for with an address, like
+    /// a message from a worker: what, from which, and its bytes.
+    pub fn heard(&mut self, what: &str, id: u32, text: &str, body: Vec<u8>) {
+        self.fuel = self.opts.fuel;
+        let body = self.new_bytes(body);
+        self.temp.push(body);
+        let (what, text) = (self.str_value(what), self.str_value(text));
+        self.hook("heard", &[what, Value::num(id.into()), text, body]);
+        self.temp.pop();
+        self.end_turn();
+    }
+
+    /// Asks one of the library's functions, whose errors are the script's.
+    pub(crate) fn ask_hook(&mut self, name: &str, args: &[Value]) -> Got {
+        match self.window.hooks.get(name) {
+            Some(&f) => self.call_value(f, Value::UNDEFINED, args),
+            None => Ok(Value::UNDEFINED),
+        }
     }
 
     /// Runs a script of the page, as the `<script>` element `node`: a
@@ -437,6 +490,38 @@ pub(crate) fn send_now(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let about = vm.str_value(&about);
     let body = vm.new_bytes(body);
     Ok(vm.new_array(vec![about, body]))
+}
+
+/// `N.work(what, text, bytes)`: has the browser do something with bytes:
+/// `[text, bytes]`, or null if it cannot.
+pub(crate) fn work(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    let (what, text) = (vm.to_rust_string(arg(a, 0))?, vm.to_rust_string(arg(a, 1))?);
+    let body = vm.bytes(arg(a, 2)).to_vec();
+    vm.spend(body.len() / 16)?;
+    let Some((text, body)) = vm.host.work(&what, &text, body) else {
+        return Ok(Value::NULL);
+    };
+    let text = vm.str_value(&text);
+    let body = vm.new_bytes(body);
+    Ok(vm.new_array(vec![text, body]))
+}
+
+/// `N.draw(canvas, numbers, texts)`: draws on the canvas of that number.
+pub(crate) fn draw(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    let id = vm.to_number(arg(a, 0))? as u32;
+    let list = |vm: &Engine, v: Value| match v.as_obj().map(|i| &vm.heap.obj(i).kind) {
+        Some(Kind::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let number = |v: Value| if v.is_num() { v.as_num() } else { f64::NAN };
+    let ops: Vec<f64> = list(vm, arg(a, 1)).into_iter().map(number).collect();
+    let mut texts = Vec::new();
+    for v in list(vm, arg(a, 2)) {
+        texts.push(vm.to_rust_string(v)?);
+    }
+    vm.spend(ops.len())?;
+    vm.host.draw(id, &ops, &texts);
+    Ok(Value::UNDEFINED)
 }
 
 /// `N.id(node)` and `N.node(id)`

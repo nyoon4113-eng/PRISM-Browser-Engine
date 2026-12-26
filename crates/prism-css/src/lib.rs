@@ -57,7 +57,9 @@ pub use shapes::clip_inset;
 pub use sheet::{Declarations, Sheet};
 pub use style::ComputedStyle;
 pub use styler::{Container, Pseudos, Report, Styler};
-pub use values::{Family, FontSizes, Fonts, SAFE, UNSAFE, Unit, Value, Wide, intrinsic_sides};
+pub use values::{
+    Family, FontSizes, Fonts, GENERIC_FAMILIES, SAFE, UNSAFE, Unit, Value, Wide, intrinsic_sides,
+};
 pub use vars::Customs;
 
 use prism_dom::{Dom, NodeId, NodeKind};

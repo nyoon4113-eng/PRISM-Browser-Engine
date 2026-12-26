@@ -77,6 +77,10 @@ impl Script for Glow {
         self.js.arrived(id, about, body);
     }
 
+    fn heard(&mut self, what: &str, id: u32, text: &str, body: Vec<u8>) {
+        self.js.heard(what, id, text, body);
+    }
+
     fn tell(&mut self, what: &str, n: f64) -> Option<f64> {
         self.js.tell(what, n)
     }
@@ -132,6 +136,49 @@ impl Host for Page {
             (Some(web), Some(base)) => web.send_now(base, about, body),
             _ => Default::default(),
         }
+    }
+
+    fn work(&mut self, what: &str, text: &str, body: Vec<u8>) -> Option<(String, Vec<u8>)> {
+        let mut doc = self.0.0.borrow_mut();
+        if what == "picture" {
+            let (url, mime) = text.split_once('\n')?;
+            #[cfg(feature = "net")]
+            doc.pictures.put(url, crate::load::ready(&body, mime));
+            #[cfg(not(feature = "net"))]
+            doc.pictures.add_file(url, &body, mime);
+            return Some(Default::default());
+        }
+        #[cfg(feature = "net")]
+        if crate::web::WORK.contains(&what) {
+            let doc = &mut *doc;
+            let (url, base) = (doc.url.as_ref()?, doc.base.as_ref()?);
+            let from = crate::web::From { url, base };
+            return doc.web.as_mut()?.work(&from, what, text, body);
+        }
+        doc.canvases.work(what, text, &body)
+    }
+
+    fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {
+        let mut doc = self.0.0.borrow_mut();
+        let doc = &mut *doc;
+        #[cfg(feature = "net")]
+        let own = {
+            let (url, base) = (doc.url.clone(), doc.base.clone());
+            move |name: &str| match (&url, &base) {
+                _ if name.starts_with("data:") || name.starts_with("blob:") => true,
+                (Some(url), Some(base)) => {
+                    prism_net::resolve(base, name).is_some_and(|to| to.origin() == url.origin())
+                }
+                _ => true,
+            }
+        };
+        #[cfg(not(feature = "net"))]
+        let own = |_: &str| true;
+        let album = crate::canvas::Album {
+            pictures: &mut doc.pictures,
+            own: &own,
+        };
+        doc.canvases.draw(id, ops, texts, Some(album));
     }
 
     fn page(&mut self, ask: Ask) -> Answer {

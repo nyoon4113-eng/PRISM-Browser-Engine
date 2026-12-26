@@ -7,7 +7,7 @@ const blobs = new Map();
 const URL = share("URL", class URL {
   #p; #q; constructor(u, base) { this.#p = parse(u, base === undefined ? "" : base); if (!this.#p) fail("Failed to construct 'URL': Invalid URL"); }
   static canParse(u, b) { return parse(u, b === undefined ? "" : b) !== null; } static parse(u, b) { return URL.canParse(u, b) ? new URL(u, b) : null; }
-  static createObjectURL(b) { const u = `blob:${location.origin}/${crypto.randomUUID()}`; blobs.set(u, b); return u; } static revokeObjectURL(u) { blobs.delete(u); }
+  static createObjectURL(b) { const u = `blob:${location.origin}/${crypto.randomUUID()}`; blobs.set(u, b); if (b.type?.startsWith("image/")) N.work("picture", `${u}\n${b.type}`, keep(b).data.slice().buffer); return u; } static revokeObjectURL(u) { blobs.delete(u); }
   get searchParams() { if (!this.#q) { this.#q = new URLSearchParams(this.#p[8]); keep(this.#q).tell = (s) => this.#set("search", s); } return this.#q; }
   #set(k, v) { const s = k === "href" ? host("url", "\n" + v) : host("urlset", `${this.#p[0]}\n${k}\n${v}`); if (s) this.#p = s.split("\n"); else if (k === "href") fail("Invalid URL"); }
   toString() { return this.#p[0]; } toJSON() { return this.#p[0]; }
@@ -164,14 +164,3 @@ const XMLHttpRequest = share("XMLHttpRequest", class XMLHttpRequest extends XHRT
   get responseText() { return this.#b ? fromUtf8(new Uint8Array(this.#b)) : ""; } get responseXML() { return this.#b ? new DOMParser().parseFromString(this.responseText, "text/html") : null; }
   get response() { const t = this.#type; if (t === "" || t === "text") return this.responseText; if (this.#state !== 4 || !this.#b) return null; if (t === "json") { try { return JSON.parse(this.responseText); } catch { return null; } } if (t === "arraybuffer") return this.#b; if (t === "blob") return new Blob([this.#b], { type: this.getResponseHeader("content-type") ?? "" }); return t === "document" ? this.responseXML : null; }
 }); on(XMLHttpRequest.prototype, "readystatechange"); for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) def(o, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
-/* Connections that stay open are not there yet: they fail, as if the server
-   were gone, and pages go on without. */
-for (const [name, over, states] of [["WebSocket", 3, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }], ["EventSource", 2, { CONNECTING: 0, OPEN: 1, CLOSED: 2 }]]) {
-  const C = share(name, { [name]: class extends EventTarget { constructor(u) { super(); this.url = whole(u, text(u)); this.readyState = 0; setTimeout(() => { if (this.readyState === over) return; this.readyState = over; fire(this, "error"); if (over === 3) fire(this, "close", CloseEvent, { code: 1006 }); }, 50); } send() { if (this.readyState < 1) no("InvalidStateError", "Still in CONNECTING state."); } close() { this.readyState = over; } } }[name]); on(C.prototype, "open message error close"); for (const o of [C, C.prototype]) def(o, states);
-}
-
-/* ---------- messages ---------- */
-const MessagePort = share("MessagePort", class MessagePort extends EventTarget { constructor(k) { super(); if (k !== OWN) cannot(); keep(this).queue = []; } postMessage(d) { const to = keep(this).to; if (!to) return; const data = structuredClone(d), go = () => soon(() => fire(to, "message", MessageEvent, { data })); if (keep(to).on) go(); else keep(to).queue.push(go); } start() { const k = keep(this); k.on = true; for (const f of k.queue.splice(0)) f(); } close() { const k = keep(this); if (k.to) keep(k.to).to = null; k.to = null; } });
-getter(MessagePort.prototype, "onmessage", function () { return handlerOf(this, "message"); }, function (f) { setHandler(this, "message", f); this.start(); }); on(MessagePort.prototype, "messageerror"); share("MessageChannel", class MessageChannel { constructor() { this.port1 = new MessagePort(OWN); this.port2 = new MessagePort(OWN); keep(this.port1).to = this.port2; keep(this.port2).to = this.port1; } });
-const channels = new Map(); share("BroadcastChannel", class BroadcastChannel extends EventTarget { constructor(n) { super(); this.name = text(n); channels.set(this.name, [...(channels.get(this.name) || []), this]); } postMessage(d) { for (const c of channels.get(this.name) || []) if (c !== this) soon(() => fire(c, "message", MessageEvent, { data: structuredClone(d), origin: location.origin })); } close() { channels.set(this.name, (channels.get(this.name) || []).filter((c) => c !== this)); } }); on(BroadcastChannel.prototype, "message messageerror");
-share("Worker", class Worker extends EventTarget { constructor() { super(); soon(() => fire(this, "error", ErrorEvent, { message: "Workers are not here yet" })); } postMessage() { } terminate() { } }); on(Worker.prototype, "message messageerror error");

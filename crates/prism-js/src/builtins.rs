@@ -14,7 +14,7 @@ use crate::heap::*;
 use crate::host::{DOCUMENT, Layout};
 use crate::node;
 use crate::value::Value;
-use crate::{big, bytes, collections, date, json, object, page, regex, text};
+use crate::{big, bytes, collections, date, json, object, pack, page, regex, text};
 
 type NativeFn = fn(&mut Engine, Value, &[Value]) -> Result<Value, Throw>;
 
@@ -248,6 +248,14 @@ natives! {
     Lib "ask" 3 page::ask;
     Lib "send" 2 page::send;
     Lib "sendNow" 2 page::send_now;
+    Lib "soon" 1 events::soon;
+    Lib "work" 3 page::work;
+    Lib "detach" 1 bytes::detach;
+    Lib "draw" 3 page::draw;
+    Lib "pack" 1 pack::pack;
+    Lib "unpack" 1 pack::unpack;
+    Lib "toKey" 1 pack::to_key;
+    Lib "fromKey" 1 pack::from_key;
     Lib "id" 1 page::id;
     Lib "node" 1 page::node;
     Lib "isNode" 1 page::is_node;
