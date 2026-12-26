@@ -29,6 +29,10 @@ fn main() {
         return println!("did not open: {e}");
     }
     println!("opened in {:?}, {} bytes of words", start.elapsed(), engine.text(1 << 20).len());
+    // A script to run before the page's own timers and files.
+    if let Ok(first) = std::env::var("FIRST") {
+        let _ = engine.run_script(&first);
+    }
     let start = Instant::now();
     let (mut turns, mut longest) = (0, Duration::ZERO);
     let (mut words, mut looked) = (engine.text(1 << 20).len(), 0.0);
