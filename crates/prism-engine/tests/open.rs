@@ -45,6 +45,14 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/a/red.jpg" => ("image/jpeg", include_bytes!("files/red.jpg")),
         "/a/red.webp" => ("image/webp", include_bytes!("files/red.webp")),
         "/a/green.png" => ("image/png", include_bytes!("files/green.png")),
+        "/choices" => (
+            "text/html",
+            b"<!DOCTYPE html><style>* { margin: 0 } select, label { display: block; width: 200px;
+                height: 20px; border: 0; padding: 0 }</style>
+              <form method=post enctype=multipart/form-data><select name=s><option>a<option>b</select>
+              <label><input type=radio name=r value=1>one</label>
+              <label><input type=radio name=r value=2>two</label></form>",
+        ),
         "/form" => (
             "text/html",
             b"<!DOCTYPE html><style>body { margin: 0 } input, textarea, button { display: block;
@@ -201,7 +209,9 @@ fn a_form_is_filled_in_and_sent() {
         .unwrap();
     let fields = engine.fields();
     let kinds: Vec<&str> = fields.iter().map(|f| f.kind.as_str()).collect();
-    assert_eq!(kinds, ["text", "textarea", "password"]);
+    assert_eq!(kinds, ["text", "textarea", "select", "password"]);
+    assert_eq!(fields[2].options, ["one", "two"]);
+    assert_eq!(fields[2].chosen, 1);
     let q = &fields[0];
     assert_eq!(q.rect, [0.0, 0.0, 200.0, 20.0]);
     assert_eq!(q.pad, [9.0, 0.0]);
@@ -234,11 +244,44 @@ fn a_form_is_filled_in_and_sent() {
     // The plain button does nothing.
     assert_eq!(engine.click(5.0, top + 25.0, 0.0), None);
 
-    // A form that is posted is not sent by address, where its words would
+    assert_eq!(engine.take_form(), None);
+
+    // The words of a form that is posted go in its body, where they do not
     // show; and the page can say no.
-    assert_eq!(engine.send_form(fields[2].node), None);
+    engine.type_in(fields[3].node, "a&b=c");
+    let to = engine.send_form(fields[3].node).expect("an address");
+    assert_eq!((to.path(), to.query()), ("/form", None));
+    let form = engine.take_form().expect("a form");
+    assert_eq!(form.kind, "application/x-www-form-urlencoded");
+    assert_eq!(form.body, b"secret=a%26b%3Dc");
+    assert_eq!(engine.take_form(), None);
     engine.run_script("window.no = true").unwrap();
     assert_eq!(engine.send_form(q.node), None);
+}
+
+#[test]
+fn choices_are_made_and_sent_in_parts() {
+    let url = serve();
+    let mut engine = engine();
+    engine
+        .open(&Fetcher::new(), &url.join("/choices").unwrap())
+        .unwrap();
+    let kind = &engine.fields()[0];
+    assert_eq!((kind.kind.as_str(), kind.chosen), ("select", 0));
+    let node = kind.node;
+    engine.choose(node, 1);
+    assert_eq!(engine.fields()[0].chosen, 1);
+    // The words of a label stand for the button in it.
+    engine.click(100.0, 30.0, 0.0);
+    engine.click(100.0, 50.0, 0.0);
+    engine.send_form(node).expect("an address");
+    let form = engine.take_form().expect("a form");
+    let line = form.kind.split_once("boundary=").expect("a line").1;
+    let part = |n: &str, v: &str| {
+        format!("--{line}\r\nContent-Disposition: form-data; name=\"{n}\"\r\n\r\n{v}\r\n")
+    };
+    let whole = part("s", "b") + &part("r", "2") + &format!("--{line}--\r\n");
+    assert_eq!(String::from_utf8(form.body).unwrap(), whole);
 }
 
 #[test]

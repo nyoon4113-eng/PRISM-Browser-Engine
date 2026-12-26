@@ -7,6 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+cookie_store = { version = "0.22", default-features = false }
+psl = { version = "2", default-features = false, features = ["helpers"] }
 encoding_rs = "0.8"
 url = "2.5"
 

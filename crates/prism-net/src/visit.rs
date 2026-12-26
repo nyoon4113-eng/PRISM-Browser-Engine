@@ -1,0 +1,123 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Going to a page, as against fetching a file for one: visits carry
+//! cookies and send forms, so a site can know who has signed in.
+//!
+//! Cookies go only with visits, never with the files of a page, so no
+//! company with a picture on many sites can follow anybody through them.
+//! A form one site sends to another goes without them too: else any page
+//! could act in the name of whoever reads it.
+
+use crate::{Fetcher, Resource, Url};
+use cookie_store::{CookieStore, RawCookie};
+use std::sync::{Mutex, MutexGuard};
+
+/// A form to send in a visit's body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Form {
+    /// Its `Content-Type`.
+    pub kind: String,
+    pub body: Vec<u8>,
+}
+
+/// Where to go, and with what.
+#[derive(Clone, Debug)]
+pub struct Visit {
+    pub url: Url,
+    pub form: Option<Form>,
+    /// The page that sends the person there.
+    pub from: Option<Url>,
+}
+
+impl From<Url> for Visit {
+    fn from(url: Url) -> Visit {
+        Visit {
+            url,
+            form: None,
+            from: None,
+        }
+    }
+}
+
+/// The part of a name one owner has: `a.example.co.uk` is `example.co.uk`.
+fn site(url: &Url) -> Option<&str> {
+    let host = url.host_str()?;
+    match url.host()? {
+        url::Host::Domain(name) => Some(psl::domain_str(name).unwrap_or(host)),
+        _ => Some(host),
+    }
+}
+
+/// Whether both belong to the same owner, by their names, and are reached
+/// the same way.
+pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme() && site(a).is_some() && site(a) == site(b)
+}
+
+#[derive(Default)]
+pub(crate) struct Jar(Mutex<CookieStore>);
+
+impl Jar {
+    fn open(&self) -> MutexGuard<'_, CookieStore> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The `Cookie` header for a request to `url`.
+    pub fn header(&self, url: &Url) -> Option<String> {
+        let jar = self.open();
+        let all: Vec<String> = (jar.get_request_values(url))
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    /// Keeps a cookie the server at `url` set.
+    pub fn keep(&self, set: &str, url: &Url) {
+        let Ok(cookie) = RawCookie::parse(set.to_owned()) else {
+            return;
+        };
+        // `Domain=com` would be sent to half the web.
+        if let Some(domain) = cookie.domain() {
+            let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+            if psl::domain_str(&domain).is_none() && url.host_str() != Some(&domain) {
+                return;
+            }
+        }
+        let _ = self.open().insert_raw(&cookie.into_owned(), url);
+    }
+
+    pub fn clear(&self) {
+        self.open().clear();
+    }
+}
+
+impl Fetcher {
+    /// Goes to a page.
+    pub fn visit(&self, visit: &Visit) -> Result<Resource, String> {
+        if visit.url.scheme() == "file" {
+            return self.get(&visit.url);
+        }
+        // To a site that knows nobody, a page kept from before will do.
+        let nobody = visit.form.is_none() && self.jar.header(&visit.url).is_none();
+        let mut key = visit.url.clone();
+        key.set_fragment(None);
+        if nobody
+            && let Some(kept) = self.keep.find(&key, crate::SAME_PAGE)
+            && !kept.cookies
+        {
+            return Ok(kept);
+        }
+        let (file, good) = self.fetch(&visit.url, Some(visit))?;
+        if let Some(good) = good.filter(|_| nobody && !file.cookies) {
+            self.keep.put(&key, &file, good);
+        }
+        Ok(file)
+    }
+
+    /// Forgets every cookie: everybody is signed out everywhere.
+    pub fn sign_out(&self) {
+        self.jar.clear();
+    }
+}
