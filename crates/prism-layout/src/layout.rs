@@ -794,7 +794,7 @@ pub fn replaced_size(cx: &Cx, b: u32, width: f32, cbw: f32, cbh: f32) -> [f32; 2
     // Form controls have a natural size but no natural ratio.
     let natural = match ratio_only {
         true => Some(d.natural[0]),
-        false => (nw > 0.0 && nh > 0.0 && !text_sized && !d.has(NO_RATIO)).then(|| nw / nh),
+        false => (nw > 0.0 && nh > 0.0 && !text_sized && !d.has(NO_RATIO)).then_some(nw / nh),
     };
     let bpx = s.padding[1].px + s.padding[3].px + s.border[1] + s.border[3];
     let bpy = s.padding[0].px + s.padding[2].px + s.border[0] + s.border[2];

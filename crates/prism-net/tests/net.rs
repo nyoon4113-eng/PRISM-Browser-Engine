@@ -125,3 +125,49 @@ fn typed_addresses() {
     assert_eq!(read(" "), None);
     assert!(read("Cargo.toml").is_some_and(|u| u.starts_with("file://")));
 }
+
+#[test]
+fn a_file_is_fetched_once_while_it_is_good() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let base = serve(|path| {
+        let n = ASKED.fetch_add(1, SeqCst);
+        let control = match path {
+            "/good" => "max-age=60",
+            "/secret" => "no-store, max-age=60",
+            _ => "no-cache",
+        };
+        if path == "/slow" {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        page("text/css", &n.to_string()).replacen(
+            "\r\n",
+            &format!("\r\nCache-Control: {control}\r\n"),
+            1,
+        )
+    });
+    let net = Fetcher::new();
+    let at = |path: &str| base.join(path).expect("reads");
+    let get = |path: &str| net.get(&at(path)).expect("arrives").bytes;
+    let new = |path: &str| get(path) != get(path);
+    assert!(!new("/good") && !new("/good#part"));
+    assert!(new("/checked") && new("/secret"));
+    let old = get("/good");
+    net.forget(&at("/good"));
+    assert_ne!(get("/good"), old);
+
+    // The files of one page come once even if they are asked for twice,
+    // unless their server forbids keeping them at all.
+    let files = |path: &str| net.get_all(&[at(path)])[0].clone().expect("arrives").bytes;
+    assert_eq!(files("/sheet"), files("/sheet"));
+    assert_ne!(files("/secret"), files("/secret"));
+
+    // Two who ask at the same moment get the same answer.
+    let before = ASKED.load(SeqCst);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| get("/slow"));
+        }
+    });
+    assert_eq!(ASKED.load(SeqCst), before + 1);
+}
