@@ -358,6 +358,8 @@ pub(crate) struct Intrinsics {
     pub object: Value,
     pub function: Value,
     pub array: Value,
+    /// The prototype of `arguments`: a plain object that can be walked.
+    pub arguments: Value,
     pub string: Value,
     pub number: Value,
     pub boolean: Value,
@@ -500,6 +502,7 @@ impl Engine {
         for e in errors.iter_mut().skip(1) {
             *e = heap.new_obj(error, Kind::Plain);
         }
+        let arguments = heap.new_obj(object, Kind::Plain);
         let mut protos = [Value::NULL; 12];
         for p in &mut protos {
             *p = heap.new_obj(object, Kind::Plain);
@@ -521,6 +524,7 @@ impl Engine {
                 object,
                 function,
                 array,
+                arguments,
                 string,
                 number,
                 boolean,
@@ -850,8 +854,7 @@ impl Engine {
                     self.regs[base..base + n].copy_from_slice(&args[..n]);
                     self.fill_frame(func, base, n);
                     if let Some(r) = func.args {
-                        let list = self.new_array(args);
-                        self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
+                        let list = self.new_arguments(args);
                         self.regs[base + r as usize] = list;
                     }
                     self.push_frame(func, base, env, this, dst, new.is_some());
@@ -1070,8 +1073,7 @@ impl Engine {
         self.fill_frame(func, base, n);
         if let Some(r) = func.args {
             let list = self.regs[from..from + argc].to_vec();
-            let list = self.new_array(list);
-            self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
+            let list = self.new_arguments(list);
             self.regs[base + r as usize] = list;
         }
         self.frames.last_mut().expect("caller").pc = st.pc;
@@ -1473,6 +1475,7 @@ impl Engine {
             i.object,
             i.function,
             i.array,
+            i.arguments,
             i.string,
             i.number,
             i.boolean,
@@ -1634,6 +1637,13 @@ impl Engine {
     }
 
     #[inline(never)]
+    fn new_arguments(&mut self, items: Vec<Value>) -> Value {
+        self.heap.bytes += items.len() * 8;
+        let list = self.heap.new_obj(self.intr.arguments, Kind::Array(items));
+        self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
+        list
+    }
+
     pub(crate) fn new_array(&mut self, items: Vec<Value>) -> Value {
         self.heap.bytes += items.len() * 8;
         self.heap.new_obj(self.intr.array, Kind::Array(items))

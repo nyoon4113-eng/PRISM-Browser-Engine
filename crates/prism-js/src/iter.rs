@@ -36,7 +36,7 @@ impl Engine {
     pub(crate) fn plain_array(&self, v: Value) -> Option<u32> {
         let i = v.as_obj()?;
         let o = self.heap.obj(i);
-        let usual = matches!(o.kind, Kind::Array(_)) && o.proto == self.intr.array;
+        let usual = matches!(o.kind, Kind::Array(_)) && (o.proto == self.intr.array || o.arguments);
         (usual && o.shape == 0 && self.arrays_usual).then_some(i)
     }
 

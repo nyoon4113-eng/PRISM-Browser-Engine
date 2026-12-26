@@ -8,3 +8,9 @@ try{new Function('"use strict"; with(a){}')}catch(e){console.log(e.name)}
 console.log(String(function foo(a, b) { return a /* hi */ }), String(( a,b )=>a*b), String(class B { m(){} }), String(async x => { await x }), String(new Function("a","return a")));
 console.log(Object.prototype.toString.call((function(){return arguments})(1)), Array.isArray((function(){return arguments})()), Object.getOwnPropertyNames("ab").join());
 { const a=[1,2]; Object.defineProperty(a,"length",{writable:false}); try{a.push(3)}catch(e){console.log(e.name)} console.log(a.length) }
+(function () {
+  const a = arguments;
+  console.log(a instanceof Array, a.slice, [...a].join(), [0].concat(a).length, Array.prototype.slice.call(a, 1).join(), Object.keys(a).join(), JSON.stringify(a), a.length);
+  for (const x of a) console.log(x);
+  console.log(Math.max.apply(null, a), Array.from(a).length, Object.getPrototypeOf(a) instanceof Object || Object.getPrototypeOf(a) === Object.prototype);
+})(4, 5, 6);

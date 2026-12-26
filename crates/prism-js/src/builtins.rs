@@ -701,6 +701,9 @@ fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Valu
 /// Runs the part of the built-ins that is written in JavaScript.
 pub(crate) fn load_library(vm: &mut Engine) {
     load_source(vm, "N", include_str!("lib/core.js"), vm.library);
+    let walk = vm.get_from(vm.intr.array.as_obj().expect("object"), S_ITERATOR, Value::UNDEFINED);
+    let arguments = vm.intr.arguments.as_obj().expect("object");
+    vm.heap.add_with(arguments, S_ITERATOR, walk.unwrap_or(Value::UNDEFINED), PLAIN & !SHOWN);
 }
 
 /// Runs a file of the library, as a function that is given `given` as
