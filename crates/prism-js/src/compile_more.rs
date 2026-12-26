@@ -68,6 +68,13 @@ impl Compiler<'_> {
                 self.emit(Op::SuperGet, &[f as i64, home as i64, k as i64, this as i64]);
                 (f, Some(this))
             }
+            E::Ident(n) if matches!(self.resolve(n), Var::With(_)) => {
+                let Var::With(object) = self.resolve(n) else { unreachable!() };
+                let (f, this) = (self.alloc()?, self.alloc()?);
+                self.emit(Op::LoadUndef, &[this as i64]);
+                self.load_with(&object, n, f, Some(this))?;
+                (f, Some(this))
+            }
             E::Link(inner) => {
                 let (f, this) = self.callee(inner, protect)?;
                 self.link(f)?;
@@ -134,6 +141,17 @@ impl Compiler<'_> {
                 self.emit(Op::Delete, &[d as i64, o as i64, k as i64]);
             }
             E::Ident(n) => match self.resolve(n) {
+                Var::With(object) => {
+                    let (o, missing) = self.look_in(&object, n)?;
+                    let k = self.alloc()?;
+                    let a = self.name(n)?;
+                    self.emit(Op::LoadStr, &[k as i64, a]);
+                    self.emit(Op::Delete, &[d as i64, o as i64, k as i64]);
+                    let end = self.jump(Op::Jmp, &[]);
+                    self.patch(missing);
+                    self.emit(Op::LoadFalse, &[d as i64]);
+                    self.patch(end);
+                }
                 Var::Global => {
                     let (o, k) = (self.alloc()?, self.alloc()?);
                     let (g, a) = (self.name("globalThis")?, self.name(n)?);
@@ -257,7 +275,8 @@ impl Compiler<'_> {
             declared: Cell::new(true),
         });
         let bindings = bindings.collect();
-        let block = Block { bindings, runtime: true, always_check: false, mark };
+        let withs = self.withs();
+        let block = Block { bindings, runtime: true, always_check: false, mark, withs };
         self.c().blocks.push(Rc::new(block));
     }
 

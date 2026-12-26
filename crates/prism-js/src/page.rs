@@ -86,6 +86,10 @@ impl Engine {
         crate::builtins::load_source(self, "L", LIBRARY, self.library);
     }
 
+    pub(crate) fn has_hook(&self, name: &str) -> Option<Value> {
+        self.window.hooks.get(name).copied()
+    }
+
     /// Calls the library's function for `name`, if it has one. What goes
     /// wrong in it is an error of the library, and printed.
     fn hook(&mut self, name: &str, args: &[Value]) -> Value {

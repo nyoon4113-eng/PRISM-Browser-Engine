@@ -78,7 +78,15 @@ impl Around {
 
 #[cfg(all(feature = "js", feature = "net"))]
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let digit = |d: u8| char::from_digit(d.into(), 16).expect("below 16");
+    bytes.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
+}
+
+#[cfg(feature = "js")]
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> =
+        text.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
+    Some(digits?.chunks_exact(2).map(|d| d[0] << 4 | d[1]).collect())
 }
 
 #[cfg(feature = "js")]
@@ -369,9 +377,11 @@ fn web(doc: &mut Doc, what: &str, node: NodeId, text: &str) -> Option<String> {
         }
         "digest" => {
             let (name, data) = text.split_once('\n')?;
-            let byte = |i: usize| u8::from_str_radix(data.get(i..i + 2)?, 16).ok();
-            let data: Option<Vec<u8>> = (0..data.len()).step_by(2).map(byte).collect();
-            return prism_net::digest(name, &data?).map(|d| hex(&d));
+            return prism_net::digest(name, &unhex(data)?).map(|d| hex(&d));
+        }
+        "pack" | "unpack" => {
+            let (how, data) = text.split_once('\n')?;
+            return prism_net::squeeze(how, what == "pack", &unhex(data)?).map(|d| hex(&d));
         }
         "sheet" => {
             let (from, css) = text.split_once('\n')?;

@@ -17,6 +17,7 @@ jit = []
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 num-bigint = "0.4"
 regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+unicode-ident = "1"
 
 [[bench]]
 name = "glow"

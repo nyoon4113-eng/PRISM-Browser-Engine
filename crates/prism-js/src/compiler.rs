@@ -102,6 +102,8 @@ pub struct Func {
     /// Where the global object keeps each name in `atoms` (`u32::MAX` until
     /// first found). Globals are never deleted, so a place never changes.
     pub globals: Box<[Cell<u32>]>,
+    /// What it is written as.
+    pub text: Option<Text>,
     /// It is one of the engine's own, and not a script's.
     pub library: bool,
     /// It has no code yet: nobody called it.
@@ -286,6 +288,13 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(Seen, u32)) {
             }
         }
         S::Block(b) => walk_stmts(b, d, f),
+        // Every name in it may be one of the object's.
+        S::With(object, b) => walk_stmt(b, d, &mut |seen, d| {
+            if let Seen::Name(_) = seen {
+                f(Seen::Name(object), d);
+            }
+            f(seen, d);
+        }),
         S::While(c, b) | S::DoWhile(b, c) => {
             e(c, f);
             walk_stmt(b, d, f);
@@ -507,7 +516,7 @@ fn walk_vars(ss: &[Stmt], funcs: Option<bool>, out: &mut Vec<String>) {
                 }
             }
             S::Block(b) => collect_vars(b, out),
-            S::While(_, b) | S::DoWhile(b, _) | S::Labeled(_, b) => {
+            S::While(_, b) | S::DoWhile(b, _) | S::Labeled(_, b) | S::With(_, b) => {
                 collect_vars(std::slice::from_ref(b), out)
             }
             S::For { init, body, .. } => {
@@ -650,6 +659,8 @@ struct Block {
     always_check: bool,
     /// The first register this block owns.
     mark: u16,
+    /// How many `with` statements it is in, itself included.
+    withs: u8,
 }
 
 /// Where a `break` or `continue` can go.
@@ -686,6 +697,8 @@ enum Var {
     Reg(u8, bool, DeclKind),
     Slot(u8, u16, bool, DeclKind),
     Global,
+    /// Maybe a property of the object in this variable (`with`).
+    With(String),
 }
 
 #[derive(Default)]
@@ -720,6 +733,8 @@ struct Compiler<'h> {
     /// Names a module imports: the variable that has the other module, and
     /// what the name is called there.
     aliases: Rc<Aliases>,
+    /// How many `with` objects around a name were already looked in.
+    past: u8,
     /// It compiles the engine's own functions.
     library: bool,
     /// What the next function compiled is (see [`FnCtx`]).
@@ -738,6 +753,7 @@ impl<'h> Compiler<'h> {
             fns: Vec::new(),
             next_id,
             aliases: Default::default(),
+            past: 0,
             library: false,
             next_fixed: false,
             next_fields: false,
@@ -974,6 +990,7 @@ impl<'h> Compiler<'h> {
             params,
             arrow,
             library: self.library,
+            text: f.text.clone().filter(|_| !self.library),
             kind: f.kind,
             strict: f.strict,
             method: f.method || f.arrow || f.kind != FnKind::Plain,
@@ -1136,7 +1153,9 @@ impl<'h> Compiler<'h> {
         }
         let early = read_early(stmts, &names);
         let mark = self.mark();
-        let mut block = Block { bindings: Bindings::default(), runtime: false, always_check, mark };
+        let withs = self.withs() + names.iter().any(|(n, _)| n.starts_with("%with")) as u8;
+        let mut block =
+            Block { bindings: Bindings::default(), runtime: false, always_check, mark, withs };
         let mut slots = 0u16;
         let mut copies = Vec::new();
         let all = params
@@ -1233,7 +1252,9 @@ impl<'h> Compiler<'h> {
                 kind: DeclKind::Var,
                 declared: Cell::new(true),
             });
+            let withs = self.withs();
             self.c().blocks.push(Rc::new(Block {
+                withs,
                 bindings,
                 runtime: true,
                 always_check: false,
@@ -1285,6 +1306,7 @@ impl<'h> Compiler<'h> {
             params: f.params.len() as u8,
             arrow: f.arrow,
             library: self.library,
+            text: f.text.clone().filter(|_| !self.library),
             kind: f.kind,
             strict: f.strict,
             method: f.method || f.arrow || f.kind != FnKind::Plain,
@@ -1300,7 +1322,103 @@ impl<'h> Compiler<'h> {
     // ----- variables -----
 
     fn resolve(&mut self, name: &str) -> Var {
+        if self.withs() > self.past
+            && let Some(object) = self.with_around(name)
+        {
+            return Var::With(object);
+        }
         self.resolve_skip(name, 0)
+    }
+
+    /// How many `with` statements are around this place.
+    fn withs(&self) -> u8 {
+        let mut blocks = self.fns.iter().rev().filter_map(|f| f.blocks.last());
+        blocks.next().map_or(0, |b| b.withs)
+    }
+
+    /// The nearest `with` object to look for `name` in, unless a variable
+    /// comes first.
+    fn with_around(&self, name: &str) -> Option<String> {
+        if name.starts_with(['%', '#']) {
+            return None;
+        }
+        let mut past = self.past;
+        for b in self.fns.iter().rev().flat_map(|f| f.blocks.iter().rev()) {
+            if b.bindings.at(name).is_some() {
+                return None;
+            }
+            // Not while the object itself is being worked out.
+            let first = b.bindings.list.first().filter(|b| b.declared.get()).map(|b| &b.name);
+            if let Some(object) = first.filter(|n| n.starts_with("%with")) {
+                if past == 0 {
+                    return Some(object.clone());
+                }
+                past -= 1;
+            }
+        }
+        None
+    }
+
+    /// Loads `object` and jumps if it has no property `name`. Gives the
+    /// object's register and the jump.
+    fn look_in(&mut self, object: &str, name: &str) -> R<(u8, usize)> {
+        let o = self.load_var(object, None)?;
+        let k = self.alloc()?;
+        let a = self.name(name)?;
+        self.emit(Op::LoadStr, &[k as i64, a]);
+        self.emit(Op::In, &[k as i64, k as i64, o as i64]);
+        Ok((o, self.jump(Op::JmpFalse, &[k as i64])))
+    }
+
+    /// Reads the name `typeof` is asked about: one that is missing is
+    /// undefined.
+    fn typeof_with(&mut self, name: &str, d: u8) -> R<()> {
+        match self.resolve(name) {
+            Var::With(object) => {
+                let m = self.mark();
+                let (o, missing) = self.look_in(&object, name)?;
+                let a = self.name(name)?;
+                self.emit(Op::GetProp, &[d as i64, o as i64, a]);
+                let end = self.jump(Op::Jmp, &[]);
+                self.release(m);
+                self.patch(missing);
+                self.past += 1;
+                let read = self.typeof_with(name, d);
+                self.past -= 1;
+                read?;
+                self.patch(end);
+            }
+            Var::Global => {
+                let a = self.name(name)?;
+                self.emit(Op::GetGlobalSoft, &[d as i64, a]);
+            }
+            _ => drop(self.load_var(name, Some(d))?),
+        }
+        Ok(())
+    }
+
+    /// Reads a name inside `with`. A method called by its name alone gets
+    /// the object as its `this`.
+    fn load_with(&mut self, object: &str, name: &str, d: u8, this: Option<u8>) -> R<()> {
+        let m = self.mark();
+        let (o, missing) = self.look_in(object, name)?;
+        let a = self.name(name)?;
+        self.emit(Op::GetProp, &[d as i64, o as i64, a]);
+        if let Some(this) = this {
+            self.emit(Op::Mov, &[this as i64, o as i64]);
+        }
+        let end = self.jump(Op::Jmp, &[]);
+        self.release(m);
+        self.patch(missing);
+        self.past += 1;
+        let read = match self.resolve(name) {
+            Var::With(next) => self.load_with(&next, name, d, this),
+            _ => self.load_var(name, Some(d)).map(drop),
+        };
+        self.past -= 1;
+        read?;
+        self.patch(end);
+        Ok(())
     }
 
     /// Finds the variable `name`, passing over the `skip` innermost ones.
@@ -1357,6 +1475,11 @@ impl<'h> Compiler<'h> {
 
     fn load_var(&mut self, name: &str, dst: Option<u8>) -> R<u8> {
         match self.resolve(name) {
+            Var::With(object) => {
+                let d = self.target(dst)?;
+                self.load_with(&object, name, d, None)?;
+                Ok(d)
+            }
             Var::Reg(r, check, _) => {
                 if check {
                     self.check_hole(r, name)?;
@@ -1409,7 +1532,7 @@ impl<'h> Compiler<'h> {
     /// Stores register `src` into a variable. `init` is true for the
     /// declaration itself, which may set a `const` and needs no check.
     fn store_var(&mut self, name: &str, src: u8, init: bool) -> R<()> {
-        let v = self.resolve(name);
+        let v = if init { self.resolve_skip(name, 0) } else { self.resolve(name) };
         self.store_to(v, name, src, init)?;
         if init {
             self.declare(name);
@@ -1419,6 +1542,21 @@ impl<'h> Compiler<'h> {
 
     fn store_to(&mut self, v: Var, name: &str, src: u8, init: bool) -> R<()> {
         match v {
+            Var::With(object) => {
+                let m = self.mark();
+                let (o, missing) = self.look_in(&object, name)?;
+                let a = self.name(name)?;
+                self.emit(Op::SetProp, &[o as i64, a, src as i64]);
+                let end = self.jump(Op::Jmp, &[]);
+                self.release(m);
+                self.patch(missing);
+                self.past += 1;
+                let next = self.resolve(name);
+                let wrote = self.store_to(next, name, src, init);
+                self.past -= 1;
+                wrote?;
+                self.patch(end);
+            }
             Var::Reg(r, check, kind) => {
                 if !init && check {
                     self.check_hole(r, name)?;
@@ -1457,7 +1595,7 @@ impl<'h> Compiler<'h> {
         // A `let` of the same name in a block between them stops the copy.
         let ok = self.c().annex.iter().any(|n| n == name)
             && match self.resolve_skip(name, 1) {
-                Var::Global => true,
+                Var::Global | Var::With(_) => true,
                 Var::Reg(.., kind) | Var::Slot(.., kind) => kind == DeclKind::Var,
             };
         if ok {
@@ -1627,6 +1765,7 @@ impl<'h> Compiler<'h> {
                 }
             }
             S::Block(b) => self.block(b, false)?,
+            S::With(_, b) => self.stmt(b)?,
             S::While(test, body) => {
                 self.push_jumps(true, true);
                 let to_test = self.jump(Op::Jmp, &[]);
@@ -2327,6 +2466,11 @@ impl<'h> Compiler<'h> {
         let d = self.target(dst)?;
         let m = self.mark();
         let x = match (&a.kind, op) {
+            (E::Ident(n), Unary::Typeof) if self.withs() > self.past => {
+                let t = self.alloc()?;
+                self.typeof_with(n, t)?;
+                t
+            }
             // `typeof x` on a missing global gives "undefined", not an error.
             (E::Ident(n), Unary::Typeof) if matches!(self.resolve(n), Var::Global) => {
                 let t = self.alloc()?;

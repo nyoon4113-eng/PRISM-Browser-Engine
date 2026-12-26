@@ -32,7 +32,7 @@ impl Engine {
         match &o.kind {
             Kind::Plain | Kind::Scope { .. } | Kind::Accessor { .. } => Ok(None),
             Kind::Array(e) => {
-                if key == A_LENGTH && !o.arguments {
+                if key == A_LENGTH {
                     return has(Value::num(e.len() as f64), if o.frozen { 0 } else { WRITE });
                 }
                 if key == A_LENGTH {
@@ -289,7 +289,7 @@ impl Engine {
                     }
                 }
                 Kind::Array(_) if at == i && own => {
-                    if key == A_LENGTH && !o.arguments {
+                    if key == A_LENGTH {
                         if o.frozen {
                             return Ok(false);
                         }
@@ -374,10 +374,12 @@ impl Engine {
             return Ok(true);
         }
         if key == A_LENGTH && matches!(self.heap.obj(i).kind, Kind::Array(_)) {
-            if !self.heap.obj(i).arguments {
-                self.set_length(i, val)?;
-                return Ok(true);
+            self.set_length(i, val)?;
+            // A length that cannot change means no new elements.
+            if flags & WRITE == 0 {
+                self.heap.obj_mut(i).closed = true;
             }
+            return Ok(true);
         }
         if self.heap.obj(i).closed {
             return Ok(false);
@@ -497,13 +499,14 @@ impl Engine {
             _ => {}
         }
         let array = matches!(self.heap.obj(i).kind, Kind::Array(_));
+        let text = matches!(self.heap.obj(i).kind, Kind::Boxed(p) if p.is_str());
         let mut keys = self.heap.keys(self.heap.obj(i));
         keys.retain(|&k| !self.heap.is_private(k) && !first.contains(&k));
         let index = |k: Atom| self.heap.index_of(k);
         if keys.iter().any(|&k| index(k).is_some()) {
             keys.sort_by_key(|&k| index(k).map_or(u64::MAX, u64::from));
         }
-        if array {
+        if array || text {
             keys.insert(0, A_LENGTH);
         }
         first.extend(keys.iter().copied().filter(|&k| self.heap.is_name(k)));

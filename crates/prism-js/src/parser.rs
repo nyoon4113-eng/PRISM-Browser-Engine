@@ -125,7 +125,7 @@ pub struct Module {
 /// Parses a whole script.
 pub fn parse(source: &str) -> Result<Vec<Stmt>, SyntaxError> {
     let chars: Vec<char> = source.chars().collect();
-    let mut p = Parser::new(&chars)?;
+    let mut p = Parser::new(&chars, source)?;
     p.ctx.strict = p.directive();
     let mut body = Vec::new();
     while p.tok != Tok::Eof {
@@ -138,7 +138,7 @@ pub fn parse(source: &str) -> Result<Vec<Stmt>, SyntaxError> {
 /// Parses a module.
 pub fn parse_module(source: &str) -> Result<Module, SyntaxError> {
     let chars: Vec<char> = source.chars().collect();
-    let mut p = Parser::new(&chars)?;
+    let mut p = Parser::new(&chars, source)?;
     p.ctx = Ctx { strict: true, is_async: true, ..Ctx::default() };
     p.module = Some(Module::default());
     let mut body = Vec::new();
@@ -155,7 +155,7 @@ pub fn parse_module(source: &str) -> Result<Module, SyntaxError> {
 pub fn parse_function(params: &str, body: &str) -> Result<Rc<Function>, SyntaxError> {
     let source = format!("({params}\n) {{\n{body}\n}}");
     let chars: Vec<char> = source.chars().collect();
-    let mut p = Parser::new(&chars)?;
+    let mut p = Parser::new(&chars, &source)?;
     let f = p.function_rest(Some("anonymous".into()), FnKind::Plain, 1)?;
     if p.tok != Tok::Eof {
         return p.err("unexpected text after the function");
@@ -194,7 +194,11 @@ struct Ctx {
 }
 
 impl<'a> Parser<'a> {
-    fn new(chars: &'a [char]) -> R<Parser<'a>> {
+    fn text(&self, from: usize) -> Option<Text> {
+        Some(Text { source: self.source.clone(), from, to: self.done })
+    }
+
+    fn new(chars: &'a [char], source: &str) -> R<Parser<'a>> {
         let mut p = Parser {
         lx: Lexer::new(chars),
         tok: Tok::Eof,
@@ -206,6 +210,9 @@ impl<'a> Parser<'a> {
         bare_logic: None,
             calls: 0,
             waits: 0,
+            done: 0,
+            begins: 0,
+            source: source.into(),
         depth: 0,
         cover: None,
         module: None,
@@ -235,6 +242,11 @@ struct Parser<'a> {
     /// waited (`await`, `yield`) so far.
     calls: u32,
     waits: u32,
+    /// Where the last token that was used up ends, and where the
+    /// expression being read begins.
+    done: usize,
+    begins: usize,
+    source: Rc<str>,
     /// Where a `{ a = 1 }` was read, which only a pattern may hold.
     cover: Option<(u32, u32)>,
     module: Option<Module>,
@@ -250,6 +262,7 @@ type R<T> = Result<T, SyntaxError>;
 
 impl Parser<'_> {
     fn advance(&mut self) -> R<Tok> {
+        self.done = self.lx.pos;
         let next = self.lx.token()?;
         self.line = self.lx.tok_line;
         self.col = self.lx.tok_col;
@@ -479,7 +492,22 @@ impl Parser<'_> {
             }
             "try" => self.try_statement(),
             "switch" => self.switch(),
-            "with" => self.err("'with' is not supported yet"),
+            "with" => {
+                if self.ctx.strict {
+                    return self.err("'with' is not allowed in strict code");
+                }
+                let line = self.line;
+                self.advance()?;
+                self.expect("(")?;
+                let object = self.expression()?;
+                self.expect(")")?;
+                let name = format!("%with{}", self.done);
+                let body = Box::new(self.statement()?);
+                let hidden = Expr { line, kind: E::Ident(name.clone()) };
+                let keep = S::Decl(DeclKind::Const, vec![(hidden, Some(object))]);
+                let with = S::With(name, body);
+                Ok(S::Block(vec![Stmt { line, kind: keep }, Stmt { line, kind: with }]))
+            }
             _ => {
                 let e = self.expression()?;
                 if let (E::Ident(name), true) = (&e.kind, self.is(":")) {
@@ -721,6 +749,7 @@ impl Parser<'_> {
             derived: outer.derived && name.as_deref() == Some("constructor"),
             ..Ctx::default()
         };
+        let from = self.lx.tok_at;
         self.expect("(")?;
         let no_in = std::mem::replace(&mut self.no_in, false);
         let mut params = Vec::new();
@@ -742,6 +771,7 @@ impl Parser<'_> {
         let mut f = self.take_params(params)?;
         self.body_into(&mut f)?;
         (f.name, f.kind, f.line) = (name, kind, line);
+        f.text = self.text(from);
         (f.strict, f.args, f.new_target) = (self.ctx.strict, self.ctx.args, self.ctx.new_target);
         self.ctx = outer;
         Ok(f)
@@ -840,6 +870,7 @@ impl Parser<'_> {
             f.body.push(Stmt { line: e.line, kind: S::Return(Some(e)) });
         }
         (f.arrow, f.line) = (true, line);
+        f.text = self.text(self.begins);
         f.kind = if is_async { FnKind::Async } else { FnKind::Plain };
         f.strict = self.ctx.strict;
         f.args = rest;
@@ -855,6 +886,7 @@ impl Parser<'_> {
 
     fn class(&mut self, needs_name: bool, line: u32) -> R<Class> {
         let strict = std::mem::replace(&mut self.ctx.strict, true);
+        let from = self.lx.tok_at;
         let name = match &self.tok {
             Tok::Name(n, _) if n != "extends" => Some(self.binding_name()?),
             _ if needs_name => return self.err("a class statement needs a name"),
@@ -890,6 +922,8 @@ impl Parser<'_> {
             Some(f) => f,
             None => self.plain_constructor(name.clone(), parent.is_some(), line),
         };
+        let mut constructor = constructor;
+        constructor.text = self.text(from);
         let private = self.private.pop().expect("this class");
         Ok(Class { name, parent, constructor: Rc::new(constructor), members, private })
     }
@@ -1196,7 +1230,10 @@ impl Parser<'_> {
     }
 
     fn assign(&mut self) -> R<Expr> {
-        self.nest(Self::assign_inner)
+        let around = std::mem::replace(&mut self.begins, self.lx.tok_at);
+        let read = self.nest(Self::assign_inner);
+        self.begins = around;
+        read
     }
 
     fn assign_inner(&mut self) -> R<Expr> {

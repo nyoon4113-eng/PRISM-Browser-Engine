@@ -487,12 +487,71 @@ pub(crate) fn then(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     if vm.promise_mut(this).is_none() {
         return Err(vm.error(ErrKind::Type, "Promise.prototype.then called on incompatible receiver"));
     }
-    let child = vm.new_promise();
     // `class P extends Promise`: what it gives is a `P` too.
-    let proto = vm.heap.obj(this.as_obj().expect("object")).proto;
-    vm.heap.obj_mut(child.as_obj().expect("object")).proto = proto;
+    if let Some(c) = vm.species(this, vm.intr.promise)?
+        && let Some(f) = vm.has_hook("then")
+    {
+        return vm.call_value(f, Value::UNDEFINED, &[this, c, arg(a, 0), arg(a, 1)]);
+    }
+    let child = vm.new_promise();
     vm.wait_for(this, Waiter::Then { kept: arg(a, 0), broken: arg(a, 1), child });
     Ok(child)
+}
+
+/// For the library: `then` with functions that end a child themselves.
+pub(crate) fn wait(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    if vm.promise_mut(arg(a, 0)).is_some() {
+        let child = vm.new_promise();
+        vm.wait_for(arg(a, 0), Waiter::Then { kept: arg(a, 1), broken: arg(a, 2), child });
+    }
+    Ok(Value::UNDEFINED)
+}
+
+impl Engine {
+    /// What makes the object a method of `o` gives, if that is not the usual
+    /// class, whose prototype is `usual`.
+    fn species(&mut self, o: Value, usual: Value) -> Result<Option<Value>, Throw> {
+        let own = self.get_named(usual, A_CONSTRUCTOR)?;
+        let c = self.get_named(o, A_CONSTRUCTOR)?;
+        if c == own || c == Value::UNDEFINED {
+            return Ok(None);
+        }
+        let Some(i) = c.as_obj() else {
+            let what = "the constructor property is not an object";
+            return Err(self.error(ErrKind::Type, what));
+        };
+        let s = self.get_from(i, S_ITERATOR + 5, c)?;
+        Ok(Some(s).filter(|&s| !s.is_nullish() && s != own))
+    }
+
+    /// The array a method of `o` gives, made as `o` wants.
+    fn array_like(&mut self, o: Value, list: Vec<Value>) -> Got {
+        let c = match is_array(self, o) {
+            true => self.species(o, self.intr.array)?,
+            false => None,
+        };
+        let made = self.new_array(list);
+        let Some(c) = c else { return Ok(made) };
+        self.temp.push(made);
+        let list = self.list_of(made)?;
+        let out = self.construct(c, &[Value::num(list.len() as f64)], c);
+        self.temp.pop();
+        let out = out?;
+        self.temp.push(out);
+        let put = |(i, v): (u32, Value)| self.set_elem(out, Value::num(i.into()), v);
+        let done = (0..).zip(list).try_for_each(put);
+        self.temp.pop();
+        done.map(|()| out)
+    }
+}
+
+/// For the library: see [`Engine::species`], for arrays.
+pub(crate) fn species(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
+    if !is_array(vm, arg(a, 0)) {
+        return Ok(Value::UNDEFINED);
+    }
+    let c = vm.species(arg(a, 0), vm.intr.array)?;
+    Ok(c.unwrap_or(Value::UNDEFINED))
 }
 
 /// `Promise.resolve(v)`
@@ -569,7 +628,7 @@ pub(crate) fn array_slice(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
         }
     };
     vm.spend(list.len())?;
-    Ok(vm.new_array(list))
+    vm.array_like(o, list)
 }
 
 pub(crate) fn array_splice(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
@@ -590,7 +649,7 @@ pub(crate) fn array_splice(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     vm.heap.bytes += new.len() * 8;
     put_back(vm, this, list, array)?;
     vm.spend((len as usize - start) / 4)?;
-    Ok(vm.new_array(gone))
+    vm.array_like(this, gone)
 }
 
 pub(crate) fn array_shift(vm: &mut Engine, this: Value, _: &[Value]) -> Got {
@@ -640,7 +699,7 @@ pub(crate) fn array_concat(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
         }
     }
     vm.spend(out.len())?;
-    Ok(vm.new_array(out))
+    vm.array_like(first, out)
 }
 
 pub(crate) fn array_includes(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
@@ -662,6 +721,7 @@ pub(crate) fn array_includes(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
 }
 
 pub(crate) fn array_last_index(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
+    let this = vm.to_object(this)?;
     let list = vm.list_of(this)?;
     let len = list.len() as f64;
     let from = match a.get(1) {

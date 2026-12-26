@@ -104,7 +104,7 @@ const MISSING: &[&str] = &[
 ];
 
 /// The pass count may not drop below this. Raise it when PRISM gets better.
-const BASELINE: usize = 3360;
+const BASELINE: usize = 30300;
 
 #[derive(Default)]
 struct Meta {

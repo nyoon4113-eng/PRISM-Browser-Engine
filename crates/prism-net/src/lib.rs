@@ -332,6 +332,28 @@ pub fn random(bytes: &mut [u8]) {
     aws_lc_rs::rand::fill(bytes).expect("the system gives random numbers");
 }
 
+/// Packs or unpacks bytes in one of the ways `CompressionStream` knows:
+/// `gzip`, `deflate` or `deflate-raw`. None if they are damaged, or would
+/// come to more than 256 MB.
+pub fn squeeze(how: &str, pack: bool, bytes: &[u8]) -> Option<Vec<u8>> {
+    use flate2::{Compression, bufread};
+    use std::io::Read;
+    const MOST: u64 = 256 << 20;
+    let level = Compression::default();
+    let from: Box<dyn Read> = match (how, pack) {
+        ("gzip", true) => Box::new(bufread::GzEncoder::new(bytes, level)),
+        ("gzip", false) => Box::new(bufread::GzDecoder::new(bytes)),
+        ("deflate", true) => Box::new(bufread::ZlibEncoder::new(bytes, level)),
+        ("deflate", false) => Box::new(bufread::ZlibDecoder::new(bytes)),
+        ("deflate-raw", true) => Box::new(bufread::DeflateEncoder::new(bytes, level)),
+        ("deflate-raw", false) => Box::new(bufread::DeflateDecoder::new(bytes)),
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    from.take(MOST + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= MOST).then_some(out)
+}
+
 /// The digest of `bytes` that the web knows as `name`, like `SHA-256`.
 pub fn digest(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     use aws_lc_rs::digest;

@@ -63,7 +63,9 @@ const PUNCTS: &[&str] = &[
 #[derive(Clone)]
 pub struct Lexer<'a> {
     src: &'a [char],
-    pos: usize,
+    pub pos: usize,
+    /// Where the token just read starts.
+    pub tok_at: usize,
     line: u32,
     line_start: usize,
     /// True when a line break came before the token just read (for
@@ -78,10 +80,16 @@ fn is_line_end(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 fn is_id_start(c: char) -> bool {
-    c == '$' || c == '_' || c.is_alphabetic()
+    // Two marks the Unicode table for names leaves out and JavaScript has.
+    matches!(c, 'a'..='z' | 'A'..='Z' | '$' | '_')
+        || !c.is_ascii()
+            && (unicode_ident::is_xid_start(c) || matches!(c, '\u{309B}' | '\u{309C}'))
 }
 fn is_id_part(c: char) -> bool {
-    is_id_start(c) || c.is_alphanumeric() || c == '\u{200C}' || c == '\u{200D}'
+    is_id_start(c)
+        || c.is_ascii_digit()
+        || !c.is_ascii()
+            && (unicode_ident::is_xid_continue(c) || matches!(c, '\u{200C}' | '\u{200D}'))
 }
 
 /// A whole number in another base, in base ten.
@@ -107,6 +115,7 @@ impl<'a> Lexer<'a> {
         Lexer {
             src,
             pos: 0,
+            tok_at: 0,
             line: 1,
             line_start: 0,
             newline_before: false,
@@ -187,6 +196,7 @@ impl<'a> Lexer<'a> {
         self.newline_before = false;
         self.skip_space()?;
         self.tok_line = self.line;
+        self.tok_at = self.pos;
         self.tok_col = (self.pos - self.line_start) as u32 + 1;
         if self.at_end() {
             return Ok(Tok::Eof);

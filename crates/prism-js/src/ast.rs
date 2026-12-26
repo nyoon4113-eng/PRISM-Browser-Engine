@@ -47,6 +47,31 @@ pub struct Function {
     pub rest: bool,
     /// It (or an arrow function in it) needs `new.target`.
     pub new_target: bool,
+    /// What it is written as.
+    pub text: Option<Text>,
+}
+
+/// A part of a script: a function from its `(` on, an arrow function, or a
+/// class from its name on.
+#[derive(Clone)]
+pub struct Text {
+    pub source: Rc<str>,
+    /// Counted in characters.
+    pub from: usize,
+    pub to: usize,
+}
+
+impl Text {
+    pub fn get(&self) -> String {
+        let all = self.source.chars().skip(self.from);
+        all.take(self.to.saturating_sub(self.from)).collect()
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}..{}", self.from, self.to)
+    }
 }
 
 /// What a class body defines, in order.
@@ -112,6 +137,8 @@ pub enum S {
     Return(Option<Expr>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     Block(Vec<Stmt>),
+    /// A `with` body, and the hidden variable that has its object.
+    With(String, Box<Stmt>),
     While(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
     For {

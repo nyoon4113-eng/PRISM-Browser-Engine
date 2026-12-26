@@ -159,6 +159,8 @@ const hiddenFn = (f, name) => { const c = { [name](...a) { return Function(...a)
 hiddenFn(null, "GeneratorFunction"); hiddenFn(null, "AsyncFunction");
 
 /* ---------- arrays ---------- */
+/* What an array method works on. */
+const here = (v) => (v === null || v === undefined ? fail("an array method was called on null or undefined") : Object(v));
 const A = Array.prototype, { push, slice } = A;
 const newArray = (n) => new Array(n > 1e7 ? 0 : n);
 const flatten = (out, list, depth) => { const n = lengthOf(list); for (let i = 0; i < n; i++) if (i in list) { const v = list[i]; if (depth > 0 && Array.isArray(v)) flatten(out, v, depth - 1); else out[out.length] = v; } return out; };
@@ -195,33 +197,33 @@ const sortList = (list, by) => {
 const checkBy = (by) => { if (by !== undefined && !isFn(by)) fail("The comparison function must be either a function or undefined"); };
 /* These work on anything with a length, as jQuery and others count on. */
 const each = {
-  forEach(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); if (on === undefined) { for (let i = 0; i < n; i++) if (i in o) f(o[i], i, o); } else for (let i = 0; i < n; i++) if (i in o) apply(f, on, [o[i], i, o]); },
-  map(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); const out = newArray(n); if (on === undefined) { for (let i = 0; i < n; i++) if (i in o) out[i] = f(o[i], i, o); } else for (let i = 0; i < n; i++) if (i in o) out[i] = apply(f, on, [o[i], i, o]); return out; },
-  filter(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); const out = []; for (let i = 0; i < n; i++) if (i in o) { const v = o[i]; if (on === undefined ? f(v, i, o) : apply(f, on, [v, i, o])) out[out.length] = v; } return out; },
-  some(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (i in o && (on === undefined ? f(o[i], i, o) : apply(f, on, [o[i], i, o]))) return true; return false; },
-  every(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (i in o && !(on === undefined ? f(o[i], i, o) : apply(f, on, [o[i], i, o]))) return false; return true; },
-  find(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) { const v = o[i]; if (apply(f, on, [v, i, o])) return v; } },
-  findIndex(f, on) { const o = Object(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (apply(f, on, [o[i], i, o])) return i; return -1; },
-  findLast(f, on) { const o = Object(this); needFn(f); for (let i = lengthOf(o) - 1; i >= 0; i--) { const v = o[i]; if (apply(f, on, [v, i, o])) return v; } },
-  findLastIndex(f, on) { const o = Object(this); needFn(f); for (let i = lengthOf(o) - 1; i >= 0; i--) if (apply(f, on, [o[i], i, o])) return i; return -1; },
-  reduce(f, ...first) { const o = Object(this), n = lengthOf(o); needFn(f); let i = 0, sum = first[0]; if (!first.length) { while (i < n && !(i in o)) i++; if (i >= n) fail("Reduce of empty array with no initial value"); sum = o[i++]; } for (; i < n; i++) if (i in o) sum = f(sum, o[i], i, o); return sum; },
-  reduceRight(f, ...first) { const o = Object(this); needFn(f); let i = lengthOf(o) - 1, sum = first[0]; if (!first.length) { while (i >= 0 && !(i in o)) i--; if (i < 0) fail("Reduce of empty array with no initial value"); sum = o[i--]; } for (; i >= 0; i--) if (i in o) sum = f(sum, o[i], i, o); return sum; },
-  at(i) { const o = Object(this), n = lengthOf(o); i = whole(i); return o[i < 0 ? n + i : i]; },
-  keys() { return walk(arrayWalk, { of: Object(this), i: 0, how: 0 }); },
-  values() { return walk(arrayWalk, { of: Object(this), i: 0, how: 1 }); },
-  entries() { return walk(arrayWalk, { of: Object(this), i: 0, how: 2 }); },
+  forEach(f, on) { const o = here(this), n = lengthOf(o); needFn(f); if (on === undefined) { for (let i = 0; i < n; i++) if (i in o) f(o[i], i, o); } else for (let i = 0; i < n; i++) if (i in o) apply(f, on, [o[i], i, o]); },
+  map(f, on) { const o = here(this), n = lengthOf(o); needFn(f); const C = N.species(o), out = C ? new C(n) : newArray(n); if (on === undefined) { for (let i = 0; i < n; i++) if (i in o) out[i] = f(o[i], i, o); } else for (let i = 0; i < n; i++) if (i in o) out[i] = apply(f, on, [o[i], i, o]); return out; },
+  filter(f, on) { const o = here(this), n = lengthOf(o); needFn(f); const C = N.species(o), out = C ? new C(0) : []; let k = 0; for (let i = 0; i < n; i++) if (i in o) { const v = o[i]; if (on === undefined ? f(v, i, o) : apply(f, on, [v, i, o])) out[k++] = v; } return out; },
+  some(f, on) { const o = here(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (i in o && (on === undefined ? f(o[i], i, o) : apply(f, on, [o[i], i, o]))) return true; return false; },
+  every(f, on) { const o = here(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (i in o && !(on === undefined ? f(o[i], i, o) : apply(f, on, [o[i], i, o]))) return false; return true; },
+  find(f, on) { const o = here(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) { const v = o[i]; if (apply(f, on, [v, i, o])) return v; } },
+  findIndex(f, on) { const o = here(this), n = lengthOf(o); needFn(f); for (let i = 0; i < n; i++) if (apply(f, on, [o[i], i, o])) return i; return -1; },
+  findLast(f, on) { const o = here(this); needFn(f); for (let i = lengthOf(o) - 1; i >= 0; i--) { const v = o[i]; if (apply(f, on, [v, i, o])) return v; } },
+  findLastIndex(f, on) { const o = here(this); needFn(f); for (let i = lengthOf(o) - 1; i >= 0; i--) if (apply(f, on, [o[i], i, o])) return i; return -1; },
+  reduce(f, ...first) { const o = here(this), n = lengthOf(o); needFn(f); let i = 0, sum = first[0]; if (!first.length) { while (i < n && !(i in o)) i++; if (i >= n) fail("Reduce of empty array with no initial value"); sum = o[i++]; } for (; i < n; i++) if (i in o) sum = f(sum, o[i], i, o); return sum; },
+  reduceRight(f, ...first) { const o = here(this); needFn(f); let i = lengthOf(o) - 1, sum = first[0]; if (!first.length) { while (i >= 0 && !(i in o)) i--; if (i < 0) fail("Reduce of empty array with no initial value"); sum = o[i--]; } for (; i >= 0; i--) if (i in o) sum = f(sum, o[i], i, o); return sum; },
+  at(i) { const o = here(this), n = lengthOf(o); i = whole(i); return o[i < 0 ? n + i : i]; },
+  keys() { return walk(arrayWalk, { of: here(this), i: 0, how: 0 }); },
+  values() { return walk(arrayWalk, { of: here(this), i: 0, how: 1 }); },
+  entries() { return walk(arrayWalk, { of: here(this), i: 0, how: 2 }); },
 };
 def(A, each);
 def(A, {
   [S.iterator]: A.values,
-  flat(depth) { return flatten([], Object(this), depth === undefined ? 1 : whole(depth)); },
+  flat(depth) { return flatten([], here(this), depth === undefined ? 1 : whole(depth)); },
   flatMap(f, on) { return flatten([], apply(A.map, this, [f, on]), 1); },
-  sort(by) { checkBy(by); const o = Object(this), n = lengthOf(o), list = []; for (let i = 0; i < n; i++) if (i in o) list[list.length] = o[i]; const out = sortList(list, by); for (let i = 0; i < out.length; i++) o[i] = out[i]; for (let i = out.length; i < n; i++) delete o[i]; return o; },
+  sort(by) { checkBy(by); const o = here(this), n = lengthOf(o), list = []; for (let i = 0; i < n; i++) if (i in o) list[list.length] = o[i]; const out = sortList(list, by); for (let i = 0; i < out.length; i++) o[i] = out[i]; for (let i = out.length; i < n; i++) delete o[i]; return o; },
   toSorted(by) { checkBy(by); return sortList([...apply(slice, this, [])], by); },
   toReversed() { return apply(slice, this, []).reverse(); },
   toSpliced(...a) { const out = apply(slice, this, []); out.splice(...a); return out; },
   with(i, v) { const out = apply(slice, this, []); i = whole(i); if (i < 0) i += out.length; if (i < 0 || i >= out.length) throw new RangeError("Invalid index"); out[i] = v; return out; },
-  copyWithin(to, from, end) { const o = Object(this), n = lengthOf(o); to = place(to, n, 0); from = place(from, n, 0); end = place(end, n, n); const part = apply(slice, o, [from, end]); for (let i = 0; i < part.length && to + i < n; i++) o[to + i] = part[i]; return o; },
+  copyWithin(to, from, end) { const o = here(this), n = lengthOf(o); to = place(to, n, 0); from = place(from, n, 0); end = place(end, n, n); const part = apply(slice, o, [from, end]); for (let i = 0; i < part.length && to + i < n; i++) o[to + i] = part[i]; return o; },
   toLocaleString() { return apply(A.map, this, [(v) => (v === null || v === undefined ? "" : v.toLocaleString())]).join(","); },
 });
 defineProperty(A, S.unscopables, { value: Object.create(null), configurable: true });
@@ -286,6 +288,11 @@ const every = (C, list, each) => new C((yes, no) => {
   const done = () => { if (--left === 0) yes(out); };
   for (const p of list) { const n = i++; left++; each(C.resolve(p), n, out, done, no); }
   done();
+});
+/* `then` for a promise that wants its children made another way. */
+N.on("then", (p, C, a, b) => {
+  let yes, no; const child = new C((y, n) => { yes = y; no = n; }); needFn(yes); needFn(no); const step = (f, or) => (isFn(f) ? (v) => { try { yes(f(v)); } catch (e) { no(e); } } : or);
+  N.wait(p, step(a, yes), step(b, no)); return child;
 });
 def(Promise, {
   resolve(v) { if (this === Promise || !isFn(this)) return resolved(v); return v instanceof this && v.constructor === this ? v : new this((y) => y(v)); },
@@ -356,6 +363,18 @@ const replaceBy = (r, s, to) => {
   }
   return out + s.slice(last);
 };
+/* `split` with something that only acts like a regular expression. */
+const splitBy = (r, s, most) => {
+  const from = r.constructor, C = isObj(from) ? from[S.species] ?? RegExp : RegExp, flags = `${r.flags}`, by = new C(r, flags.includes("y") ? flags : flags + "y"), out = [];
+  most = most === undefined ? 4294967295 : most >>> 0; if (!most) return out; if (!s.length) return runExec(by, s) === null ? [s] : out;
+  let last = 0;
+  for (let at = 0; at < s.length;) {
+    by.lastIndex = at; const m = runExec(by, s), end = m === null ? 0 : Math.min(whole(by.lastIndex), s.length); if (m === null || end === last) { at++; continue; }
+    out.push(s.slice(last, at)); if (out.length === most) return out; last = at = end;
+    for (let g = 1; g < lengthOf(m); g++) { out.push(m[g]); if (out.length === most) return out; }
+  }
+  out.push(s.slice(last)); return out;
+};
 def(R, {
   exec, test(s) { return usual(this) ? apply(test, this, [s]) : runExec(this, `${s}`) !== null; },
   toString() { return `/${this.source}/${this.flags}`; },
@@ -373,6 +392,7 @@ def(R, {
   [S.replace](s, to) { return replaceBy(this, s, to); },
   [S.search](s) { const old = this.lastIndex; this.lastIndex = 0; const m = runExec(this, `${s}`); this.lastIndex = old; return m ? m.index : -1; },
   [S.split](s, most) {
+    if (N.classOf(this) !== "RegExp" || !usual(this) || this.constructor !== RegExp) return splitBy(this, `${s}`, most);
     s = `${s}`; most = most === undefined ? 4294967295 : most >>> 0; if (!most) return [];
     const r = N.regex(N.regexSource(this), N.regexFlags(this).split("y").join("").split("g").join("") + "g"), m = N.regexAll(r, s, 0, Infinity), out = [];
     if (s === "") return m.length ? [] : [s];

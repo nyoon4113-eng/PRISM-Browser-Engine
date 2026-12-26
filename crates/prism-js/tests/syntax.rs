@@ -74,7 +74,7 @@ fn syntax_errors_give_line_and_column() {
         ("x = /re", 1, 5),
         ("x = { a = 1 }", 1, 9),
         ("async () => { let { ...a, b } = c }", 1, 1),
-        ("with (a) {}", 1, 1),
+        ("'use strict'; with (a) {}", 1, 15),
         ("a && b ?? c", 1, 8),
         ("a ?? b || c", 1, 3),
         ("x = 0_1", 1, 6),

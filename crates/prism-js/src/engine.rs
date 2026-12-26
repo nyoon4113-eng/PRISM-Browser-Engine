@@ -844,6 +844,7 @@ impl Engine {
                     self.fill_frame(func, base, n);
                     if let Some(r) = func.args {
                         let list = self.new_array(args);
+                        self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
                         self.regs[base + r as usize] = list;
                     }
                     self.push_frame(func, base, env, this, dst, new.is_some());
@@ -1063,6 +1064,7 @@ impl Engine {
         if let Some(r) = func.args {
             let list = self.regs[from..from + argc].to_vec();
             let list = self.new_array(list);
+            self.heap.obj_mut(list.as_obj().expect("array")).arguments = true;
             self.regs[base + r as usize] = list;
         }
         self.frames.last_mut().expect("caller").pc = st.pc;

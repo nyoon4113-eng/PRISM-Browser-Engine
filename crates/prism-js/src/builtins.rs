@@ -207,6 +207,8 @@ natives! {
     Lib "library" 1 object::set_library;
     Lib "parse" 1 json::parse;
     Lib "revoke" 1 object::revoke;
+    Lib "species" 1 object::species;
+    Lib "wait" 3 object::wait;
     Lib "classOf" 1 object::class_of;
     Lib "hide" 1 object::hide;
     Lib "sortPlain" 1 object::sort_plain;
@@ -457,6 +459,9 @@ natives! {
             vm.set_named(this, A_LENGTH, Value::num(len))?;
             return Ok(Value::num(len));
         };
+        if vm.heap.obj(i).frozen || vm.heap.obj(i).closed {
+            return Err(vm.error(ErrKind::Type, "Cannot add to an array that is fixed"));
+        }
         vm.heap.bytes += a.len() * 8;
         let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind else { unreachable!() };
         e.extend_from_slice(a);
@@ -549,14 +554,26 @@ natives! {
         let Some(i) = this.as_obj().filter(|_| vm.is_callable(this)) else {
             return Err(vm.error(ErrKind::Type, "Function.prototype.toString requires that 'this' be a Function"));
         };
-        let class = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if func.class);
-        let own = matches!(&vm.heap.obj(i).kind, Kind::Closure { func, .. } if !func.library);
-        let name = vm.get_named(this, A_NAME)?;
-        let name = if name.is_str() { vm.to_rust_string(name)? } else { String::new() };
-        let text = match (own, class) {
-            (false, _) => format!("function {name}() {{ [native code] }}"),
-            (_, true) => format!("class {name} {{ }}"),
-            _ => format!("function {name}() {{ [code] }}"),
+        let written = match &vm.heap.obj(i).kind {
+            Kind::Closure { func, .. } => func.text.as_ref().map(|t| (t.get(), func.clone())),
+            _ => None,
+        };
+        let text = match written {
+            Some((text, f)) => {
+                let star = if f.kind.is_generator() { "*" } else { "" };
+                let wait = if matches!(f.kind, crate::ast::FnKind::Async | crate::ast::FnKind::AsyncGenerator) { "async " } else { "" };
+                match () {
+                    _ if f.arrow => text,
+                    _ if f.class => format!("class {text}"),
+                    _ if f.method && f.kind == crate::ast::FnKind::Plain => format!("{}{text}", f.name),
+                    _ => format!("{wait}function{star} {}{text}", f.name),
+                }
+            }
+            None => {
+                let name = vm.get_named(this, A_NAME)?;
+                let name = if name.is_str() { vm.to_rust_string(name)? } else { String::new() };
+                format!("function {name}() {{ [native code] }}")
+            }
         };
         Ok(vm.str_value(&text))
     };
@@ -658,10 +675,12 @@ fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Valu
         return Ok(t);
     }
     vm.temp.push(t);
-    let all = vm.all_of(a[0]).and_then(|list| {
-        let list = vm.new_array(list);
-        vm.temp.push(list);
-        for v in vm.list_of(list)? {
+    let it = vm.get_iter(a[0], 0)?;
+    vm.temp.push(it);
+    let put = |vm: &mut Engine| {
+        while let Some(v) = vm.iter_next(it)? {
+            vm.spend(64)?;
+            vm.temp.push(v);
             let pair = match set {
                 true => [v, v],
                 false if v.is_obj() => {
@@ -673,9 +692,14 @@ fn new_table(vm: &mut Engine, a: &[Value], weak: bool, set: bool) -> Result<Valu
                 }
             };
             collections::put(vm, t, &pair)?;
+            vm.temp.pop();
         }
         Ok(())
-    });
+    };
+    let all = put(vm);
+    if matches!(all, Err(Throw::Value(_))) {
+        vm.iter_close(it, true)?;
+    }
     let at = vm.temp.iter().rposition(|&v| v == t).expect("held");
     vm.temp.truncate(at);
     all.map(|()| t)
