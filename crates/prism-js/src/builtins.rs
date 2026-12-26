@@ -1170,7 +1170,7 @@ pub(crate) fn install(vm: &mut Engine) {
     // `(function f() {}).__proto__` can be called: it does nothing.
     for name in &ERROR_NAMES[1..7] {
         let p = ctor("Error");
-        vm.heap.obj_mut(ctor(name).as_obj().expect("object")).proto = p;
+        vm.heap.set_proto(ctor(name).as_obj().expect("object"), p);
     }
     let event = vm.intr.event;
     vm.heap.add_with(custom.as_obj().expect("object"), A_PROTOTYPE, event, 0);

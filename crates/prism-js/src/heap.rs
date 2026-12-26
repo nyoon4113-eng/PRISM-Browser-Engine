@@ -270,6 +270,8 @@ pub(crate) struct Obj {
     /// `arguments` of a call.
     pub frozen: bool,
     pub arguments: bool,
+    /// Others were found to have properties from it, or through it.
+    pub above: bool,
 }
 
 impl Obj {
@@ -283,6 +285,7 @@ impl Obj {
             closed: false,
             frozen: false,
             arguments: false,
+            above: false,
         }
     }
 }
@@ -315,10 +318,42 @@ pub(crate) struct Fast {
     pub slots: *const Value,
     /// For an array: its elements; null for anything else.
     pub elems: *const Value,
+    /// The object it is made from, or for a scope the one around it:
+    /// `NOWHERE` if there is none.
+    pub up: u32,
+    /// What kind of object it is (see `mark`).
+    pub mark: u32,
 }
 
+/// No object has this number.
+pub(crate) const NOWHERE: u32 = u32::MAX;
+
+/// A number for each kind of object whose own properties are only those
+/// stored and those of its kind, the same for all; 0 for any other.
+fn mark(o: &Obj) -> u32 {
+    match o.kind {
+        Kind::Plain => 1,
+        Kind::Array(_) if !o.frozen => ARRAY_MARK,
+        Kind::Array(_) => 3,
+        Kind::Closure { .. } => 4,
+        Kind::Native(_) => 5,
+        Kind::Promise(_) => 6,
+        Kind::Date(_) => 7,
+        Kind::Regex(_) => 8,
+        Kind::Bytes(_) => 9,
+        Kind::View(_) => 10,
+        Kind::Table(_) => 11,
+        Kind::Gen(_) => 12,
+        Kind::Iter(_) => 13,
+        _ => 0,
+    }
+}
+
+/// The `mark` of an array whose elements can be changed.
+pub(crate) const ARRAY_MARK: u32 = 2;
+
 const FREED: Fast =
-    Fast { shape: DICT_SHAPE, len: 0, slots: std::ptr::null(), elems: std::ptr::null() };
+    Fast { shape: DICT_SHAPE, len: 0, slots: std::ptr::null(), elems: std::ptr::null(), up: NOWHERE, mark: 0 };
 
 /// The heap.
 pub(crate) struct Heap {
@@ -330,6 +365,9 @@ pub(crate) struct Heap {
     fast: Vec<Fast>,
     /// Where `fast` starts now (it moves when it grows); Ray code reads it.
     pub fast_ptr: usize,
+    /// Counts the changes to objects that others were found to have their
+    /// properties from (see [`crate::feedback::Far`]).
+    pub turns: u32,
     pub strs: Vec<Option<Str>>,
     free_objs: Vec<u32>,
     free_strs: Vec<u32>,
@@ -362,6 +400,7 @@ impl Heap {
             objs: Vec::new(),
             fast: Vec::new(),
             fast_ptr: 0,
+            turns: 0,
             strs: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
@@ -542,7 +581,15 @@ impl Heap {
                     Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
                     _ => (std::ptr::null(), 0),
                 };
-                Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems }
+                let up = match &o.kind {
+                    Kind::Scope { parent } => parent,
+                    _ => &o.proto,
+                };
+                let up = up.as_obj().unwrap_or(NOWHERE);
+                if o.above {
+                    self.turns = self.turns.wrapping_add(1);
+                }
+                Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems, up, mark: mark(o) }
             }
             None => FREED,
         };
@@ -553,6 +600,18 @@ impl Heap {
                 self.fast_ptr = self.fast.as_ptr() as usize;
             }
         }
+    }
+
+    /// The entry of object `i` in the fast table.
+    #[inline(always)]
+    pub fn fast(&self, i: u32) -> &Fast {
+        &self.fast[i as usize]
+    }
+
+    /// Gives object `i` another prototype.
+    pub fn set_proto(&mut self, i: u32, proto: Value) {
+        self.obj_mut(i).proto = proto;
+        self.sync(i);
     }
 
     /// Makes a new object with the given prototype and kind.
@@ -610,6 +669,16 @@ impl Heap {
             return;
         }
         let next = self.transition(shape, key, flags);
+        let o = self.obj_mut(i);
+        o.shape = next;
+        o.slots.push(v);
+        self.sync(i);
+    }
+
+    /// Adds the property that makes the object one of shape `next`.
+    #[inline]
+    pub fn add_as(&mut self, i: u32, next: u32, v: Value) {
+        self.bytes += 8;
         let o = self.obj_mut(i);
         o.shape = next;
         o.slots.push(v);
@@ -788,7 +857,10 @@ impl Heap {
                     };
                     bytes += OBJ_BYTES + (o.slots.capacity() + elems) * 8;
                 }
-                Some(_) => {
+                Some(o) => {
+                    if o.above {
+                        self.turns = self.turns.wrapping_add(1);
+                    }
                     *slot = None;
                     self.free_objs.push(i as u32);
                     self.fast[i] = FREED;

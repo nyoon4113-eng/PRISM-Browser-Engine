@@ -41,7 +41,56 @@ pub struct Slot {
     /// The inline cache: a shape, and where objects of that shape keep the
     /// instruction's property.
     pub ic: Cell<(u32, u32)>,
+    /// The same for a property that such an object has from another.
+    pub far: Cell<Far>,
+    /// For one that sets a property: what became of the last object that
+    /// had it not.
+    pub added: Cell<Added>,
 }
+
+/// Where objects of one shape, kind and prototype find a property that they
+/// have not themselves: in slot `off` of the object `holder`. It holds
+/// while nothing changed above any object (see `Heap::turns`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Far {
+    pub shape: u32,
+    pub up: u32,
+    pub mark: u32,
+    pub holder: u32,
+    pub off: u32,
+    pub turns: u32,
+    /// What is there gives the property, when it is called.
+    pub getter: bool,
+    /// How often it was filled in: an instruction that sees many kinds of
+    /// object does without.
+    pub times: u32,
+}
+
+const NO_FAR: Far = Far {
+    shape: NO_SHAPE,
+    up: 0,
+    mark: 0,
+    holder: 0,
+    off: 0,
+    turns: 0,
+    getter: false,
+    times: 0,
+};
+
+/// What adding a property made of objects of one shape, kind and prototype:
+/// objects of another shape. Nothing above them has a say in it while
+/// `Heap::turns` stays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Added {
+    shape: u32,
+    up: u32,
+    mark: u32,
+    next: u32,
+    turns: u32,
+}
+
+const NO_ADDED: Added = Added { shape: NO_SHAPE, up: 0, mark: 0, next: 0, turns: 0 };
+const MOST_TIMES: u32 = 64;
 
 impl Default for Slot {
     fn default() -> Slot {
@@ -49,6 +98,8 @@ impl Default for Slot {
             colors: Cell::new([0; 2]),
             last_shape: Cell::new(u32::MAX),
             ic: Cell::new((NO_SHAPE, 0)),
+            far: Cell::new(NO_FAR),
+            added: Cell::new(NO_ADDED),
         }
     }
 }
@@ -186,9 +237,112 @@ impl Engine {
         SlotFeedback { first, second, shapes }
     }
 
+    /// The property that `o` has from another object, if the instruction's
+    /// cache knows it, and whether it is a function that gives it.
+    #[inline(always)]
+    pub(crate) fn far(&self, f: &Func, slot: usize, o: Value) -> Option<(Value, bool)> {
+        let (far, at) = (f.slots[slot].far.get(), self.heap.fast(o.as_obj()?));
+        let same = far.shape == at.shape && (far.up, far.mark) == (at.up, at.mark);
+        if !same || far.turns != self.heap.turns {
+            return None;
+        }
+        Some((self.heap.obj(far.holder).slots[far.off as usize], far.getter))
+    }
+
+    /// `o.name = v` for an object that has no such property, as the last
+    /// one here. False if it is not like that one.
+    #[inline]
+    pub(crate) fn add_known(&mut self, f: &Func, slot: usize, o: Value, v: Value) -> bool {
+        let Some(i) = o.as_obj() else { return false };
+        let (added, at) = (f.slots[slot].added.get(), self.heap.fast(i));
+        if added.shape != at.shape
+            || (added.up, added.mark, added.turns) != (at.up, at.mark, self.heap.turns)
+            || self.heap.obj(i).closed
+        {
+            return false;
+        }
+        self.heap.add_as(i, added.next, v);
+        true
+    }
+
+    /// The object `o` got the property `key` by this instruction, if it is not
+    /// of the shape `shape` any more, which it was before.
+    pub(crate) fn note_added(&mut self, f: &Func, slot: usize, o: Value, shape: u32, key: Atom) {
+        let Some(i) = o.as_obj().filter(|_| slot != NO_SLOT && shape != DICT_SHAPE) else {
+            return;
+        };
+        let at = *self.heap.fast(i);
+        if at.shape == shape || at.shape == DICT_SHAPE || at.mark == 0 {
+            return;
+        }
+        // Not if a function that sets it did something else.
+        let one = |s: u32| &self.heap.shapes[s as usize].keys;
+        if !matches!(one(at.shape).split_last(), Some((&k, rest)) if k == key && *rest == **one(shape))
+        {
+            return;
+        }
+        // From now on, a change above it counts.
+        let (mut up, mut way) = (at.up, Vec::new());
+        while up != crate::heap::NOWHERE {
+            if self.heap.fast(up).mark == 0 || way.len() > 16 {
+                return;
+            }
+            way.push(up);
+            up = self.heap.fast(up).up;
+        }
+        way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
+        let (up, mark, next, turns) = (at.up, at.mark, at.shape, self.heap.turns);
+        f.slots[slot].added.set(Added { shape, up, mark, next, turns });
+    }
+
+    /// Fills that cache, after a full lookup, if `i` has the property from
+    /// an object above it and none on the way could have another.
+    #[cold]
+    fn far_fill(&mut self, f: &Func, slot: usize, i: u32, key: Atom) {
+        let was = f.slots[slot].far.get();
+        if was.times >= MOST_TIMES || self.heap.index_of(key).is_some() {
+            return;
+        }
+        let (mut at, first) = (i, *self.heap.fast(i));
+        let mut way = Vec::new();
+        loop {
+            let fast = self.heap.fast(at);
+            if fast.mark == 0 || fast.shape == DICT_SHAPE || way.len() > 16 {
+                return;
+            }
+            if at != i {
+                way.push(at);
+            }
+            let o = self.heap.obj(at);
+            if let Some((off, flags)) = self.heap.find_with(o, key) {
+                if at == i {
+                    return;
+                }
+                way.iter().for_each(|&w| self.heap.obj_mut(w).above = true);
+                let far = Far {
+                    shape: first.shape,
+                    up: first.up,
+                    mark: first.mark,
+                    holder: at,
+                    off: off as u32,
+                    turns: self.heap.turns,
+                    getter: flags & ACCESSOR != 0,
+                    times: was.times + 1,
+                };
+                return f.slots[slot].far.set(far);
+            }
+            // One that its kind gives it, and others not.
+            if matches!(self.own_prop(at, key), Ok(None)) && fast_up(&self.heap, at) {
+                at = self.heap.fast(at).up;
+            } else {
+                return;
+            }
+        }
+    }
+
     /// Fills the inline cache after a full lookup found an own property.
     /// One with a getter, or that cannot be written, never gets in.
-    pub(crate) fn ic_fill(&self, f: &Func, slot: usize, o: Value, key: Atom) {
+    pub(crate) fn ic_fill(&mut self, f: &Func, slot: usize, o: Value, key: Atom) {
         if slot == NO_SLOT {
             return;
         }
@@ -199,6 +353,8 @@ impl Engine {
                 && flags & (ACCESSOR | WRITE) == WRITE
             {
                 f.slots[slot].ic.set((obj.shape, off as u32));
+            } else {
+                self.far_fill(f, slot, i, key);
             }
         }
     }
@@ -219,6 +375,10 @@ impl Engine {
         f.globals[k].set(off as u32);
         Some(off)
     }
+}
+
+fn fast_up(heap: &crate::heap::Heap, i: u32) -> bool {
+    heap.fast(i).up != crate::heap::NOWHERE
 }
 
 /// The color of an object, by its kind.

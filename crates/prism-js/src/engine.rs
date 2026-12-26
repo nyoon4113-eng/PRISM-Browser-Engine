@@ -63,6 +63,8 @@ impl ErrKind {
 
 /// How deeply built-ins may call back into JavaScript.
 const MAX_NESTED: usize = 200;
+/// Ray leaves most of that to built-ins that call back.
+const MAX_RAYS: usize = 60;
 /// The room there always is for calls, whatever the options say, as the
 /// library needs some.
 pub(crate) const LEAST_DEPTH: usize = 64;
@@ -156,6 +158,9 @@ pub(crate) mod layout {
     pub const FAST_SLOTS: usize = std::mem::offset_of!(crate::heap::Fast, slots);
     pub const FAST_LEN: usize = std::mem::offset_of!(crate::heap::Fast, len);
     pub const FAST_ELEMS: usize = std::mem::offset_of!(crate::heap::Fast, elems);
+    pub const FAST_UP: usize = std::mem::offset_of!(crate::heap::Fast, up);
+    pub const FAST_MARK: usize = std::mem::offset_of!(crate::heap::Fast, mark);
+    pub const TURNS: usize = std::mem::offset_of!(Engine, heap.turns);
     pub const IC_SHAPE: usize = std::mem::offset_of!((u32, u32), 0);
     pub const IC_OFF: usize = std::mem::offset_of!((u32, u32), 1);
     pub const FRAME_SIZE: usize = size_of::<Frame>();
@@ -165,6 +170,8 @@ pub(crate) mod layout {
     pub const FRAME_ENV: usize = std::mem::offset_of!(Frame, env);
     pub const FRAME_THIS: usize = std::mem::offset_of!(Frame, this);
     pub const FRAME_RET: usize = std::mem::offset_of!(Frame, ret);
+    pub const FRAME_CALLEE: usize = std::mem::offset_of!(Frame, callee);
+    pub const FRAME_NEW_TARGET: usize = std::mem::offset_of!(Frame, new_target);
     pub const FRAME_CONSTRUCT: usize = std::mem::offset_of!(Frame, construct);
 }
 
@@ -674,19 +681,13 @@ impl Engine {
     pub(crate) fn ray(&mut self, st: &St) -> Option<RayExit> {
         if st.func.warm.get() != 0
             || self.heap.bytes >= self.heap.next_gc
-            || self.nested >= MAX_NESTED
+            || self.nested >= MAX_RAYS
         {
             return None;
         }
-        let direct = !self.trail.on();
-        let code = st
-            .func
-            .ray
-            .get_or_init(|| crate::ray::compile(&st.func, direct, self.global_index()))
-            .as_ref()?;
-        if !code.enters_at(st.pc) {
-            return None;
-        }
+        let func = st.func;
+        let code = self.ray_of(&func)?;
+        let at = code.enters_at(st.pc)?;
         self.ray_runs += 1;
         self.nested += 1;
         let regs = self.regs[st.base..st.base + st.func.regs as usize].as_mut_ptr();
@@ -695,13 +696,21 @@ impl Engine {
         // `func.regs` long, and they never move (see `grow_regs`). From here
         // until Ray returns the engine is used only through `vm` (Ray's
         // helpers call back through it).
-        let r = unsafe { code.run(regs, &raw mut (*vm).fuel, st.pc, vm) };
+        let r = unsafe { code.run(regs, &raw mut (*vm).fuel, at, vm) };
         self.nested -= 1;
         Some(match r {
             crate::ray::THROW => RayExit::Throw(self.ray_error.take().expect("a throw")),
             crate::ray::RET => RayExit::Return(self.ray_value),
             pc => RayExit::At(pc),
         })
+    }
+
+    /// The Ray code of a function that has settled, made if there is none
+    /// yet.
+    fn ray_of<'a>(&mut self, func: &'a Func) -> Option<&'a crate::ray::Ray> {
+        let direct = !self.trail.on();
+        let make = || crate::ray::compile(func, direct, self.global, &mut self.heap);
+        func.ray.get_or_init(make).as_ref()
     }
 
     /// Where the global object is in the heap (it is never freed).
@@ -761,7 +770,72 @@ impl Engine {
         this: Value,
         args: &[Value],
     ) -> Result<Value, Throw> {
-        self.nest(|vm, at| vm.call_list(at, 0, f, this, args.to_vec(), None))
+        match self.quick(f, this, args) {
+            Some(done) => done,
+            None => self.nest(|vm, at| vm.call_list(at, 0, f, this, args.to_vec(), None)),
+        }
+    }
+
+    /// The same for a function that has settled: straight into its Ray code.
+    fn quick(&mut self, f: Value, this: Value, args: &[Value]) -> Option<Result<Value, Throw>> {
+        if !self.ray_on || self.nested >= MAX_RAYS {
+            return None;
+        }
+        let Kind::Closure { func, env, this: captured } = &self.heap.obj(f.as_obj()?).kind else {
+            return None;
+        };
+        let (func, env) = (FuncRef::new(func), *env);
+        if func.warm.get() != 0 || !crate::ray::starts(&func, false) {
+            return None;
+        }
+        let this = if func.arrow { *captured } else { this };
+        let code = self.ray_of(&func)?;
+        let start = code.enters_at(0)?;
+        let base = self.reg_top();
+        if base + func.regs as usize > self.regs.len() {
+            return None;
+        }
+        let kept = self.temp.len();
+        self.temp.extend(args.iter().copied().chain([f, this]));
+        let checked = self.call_checks(base);
+        self.temp.truncate(kept);
+        if let Err(e) = checked {
+            return Some(Err(e));
+        }
+        let n = args.len().min(func.params as usize);
+        self.regs[base..base + n].copy_from_slice(&args[..n]);
+        self.fill_frame(func, base, n);
+        self.push_frame(func, base, env, this, 0, false);
+        let frame = self.frames.last_mut().expect("just pushed");
+        (frame.callee, frame.new_target) = (f, Value::UNDEFINED);
+        // The caller may be in the middle of anything: keep what it holds.
+        let (held, pc) = ((self.new_target, self.held, self.constructing), self.cur_pc);
+        self.constructing = false;
+        self.nested += 1;
+        let vm: *mut Engine = self;
+        // SAFETY: as in `Engine::ray_call`.
+        let r =
+            unsafe { code.run((*vm).regs.as_mut_ptr().add(base), &raw mut (*vm).fuel, start, vm) };
+        let done = match r {
+            crate::ray::THROW => {
+                self.frames.pop();
+                self.trail_leave();
+                Err(self.ray_error.take().expect("a throw"))
+            }
+            crate::ray::RET => {
+                self.frames.pop();
+                self.trail_leave();
+                Ok(self.ray_value)
+            }
+            pc => {
+                self.frames.last_mut().expect("callee").pc = pc;
+                self.glow(self.frames.len() - 1)
+            }
+        };
+        self.nested -= 1;
+        (self.new_target, self.held, self.constructing) = held;
+        self.cur_pc = pc;
+        Some(done)
     }
 
     /// `new f(...args)`, with `new.target` being `target`.
@@ -971,7 +1045,7 @@ impl Engine {
         if t != f && r != this {
             let p = self.get_named(t, A_PROTOTYPE)?;
             if p.is_obj() {
-                self.heap.obj_mut(i).proto = p;
+                self.heap.set_proto(i, p);
             }
         }
         Ok(r)
@@ -1108,70 +1182,96 @@ impl Engine {
         Ok(())
     }
 
-    /// A `Call` from Ray code. Returns 0 when done (`regs[dst]` holds the
-    /// result), 1 when nothing happened and Glow must make the call, or 2
-    /// when the call threw: the throw is in `ray_error`, and the caller
-    /// continues (or catches) at `next`.
+    /// A `Call`, `CallMethod` or `New` from Ray code. Returns 0 when done
+    /// (`regs[dst]` holds the result), 1 when nothing happened and Glow must
+    /// make the call, or 2 when the call threw: the throw is in `ray_error`,
+    /// and the caller continues (or catches) at `ray_pc`.
     ///
     /// # Safety
-    /// `regs` must be the calling frame's registers (inside `self.regs`).
-    #[allow(clippy::too_many_arguments)]
+    /// `regs` must be the calling frame's registers (inside `self.regs`),
+    /// and `pc` its call instruction.
     pub(crate) unsafe fn ray_call(
         &mut self,
         regs: *mut Value,
-        dst: usize,
-        callee: usize,
-        argc: usize,
-        args: usize,
+        call: &crate::ray::Called,
         pc: usize,
-        next: usize,
         site: Option<(&crate::ray::Ray, usize)>,
     ) -> u32 {
         // SAFETY: the caller vouches for `regs`.
-        let callee = unsafe { *regs.add(callee) };
+        let reg = |r: usize| unsafe { *regs.add(r) };
+        let &crate::ray::Called { dst, callee, this, argc, args, next, new } = call;
+        let callee = reg(callee);
+        let given = this.map_or(Value::UNDEFINED, reg);
         let Some(i) = callee.as_obj() else { return 1 };
-        let Kind::Closure { func, env, this: captured } = &self.heap.obj(i).kind else { return 1 };
-        let (func, env, captured) = (FuncRef::new(func), *env, *captured);
-        if func.warm.get() != 0 || self.nested >= MAX_NESTED {
+        let base = (regs as usize - self.regs.as_ptr() as usize) / size_of::<Value>();
+        let (func, env, captured) = match &self.heap.obj(i).kind {
+            Kind::Closure { func, env, this } => (FuncRef::new(func), *env, *this),
+            Kind::Native(id) if !new && *id >= builtins::CALLS => {
+                self.cur_pc = pc;
+                let top = self.reg_top();
+                let at = At { pc: next, base, top };
+                return match self.call_op(at, dst, callee, given, argc, args, false) {
+                    Ok(Go::Done(v)) => {
+                        // SAFETY: as above; the registers never move.
+                        unsafe { *regs.add(dst) = v };
+                        0
+                    }
+                    Ok(_) => unreachable!("a built-in has no frame"),
+                    Err(e) => self.ray_throw(e, next),
+                };
+            }
+            _ => return 1,
+        };
+        // A number-only function runs as Focus code when it can.
+        let top = self.reg_top();
+        if !new && let Some(v) = crate::focus::call(self, &func, base + args, argc, top) {
+            // SAFETY: as above.
+            unsafe { *regs.add(dst) = v };
+            return 0;
+        }
+        if func.warm.get() != 0 || self.nested >= MAX_RAYS || !crate::ray::starts(&func, new) {
             return 1;
         }
-        let direct = !self.trail.on();
-        let Some(code) = func
-            .ray
-            .get_or_init(|| crate::ray::compile(&func, direct, self.global_index()))
-            .as_ref()
-        else {
-            return 1;
-        };
+        let Some(code) = self.ray_of(&func) else { return 1 };
+        let Some(start) = code.enters_at(0) else { return 1 };
         let top = self.reg_top();
-        if !code.enters_at(0) || top + func.regs as usize > self.regs.len() {
+        if top + func.regs as usize > self.regs.len() {
             return 1;
         }
         // From here on this is the call; it happens as in `call_op`.
         self.cur_pc = pc;
-        let base = (regs as usize - self.regs.as_ptr() as usize) / size_of::<Value>();
         if let Err(e) = self.call_checks(top) {
             return self.ray_throw(e, next);
         }
-        let this = if func.arrow { captured } else { Value::UNDEFINED };
+        let this = match new {
+            true if func.derived => Value::HOLE,
+            true => match self.construct_this(callee) {
+                Ok(this) => this,
+                Err(e) => return self.ray_throw(e, next),
+            },
+            false if func.arrow => captured,
+            false => given,
+        };
         let at = At { pc: next, base, top };
-        let new = match self.enter_frame(at, dst, func, env, this, argc, args, false) {
-            Ok(new) => new,
+        let base = match self.enter_frame(at, dst, func, env, this, argc, args, new) {
+            Ok(base) => base,
             Err(e) => return self.ray_throw(e, next),
         };
+        let frame = self.frames.last_mut().expect("just pushed");
+        frame.callee = callee;
+        frame.new_target = if new { callee } else { Value::UNDEFINED };
         self.warm_tick(&func);
         // Next time, Ray code can make this call itself. Remembered before
         // the call runs: if it collects garbage, the site is cleared again.
-        if let Some((caller, k)) = site
-            && argc == func.params as usize
-        {
-            caller.remember(k, callee, &func, env, this, code);
+        if let Some((caller, k)) = site {
+            caller.remember(k, callee, &func, env, this, code, argc);
         }
         self.nested += 1;
         let vm: *mut Engine = self;
         // SAFETY: as in `Engine::ray`: the new frame's registers, and the
         // engine is used only through `vm` until Ray returns.
-        let r = unsafe { code.run((*vm).regs.as_mut_ptr().add(new), &raw mut (*vm).fuel, 0, vm) };
+        let r =
+            unsafe { code.run((*vm).regs.as_mut_ptr().add(base), &raw mut (*vm).fuel, start, vm) };
         self.nested -= 1;
         let v = if r == crate::ray::THROW {
             // The throw left the callee: its frame ends here.
@@ -1181,9 +1281,10 @@ impl Engine {
             return 2;
         } else if r == crate::ray::RET {
             // The callee returned: end its frame as `ret_op` does.
-            self.frames.pop();
+            let this = self.frames.pop().this;
             self.trail_leave();
-            self.ray_value
+            let v = self.ray_value;
+            if new && !v.is_obj() { this } else { v }
         } else {
             // Ray met something it does not know: Glow finishes the callee.
             self.frames.last_mut().expect("callee").pc = r;
@@ -1195,6 +1296,30 @@ impl Engine {
         // SAFETY: the registers never move (see `grow_regs`).
         unsafe { *regs.add(dst) = v };
         0
+    }
+
+    /// What `new callee()` makes before the function runs, for a callee that
+    /// was called so before: into `ray_value`.
+    pub(crate) fn ray_new(&mut self, callee: Value) {
+        let i = callee.as_obj().expect("a function");
+        let derived = matches!(&self.heap.obj(i).kind, Kind::Closure { func, .. } if func.derived);
+        // A function's own `prototype` is no getter, so nothing can fail.
+        self.ray_value = match derived {
+            true => Value::HOLE,
+            false => self.construct_this(callee).unwrap_or(Value::UNDEFINED),
+        };
+    }
+
+    /// Runs the instruction at `pc` of the innermost frame for Ray code.
+    /// Returns where to go on, or `THROW`.
+    pub(crate) fn ray_step(&mut self, pc: usize) -> usize {
+        match self.glow_one(pc) {
+            Ok(_) => self.ray_pc,
+            Err(e) => {
+                self.ray_error = Some(e);
+                crate::ray::THROW
+            }
+        }
     }
 
     /// Finishes a call that Ray code made directly, when the callee's Ray
@@ -1226,7 +1351,7 @@ impl Engine {
         0
     }
 
-    fn ray_throw(&mut self, e: Throw, next: usize) -> u32 {
+    pub(crate) fn ray_throw(&mut self, e: Throw, next: usize) -> u32 {
         self.ray_error = Some(e);
         self.ray_pc = next;
         2
@@ -1338,7 +1463,7 @@ impl Engine {
                 let what = "Class extends value does not have a valid prototype property";
                 return Err(self.error(ErrKind::Type, what));
             }
-            self.heap.obj_mut(c).proto = parent;
+            self.heap.set_proto(c, parent);
         }
         let home = self.heap.new_obj(above, Kind::Plain);
         self.heap.add_with(c, A_PROTOTYPE, home, 0);

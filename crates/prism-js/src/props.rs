@@ -56,7 +56,7 @@ impl Engine {
                     let (func, p) = (func.clone(), self.new_object());
                     let j = p.as_obj().expect("object");
                     if func.kind.is_generator() {
-                        self.heap.obj_mut(j).proto = self.intr.gen_proto(func.kind);
+                        self.heap.set_proto(j, self.intr.gen_proto(func.kind));
                     } else {
                         self.heap.add_with(j, A_CONSTRUCTOR, Value::obj(i), HIDDEN);
                     }
@@ -204,7 +204,7 @@ impl Engine {
     }
 
     #[inline(never)]
-    fn run_getter(&mut self, accessor: Value, receiver: Value) -> Got {
+    pub(crate) fn run_getter(&mut self, accessor: Value, receiver: Value) -> Got {
         match self.accessor(accessor).0 {
             Value::UNDEFINED => Ok(Value::UNDEFINED),
             f => self.call_value(f, receiver, &[]),
