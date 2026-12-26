@@ -35,9 +35,27 @@ impl Engine {
     /// is given.
     pub fn open(&mut self, net: &Fetcher, url: &Url) -> Result<(), String> {
         let page = net.get(url)?;
-        let html = as_html(&page);
-        self.start(&html, Some((net, page.url)));
+        self.show(net, &page);
         Ok(())
+    }
+
+    /// Opens a page that was fetched already.
+    pub fn show(&mut self, net: &Fetcher, page: &Resource) {
+        let html = as_html(page);
+        self.start(&html, Some((net, page.url.clone())));
+    }
+
+    /// Whether PRISM can show a file; one it cannot is for saving.
+    pub fn can_show(file: &Resource) -> bool {
+        let mime = file.mime.as_str();
+        file.save_as.is_none()
+            && (matches!(
+                mime,
+                "" | "application/xhtml+xml" | "application/javascript"
+            ) || mime.starts_with("text/")
+                || mime.starts_with("image/")
+                || mime.ends_with("json")
+                || mime.ends_with("xml"))
     }
 
     /// Fetches the pictures the page shows that have not come yet, and waits

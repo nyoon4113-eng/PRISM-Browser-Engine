@@ -131,6 +131,9 @@ pub struct Engine {
     make_script: Option<ScriptMaker>,
     script: Option<Box<dyn Script>>,
     opened: bool,
+    /// The form to send with the address given last.
+    #[cfg(feature = "net")]
+    form: Option<prism_net::Form>,
 }
 
 /// The page and the stages' state, shared with the page's [`Window`].
@@ -235,6 +238,8 @@ impl Engine {
             make_script: parts.script,
             script: None,
             opened: false,
+            #[cfg(feature = "net")]
+            form: None,
         }
     }
 
@@ -390,6 +395,19 @@ impl Engine {
                 }
             }
         }
+        #[cfg(feature = "net")]
+        {
+            self.form = None;
+        }
+        // A press on a label is one on what it is for.
+        #[cfg(feature = "net")]
+        let node = {
+            let dom = &self.doc.borrow().dom;
+            let mut up = std::iter::successors(Some(node), |&n| dom.parent(n));
+            let label = up.find(|&n| matches!(dom.name(n), "a" | "button" | "label"));
+            let label = label.filter(|&n| dom.name(n) == "label");
+            label.and_then(|l| form::labeled(dom, l)).unwrap_or(node)
+        };
         // A button sends the form it is in.
         #[cfg(feature = "net")]
         {
@@ -422,9 +440,13 @@ impl Engine {
                     return None;
                 }
                 "input" if dom.attr(n, "disabled").is_none() => {
-                    let kind = dom.attr(n, "type").unwrap_or("");
+                    let kind = dom.attr(n, "type").unwrap_or("").to_owned();
                     if kind.eq_ignore_ascii_case("checkbox") {
                         toggle(dom, n, "checked");
+                    }
+                    #[cfg(feature = "net")]
+                    if kind.eq_ignore_ascii_case("radio") {
+                        form::pick(dom, n);
                     }
                     return None;
                 }
@@ -478,6 +500,14 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// Where `words` show on the page: see [`Page::find`].
+    pub fn find(&mut self, words: &str, most: usize) -> Vec<Vec<[f32; 4]>> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let page = doc.page.as_ref();
+        page.map_or(Vec::new(), |p| p.find(words, most))
     }
 
     /// Runs a script on the open page, with the globals its earlier

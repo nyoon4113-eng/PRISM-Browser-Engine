@@ -18,6 +18,7 @@
 //! everything is on the page and places absolutely positioned boxes.
 
 mod block;
+mod find;
 mod flex;
 mod grid;
 mod hit;

@@ -19,10 +19,12 @@
 mod encoding;
 mod keep;
 mod rules;
+mod visit;
 
 pub use encoding::text;
 pub use rules::{Route, Rules};
 pub use url::Url;
+pub use visit::{Form, Visit};
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -59,6 +61,11 @@ pub struct Resource {
     /// The encoding the server named, if it did.
     pub charset: Option<String>,
     pub bytes: Vec<u8>,
+    /// Set when the server wants the file saved and not shown: its name,
+    /// or nothing.
+    pub save_as: Option<String>,
+    /// Whether the server set a cookie with it.
+    pub cookies: bool,
 }
 
 impl Resource {
@@ -74,6 +81,7 @@ pub struct Fetcher {
     way: Arc<RwLock<Way>>,
     keep: Arc<keep::Keep>,
     barred: Arc<AtomicU64>,
+    jar: Arc<visit::Jar>,
 }
 
 /// The rules, and the connections made by them.
@@ -124,6 +132,7 @@ impl Fetcher {
             way: Arc::new(RwLock::new(Way { rules, agent })),
             keep: Arc::default(),
             barred: Arc::default(),
+            jar: Arc::default(),
         }
     }
 
@@ -137,6 +146,7 @@ impl Fetcher {
         let agent = agent(&rules)?;
         *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, agent };
         self.keep.clear();
+        self.jar.clear();
         Ok(())
     }
 
@@ -169,11 +179,16 @@ impl Fetcher {
         }
         let mut key = url.clone();
         key.set_fragment(None);
-        self.keep.get(&key, least, || self.fetch(&key))
+        self.keep.get(&key, least, || self.fetch(&key, None))
     }
 
     /// Fetches one file from the web, and says how long it may be kept.
-    fn fetch(&self, url: &Url) -> Result<(Resource, Option<Duration>), String> {
+    /// A visit takes its cookies and form along.
+    fn fetch(
+        &self,
+        url: &Url,
+        visit: Option<&Visit>,
+    ) -> Result<(Resource, Option<Duration>), String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
         }
@@ -184,21 +199,48 @@ impl Fetcher {
         if let Route::Closed(why) = &rules.route {
             return Err(why.clone());
         }
-        let ask = |to: &Url| {
-            let mut ask = agent.get(to.as_str());
+        let mut form = visit.and_then(|v| v.form.as_ref());
+        let from = visit.and_then(|v| v.from.as_ref());
+        let ask = |to: &Url, form: Option<&Form>| {
+            let mut headers: Vec<(&str, String)> = Vec::new();
             if rules.masked {
-                ask = ask.header("sec-gpc", "1").header("dnt", "1");
+                headers.push(("sec-gpc", "1".into()));
+                headers.push(("dnt", "1".into()));
             }
-            ask.call().map_err(|e| e.to_string())
+            // Another site's form goes without knowing who sends it.
+            let own = from.is_some_and(|f| visit::same_site(f, to));
+            if visit.is_some()
+                && (form.is_none() || own)
+                && let Some(cookies) = self.jar.header(to)
+            {
+                headers.push(("cookie", cookies));
+            }
+            let Some(form) = form else {
+                let ask = agent.get(to.as_str());
+                let ask = headers.into_iter().fold(ask, |a, (k, v)| a.header(k, v));
+                return ask.call().map_err(|e| e.to_string());
+            };
+            headers.push(("content-type", form.kind.clone()));
+            let origin = from.map_or("null".into(), |f| f.origin().ascii_serialization());
+            headers.push(("origin", origin));
+            let ask = agent.post(to.as_str());
+            let ask = headers.into_iter().fold(ask, |a, (k, v)| a.header(k, v));
+            ask.send(&form.body[..]).map_err(|e| e.to_string())
         };
         let mut address = rules.clean(url);
         for step in 0..=REDIRECTS {
             address.set_fragment(None);
             let mut first = None;
-            if rules.secure_first && address.scheme() == "http" && !is_private(&address) {
+            if rules.secure_first
+                && form.is_none()
+                && address.scheme() == "http"
+                && !is_private(&address)
+            {
                 let mut secure = address.clone();
                 if address.port().is_none() && secure.set_scheme("https").is_ok() {
-                    first = ask(&secure).ok().filter(|a| a.status().as_u16() < 400);
+                    first = ask(&secure, None)
+                        .ok()
+                        .filter(|a| a.status().as_u16() < 400);
                     if first.is_some() {
                         address = secure;
                     }
@@ -206,8 +248,13 @@ impl Fetcher {
             }
             let mut answer = match first {
                 Some(answer) => answer,
-                None => ask(&address)?,
+                None => ask(&address, form)?,
             };
+            if visit.is_some() {
+                for set in answer.headers().get_all("set-cookie") {
+                    self.jar.keep(set.to_str().unwrap_or(""), &address);
+                }
+            }
             let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
             let status = answer.status().as_u16();
             // Each step is checked like a link, so a server cannot send
@@ -217,18 +264,26 @@ impl Fetcher {
             {
                 address = resolve(&address, to).ok_or("it leads to a place it may not")?;
                 address = rules.clean(&address);
+                // Only these two ask for the form again.
+                if !matches!(status, 307 | 308) {
+                    form = None;
+                }
                 continue;
             }
             let (mime, charset) = media_type(header("content-type").unwrap_or(""));
             let good = keep::keep_for(header("cache-control").unwrap_or(""), header("age"));
             // Where a server sends PRISM may change sooner than the file.
             let good = good.map(|g| if step == 0 { g } else { Duration::ZERO });
+            let save_as = header("content-disposition").and_then(attached);
+            let cookies = answer.headers().contains_key("set-cookie");
             let body = answer.body_mut().with_config().limit(MAX_BYTES);
             let file = Resource {
                 url: address,
                 status,
                 mime,
                 charset,
+                save_as,
+                cookies,
                 bytes: body.read_to_vec().map_err(|e| e.to_string())?,
             };
             return Ok((file, good));
@@ -293,8 +348,25 @@ fn read_file(url: &Url) -> Result<Resource, String> {
         status: 200,
         mime: mime.into(),
         charset: None,
+        save_as: None,
+        cookies: false,
         bytes: std::fs::read(path).map_err(|e| e.to_string())?,
     })
+}
+
+/// The name of a file the server wants saved and not shown, from its
+/// `Content-Disposition`; empty if it gives none.
+fn attached(text: &str) -> Option<String> {
+    let mut parts = text.split(';').map(str::trim);
+    if !parts.next()?.eq_ignore_ascii_case("attachment") {
+        return None;
+    }
+    let name = parts.find_map(|p| {
+        let (key, value) = p.split_once('=')?;
+        let named = key.trim().eq_ignore_ascii_case("filename");
+        named.then(|| value.trim().trim_matches('"').to_owned())
+    });
+    Some(name.unwrap_or_default())
 }
 
 /// A `Content-Type` split into its media type and its `charset`.
