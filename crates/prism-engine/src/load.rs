@@ -127,7 +127,7 @@ impl Files {
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
-                "script" => {
+                "script" if dom.scripting() => {
                     if let Some(src) = dom.attr(n, "src")
                         && let Some(url) = resolve(&base, src)
                     {
@@ -347,6 +347,21 @@ fn wrapper(when: &str) -> String {
     }
 }
 
+/// Where the first `end` in `css` is that no backslash escapes.
+fn string_end(css: &str, end: char) -> Option<usize> {
+    let mut escaped = false;
+    css.char_indices().find_map(|(i, c)| {
+        let found = c == end && !escaped;
+        escaped = c == '\\' && !escaped;
+        found.then_some(i)
+    })
+}
+
+fn starts_with_data(link: &str) -> bool {
+    link.get(..5)
+        .is_some_and(|l| l.eq_ignore_ascii_case("data:"))
+}
+
 /// `css` with each `url(...)` in it made a whole address, as seen from
 /// `base`, the sheet's own.
 fn whole_urls(css: &str, base: &Url) -> String {
@@ -358,21 +373,32 @@ fn whole_urls(css: &str, base: &Url) -> String {
         let inner = after.trim_start();
         let quote = inner.chars().next().filter(|c| matches!(c, '"' | '\''));
         let (link, tail) = match quote {
-            Some(q) => match inner[1..].split_once(q) {
-                Some((link, tail)) => (link, tail.split_once(')').map_or("", |t| t.1)),
+            Some(q) => match string_end(&inner[1..], q) {
+                Some(end) => (&inner[1..=end], &inner[end + 2..]),
                 None => (inner, ""),
             },
-            None => inner.split_once(')').unwrap_or((inner, "")),
+            None => match string_end(inner, ')') {
+                Some(end) => inner.split_at(end),
+                None => (inner, ""),
+            },
         };
-        let link = link.trim();
-        let whole = match link.starts_with("data:") || link.starts_with('#') || link.is_empty() {
-            true => None,
-            false => resolve(base, link).map(|u| u.to_string()),
+        let whole = match link.trim() {
+            "" => None,
+            l if l.starts_with('#') || starts_with_data(l) => None,
+            l => Some(resolve(base, l).map_or_else(|| l.to_owned(), String::from)),
         };
-        let link = whole.as_deref().unwrap_or(link);
+        let Some(link) = whole else {
+            // One that is whole already stays letter for letter: it may
+            // hold escapes and quotes that mean something only as written.
+            let used = after.len() - tail.len();
+            out.push_str(&after[..used]);
+            rest = tail;
+            continue;
+        };
+        let tail = tail.split_once(')').map_or("", |t| t.1);
         let q = quote.unwrap_or('"');
         out.push(q);
-        out.push_str(link);
+        out.push_str(&link);
         out.push(q);
         out.push(')');
         rest = tail;
@@ -476,6 +502,11 @@ mod tests {
             "url(\"data:image/png;base64,A)B\")",
             "url(\"#a\")",
             "url(\"\")",
+            // Escaped quotes, and quotes in an address without any, as
+            // small pictures written into a sheet have.
+            r#"a{b:url("data:image/svg+xml,<svg x=\"1\" y='2'/>")}c{}"#,
+            r#"a{b:url( data:image/svg+xml,%3Csvg x=\"1\"/%3E )}c{}"#,
+            r"url(data:x\)y)z",
         ] {
             assert_eq!(whole(same), same);
         }

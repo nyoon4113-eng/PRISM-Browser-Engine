@@ -29,11 +29,15 @@
 //! page or the window's size. A script that reads layout a thousand times
 //! from a page it has not changed pays for one pass.
 
+#[cfg(feature = "net")]
+mod form;
 #[cfg(feature = "js")]
 mod glow;
 #[cfg(feature = "net")]
 mod load;
 
+#[cfg(feature = "net")]
+pub use form::{Field, Press};
 #[cfg(feature = "js")]
 pub use glow::glow;
 
@@ -49,6 +53,12 @@ use std::sync::Arc;
 pub trait Script {
     /// Runs one script. A script that fails gives its error as text.
     fn run(&mut self, source: &str) -> Result<(), String>;
+
+    /// Whether this engine has the parts of JavaScript `source` is written
+    /// in.
+    fn knows(&self, _source: &str) -> bool {
+        true
+    }
 
     /// Something happened on the page. Returns whether the usual thing may
     /// follow. An engine without events lets everything through.
@@ -228,23 +238,75 @@ impl Engine {
     /// Opens a page that came from `from`, if it has an address, fetching
     /// what it needs to show.
     fn start(&mut self, html: &str, from: Option<From>) {
-        // Where scripts run, a page's `<noscript>` parts do not show.
-        let mut dom = Dom::from_html_scripting(html, self.make_script.is_some());
         #[cfg(feature = "net")]
-        let (files, url) = match from {
-            Some((net, url)) => (Some(load::Files::fetch(&mut dom, net, &url)), Some(url)),
+        let again = from.clone();
+        self.start_with(html, from, true);
+        // A page that waits for scripts PRISM does not run (modules, or ones
+        // other scripts add) shows nothing at all. What it has for browsers
+        // without JavaScript is better than that.
+        #[cfg(feature = "net")]
+        if again.is_some() && self.script.is_some() && self.is_empty() {
+            self.start_with(html, again, false);
+        }
+    }
+
+    /// Whether the page has no words and no pictures.
+    #[cfg(feature = "net")]
+    fn is_empty(&self) -> bool {
+        let pictures = |name| !prism_css::select(&self.doc.borrow().dom, name).is_empty();
+        self.text(1).is_empty() && !pictures("img, svg, canvas, input")
+    }
+
+    /// [`Engine::start`], with the page's scripts or without.
+    fn start_with(&mut self, html: &str, from: Option<From>, run: bool) {
+        let window = Window(self.doc.clone());
+        let mut script = self
+            .make_script
+            .as_ref()
+            .filter(|_| run)
+            .map(|make| make(window));
+        // Where scripts run, a page's `<noscript>` parts do not show.
+        let mut dom = Dom::from_html_scripting(html, script.is_some());
+        // A page whose scripts are beyond the script engine would be left
+        // half made. It is opened as in a browser with JavaScript off
+        // instead: sites have a version for those. The scripts in the page
+        // itself are asked first, so often nothing is fetched in vain.
+        let beyond = |script: &Option<Box<dyn Script>>, sources: &[String]| {
+            let knows = |s: &dyn Script| sources.iter().all(|source| s.knows(source));
+            script.as_deref().is_some_and(|s| !knows(s))
+        };
+        if from.is_some() && beyond(&script, &scripts(&dom, |_| None)) {
+            script = None;
+            dom = Dom::from_html_scripting(html, false);
+        }
+        #[cfg(feature = "net")]
+        let (mut files, url) = match &from {
+            Some((net, url)) => (
+                Some(load::Files::fetch(&mut dom, net, url)),
+                Some(url.clone()),
+            ),
             None => (None, None),
         };
         #[cfg(feature = "net")]
         let fetched = |src: &str| files.as_ref()?.script(src).cloned();
         #[cfg(not(feature = "net"))]
-        let fetched = |_: &str| from.map(|never| match never {});
-        dom.take_changes();
+        let fetched = |_: &str| from.as_ref().map(|never| match *never {});
         // With no script engine there is no need to look for scripts.
-        let sources = match self.make_script {
+        #[cfg_attr(not(feature = "net"), expect(unused_mut))]
+        let mut sources = match script {
             Some(_) => scripts(&dom, fetched),
             None => Vec::new(),
         };
+        #[cfg(feature = "net")]
+        if let Some((net, url)) = from
+            && beyond(&script, &sources)
+        {
+            script = None;
+            sources.clear();
+            dom = Dom::from_html_scripting(html, false);
+            files = Some(load::Files::fetch(&mut dom, net, &url));
+        }
+        dom.take_changes();
         {
             let mut doc = self.doc.borrow_mut();
             doc.dom = dom;
@@ -259,8 +321,7 @@ impl Engine {
             }
         }
         self.opened = true;
-        let window = Window(self.doc.clone());
-        self.script = self.make_script.as_ref().map(|make| make(window));
+        self.script = script;
         for source in sources {
             if let Err(e) = self.run_script(&source) {
                 self.doc.borrow_mut().console.push(e);
@@ -298,7 +359,8 @@ impl Engine {
     /// its top left, with the page scrolled down by `scroll`. The page's
     /// listeners hear of it first; then, unless they said no, the usual
     /// thing happens: a `<summary>` opens or closes, a checkbox is ticked,
-    /// and a link's address is given, for the caller to open.
+    /// and the address of a link, or of a form its button sends, is given
+    /// for the caller to open.
     pub fn click(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
         let node = {
             let mut doc = self.doc.borrow_mut();
@@ -315,6 +377,17 @@ impl Engine {
                 if !script.event(&event) && kind == "click" {
                     return None;
                 }
+            }
+        }
+        // A button sends the form it is in.
+        #[cfg(feature = "net")]
+        {
+            let sender = {
+                let dom = &self.doc.borrow().dom;
+                std::iter::successors(Some(node), |&n| dom.parent(n)).find(|&n| form::sends(dom, n))
+            };
+            if let Some(n) = sender {
+                return self.send_form(n.index() as u32).map(String::from);
             }
         }
         let dom = &mut self.doc.borrow_mut().dom;
@@ -350,6 +423,50 @@ impl Engine {
             at = up;
         }
         None
+    }
+
+    /// The link shown at this point of the page, as [`Engine::click`] takes
+    /// it, for the mouse to say where a click leads.
+    pub fn link_at(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
+        let mut doc = self.doc.borrow_mut();
+        doc.lay_out();
+        let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+        let dom = &doc.dom;
+        std::iter::successors(Some(hit), |&n| dom.parent(n))
+            .filter(|&n| dom.name(n) == "a")
+            .find_map(|n| dom.attr(n, "href").map(str::to_owned))
+    }
+
+    /// The words on the page, for something that reads it to a person or
+    /// sums it up: a line for each piece of text, without what never shows,
+    /// and no longer than `most` bytes or so.
+    pub fn text(&self, most: usize) -> String {
+        let dom = &self.doc.borrow().dom;
+        let mut out = String::new();
+        let mut todo = vec![Dom::ROOT];
+        while let Some(n) = todo.pop().filter(|_| out.len() < most) {
+            match dom.kind(n) {
+                NodeKind::Text => {
+                    let words: Vec<&str> = dom.name(n).split_whitespace().collect();
+                    if !words.is_empty() {
+                        out.push_str(&words.join(" "));
+                        out.push('\n');
+                    }
+                }
+                NodeKind::Element if dom.name(n) == "noscript" && dom.scripting() => {}
+                NodeKind::Element
+                    if matches!(
+                        dom.name(n),
+                        "head" | "script" | "style" | "template" | "svg"
+                    ) => {}
+                _ => {
+                    let from = todo.len();
+                    todo.extend(dom.children(n));
+                    todo[from..].reverse();
+                }
+            }
+        }
+        out
     }
 
     /// Runs a script on the open page, with the globals its earlier

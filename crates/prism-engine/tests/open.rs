@@ -45,6 +45,39 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/a/red.jpg" => ("image/jpeg", include_bytes!("files/red.jpg")),
         "/a/red.webp" => ("image/webp", include_bytes!("files/red.webp")),
         "/a/green.png" => ("image/png", include_bytes!("files/green.png")),
+        "/form" => (
+            "text/html",
+            b"<!DOCTYPE html><style>body { margin: 0 } input, textarea, button { display: block;
+                width: 200px; height: 20px; margin: 0; padding: 0; border: 0 }</style>
+              <form action='/find?old=1#x'><input name=q style='padding-left: 9px; box-sizing: border-box' placeholder='Search here' value=servo>
+              <textarea name=more>a b</textarea><input name=no disabled value=1>
+              <input type=hidden name=h value='1&2'><input type=checkbox name=c checked>
+              <input type=checkbox name=d><select name=s><option>one<option selected value=2>two</select>
+              <button name=go value=yes>Go</button><button name=stay type=button>Stay</button></form>
+              <form method=post><input name=secret type=password></form>
+              <script>document.addEventListener('input', e => console.log('typed', e.target.name));
+                document.addEventListener('submit', e => { console.log('submit');
+                  if (window.no) e.preventDefault() })</script>",
+        ),
+        "/beyond" => (
+            "text/html",
+            b"<!DOCTYPE html><script src=/a/js/a.js></script><p id=p>made by scripts</p>
+              <noscript><p>made without</p></noscript><script>var a = /x/g</script>",
+        ),
+        "/beyond-file" => (
+            "text/html",
+            b"<!DOCTYPE html><script src=/new.js></script><noscript>made without</noscript>",
+        ),
+        "/broken" => (
+            "text/html",
+            b"<!DOCTYPE html>here<script>a b</script><noscript>made without</noscript>",
+        ),
+        "/empty" => (
+            "text/html",
+            b"<!DOCTYPE html><div id=app></div><script type=module>import 'x'</script>
+              <noscript>made without</noscript>",
+        ),
+        "/new.js" => ("text/javascript", b"class A {}"),
         "/note.txt" => ("text/plain", b"<b>plain</b>"),
         _ => return None,
     })
@@ -133,6 +166,14 @@ fn links_lead_on() {
     let (base, net, mut engine) = (serve(), Fetcher::new(), engine());
     engine.open(&net, &base).expect("opens");
     let y = engine.part_at("p").expect("a paragraph");
+    assert_eq!(
+        engine.link_at(20.0, y + 5.0, 0.0).as_deref(),
+        Some("/next?q=1#x")
+    );
+    let press = &engine.presses(9)[0];
+    let is = (press.text.as_str(), press.link.as_str(), press.sends);
+    assert_eq!(is, ("next page", "/next?q=1#x", false));
+    assert_eq!(engine.link_at(300.0, y + 5.0, 0.0), None);
     let link = engine.click(20.0, y + 5.0, 0.0).expect("a link");
     let to = engine.resolve(&link);
     assert_eq!(to, base.join("/next?q=1#x").ok());
@@ -149,4 +190,71 @@ fn links_lead_on() {
     let nowhere = Url::parse("http://127.0.0.1:1/").expect("reads");
     assert!(engine.open(&net, &nowhere).is_err());
     assert!(engine.url().is_some_and(|u| u.path() == "/note.txt"));
+}
+
+#[test]
+fn a_form_is_filled_in_and_sent() {
+    let url = serve();
+    let mut engine = engine();
+    engine
+        .open(&Fetcher::new(), &url.join("/form").unwrap())
+        .unwrap();
+    let fields = engine.fields();
+    let kinds: Vec<&str> = fields.iter().map(|f| f.kind.as_str()).collect();
+    assert_eq!(kinds, ["text", "textarea", "password"]);
+    let q = &fields[0];
+    assert_eq!(q.rect, [0.0, 0.0, 200.0, 20.0]);
+    assert_eq!(q.pad, [9.0, 0.0]);
+    assert_eq!(
+        (q.value.as_str(), q.hint.as_str()),
+        ("servo", "Search here")
+    );
+    assert_eq!(fields[1].value, "a b");
+
+    let presses = engine.presses(9);
+    let words: Vec<_> = presses.iter().map(|p| (p.text.as_str(), p.sends)).collect();
+    assert_eq!(words, [("Go", true), ("Stay", false)]);
+    assert_eq!(engine.presses(1).len(), 1);
+
+    engine.type_in(q.node, "jay & co");
+    assert_eq!(engine.fields()[0].value, "jay & co");
+    let to = engine.send_form(q.node).expect("an address");
+    assert_eq!(to.path(), "/find");
+    assert_eq!(to.fragment(), None);
+    // Enter sends no button's name; pressing one sends its own.
+    let sent = "q=jay+%26+co&more=a+b&h=1%262&c=on&s=2";
+    assert_eq!(to.query(), Some(sent));
+    let go = engine.run_script("console.log(document.getElementsByTagName('button')[0].offsetTop)");
+    assert!(go.is_ok());
+    let out = engine.take_console();
+    assert_eq!(out[..2], ["typed q", "submit"]);
+    let top: f32 = out[2].parse().expect("a number");
+    let to = engine.click(5.0, top + 5.0, 0.0).expect("an address");
+    assert!(to.ends_with(&format!("{sent}&go=yes")), "{to}");
+    // The plain button does nothing.
+    assert_eq!(engine.click(5.0, top + 25.0, 0.0), None);
+
+    // A form that is posted is not sent by address, where its words would
+    // show; and the page can say no.
+    assert_eq!(engine.send_form(fields[2].node), None);
+    engine.run_script("window.no = true").unwrap();
+    assert_eq!(engine.send_form(q.node), None);
+}
+
+#[test]
+fn a_page_beyond_the_script_engine_opens_without_scripts() {
+    let url = serve();
+    let mut engine = engine();
+    let mut words = |page: &str| {
+        engine
+            .open(&Fetcher::new(), &url.join(page).unwrap())
+            .unwrap();
+        engine.text(1000)
+    };
+    assert_eq!(words("/beyond"), "made by scripts\nmade without\n");
+    assert_eq!(words("/beyond-file"), "made without\n");
+    // A mistake is a mistake in every browser, and changes nothing.
+    assert_eq!(words("/broken"), "here\n");
+    // Nothing would show at all: its scripts are of a kind that never ran.
+    assert_eq!(words("/empty"), "made without\n");
 }
