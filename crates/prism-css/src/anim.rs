@@ -550,6 +550,26 @@ pub(crate) struct Rule {
     /// Where each keyframe is (0 to 1) and its declarations, in the order
     /// written.
     pub frames: Vec<(f32, Arc<[Decl]>)>,
+    /// What the first and the last keyframe set that does not move.
+    pub ends: [Arc<[Decl]>; 2],
+}
+
+/// Whether an animation leaves `prop` alone, or moves it.
+fn moves(prop: Prop) -> bool {
+    use Prop::*;
+    matches!(
+        prop,
+        Opacity
+            | Transform
+            | AnimationName
+            | AnimationDuration
+            | AnimationDelay
+            | AnimationIterationCount
+            | AnimationDirection
+            | AnimationFillMode
+            | AnimationPlayState
+            | AnimationTimingFunction
+    )
 }
 
 /// Reads the inside of `@keyframes name { ... }`.
@@ -564,12 +584,21 @@ pub(crate) fn rule(prelude: &[Tok], body: &[Tok]) -> Option<Rule> {
         return None;
     }
     let mut frames = Vec::new();
+    let mut ends = [Vec::new(), Vec::new()];
     let mut rest = body;
     while let Some(open) = rest.iter().position(|t| *t == Tok::Open('{')) {
         let len = crate::values::block_len(&rest[open + 1..]);
-        // Keyframes don't take custom properties or var() yet.
-        let decls: Arc<[Decl]> = declarations(&rest[open + 1..open + 1 + len])
-            .into_iter()
+        let all = declarations(&rest[open + 1..open + 1 + len]);
+        for at in offsets(&rest[..open]).into_iter().flatten() {
+            if at == 0.0 || at == 1.0 {
+                let still = |d: &&Decl| {
+                    !d.important && !moves(d.prop) && !matches!(d.value, Value::Custom(_))
+                };
+                ends[at as usize].extend(all.iter().filter(still).cloned());
+            }
+        }
+        // Those that move don't take custom properties or var() yet.
+        let decls: Arc<[Decl]> = (all.into_iter())
             .filter(|d| !matches!(d.value, Value::Custom(_) | Value::Pending(_)))
             .collect();
         if let Some(offsets) = offsets(&rest[..open]) {
@@ -577,7 +606,11 @@ pub(crate) fn rule(prelude: &[Tok], body: &[Tok]) -> Option<Rule> {
         }
         rest = rest.get(open + len + 2..).unwrap_or(&[]);
     }
-    Some(Rule { name, frames })
+    Some(Rule {
+        name,
+        frames,
+        ends: ends.map(Into::into),
+    })
 }
 
 /// `from, 50%, to` as fractions; `None` if any part is not one.
@@ -739,6 +772,33 @@ impl ComputedStyle {
                 })
             })
             .collect()
+    }
+
+    /// What its animations set for good once they are over, but for what
+    /// moves; a later animation wins.
+    pub(crate) fn animation_ends(&self) -> Vec<Arc<[Decl]>> {
+        use crate::kw::animation_direction::{ALTERNATE, ALTERNATE_REVERSE, REVERSE};
+        use crate::kw::animation_fill_mode::{BOTH, FORWARDS};
+        let Value::List(names) = self.animation_name() else {
+            return Vec::new();
+        };
+        let mut rules = names.iter().filter_map(|name| match name {
+            Value::Frames(f) => Some(f.rule.clone()),
+            _ => None,
+        });
+        let over = self.animations().into_iter().filter_map(|a| {
+            let rule = rules.next()?;
+            let stays = [BOTH, FORWARDS].contains(&a.fill) && a.iterations.is_finite();
+            let turned = a.iterations.ceil() as u64 % 2 == 0;
+            let back = match a.direction {
+                REVERSE => true,
+                ALTERNATE => turned,
+                ALTERNATE_REVERSE => !turned,
+                _ => false,
+            };
+            (stays && !a.paused).then(|| rule.ends[usize::from(!back)].clone())
+        });
+        over.collect()
     }
 
     /// The computed `transform`'s functions; empty for `none`.

@@ -39,15 +39,17 @@ const FontFace = share("FontFace", class FontFace {
     return k.loaded;
   }
 }), hand = (f) => { const k = keep(f); if (k.given || !k.bytes) return true; k.given = N.work("font", faceRule(f), k.bytes.slice().buffer) !== null; return k.given; };
+/* The page's sheets are read when it is laid out. */
+const facesKnown = () => { window.document?.documentElement?.offsetWidth; };
 /* Settles who waits for fonts, when some came. */
-const fontNews = () => { for (const a of fontAsks.splice(0)) if (a.here()) a.yes(a.gives); else fontAsks.push(a); }, untilHere = (here, gives) => (here() ? Promise.resolve(gives) : new Promise((yes) => fontAsks.push({ here, gives, yes })));
+let fontsCame = 0; const fontNews = () => { fontsCame++; for (const a of fontAsks.splice(0)) if (a.here()) a.yes(a.gives); else fontAsks.push(a); }, untilHere = (here, gives) => (here() ? Promise.resolve(gives) : new Promise((yes) => fontAsks.push({ here, gives, yes })));
 N.on("fonts", () => { fontNews(); if (!fontsBusy()) fonts.dispatchEvent(new Event("loadingdone")); });
 const FontFaceSet = share("FontFaceSet", class FontFaceSet extends EventTarget {
   constructor(k) { super(); if (k !== OWN) cannot(); keep(this).all = new Set(); }
   add(f) { const k = keep(f); k.set = true; keep(this).all.add(f); if (k.status === "loaded") hand(f); else if (k.status === "unloaded") f.load().catch(() => { }); return this; }
   delete(f) { return keep(this).all.delete(f); } clear() { keep(this).all.clear(); } has(f) { return keep(this).all.has(f); } get size() { return keep(this).all.size; }
   forEach(f, me) { for (const x of [...keep(this).all]) run(f, me, x, x, this); } values() { return keep(this).all.values(); } keys() { return keep(this).all.keys(); } entries() { return keep(this).all.entries(); } [Symbol.iterator]() { return this.values(); }
-  check(font, words = " ") { return N.work("fonthere", `${text(font)}\n${text(words)}`, new Uint8Array()) !== null; }
+  check(font, words = " ") { facesKnown(); return N.work("fonthere", `${text(font)}\n${text(words)}`, new Uint8Array()) !== null; }
   async load(font, words = " ") { const mine = [...keep(this).all].filter((f) => text(font).toLowerCase().includes(f.family.toLowerCase().replace(/["']/g, ""))); await Promise.all(mine.map((f) => f.load())); await untilHere(() => this.check(font, words)); return mine; }
-  get ready() { return untilHere(() => !fontsBusy() && [...keep(this).all].every((f) => f.status !== "loading"), this); } get status() { return fontsBusy() ? "loading" : "loaded"; }
+  get ready() { return untilHere(() => (facesKnown(), !fontsBusy()) && [...keep(this).all].every((f) => f.status !== "loading"), this); } get status() { return fontsBusy() ? "loading" : "loaded"; }
 }), fonts = new FontFaceSet(OWN);

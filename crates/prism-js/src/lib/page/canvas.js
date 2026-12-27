@@ -72,8 +72,8 @@ const FRESH = { fillStyle: "#000000", strokeStyle: "#000000", lineWidth: 1, line
 /* The ink of a gradient or pattern goes along each time: it may have changed. */
 const ink = (k, line) => { const v = line ? k.s.strokeStyle : k.s.fillStyle; if (typeof v === "string") return; const o = keep(v); if (o.stops) { k.ops.push(31, line, ...o.ops, o.stops.length); for (const s of o.stops) k.ops.push(s[0], s[1]); } else k.ops.push(32, line, o.s.id[0], o.s.id[1], k.texts.push(o.s.id[2]) - 1, o.repeat, ...o.m); };
 const pen = (k) => { const s = k.s; k.ops.push(35, s.lineWidth, CAPS.indexOf(s.lineCap), JOINS.indexOf(s.lineJoin), s.miterLimit); }, dash = (k) => { const s = k.s; k.ops.push(36, s.lineDashOffset, s.dash.length, ...s.dash); }, shade = (k) => { const s = k.s; k.ops.push(42, colorOf(s.shadowColor)?.n ?? 0, s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY); };
-const measures = new Map();
-const measure = (k, s) => { const key = `${k.s.font}\n${k.s.direction === "rtl" ? 1 : 0}\n${s}`; let m = measures.get(key); if (!m) { m = host("measure", key).split(" ").map(num); if (measures.size > 5000) measures.clear(); measures.set(key, m); } return m; };
+let measuredWith = 0; const measures = new Map();
+const measure = (k, s) => { if (measuredWith !== fontsCame) { measures.clear(); measuredWith = fontsCame; } const key = `${k.s.font}\n${k.s.direction === "rtl" ? 1 : 0}\n${s}`; let m = measures.get(key); if (!m) { m = host("measure", key).split(" ").map(num); if (measures.size > 5000) measures.clear(); measures.set(key, m); } return m; };
 const TextMetrics = share("TextMetrics", class TextMetrics { });
 const oneLine = (s) => text(s).replace(/[\t\n\f\r\v]/g, " ");
 

@@ -343,3 +343,18 @@ fn a_page_is_read_while_it_comes() {
     let asked = told.recv().expect("a line");
     assert!(asked.starts_with("GET /a.css?x=1&y "), "{asked}");
 }
+
+#[test]
+fn an_address_can_hold_the_file_itself() {
+    let get = |url: &str| Fetcher::new().get_for_page(&Url::parse(url).expect("reads"));
+    let font = get("data:font/woff2;base64,AAEC/w==").expect("is there");
+    assert_eq!(
+        (&*font.mime, &font.bytes[..]),
+        ("font/woff2", &[0, 1, 2, 255][..])
+    );
+    let sheet = get("data:text/css;charset=utf-8,p%7Bcolor:red%7D").expect("is there");
+    assert_eq!(
+        (&*sheet.mime, &sheet.bytes[..]),
+        ("text/css", &b"p{color:red}"[..])
+    );
+}

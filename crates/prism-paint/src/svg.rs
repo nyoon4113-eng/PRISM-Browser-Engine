@@ -271,7 +271,18 @@ impl Walk<'_> {
         if let Some(v) = get("stroke-linejoin") {
             p.bent = v == "round";
         }
-        for name in ["opacity", "fill-opacity"] {
+        let css = self.styler.and_then(|s| s.style_of(dom, node));
+        let sheer = css.map_or(1.0, |css| match css.opacity() {
+            Value::Number(n) => *n,
+            _ => 1.0,
+        });
+        // The attribute is the weaker of the two.
+        let names = match sheer {
+            1.0 => &["opacity", "fill-opacity"][..],
+            _ => &["fill-opacity"],
+        };
+        p.opacity *= sheer;
+        for name in names {
             if let Some(n) = get(name).and_then(|v| numbers(&v).first().copied()) {
                 p.opacity *= n.clamp(0.0, 1.0);
             }

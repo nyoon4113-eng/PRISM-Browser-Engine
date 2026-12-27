@@ -318,6 +318,9 @@ impl Fetcher {
         if url.scheme() == "file" {
             return self.get(url).ok().filter(Resource::ok);
         }
+        if url.scheme() == "data" {
+            return written_out(url);
+        }
         let mut key = url.clone();
         key.set_fragment(None);
         let fetch = || {
@@ -356,6 +359,20 @@ impl Fetcher {
         });
         done.into_inner().expect("no lane panics")
     }
+}
+
+/// The file that a `data:` address holds itself.
+fn written_out(url: &Url) -> Option<Resource> {
+    let data = prism_image::data::parse(url.as_str())?;
+    Some(Resource {
+        url: url.clone(),
+        status: 200,
+        mime: data.mime,
+        charset: None,
+        bytes: data.bytes,
+        save_as: None,
+        cookies: false,
+    })
 }
 
 /// Fills `bytes` with numbers nobody can guess.

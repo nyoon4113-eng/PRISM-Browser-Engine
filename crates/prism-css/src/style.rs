@@ -267,6 +267,31 @@ impl ComputedStyle {
         env: &Env,
         container: (f32, f32),
     ) -> ComputedStyle {
+        let style = Self::compute_from(declared_all, customs, parent, root, env, container);
+        if declared_all[Prop::AnimationName as usize].is_none() {
+            return style;
+        }
+        // Only `opacity` and `transform` move. What else an animation sets
+        // for good is there from the start.
+        let ends = style.animation_ends();
+        if ends.iter().all(|e| e.is_empty()) {
+            return style;
+        }
+        let mut declared = *declared_all;
+        for d in ends.iter().flat_map(|e| e.iter()) {
+            declared[d.prop as usize] = Some(&d.value);
+        }
+        Self::compute_from(&declared, customs, parent, root, env, container)
+    }
+
+    fn compute_from(
+        declared_all: &[Option<&Value>; COUNT],
+        customs: &[&Custom],
+        parent: &ComputedStyle,
+        root: bool,
+        env: &Env,
+        container: (f32, f32),
+    ) -> ComputedStyle {
         let mut cx = Cx {
             parent,
             parent_font_size: parent.font_size_px(),

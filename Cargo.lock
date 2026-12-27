@@ -3601,6 +3601,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "percent-encoding",
+ "prism-image",
  "psl",
  "rustls",
  "rustls-platform-verifier",

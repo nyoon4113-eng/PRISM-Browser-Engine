@@ -8,7 +8,7 @@
 #![cfg(all(feature = "js", feature = "net"))]
 
 use prism_engine::{Engine, Parts};
-use prism_layout::Fixed;
+use prism_layout::{Fixed, Shaper};
 use prism_net::{Fetcher, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -70,8 +70,12 @@ fn run(page: &'static str, lines: usize) -> Vec<String> {
 }
 
 fn run_at(url: &Url, lines: usize) -> Vec<String> {
+    run_with(Arc::new(Fixed), url, lines)
+}
+
+fn run_with(shaper: Arc<dyn Shaper>, url: &Url, lines: usize) -> Vec<String> {
     let parts = Parts {
-        shaper: Arc::new(Fixed),
+        shaper,
         beams: false,
         script: Some(prism_engine::glow()),
     };
@@ -79,9 +83,11 @@ fn run_at(url: &Url, lines: usize) -> Vec<String> {
     engine.open(&Fetcher::new(), url).expect("opens");
     let start = Instant::now();
     let mut out = engine.take_console();
+    let net = Fetcher::new();
     while out.len() < lines && start.elapsed() < Duration::from_secs(20) {
         engine.tick(start.elapsed().as_secs_f64() * 1000.0);
         engine.frame();
+        engine.load_pictures(&net);
         out.extend(engine.take_console());
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -429,5 +435,35 @@ fn web_assembly_runs() {
             "LinkError false",
             "55"
         ]
+    );
+}
+
+#[test]
+fn a_page_draws_with_the_font_it_brings() {
+    // In this font an `a` is three times as wide as the letters are high.
+    const FONT: &str = include_str!("boxes.txt");
+    let page = format!(
+        "<style>@font-face{{font-family:Boxes;src:url(data:font/woff2;base64,{FONT})}}
+         span{{font:20px Boxes,monospace}}</style><span>aa</span><script>(async () => {{
+         const span = document.querySelector('span'), wide = () => Math.round(span.offsetWidth);
+         const pen = document.createElement('canvas').getContext('2d'); pen.font = '10px Mine, monospace';
+         const drawn = () => Math.round(pen.measureText('a').width), was = drawn();
+         await document.fonts.load('20px Boxes'); await document.fonts.ready;
+         console.log(wide(), document.fonts.check('20px Boxes'));
+         const bytes = Uint8Array.from(atob('{FONT}'), (c) => c.charCodeAt(0));
+         const mine = new FontFace('Mine', bytes.buffer); console.log(mine.status);
+         document.fonts.add(await mine.load());
+         console.log(was < 10, drawn(), mine.status, document.fonts.size);
+         const bad = new FontFace('Bad', new Uint8Array([1, 2, 3]).buffer);
+         console.log(bad.family);
+         }})()</script>"
+    );
+    let url = serve(page.leak());
+    let shaper: Arc<dyn Shaper> = Arc::new(prism_text::TextShaper::new(Arc::new(
+        prism_text::FontDb::system(),
+    )));
+    assert_eq!(
+        run_with(shaper, &url, 4),
+        ["120 true", "loaded", "true 30 loaded 1", "Bad"]
     );
 }

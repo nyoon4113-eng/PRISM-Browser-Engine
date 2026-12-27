@@ -242,7 +242,7 @@ enum Want {
 
 impl Want {
     fn font(font: FontNews, base: &Url) -> Want {
-        let urls = font.urls.iter().filter_map(|u| resolve(base, u));
+        let urls = font.urls.iter().filter_map(|u| part(base, u));
         Want::Font(font.face, urls.collect())
     }
 
@@ -268,6 +268,14 @@ impl Want {
             }
         }
     }
+}
+
+/// Where a file of a page is; a `data:` address holds it itself.
+fn part(base: &Url, link: &str) -> Option<Url> {
+    let own = Url::parse(link.trim())
+        .ok()
+        .filter(|u| u.scheme() == "data");
+    own.or_else(|| resolve(base, link))
 }
 
 /// The pictures to fetch, shared by the threads that do.
@@ -365,14 +373,14 @@ impl Files {
             match dom.name(n) {
                 "link" if is_sheet(dom, n) => {
                     let href = dom.attr(n, "href").unwrap_or("");
-                    if let Some(url) = resolve(&base, href).filter(|_| !href.trim().is_empty()) {
+                    if let Some(url) = part(&base, href).filter(|_| !href.trim().is_empty()) {
                         sheets.push((n, url));
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
                 "script" if dom.scripting() && is_classic(dom, n) => {
                     let src = dom.attr(n, "src");
-                    if let Some(url) = src.and_then(|src| resolve(&base, src)) {
+                    if let Some(url) = src.and_then(|src| part(&base, src)) {
                         scripts.push((src.unwrap_or("").to_owned(), url));
                     }
                     #[cfg(feature = "js")]

@@ -9,7 +9,7 @@ use prism_core::Mode;
 use prism_css::{Styler, select};
 use prism_dom::Dom;
 use prism_layout::Layout;
-use prism_paint::{DisplayList, ItemKind, Rgba, TILE, Tiles, client_rect};
+use prism_paint::{DisplayList, ItemKind, Pictures, Rgba, TILE, Tiles, client_rect};
 use std::sync::Arc;
 
 const VIEW: [f32; 2] = [800.0, 600.0];
@@ -57,7 +57,12 @@ impl Painted {
 
 fn paint(dom: &Dom, styler: &Styler) -> Arc<DisplayList> {
     let (page, _) = Layout::new(false).layout(dom, styler, VIEW);
-    Arc::new(DisplayList::build(dom, &page))
+    Arc::new(DisplayList::build_with(
+        dom,
+        &page,
+        &mut Pictures::default(),
+        Some(styler),
+    ))
 }
 
 const BASE: &str = "<style>body{margin:0;font-size:10px;line-height:10px}</style>";
@@ -934,4 +939,71 @@ fn the_bodys_gradient_covers_the_page() {
     assert!(rects.len() > 1, "{rects:?}");
     assert!(rects.iter().all(|r| r[0] == 0.0 && r[2] == w && r[3] < h));
     assert!(rects.iter().map(|r| r[1] + r[3]).fold(0.0, f32::max) >= h);
+}
+
+#[test]
+fn sheets_color_the_shapes_of_an_icon() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>.i{{--k:#0000ff}}.i .a{{fill:var(--k)}}.i .b{{stroke:lime;fill:none}}
+         .i .gone{{opacity:var(--no,0)}}.c path{{fill:currentColor}}.c{{color:teal}}</style>
+         <svg style='display:none'><symbol id=home viewBox='0 0 10 10'><path d='M0 0h10v10H0z'/></symbol></svg>
+         <svg class=i width=10 height=10><path class=a fill=red d='M0 0h5v5H0z'/>
+         <path class=b stroke-linejoin=round d='M0 0h5v5H0z'/><path class='a gone' d='M0 0h1v1H0z'/></svg>
+         <svg width=40 height=40 fill=red><use href=#home /></svg>
+         <svg class=c width=10 height=10><path d='M0 0h5v5H0z'/></svg>
+         <svg width=10 height=10><linearGradient id=g><stop stop-color=#f00 /><stop offset=1 stop-color=#00f />
+         </linearGradient><path fill='url(#g)' d='M0 0h5v5H0z'/></svg>"
+    ));
+    let all = shapes(&p);
+    let colors: Vec<Rgba> = all.iter().map(|s| s.color).collect();
+    assert_eq!(colors[..2], [BLUE, LIME]);
+    assert!(all[1].stroke > 0.0 && all[1].bent && !all[1].round);
+    let seen: Vec<Rgba> = colors[2..].iter().filter(|c| c[3] > 0).copied().collect();
+    assert_eq!(seen[..2], [RED, TEAL]);
+    // Until gradients are drawn, their mean stands in.
+    assert_eq!(seen.len(), 3);
+    assert!(seen[2][0].abs_diff(128) < 2 && seen[2][2].abs_diff(128) < 2);
+}
+
+#[test]
+fn a_part_of_a_picture_file_is_a_picture() {
+    let file = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>\
+        <style>svg>[id]{display:none}svg>[id]:target{display:inline}.r{fill:red}</style>\
+        <path id='a' d='M0 0h4v4H0z'/><path id='b' class='r' d='M0 0h4v4H0z'/></svg>";
+    let colors = |url: &str| {
+        let mut all = Pictures::default();
+        all.add_file(url, file, "image/svg+xml");
+        let (shapes, _) = all.shapes(url).expect("reads");
+        shapes.iter().map(|s| s.color).collect::<Vec<_>>()
+    };
+    assert_eq!(colors("i.svg#a"), [[0, 0, 0, 255]]);
+    assert_eq!(colors("i.svg#b"), [RED]);
+    assert!(colors("i.svg").is_empty());
+}
+
+#[test]
+fn a_shadow_inside_a_box_rings_it() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='width:50px;height:20px;box-shadow:inset 0 0 0 2px red'></div>\
+         <div style='width:50px;height:20px;box-shadow:inset 0 -3px 0 lime'></div>"
+    ));
+    let has = |what: &str| {
+        p.list
+            .items
+            .iter()
+            .any(|i| format!("{:?}", i.kind).contains(what))
+    };
+    assert!(has("widths: [2.0, 2.0, 2.0, 2.0]"));
+    assert!(has("widths: [0.0, 0.0, 3.0, 0.0]"));
+}
+
+#[test]
+fn what_an_animation_leaves_is_there() {
+    let p = Painted::new(&format!(
+        "{BASE}<style>@keyframes k{{from{{background:red}}to{{background:var(--to)}}}}
+         div{{--to:lime;height:10px;background:red;animation:k 1s}}
+         .f{{animation-fill-mode:forwards}}.r{{animation:k 1s reverse both;--to:navy;background:blue}}</style>
+         <div></div><div class=f></div><div class=r></div>"
+    ));
+    assert_eq!((p.fills(RED).len(), p.fills(LIME).len()), (2, 1));
 }
