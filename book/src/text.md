@@ -19,11 +19,12 @@ Layout needs to know how wide every word is and where a line may break; paint ne
 **What it supports so far**
 
 - Any script HarfBuzz shapes, with bidi text, font fallback per letter, color emoji fonts, `font-weight` and `font-style` matching, letter and word spacing (letter spacing turns ligatures off, as in browsers), and `word-break`.
+- Fonts pages bring along (`@font-face`: WOFF, WOFF2, TrueType and OpenType), for the letters of their `unicode-range`, at any weight and with `font-variation-settings` if they are variable.
 - Line breaking by the Unicode rules, with hanging spaces and forced breaks.
 
 **What it leaves for later**
 
-- Web fonts (`@font-face`), variable font axes, synthesized bold and italic, `font-feature-settings`, `font-stretch`, and the `lang` attribute's effect on shaping.
+- Synthesized bold and italic, `font-feature-settings`, `font-stretch` other than the usual width, and the `lang` attribute's effect on shaping.
 - Bidi embedding from `unicode-bidi` and `direction` on inline elements; only the paragraph's direction is used.
 - Hyphenation and tab stops.
 - Drawing the glyphs: that is paint's and the GPU's job, from the font data this crate keeps.

@@ -196,6 +196,9 @@ const LOCAL: u32 = 1 << 30;
 const MOST_WEB: usize = 192 << 20;
 
 /// The fonts pages brought along.
+/// A file, a weight, a place on its other axes, and letters.
+type Cut = (u32, u16, Box<str>, Box<[(u32, u32)]>);
+
 #[derive(Default)]
 struct Web {
     /// Their files, and what each has in it by a hash.
@@ -204,7 +207,7 @@ struct Web {
     bytes: usize,
     /// The cuts of them that are used.
     faces: Vec<&'static Face>,
-    cuts: HashMap<(u32, u16, Box<str>, Box<[(u32, u32)]>), Option<u32>>,
+    cuts: HashMap<Cut, Option<u32>>,
 }
 
 /// The fonts on this computer, and those that pages brought along.

@@ -47,7 +47,6 @@ Selectors: type, class, id, `*`, attributes, the descendant, child and sibling c
 
 **What it leaves for later**
 
-- Pseudo-elements like `::before`, and states like `:hover`, never match yet; they need layout and input.
 - `ex` and `ch` units count as half an em until PRISM has fonts.
 - Percent margins and padding stay percentages; layout turns them into pixels.
 - Style records are never freed while a page is open.

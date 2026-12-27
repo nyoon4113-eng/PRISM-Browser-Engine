@@ -57,11 +57,15 @@ pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Jar(Mutex<CookieStore>);
+pub(crate) struct Jar {
+    store: Mutex<CookieStore>,
+    /// What was put in, for one whose cookies are not to count yet.
+    noted: Option<Mutex<Vec<(String, Url)>>>,
+}
 
 impl Jar {
     fn open(&self) -> MutexGuard<'_, CookieStore> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The `Cookie` header for a request to `url`.
@@ -84,6 +88,10 @@ impl Jar {
 
     /// Keeps a cookie the server at `url` set.
     pub fn keep(&self, set: &str, url: &Url) {
+        if let Some(noted) = &self.noted {
+            let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
+            noted.push((set.to_owned(), url.clone()));
+        }
         let Ok(cookie) = RawCookie::parse(set.to_owned()) else {
             return;
         };
@@ -99,6 +107,23 @@ impl Jar {
 
     pub fn clear(&self) {
         self.open().clear();
+    }
+
+    /// One that is empty and notes what is put in.
+    pub fn noting() -> Jar {
+        Jar {
+            noted: Some(Mutex::default()),
+            ..Jar::default()
+        }
+    }
+
+    /// What was put in one that notes it.
+    pub fn noted(&self) -> Vec<(String, Url)> {
+        let all = self
+            .noted
+            .as_ref()
+            .map(|n| n.lock().unwrap_or_else(|e| e.into_inner()));
+        all.map(|n| n.clone()).unwrap_or_default()
     }
 }
 
@@ -119,6 +144,12 @@ impl Fetcher {
         }
         // To a site that knows nobody, a page kept from before will do.
         let nobody = visit.form.is_none() && self.jar.header(&visit.url).is_none();
+        if nobody && let Some(page) = self.early.take(&visit.url) {
+            for (set, url) in &page.cookies {
+                self.jar.keep(set, url);
+            }
+            return Ok(page.file);
+        }
         let mut key = visit.url.clone();
         key.set_fragment(None);
         if nobody
@@ -158,6 +189,7 @@ impl Fetcher {
     /// everywhere.
     pub fn sign_out(&self) {
         self.jar.clear();
+        self.early.clear();
         self.shelf().clear();
         let mut bases = self.bases.lock().unwrap_or_else(|e| e.into_inner());
         bases.clear();

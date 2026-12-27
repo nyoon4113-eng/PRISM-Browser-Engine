@@ -19,6 +19,7 @@
 mod ahead;
 mod ask;
 mod base;
+mod early;
 mod encoding;
 mod keep;
 mod rules;
@@ -111,6 +112,10 @@ pub struct Fetcher {
     /// The page whose files these are, if servers may hear its site's name.
     /// Some give their fonts and pictures only to sites they know.
     page: Option<Arc<Url>>,
+    /// The pages a person may be about to go to.
+    early: Arc<early::Early>,
+    /// Whether nobody asked for what this copy fetches yet.
+    ahead_of_time: bool,
 }
 
 /// The rules, and the connections made by them.
@@ -145,6 +150,8 @@ impl Fetcher {
             bases: Arc::default(),
             sheets: Default::default(),
             page: None,
+            early: Arc::default(),
+            ahead_of_time: false,
         }
     }
 
@@ -184,6 +191,7 @@ impl Fetcher {
         let wire = wire(&rules)?;
         *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, wire };
         self.keep.clear();
+        self.early.clear();
         self.sign_out();
         Ok(())
     }
@@ -252,6 +260,9 @@ impl Fetcher {
                 && let Some(name) = self.referer(to, rules.masked)
             {
                 headers.push(("referer", name));
+            }
+            if self.ahead_of_time {
+                headers.push(("sec-purpose", "prefetch".into()));
             }
             if rules.masked {
                 headers.push(("sec-gpc", "1".into()));
@@ -328,9 +339,10 @@ impl Fetcher {
             let cookies = answer.headers.contains_key("set-cookie");
             let quiet = header("referrer-policy").is_some_and(is_quiet);
             let mut ahead = (visit.is_some() && status < 400 && mime == "text/html").then(|| {
-                let page = Some(Arc::new(address.clone())).filter(|_| !quiet);
+                let page = (!quiet).then(|| Arc::new(address.clone()));
                 let net = Fetcher {
                     page,
+                    ahead_of_time: false,
                     ..self.clone()
                 };
                 Ahead::new(net, address.clone())

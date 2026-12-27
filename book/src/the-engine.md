@@ -45,12 +45,16 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 - **Databases** (`prism-net/src/base.rs`, `data.js`): Rust keeps tables of bytes in the order of their keys and can take back what a transaction did; the library makes IndexedDB of them. They last as long as the program does, like cookies.
 - **WebAssembly** (`prism-js/src/wasm.rs`): compiled and run by Wasmtime. A large module is first made quickly (Winch) and made well (Cranelift) in the background, for the next time.
 
+- **Fonts of pages** (`prism-css/src/face.rs`, `prism-text/src/web.rs`): a font is asked for when a letter needs it, before any picture, and until it is here the text shows in the next font of the list. `FontFace` and `document.fonts` work in pages and workers.
+- **The mouse and the keyboard in styles**: `:hover`, `:active`, `:focus` and their kin are bits the DOM keeps for a few elements. When they change, only elements some rule asks this of are styled again.
+- **Pages before they are opened** (`prism-net/src/early.rs`): `Fetcher::prepare` fetches a page somebody seems about to go to, with the files it names. It is for plain pages of sites that do not know the person, and leaves no cookie unless somebody goes there.
+
 **What it leaves for later**
 
 - Showing shadow trees and slots: scripts can make them, but they are not drawn yet.
-- Styles for what the mouse is over (`:hover`), service workers, memory shared between workers, and server-sent events.
+- Service workers, memory shared between workers, and server-sent events.
 - A sandbox. Until then, pages run in the same program as the window.
-- Web fonts, and showing a page while it is still arriving.
+- Showing a page while it is still arriving.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.
 - One Beam Router shared by every stage. With beams on, styling and layout each keep their own.
 
