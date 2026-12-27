@@ -7,7 +7,7 @@
 
 use crate::Reply;
 use crate::calls::{Functions, SIMPLE, Simple};
-use crate::egl::Context;
+use crate::egl::{Context, turn};
 use crate::pixels::{self, Layout};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -134,6 +134,7 @@ fn four<T>(data: &[u8], read: fn([u8; 4]) -> T) -> Vec<T> {
 impl Gl {
     /// Makes one for a canvas of this size. `None` if the system has none.
     pub fn new(size: [u32; 2], wishes: Wishes) -> Option<Gl> {
+        let _turn = turn();
         let context = Context::new(wishes.two)?;
         let find = |name: &str| {
             let suffixes = ["ANGLE", "OES", "EXT"].map(|s| context.find(&format!("{name}{s}")));
@@ -209,6 +210,7 @@ impl Gl {
 
     /// Gives the canvas another size, and empties it.
     pub fn resize(&mut self, size: [u32; 2]) -> Option<()> {
+        let _turn = turn();
         self.context.make_current().then_some(())?;
         let [most] = self.integer(0x84E8)?;
         let [w, h] = size.map(|n| (n as i32).clamp(1, most.max(1)));
@@ -460,6 +462,7 @@ impl Gl {
     /// What is on the canvas, if that changed: red, green, blue and alpha,
     /// from the top.
     pub fn shown(&mut self) -> Option<Vec<u8>> {
+        let _turn = turn();
         if !std::mem::take(&mut self.fresh) || !self.context.make_current() {
             return None;
         }
@@ -505,6 +508,7 @@ impl Gl {
 
     /// Calls the one with this number. What it lacks is as if it did nothing.
     pub fn call(&mut self, op: u32, n: &[f64], text: &str, data: &[u8]) -> Reply {
+        let _turn = turn();
         if !self.context.make_current() {
             return Reply::Nothing;
         }
@@ -1132,6 +1136,7 @@ impl Gl {
     /// that is `ready` is not turned or multiplied as the page asked for
     /// others.
     pub fn picture(&mut self, whole: bool, n: &[f64], ready: bool, [w, h]: [u32; 2], rgba: &[u8]) {
+        let _turn = turn();
         if self.context.make_current() {
             self.put(whole, n, ready, [w as usize, h as usize], rgba);
         }
@@ -1279,6 +1284,7 @@ fn gl_bind(f: &Functions, target: u32, name: u32) {
 
 impl Drop for Gl {
     fn drop(&mut self) {
+        let _turn = turn();
         // All it made goes with the context.
         self.context.make_current();
     }

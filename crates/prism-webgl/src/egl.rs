@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 type Ptr = *mut c_void;
 
@@ -112,6 +112,34 @@ fn functions() -> Option<Functions> {
     Functions::load(&find)
 }
 
+/// One thread's turn to use OpenGL ES, until it is dropped.
+pub struct Turn {
+    held: Option<MutexGuard<'static, ()>>,
+}
+
+/// Waits for this thread's turn. On Windows all contexts draw through one
+/// Direct3D device, which only one thread at a time may use, and ANGLE leaves
+/// that to its user. Elsewhere every thread may draw at once.
+pub fn turn() -> Turn {
+    static ONE: Mutex<()> = Mutex::new(());
+    // A thread that has its turn already goes on with it.
+    let wait = cfg!(windows) && !MINE.replace(cfg!(windows));
+    let held = wait.then(|| ONE.lock().unwrap_or_else(PoisonError::into_inner));
+    Turn { held }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.held.is_some() {
+            MINE.set(false);
+        }
+    }
+}
+
+thread_local! {
+    static MINE: Cell<bool> = const { Cell::new(false) };
+}
+
 fn egl() -> Option<&'static Egl> {
     static EGL: OnceLock<Option<Egl>> = OnceLock::new();
     let made = || {
@@ -182,6 +210,7 @@ pub(crate) struct Context {
 
 impl Context {
     pub fn new(two: bool) -> Option<Context> {
+        let _turn = turn();
         let egl = egl()?;
         let (f, display) = (&egl.f, egl.display);
         let kind = if two { 0x40 } else { 4 };
@@ -265,6 +294,7 @@ impl Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        let _turn = turn();
         let (f, display, none) = (&self.egl.f, self.egl.display, std::ptr::null_mut());
         // SAFETY: nobody else has them.
         unsafe {
