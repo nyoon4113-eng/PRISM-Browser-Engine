@@ -588,6 +588,8 @@ const MORE: &[&str] = &[
     "function* g(n) { for (let i = 0; i < n; i++) { const got = yield i * 2; if (got) i += got } return 'end' } let s = 0; for (const v of g(30)) s += v; const it = g(9); it.next(); it.next(3); console.log(s, it.next().value); (async () => { let t = 0; for (let i = 0; i < 20; i++) t += await i; console.log(t) })()",
     // A constructor may return something else, and new.target is there.
     "function N(i) { if (i % 2) return { v: -i }; this.v = i; this.t = new.target === N } let s = 0; for (let i = 0; i < 30; i++) { const n = new N(i); s += n.v + (n.t ? 100 : 0) } class D extends N { constructor(i) { super(i * 2); this.w = 1 } } for (let i = 0; i < 9; i++) s += new D(i).w; console.log(s)",
+    // Functions that look the same, with and without a `prototype`.
+    "const kind = (f) => typeof f.prototype; let s = ''; for (let i = 0; i < 30; i++) s += [kind(() => 1), kind(function () {}), kind({ m() {} }.m), kind(class {})].join() + ';'; console.log(s); for (let i = 0; i < 9; i++) { const f = i % 2 ? () => 1 : function () {}; f.prototype = { i }; console.log(Object.keys(f).join(), f.prototype.i) }",
     // Globals that go and come back.
     "globalThis.q = 1; function r() { return typeof q === 'undefined' ? 'gone' : q } let s = ''; for (let i = 0; i < 9; i++) { s += r(); if (i === 3) delete globalThis.q; if (i === 6) globalThis.q = 5 } console.log(s)",
     // Many objects: the collector runs between.

@@ -313,6 +313,11 @@ impl Engine {
                 break off as u32;
             }
             let fast = *self.heap.fast(at);
+            // Some functions have a `prototype`, made when it is asked for,
+            // and others that look the same have none.
+            if key == crate::heap::A_PROTOTYPE {
+                return;
+            }
             if fast.mark == 0 || way.len() > 16 || !matches!(self.own_prop(at, key), Ok(None)) {
                 return;
             }
@@ -380,7 +385,8 @@ impl Engine {
             return;
         };
         let at = *self.heap.fast(i);
-        if at.shape == shape || at.shape == DICT_SHAPE || at.mark == 0 {
+        let unlike = key == crate::heap::A_PROTOTYPE;
+        if at.shape == shape || at.shape == DICT_SHAPE || at.mark == 0 || unlike {
             return;
         }
         // Not if a function that sets it did something else.
@@ -408,7 +414,8 @@ impl Engine {
     #[cold]
     fn far_fill(&mut self, f: &Func, slot: usize, o: Value, key: Atom) {
         let was = f.slots[slot].far.get();
-        if was.times >= MOST_TIMES || self.heap.index_of(key).is_some() {
+        let unlike = key == crate::heap::A_PROTOTYPE || self.heap.index_of(key).is_some();
+        if was.times >= MOST_TIMES || unlike {
             return;
         }
         f.slots[slot].far.set(Far { times: was.times + 1, ..was });
