@@ -38,7 +38,7 @@ for (const [t, n] of Object.entries(TAGS)) {
   N.nodeProto(t, HTML[n].prototype);
 }
 const SVG = { Graphics: nodeClass("SVGGraphicsElement", SVGElement) }; SVG.Geometry = nodeClass("SVGGeometryElement", SVG.Graphics); SVG.SVG = nodeClass("SVGSVGElement", SVG.Graphics);
-for (const [t, P] of [["path", "Geometry"], ["circle", "Geometry"], ["rect", "Geometry"], ["line", "Geometry"], ["ellipse", "Geometry"], ["polygon", "Geometry"], ["polyline", "Geometry"], ["g", "Graphics"], ["use", "Graphics"], ["text", "Graphics"], ["image", "Graphics"]]) N.nodeProto("svg:" + t, nodeClass(`SVG${t[0].toUpperCase()}${t.slice(1)}Element`, SVG[P]).prototype);
+for (const [t, P] of [["path", "Geometry"], ["circle", "Geometry"], ["rect", "Geometry"], ["line", "Geometry"], ["ellipse", "Geometry"], ["polygon", "Geometry"], ["polyline", "Geometry"], ["g", "Graphics"], ["a", "Graphics"], ["foreignObject", "Graphics"], ["use", "Graphics"], ["text", "Graphics"], ["image", "Graphics"]]) N.nodeProto("svg:" + t, nodeClass(`SVG${t[0].toUpperCase()}${t.slice(1)}Element`, SVG[P]).prototype);
 for (const [k, C] of [["#text", Text], ["#comment", Comment], ["#document", HTMLDocument], ["#document-fragment", DocumentFragment], ["#doctype", DocumentType], ["#pi", ProcessingInstruction], ["#svg", SVGElement], ["#math", MathMLElement], ["#html", HTMLElement], ["#unknown", HTML.Unknown], ["svg:svg", SVG.SVG]]) N.nodeProto(k, C.prototype);
 for (const t of "abbr address article aside b bdi bdo center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav noscript rp rt ruby s samp search section small strong sub summary sup u var wbr".split(" ")) N.nodeProto(t, HTMLElement.prototype);
 
