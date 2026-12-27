@@ -200,7 +200,7 @@ pub(crate) fn set_proto_of(vm: &mut Engine, i: u32, p: Value) -> Got<bool> {
     if vm.heap.obj(i).closed {
         return Ok(false);
     }
-    vm.heap.obj_mut(i).proto = p;
+    vm.heap.set_proto(i, p);
     Ok(true)
 }
 
@@ -244,6 +244,7 @@ fn close(vm: &mut Engine, v: Value, level: u8) -> Got {
     }
     if level == 2 && matches!(vm.heap.obj(i).kind, Kind::Array(_)) {
         vm.heap.obj_mut(i).frozen = true;
+        vm.heap.sync(i);
     }
     Ok(v)
 }
@@ -587,6 +588,7 @@ fn list_and_array(vm: &mut Engine, this: Value) -> Got<(Vec<Value>, Option<u32>)
     let i = o.as_obj().expect("object");
     if let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind {
         let list = std::mem::take(e);
+        vm.heap.sync(i);
         return Ok((list, Some(i)));
     }
     Ok((vm.list_of(o)?, None))

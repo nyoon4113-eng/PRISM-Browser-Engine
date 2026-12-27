@@ -368,7 +368,7 @@ impl Engine {
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<Value, Throw> {
         let read = crate::ready::script(source).and_then(|ast| {
             let first = self.funcs.len() as u32;
-            crate::compiler::compile(&mut self.heap, &ast, first)
+            crate::compiler::compile_shared(&mut self.heap, &ast, first, self.opts.share)
         });
         match read {
             Ok(main) => {

@@ -31,8 +31,10 @@ fn every_script_prints_what_node_prints() {
 #[test]
 fn every_instruction_runs() {
     let mut ran = HashSet::new();
-    for (_, source, _) in common::corpus() {
-        let opts = Options { trail: TrailLevel::Full, ..Options::default() };
+    let corpus = common::corpus().into_iter().map(|(_, source, _)| (source, false));
+    // One that others follow, as on a page.
+    for (source, share) in corpus.chain([("const one = 1; one".to_owned(), true)]) {
+        let opts = Options { trail: TrailLevel::Full, share, ..Options::default() };
         let (mut vm, _) = common::engine(opts);
         let _ = vm.run(&source);
         let names: Vec<_> = common::instructions(&vm);

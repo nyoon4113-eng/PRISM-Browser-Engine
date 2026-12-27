@@ -139,6 +139,48 @@ impl Engine {
         Ok(b)
     }
 
+    /// `v[k]` of a typed array at a whole number it has, unless that needs
+    /// a big number.
+    pub(crate) fn view_at(&self, v: Value, k: Value) -> Option<Value> {
+        let (view, at) = self.view_place(v, k)?;
+        let b = self.bytes(view.buffer).get(at..at + view.item.size())?;
+        Some(Value::num(match (view.item, b) {
+            (Item::I8, &[b]) => f64::from(b as i8),
+            (Item::U8 | Item::U8Clamped, &[b]) => f64::from(b),
+            (Item::I16, &[a, b]) => f64::from(i16::from_le_bytes([a, b])),
+            (Item::U16, &[a, b]) => f64::from(u16::from_le_bytes([a, b])),
+            (Item::I32, &[a, b, c, d]) => f64::from(i32::from_le_bytes([a, b, c, d])),
+            (Item::U32, &[a, b, c, d]) => f64::from(u32::from_le_bytes([a, b, c, d])),
+            (Item::F32, &[a, b, c, d]) => f64::from(f32::from_le_bytes([a, b, c, d])),
+            (Item::F64, b) => f64::from_le_bytes(b.try_into().ok()?),
+            _ => return None,
+        }))
+    }
+
+    /// `v[k] = n` of a typed array, for a number at a place it has. False if
+    /// it is not as simple as that.
+    pub(crate) fn view_put(&mut self, v: Value, k: Value, n: Value) -> bool {
+        let Some((view, at)) = self.view_place(v, k) else { return false };
+        if !n.is_num() || matches!(view.item, Item::Data | Item::I64 | Item::U64) {
+            return false;
+        }
+        let Ok(bytes) = self.pack(view.item, n) else { return false };
+        let size = view.item.size();
+        self.bytes_mut(view.buffer)[at..at + size].copy_from_slice(&bytes[..size]);
+        true
+    }
+
+    /// The typed array `v`, and where in its buffer element `k` is, if it
+    /// has one.
+    #[inline(always)]
+    fn view_place(&self, v: Value, k: Value) -> Option<(View, usize)> {
+        let Kind::View(view) = &self.heap.obj(v.as_obj()?).kind else { return None };
+        let n = k.is_num().then(|| k.as_num())?;
+        let i = n as usize;
+        (i as f64 == n && i < self.view_len(view))
+            .then(|| (*view, view.offset + i * view.item.size()))
+    }
+
     pub(crate) fn view_of(&mut self, v: Value) -> Result<View, Throw> {
         match v.as_obj().map(|i| &self.heap.obj(i).kind) {
             Some(Kind::View(v)) => Ok(*v),

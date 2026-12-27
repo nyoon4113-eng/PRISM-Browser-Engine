@@ -36,7 +36,10 @@ impl Engine {
     /// it cannot be fetched, the page that was open stays, and the reason
     /// is given.
     pub fn open(&mut self, net: &Fetcher, url: &Url) -> Result<(), String> {
-        let page = net.get(url)?;
+        let mut page = net.get(url)?;
+        if page.url.fragment().is_none() {
+            page.url.set_fragment(url.fragment());
+        }
         self.show(net, &page);
         Ok(())
     }

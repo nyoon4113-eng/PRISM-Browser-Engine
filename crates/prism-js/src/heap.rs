@@ -138,10 +138,57 @@ const NAME: u8 = 0;
 const SYMBOL: u8 = 1;
 const PRIVATE: u8 = 2;
 
+/// The text of a string, or a part of a longer one that it shares.
+#[derive(Clone)]
+pub(crate) struct Units {
+    all: Rc<[u16]>,
+    from: u32,
+    to: u32,
+}
+
+impl Units {
+    /// Whether both are the same text in memory.
+    pub fn is(&self, other: &Units) -> bool {
+        Rc::ptr_eq(&self.all, &other.all) && (self.from, self.to) == (other.from, other.to)
+    }
+
+    /// The bytes it keeps, as far as nobody else does.
+    fn weight(&self) -> usize {
+        match self.len() < self.all.len() {
+            true if Rc::strong_count(&self.all) > 1 => 0,
+            _ => self.all.len() * 2,
+        }
+    }
+}
+
+impl std::ops::Deref for Units {
+    type Target = [u16];
+    #[inline]
+    fn deref(&self) -> &[u16] {
+        &self.all[self.from as usize..self.to as usize]
+    }
+}
+
+impl PartialEq for Units {
+    fn eq(&self, other: &Units) -> bool {
+        self.is(other) || **self == **other
+    }
+}
+
+impl From<Rc<[u16]>> for Units {
+    fn from(all: Rc<[u16]>) -> Units {
+        let to = all.len() as u32;
+        Units { all, from: 0, to }
+    }
+}
+
+/// Parts of a string from this long on share its text.
+const SHARED: usize = 128;
+
 /// A string's text: either flat UTF-16, or a "rope" that joins two
 /// strings without copying them (flattened the first time it is read).
 pub(crate) enum Str {
-    Flat(Rc<[u16]>),
+    Flat(Units),
     Rope { left: u32, right: u32, len: u32 },
 }
 
@@ -270,6 +317,8 @@ pub(crate) struct Obj {
     /// `arguments` of a call.
     pub frozen: bool,
     pub arguments: bool,
+    /// Others were found to have properties from it, or through it.
+    pub above: bool,
 }
 
 impl Obj {
@@ -283,6 +332,7 @@ impl Obj {
             closed: false,
             frozen: false,
             arguments: false,
+            above: false,
         }
     }
 }
@@ -307,7 +357,7 @@ const MAX_SHAPE_KEYS: usize = 64;
 /// by `sync`, which every change to them calls: `alloc`, `add_prop`,
 /// `make_dict`, the collector and the array methods.
 #[repr(C, align(32))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Fast {
     pub shape: u32,
     /// For an array: how many elements.
@@ -315,10 +365,52 @@ pub(crate) struct Fast {
     pub slots: *const Value,
     /// For an array: its elements; null for anything else.
     pub elems: *const Value,
+    /// The object it is made from, or for a scope the one around it:
+    /// `NOWHERE` if there is none.
+    pub up: u32,
+    /// What kind of object it is (see `mark`).
+    pub mark: u32,
 }
 
-const FREED: Fast =
-    Fast { shape: DICT_SHAPE, len: 0, slots: std::ptr::null(), elems: std::ptr::null() };
+/// No object has this number.
+pub(crate) const NOWHERE: u32 = u32::MAX;
+
+/// A number for each kind of object whose own properties are only those
+/// stored and those of its kind, the same for all; 0 for any other.
+fn mark(o: &Obj) -> u32 {
+    match o.kind {
+        Kind::Plain => 1,
+        Kind::Array(_) if !o.frozen => ARRAY_MARK,
+        Kind::Array(_) => 3,
+        Kind::Closure { .. } => 4,
+        Kind::Native(_) => 5,
+        Kind::Promise(_) => 6,
+        Kind::Date(_) => 7,
+        Kind::Regex(_) => 8,
+        Kind::Bytes(_) => 9,
+        Kind::View(_) => 10,
+        Kind::Table(_) => 11,
+        Kind::Gen(_) => 12,
+        Kind::Iter(_) => 13,
+        _ => 0,
+    }
+}
+
+/// In an instruction's cache, for one object only, and for any string.
+pub(crate) const ONE_MARK: u32 = 100;
+pub(crate) const STRING_MARK: u32 = 101;
+
+/// The `mark` of an array whose elements can be changed.
+pub(crate) const ARRAY_MARK: u32 = 2;
+
+const FREED: Fast = Fast {
+    shape: DICT_SHAPE,
+    len: 0,
+    slots: std::ptr::null(),
+    elems: std::ptr::null(),
+    up: NOWHERE,
+    mark: 0,
+};
 
 /// The heap.
 pub(crate) struct Heap {
@@ -330,6 +422,9 @@ pub(crate) struct Heap {
     fast: Vec<Fast>,
     /// Where `fast` starts now (it moves when it grows); Ray code reads it.
     pub fast_ptr: usize,
+    /// Counts the changes to objects that others were found to have their
+    /// properties from (see [`crate::feedback::Far`]).
+    pub turns: u32,
     pub strs: Vec<Option<Str>>,
     free_objs: Vec<u32>,
     free_strs: Vec<u32>,
@@ -351,6 +446,14 @@ pub(crate) struct Heap {
     /// Collect once `bytes` passes this.
     pub next_gc: usize,
     pub collections: u64,
+    /// The global object, and where it kept what was deleted from it. Code
+    /// remembers the places of globals, so one that comes back gets its own.
+    pub global: u32,
+    /// The atoms of the strings that are names.
+    pub names: FxMap<u32, Atom>,
+    /// The strings of one letter.
+    letters: Box<[Option<Value>; 128]>,
+    left: FxMap<Atom, u32>,
 }
 
 const OBJ_BYTES: usize = std::mem::size_of::<Obj>() + 16;
@@ -362,6 +465,7 @@ impl Heap {
             objs: Vec::new(),
             fast: Vec::new(),
             fast_ptr: 0,
+            turns: 0,
             strs: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
@@ -376,6 +480,10 @@ impl Heap {
             atom_bytes: 0,
             next_gc: 1 << 20,
             collections: 0,
+            global: NOWHERE,
+            names: FxMap::default(),
+            letters: Box::new([None; 128]),
+            left: FxMap::default(),
         };
         for w in WELL_KNOWN {
             h.atom(w);
@@ -462,17 +570,19 @@ impl Heap {
 
     /// The string value for an atom. It is made once and never freed.
     pub fn atom_value(&mut self, a: Atom) -> Value {
+        let value = |s: u32, name: bool| if name { Value::name(s) } else { Value::str(s) };
         if let Some(s) = self.atoms[a as usize].1 {
-            return Value::str(s);
+            return value(s, self.is_name(a));
         }
         let units = self.atoms[a as usize].0.clone();
-        let s = self.alloc_str(Str::Flat(units));
+        let s = self.alloc_str(Str::Flat(units.into()));
         self.atoms[a as usize].1 = Some(s);
-        Value::str(s)
+        self.names.insert(s, a);
+        value(s, self.is_name(a))
     }
 
     pub fn alloc_str(&mut self, s: Str) -> u32 {
-        self.bytes += 32 + if let Str::Flat(u) = &s { u.len() * 2 } else { 0 };
+        self.bytes += 32 + if let Str::Flat(u) = &s { u.weight() } else { 0 };
         if let Some(i) = self.free_strs.pop() {
             self.strs[i as usize] = Some(s);
             i
@@ -484,7 +594,28 @@ impl Heap {
 
     /// Makes a new string value from UTF-16 text.
     pub fn string(&mut self, units: &[u16]) -> Value {
-        Value::str(self.alloc_str(Str::Flat(units.into())))
+        match *units {
+            // Those of one letter are made once.
+            [c] if c < 128 => match self.letters[usize::from(c)] {
+                Some(v) => v,
+                None => {
+                    let a = self.atom16(units);
+                    let v = self.atom_value(a);
+                    self.letters[usize::from(c)] = Some(v);
+                    v
+                }
+            },
+            _ => Value::str(self.alloc_str(Str::Flat(Rc::<[u16]>::from(units).into()))),
+        }
+    }
+
+    /// A part of a string's text as a string.
+    pub fn piece(&mut self, text: &Units, from: usize, to: usize) -> Value {
+        if to - from < SHARED {
+            return self.string(&text[from..to]);
+        }
+        let (from, to) = (text.from + from as u32, text.from + to as u32);
+        Value::str(self.alloc_str(Str::Flat(Units { all: text.all.clone(), from, to })))
     }
 
     /// The number of UTF-16 units in a string.
@@ -496,7 +627,7 @@ impl Heap {
     }
 
     /// The flat text of a string, flattening a rope first if needed.
-    pub fn flat(&mut self, s: u32) -> Rc<[u16]> {
+    pub fn flat(&mut self, s: u32) -> Units {
         if let Some(Str::Flat(u)) = &self.strs[s as usize] {
             return u.clone();
         }
@@ -514,7 +645,7 @@ impl Heap {
             }
         }
         self.bytes += out.len() * 2;
-        let rc: Rc<[u16]> = out.into();
+        let rc: Units = Rc::<[u16]>::from(out).into();
         self.strs[s as usize] = Some(Str::Flat(rc.clone()));
         rc
     }
@@ -532,20 +663,29 @@ impl Heap {
         Value::obj(i)
     }
 
+    /// What object `i`'s entry in the fast table should say.
+    fn entry(&self, i: usize) -> Fast {
+        let Some(o) = &self.objs[i] else { return FREED };
+        let (elems, len) = match &o.kind {
+            Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
+            _ => (std::ptr::null(), 0),
+        };
+        let up = match &o.kind {
+            Kind::Scope { parent } => parent,
+            _ => &o.proto,
+        };
+        let up = up.as_obj().unwrap_or(NOWHERE);
+        Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems, up, mark: mark(o) }
+    }
+
     /// Updates object `i`'s entry in the fast table. Call it after any
     /// change to the object's shape, property values or array elements.
     #[inline]
     pub fn sync(&mut self, i: u32) {
-        let f = match &self.objs[i as usize] {
-            Some(o) => {
-                let (elems, len) = match &o.kind {
-                    Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
-                    _ => (std::ptr::null(), 0),
-                };
-                Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems }
-            }
-            None => FREED,
-        };
+        let f = self.entry(i as usize);
+        if self.objs[i as usize].as_ref().is_some_and(|o| o.above) {
+            self.turns = self.turns.wrapping_add(1);
+        }
         match self.fast.get_mut(i as usize) {
             Some(slot) => *slot = f,
             None => {
@@ -553,6 +693,18 @@ impl Heap {
                 self.fast_ptr = self.fast.as_ptr() as usize;
             }
         }
+    }
+
+    /// The entry of object `i` in the fast table.
+    #[inline(always)]
+    pub fn fast(&self, i: u32) -> &Fast {
+        &self.fast[i as usize]
+    }
+
+    /// Gives object `i` another prototype.
+    pub fn set_proto(&mut self, i: u32, proto: Value) {
+        self.obj_mut(i).proto = proto;
+        self.sync(i);
     }
 
     /// Makes a new object with the given prototype and kind.
@@ -603,13 +755,29 @@ impl Heap {
             self.make_dict(i);
         }
         if shape == DICT_SHAPE || len >= MAX_SHAPE_KEYS {
+            let back = if i == self.global { self.left.remove(&key) } else { None };
             let o = self.obj_mut(i);
+            if let Some(at) = back {
+                o.dict.as_mut().expect("dictionary").insert(key, (at, flags));
+                o.slots[at as usize] = v;
+                return self.sync(i);
+            }
             o.dict.as_mut().expect("dictionary").insert(key, (len as u32, flags));
             o.slots.push(v);
             self.sync(i);
             return;
         }
         let next = self.transition(shape, key, flags);
+        let o = self.obj_mut(i);
+        o.shape = next;
+        o.slots.push(v);
+        self.sync(i);
+    }
+
+    /// Adds the property that makes the object one of shape `next`.
+    #[inline]
+    pub fn add_as(&mut self, i: u32, next: u32, v: Value) {
+        self.bytes += 8;
         let o = self.obj_mut(i);
         o.shape = next;
         o.slots.push(v);
@@ -636,7 +804,7 @@ impl Heap {
     pub fn reflag(&mut self, i: u32, mut f: impl FnMut(Atom, u8) -> u8) {
         if let Some(d) = &mut self.obj_mut(i).dict {
             d.iter_mut().for_each(|(k, v)| v.1 = f(*k, v.1));
-            return;
+            return self.sync(i);
         }
         let old = &self.shapes[self.obj(i).shape as usize];
         let all: Vec<(Atom, u8)> =
@@ -651,7 +819,7 @@ impl Heap {
         let o = self.obj(i);
         let Some(off) = self.find(o, key) else { return };
         // The newest property of a small object: go back to the shape before.
-        if o.dict.is_none() && off + 1 == o.slots.len() {
+        if o.dict.is_none() && off + 1 == o.slots.len() && i != self.global {
             let old = &self.shapes[o.shape as usize];
             let all: Vec<(Atom, u8)> =
                 old.keys.iter().copied().zip(old.flags.iter().copied()).take(off).collect();
@@ -663,9 +831,13 @@ impl Heap {
             return;
         }
         self.make_dict(i);
+        if i == self.global {
+            self.left.insert(key, off as u32);
+        }
         let o = self.obj_mut(i);
         o.dict.as_mut().expect("dictionary").remove(&key);
         o.slots[off] = Value::UNDEFINED;
+        self.sync(i);
     }
 
     /// Turns an object into a dictionary, for one with many properties.
@@ -698,6 +870,12 @@ impl Heap {
     /// Marks everything reachable from `roots`, then frees the rest.
     /// Returns how many objects and strings were freed.
     pub fn collect(&mut self, roots: impl Iterator<Item = Value>) -> (usize, usize) {
+        // A change that did not call `sync` would let Ray read what is gone.
+        #[cfg(debug_assertions)]
+        for i in 0..self.objs.len() {
+            let same = self.fast[i] == self.entry(i);
+            assert!(same, "object {i} changed without `sync`");
+        }
         let mut obj_mark = vec![false; self.objs.len()];
         let mut str_mark = vec![false; self.strs.len()];
         for (_, s) in &self.atoms {
@@ -788,7 +966,10 @@ impl Heap {
                     };
                     bytes += OBJ_BYTES + (o.slots.capacity() + elems) * 8;
                 }
-                Some(_) => {
+                Some(o) => {
+                    if o.above {
+                        self.turns = self.turns.wrapping_add(1);
+                    }
                     *slot = None;
                     self.free_objs.push(i as u32);
                     self.fast[i] = FREED;
@@ -800,7 +981,7 @@ impl Heap {
         for (i, slot) in self.strs.iter_mut().enumerate() {
             match slot {
                 Some(s) if str_mark[i] => {
-                    bytes += 32 + if let Str::Flat(u) = s { u.len() * 2 } else { 0 }
+                    bytes += 32 + if let Str::Flat(u) = s { u.weight() } else { 0 }
                 }
                 Some(_) => {
                     *slot = None;
@@ -811,7 +992,7 @@ impl Heap {
             }
         }
         self.bytes = bytes;
-        self.next_gc = (bytes * 2).max(1 << 20);
+        self.next_gc = (bytes * 2).max(4 << 20);
         self.collections += 1;
         freed
     }

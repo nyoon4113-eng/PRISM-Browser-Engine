@@ -7,6 +7,7 @@
 use crate::builtins::{arg, flat_string, integer, this_string};
 use crate::convert::{is_space, num_to_string};
 use crate::engine::{Engine, ErrKind, Throw};
+use crate::heap::Units;
 use crate::value::Value;
 use std::rc::Rc;
 
@@ -85,7 +86,7 @@ pub(crate) fn substring(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     let len = s.len() as f64;
     let x = number(vm, a, 0, 0.0)?.clamp(0.0, len) as usize;
     let y = number(vm, a, 1, len)?.clamp(0.0, len) as usize;
-    Ok(vm.heap.string(&s[x.min(y)..x.max(y)]))
+    Ok(vm.heap.piece(&s, x.min(y), x.max(y)))
 }
 
 pub(crate) fn substr(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
@@ -94,7 +95,7 @@ pub(crate) fn substr(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
     let from = number(vm, a, 0, 0.0)?;
     let from = if from < 0.0 { (len + from).max(0.0) } else { from.min(len) };
     let count = number(vm, a, 1, len)?.clamp(0.0, len - from);
-    Ok(vm.heap.string(&s[from as usize..(from + count) as usize]))
+    Ok(vm.heap.piece(&s, from as usize, (from + count) as usize))
 }
 
 fn cased(vm: &mut Engine, this: Value, upper: bool) -> Got {
@@ -165,7 +166,7 @@ fn padded(vm: &mut Engine, this: Value, a: &[Value], start: bool) -> Got {
     let s = this_string(vm, this)?;
     let want = number(vm, a, 0, 0.0)?.max(0.0);
     let with = match arg(a, 1) {
-        Value::UNDEFINED => vec![32].into(),
+        Value::UNDEFINED => Rc::<[u16]>::from([32]).into(),
         v => flat_string(vm, v)?,
     };
     let more = want as usize - (want as usize).min(s.len());
@@ -205,7 +206,7 @@ pub(crate) fn repeat(vm: &mut Engine, this: Value, a: &[Value]) -> Got {
 }
 
 /// The text to look for, which may be no regular expression.
-fn wanted(vm: &mut Engine, v: Value) -> Got<Rc<[u16]>> {
+fn wanted(vm: &mut Engine, v: Value) -> Got<Units> {
     if v.as_obj().is_some_and(|i| matches!(vm.heap.obj(i).kind, crate::heap::Kind::Regex(_))) {
         return Err(vm.error(ErrKind::Type, "First argument must not be a regular expression"));
     }
@@ -283,10 +284,10 @@ pub(crate) fn split(vm: &mut Engine, _: Value, a: &[Value]) -> Got {
     let mut from = 0;
     while out.len() < most {
         let Some(at) = find(&s, &by, from) else {
-            out.push(vm.heap.string(&s[from..]));
+            out.push(vm.heap.piece(&s, from, s.len()));
             break;
         };
-        out.push(vm.heap.string(&s[from..at]));
+        out.push(vm.heap.piece(&s, from, at));
         from = at + by.len();
     }
     Ok(vm.new_array(out))

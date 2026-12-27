@@ -54,7 +54,9 @@ impl Engine {
             let it = walk(self, list, Value::HOLE);
             // A name that is deleted on the way is passed over.
             if v.is_obj() {
-                self.heap.obj_mut(it.as_obj().expect("a walk")).slots.push(v);
+                let i = it.as_obj().expect("a walk");
+                self.heap.obj_mut(i).slots.push(v);
+                self.heap.sync(i);
             }
             return Ok(it);
         }

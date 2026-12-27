@@ -106,6 +106,10 @@ pub(crate) fn get<'f>(vm: &Engine, f: &'f Func) -> Option<&'f Focus> {
 /// `busy` are the functions being built: a call back to one of them (two
 /// functions calling each other) is not supported.
 fn get_in<'f>(vm: &Engine, f: &'f Func, busy: &mut Vec<*const Func>) -> Option<&'f Focus> {
+    // Nobody called it yet, so there is nothing to build from.
+    if f.asleep.is_some() {
+        return None;
+    }
     if let Some(x) = f.focus.get() {
         return x.as_ref();
     }

@@ -66,13 +66,17 @@ fn serve(page: &'static str) -> Url {
 
 /// Opens `page` and lets it run until it has printed `lines` lines.
 fn run(page: &'static str, lines: usize) -> Vec<String> {
+    run_at(&serve(page), lines)
+}
+
+fn run_at(url: &Url, lines: usize) -> Vec<String> {
     let parts = Parts {
         shaper: Arc::new(Fixed),
         beams: false,
         script: Some(prism_engine::glow()),
     };
     let mut engine = Engine::new(parts, [400.0, 300.0]);
-    engine.open(&Fetcher::new(), &serve(page)).expect("opens");
+    engine.open(&Fetcher::new(), url).expect("opens");
     let start = Instant::now();
     let mut out = engine.take_console();
     while out.len() < lines && start.elapsed() < Duration::from_secs(20) {
@@ -228,6 +232,75 @@ fn workers_answer() {
             "DataCloneError"
         ]
     );
+}
+
+#[test]
+fn workers_have_what_pages_have() {
+    let page = "<script>(async () => {
+        const code = `self.addEventListener('message', async ({ data }) => {
+            const kept = await caches.open('a');
+            await kept.put('https://x.test/1', new Response('one'));
+            const again = await (await caches.match('https://x.test/1')).text();
+            // Lists that came in a message, read often enough to be compiled.
+            let bad = 0;
+            for (let i = 0; i < 3000; i++) if (structuredClone(data).map((x) => x).length !== 3) bad++;
+            postMessage([location.protocol, again, bad].join(' '));
+        })`;
+        const w = new Worker(URL.createObjectURL(new Blob([code])));
+        w.onmessage = (e) => console.log(e.data); w.onerror = (e) => console.log(e.message);
+        w.postMessage([1, [2], { three: 3 }]);
+    })()</script>";
+    assert_eq!(run(page, 1), ["blob: one 0"]);
+}
+
+#[test]
+fn an_address_keeps_its_part() {
+    let mut url = serve("<p>a</p><script>console.log({ ...location }.hash)</script>");
+    url.set_fragment(Some("a/b"));
+    assert_eq!(run_at(&url, 1), ["#a/b"]);
+    let net = Fetcher::new();
+    let page = net.visit(&url.clone().into()).expect("comes");
+    assert_eq!(page.url, url);
+}
+
+/// Where a machine has no OpenGL ES there is nothing to test, unless
+/// `PRISM_NEEDS_GL` says that there must be.
+#[test]
+#[cfg(feature = "webgl")]
+fn pages_draw_with_webgl() {
+    let page = "<canvas id=c width=8 height=8></canvas><script>
+        const draw = (canvas, kind) => {
+            const gl = canvas.getContext(kind); if (!gl) return 'none';
+            const program = gl.createProgram();
+            for (const [type, code] of [
+                [gl.VERTEX_SHADER, 'attribute vec2 at; void main() { gl_Position = vec4(at, 0., 1.); }'],
+                [gl.FRAGMENT_SHADER, 'precision mediump float; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, vec2(.5)); }'],
+            ]) {
+                const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s);
+                if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) return gl.getShaderInfoLog(s);
+                gl.attachShader(program, s);
+            }
+            gl.linkProgram(program); gl.useProgram(program);
+            gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 200, 30, 255]));
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+            const at = gl.getAttribLocation(program, 'at');
+            gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            const out = new Uint8Array(4); gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+            return [...out, gl.getError()].join();
+        };
+        console.log(draw(c, 'webgl'));
+        const w = new Worker(URL.createObjectURL(new Blob([
+            `const draw = ${draw}; postMessage(draw(new OffscreenCanvas(8, 8), 'webgl2'))`])));
+        w.onmessage = (e) => console.log(e.data); w.onerror = (e) => console.log(e.message);
+        </script>";
+    let out = run(page, 2);
+    if out[0] != "none" || std::env::var_os("PRISM_NEEDS_GL").is_some() {
+        assert_eq!(out, ["10,200,30,255,0"; 2]);
+    }
 }
 
 #[test]

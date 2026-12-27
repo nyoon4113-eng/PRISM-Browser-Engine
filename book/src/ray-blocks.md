@@ -14,16 +14,18 @@ Windows. On other systems Glow runs everything.
 ## When Ray starts
 
 Every function first runs in Glow while Rainbow typing watches it. After
-10,000 calls and loop turns its colors have settled. A function settles
-sooner, after any multiple of 1,000, once every instruction in it that
+1,000 calls and loop turns its colors have settled. A function settles
+sooner, after any multiple of 100, once every instruction in it that
 records colors has run at least once: everything it does has been seen,
 so waiting longer would only keep it in the slower Glow. The next time Glow
 reaches the top of a loop in that function, it builds Ray code for the
 whole function, once.
 
-Ray only offers a loop if it knows every instruction in it. Today that is
-moves, constants, `+ - * /`, `++`, `--`, jumps, number comparisons, and
-property reads and writes (`p.x`, `p.x = v`, `arr[i]`, `arr.length`).
+Ray knows every instruction. Moves, constants, arithmetic, jumps,
+comparisons, calls, and property reads and writes (`p.x`, `p.x = v`,
+`arr[i]`, `arr.length`) have machine code of their own. The others call the
+Rust function that Glow would run, which still saves reading and choosing
+the instruction.
 
 Property access checks the same inline cache Glow uses, but in machine
 code. The heap keeps a small table with a fixed layout: for every object,
@@ -32,15 +34,19 @@ at fixed places in every object). Ray code reads the object's entry,
 compares the shape with the one the cache remembers, and then reads or
 writes the value directly: about a dozen CPU instructions. If the shape
 is different, a small Rust helper tries the full cache, and if that
-misses too, Glow does the whole lookup and fills the cache.
+misses too, the whole lookup runs and fills the cache. The cache also
+remembers properties that come from a prototype, getters, properties that a
+constructor adds one after the other, and names that nobody has. Where one
+instruction sees many shapes, a table that all of them share answers
+instead.
 
-The same table also gives every array's elements and length, so
+The same table gives every array's elements and length, so
 `arr[i]` and `arr.length` are read by Ray code directly, and globals a
 function has already found are read straight from the global object.
 
 ## Calls
 
-A function Ray knows completely (with no `try`) can also start in Ray.
+Any function that has settled can also start in Ray, one with a `try` too.
 When Ray code calls such a function, it sets up the new frame exactly as
 Glow does (the same fuel, Light Trail events, stack trace and limits) and
 jumps straight into the callee's Ray code. If the callee meets something

@@ -56,7 +56,7 @@ impl Engine {
                     let (func, p) = (func.clone(), self.new_object());
                     let j = p.as_obj().expect("object");
                     if func.kind.is_generator() {
-                        self.heap.obj_mut(j).proto = self.intr.gen_proto(func.kind);
+                        self.heap.set_proto(j, self.intr.gen_proto(func.kind));
                     } else {
                         self.heap.add_with(j, A_CONSTRUCTOR, Value::obj(i), HIDDEN);
                     }
@@ -204,7 +204,7 @@ impl Engine {
     }
 
     #[inline(never)]
-    fn run_getter(&mut self, accessor: Value, receiver: Value) -> Got {
+    pub(crate) fn run_getter(&mut self, accessor: Value, receiver: Value) -> Got {
         match self.accessor(accessor).0 {
             Value::UNDEFINED => Ok(Value::UNDEFINED),
             f => self.call_value(f, receiver, &[]),
@@ -319,6 +319,12 @@ impl Engine {
                 Kind::View(v) if at == i => {
                     if let Some(n) = self.heap.index_of(key) {
                         return self.view_set(&v, n as usize, val).map(|()| true);
+                    }
+                }
+                // A text's length and letters stay.
+                Kind::Boxed(p) if p.is_str() => {
+                    if !matches!(self.own_prop(at, key), Ok(None)) {
+                        return Ok(false);
                     }
                 }
                 Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..)
@@ -448,6 +454,7 @@ impl Engine {
                 Ok(true)
             }
             Kind::Array(_) => Ok(key != A_LENGTH),
+            Kind::Boxed(p) if p.is_str() => Ok(matches!(self.own_prop(i, key), Ok(None))),
             Kind::Node(node, crate::node::View::Data) => {
                 let node = *node;
                 self.remove_data(node, key)?;
@@ -633,6 +640,11 @@ impl Engine {
         if let Some(a) = k.as_sym() {
             return Ok(Err(a));
         }
+        if k.is_name()
+            && let Some(&a) = self.heap.names.get(&k.as_str().expect("a string"))
+        {
+            return Ok(self.heap.index_of(a).ok_or(a));
+        }
         let s = self.to_string_value(k)?;
         let text = self.heap.flat(s.as_str().expect("string"));
         if let Some(n) = convert::array_index(&text) {
@@ -689,7 +701,17 @@ impl Engine {
                 let a = self.heap.index_atom(n);
                 self.get_named(v, a)
             }
-            Err(a) => self.get_named(v, a),
+            Err(a) => {
+                let Some(i) = v.as_obj() else { return self.get_named(v, a) };
+                match self.stub(i, a) {
+                    Some((v, false)) => return Ok(v),
+                    Some((getter, true)) => return self.run_getter(getter, v),
+                    None => {}
+                }
+                let got = self.get_named(v, a)?;
+                self.note_stub(i, a);
+                Ok(got)
+            }
         }
     }
 
@@ -748,6 +770,13 @@ impl Engine {
                 }
                 let a = self.heap.index_atom(n);
                 self.set_named(v, a, val)
+            }
+            // A typed array has only the places it has.
+            Err(_)
+                if k.is_num()
+                    && matches!(v.as_obj().map(|i| &self.heap.obj(i).kind), Some(Kind::View(w)) if w.item != crate::bytes::Item::Data) =>
+            {
+                Ok(())
             }
             Err(a) => self.set_named(v, a, val),
         }

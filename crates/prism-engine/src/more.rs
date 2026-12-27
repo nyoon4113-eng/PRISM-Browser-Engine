@@ -264,7 +264,7 @@ pub(crate) fn more(doc: &mut Doc, what: &str, n: u32, text: &str) -> Option<Answ
             let (x, y) = (x.parse().ok()?, y.parse::<f32>().ok()?);
             let scroll = doc.around.scroll;
             doc.lay_out();
-            let hit = doc.page.as_ref()?.node_at(x, y + scroll, scroll)?;
+            let hit = prism_paint::node_at(doc.page.as_ref()?, x, y + scroll, scroll)?;
             std::iter::successors(Some(hit), |&n| doc.dom.parent(n))
                 .find(|&n| element(&doc.dom, n))
                 .map(is)

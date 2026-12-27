@@ -72,6 +72,12 @@ enum Pseudo {
         of_type: bool,
     },
     Root,
+    /// `:scope`: what a script asks from (see [`in_scope`]), or else the root.
+    Scope,
+    /// `:checked`, `:disabled` and `:enabled`. The page keeps what a visitor
+    /// changes in the attributes.
+    Checked,
+    Disabled(bool),
     Empty,
     /// `:link`: a link, which PRISM treats as never visited.
     Link,
@@ -93,6 +99,19 @@ enum Pseudo {
     Never,
 }
 
+thread_local! {
+    /// The element that `:scope` is, while a script looks for others.
+    static SCOPE: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Does `f` with `:scope` being `node`, if that is an element.
+pub(crate) fn in_scope<T>(dom: &Dom, node: NodeId, f: impl FnOnce() -> T) -> T {
+    SCOPE.set((dom.kind(node) == NodeKind::Element).then_some(node));
+    let done = f();
+    SCOPE.set(None);
+    done
+}
+
 /// Plain pseudo-classes, by name.
 fn named_pseudo(name: &str) -> Option<Pseudo> {
     Some(match name {
@@ -106,9 +125,12 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "empty" => Pseudo::Empty,
         "link" | "any-link" => Pseudo::Link,
         "defined" => Pseudo::Defined,
-        "scope" => Pseudo::Root,
+        "scope" => Pseudo::Scope,
+        "checked" => Pseudo::Checked,
+        "disabled" => Pseudo::Disabled(true),
+        "enabled" => Pseudo::Disabled(false),
         "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
-        | "checked" | "disabled" | "enabled" | "placeholder-shown" => Pseudo::Never,
+        | "placeholder-shown" => Pseudo::Never,
         // States no element is in when a page first loads, and `:host`,
         // which only matches a shadow tree's host (PRISM has none). They
         // must still be known, or `:root, :host { ... }` would be thrown
@@ -585,6 +607,12 @@ impl Compound {
         for pseudo in &self.pseudos {
             match pseudo {
                 Pseudo::Link => f(bloom::hash(bloom::ATTR, "href")),
+                Pseudo::Checked => {
+                    for name in ["checked", "selected"] {
+                        f(bloom::hash(bloom::ATTR, name));
+                    }
+                }
+                Pseudo::Disabled(_) => f(bloom::hash(bloom::ATTR, "disabled")),
                 Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
@@ -719,7 +747,20 @@ impl Pseudo {
             Pseudo::Only { of_type } => {
                 place(el, dom, false, of_type) == 1 && place(el, dom, true, of_type) == 1
             }
-            Pseudo::Root => dom
+            Pseudo::Scope if SCOPE.get().is_some() => SCOPE.get() == Some(el),
+            Pseudo::Checked => match dom.name(el) {
+                "option" => dom.attr(el, "selected").is_some(),
+                "input" => dom.attr(el, "checked").is_some(),
+                _ => false,
+            },
+            Pseudo::Disabled(yes) => {
+                let can = matches!(
+                    dom.name(el),
+                    "button" | "input" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
+                );
+                can && dom.attr(el, "disabled").is_some() == yes
+            }
+            Pseudo::Root | Pseudo::Scope => dom
                 .parent(el)
                 .is_some_and(|p| dom.kind(p) == NodeKind::Document),
             // Comments don't count: `<p><!-- x --></p>` is empty.

@@ -1,3 +1,5 @@
+/* The element that hears of the pointer wherever it is, while it is down. */
+const holds = { node: null }, HELD = { bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true }, letGo = () => { const n = holds.node; holds.node = null; if (n) fire(n, "lostpointercapture", PointerEvent, HELD); };
 
 /* ---------- the classes of nodes ---------- */
 const Node = share("Node", class Node extends EventTarget { constructor() { super(); cannot(); } });
@@ -36,7 +38,7 @@ for (const [t, n] of Object.entries(TAGS)) {
   N.nodeProto(t, HTML[n].prototype);
 }
 const SVG = { Graphics: nodeClass("SVGGraphicsElement", SVGElement) }; SVG.Geometry = nodeClass("SVGGeometryElement", SVG.Graphics); SVG.SVG = nodeClass("SVGSVGElement", SVG.Graphics);
-for (const [t, P] of [["path", "Geometry"], ["circle", "Geometry"], ["rect", "Geometry"], ["line", "Geometry"], ["ellipse", "Geometry"], ["polygon", "Geometry"], ["polyline", "Geometry"], ["g", "Graphics"], ["use", "Graphics"], ["text", "Graphics"], ["image", "Graphics"]]) N.nodeProto("svg:" + t, nodeClass(`SVG${t[0].toUpperCase()}${t.slice(1)}Element`, SVG[P]).prototype);
+for (const [t, P] of [["path", "Geometry"], ["circle", "Geometry"], ["rect", "Geometry"], ["line", "Geometry"], ["ellipse", "Geometry"], ["polygon", "Geometry"], ["polyline", "Geometry"], ["g", "Graphics"], ["a", "Graphics"], ["foreignObject", "Graphics"], ["use", "Graphics"], ["text", "Graphics"], ["image", "Graphics"]]) N.nodeProto("svg:" + t, nodeClass(`SVG${t[0].toUpperCase()}${t.slice(1)}Element`, SVG[P]).prototype);
 for (const [k, C] of [["#text", Text], ["#comment", Comment], ["#document", HTMLDocument], ["#document-fragment", DocumentFragment], ["#doctype", DocumentType], ["#pi", ProcessingInstruction], ["#svg", SVGElement], ["#math", MathMLElement], ["#html", HTMLElement], ["#unknown", HTML.Unknown], ["svg:svg", SVG.SVG]]) N.nodeProto(k, C.prototype);
 for (const t of "abbr address article aside b bdi bdo center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav noscript rp rt ruby s samp search section small strong sub summary sup u var wbr".split(" ")) N.nodeProto(t, HTMLElement.prototype);
 
@@ -135,7 +137,7 @@ def(Element.prototype, {
   get shadowRoot() { const s = this[KEEP]?.shadow; return s && s.mode === "open" ? s : null; },
   attachShadow(o) { const k = keep(this); if (k.shadow) no("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree."); const s = (k.shadow = as(ShadowRoot, N.ask("shadow", this))); keep(s).host = this; keep(s).mode = o?.mode ?? "open"; roots.add(s); return s; },
   animate(frames, o) { const a = new Animation(); const ms = typeof o === "number" ? o : +o?.duration || 0; a.effect = { target: this, getTiming: () => ({ duration: ms }), getComputedTiming: () => ({ duration: ms }), getKeyframes: () => [] }; setTimeout(() => a.finish(), Math.min(ms, 10000)); return a; }, getAnimations() { return []; },
-  checkVisibility() { return this.isConnected && styleOf(this).display !== "none"; }, requestFullscreen() { return Promise.reject(new TypeError("Fullscreen is not available")); }, setPointerCapture() { }, releasePointerCapture() { }, hasPointerCapture() { return false; },
+  checkVisibility() { return this.isConnected && styleOf(this).display !== "none"; }, requestFullscreen() { return Promise.reject(new TypeError("Fullscreen is not available")); }, setPointerCapture(id) { if (id !== 1) no("NotFoundError", "No active pointer with the given id is found."); if (holds.node !== this) { letGo(); holds.node = this; fire(this, "gotpointercapture", PointerEvent, HELD); } }, releasePointerCapture() { if (holds.node === this) letGo(); }, hasPointerCapture() { return holds.node === this; },
   setHTMLUnsafe(h) { this.innerHTML = h; }, getHTML() { return this.innerHTML; }, get part() { return tokens(this, "part"); }, get clientTop() { return parseInt(styleOf(this).borderTopWidth) || 0; }, get clientLeft() { return parseInt(styleOf(this).borderLeftWidth) || 0; }, get assignedSlot() { return null; },
 }); tag(Element.prototype, "Element");
 for (const n of "role ariaLabel ariaHidden ariaExpanded ariaChecked ariaSelected ariaDisabled ariaCurrent ariaHasPopup ariaPressed ariaLive ariaModal ariaValueNow ariaValueMin ariaValueMax ariaValueText ariaDescription ariaAtomic ariaBusy ariaLevel ariaOrientation ariaPlaceholder ariaReadOnly ariaRequired ariaRoleDescription ariaSort".split(" ")) { const a = n === "role" ? n : "aria-" + n.slice(4).toLowerCase(); getter(Element.prototype, n, function () { return this.getAttribute(a); }, function (v) { v === null || v === undefined ? this.removeAttribute(a) : this.setAttribute(a, v); }); }

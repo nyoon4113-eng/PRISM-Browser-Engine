@@ -230,4 +230,10 @@ impl Host for Hand {
     fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {
         self.0.borrow_mut().canvases.draw(id, ops, texts, None);
     }
+
+    #[cfg(feature = "webgl")]
+    fn gl(&mut self, id: u32, op: u32, n: &[f64], text: &str, data: &[u8]) -> prism_js::Given {
+        let mut me = self.0.borrow_mut();
+        me.canvases.gl(id, op, n, text, data, None)
+    }
 }

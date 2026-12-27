@@ -107,6 +107,7 @@ white-space-collapse | yes | collapse    | keywords collapse preserve preserve-b
 text-wrap-mode      | yes | wrap         | keywords wrap nowrap
 text-wrap-style     | yes | auto         | keywords auto balance stable pretty
 visibility          | yes | visible      | keywords visible hidden collapse
+pointer-events      | yes | auto         | keywords auto none all
 overflow-x          | no  | visible      | keywords visible hidden clip scroll auto
 overflow-y          | no  | visible      | keywords visible hidden clip scroll auto
 direction           | yes | ltr          | keywords ltr rtl

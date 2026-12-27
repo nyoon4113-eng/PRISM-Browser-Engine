@@ -65,6 +65,16 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// What a call of WebGL gives back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Given {
+    Nothing,
+    Number(f64),
+    Numbers(Vec<f64>),
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
 /// What the engine needs from its host.
 pub trait Host {
     /// Prints one line of `console.log` output.
@@ -97,6 +107,11 @@ pub trait Host {
     /// Makes the calls in `ops` on the canvas `id`; `texts` are those the
     /// calls name by number.
     fn draw(&mut self, _id: u32, _ops: &[f64], _texts: &[String]) {}
+    /// Makes the WebGL call `op`, by its place in the host's list of them,
+    /// on the canvas `id`.
+    fn gl(&mut self, _id: u32, _op: u32, _n: &[f64], _text: &str, _data: &[u8]) -> Given {
+        Given::Nothing
+    }
 }
 
 /// The node number of the document itself.

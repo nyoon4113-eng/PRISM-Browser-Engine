@@ -206,6 +206,11 @@ macro_rules! t {
         match $e {
             Ok(v) => v,
             // A copy, so `st` itself never leaves this function and can stay in CPU registers.
+            // One instruction for Ray: who called it catches.
+            Err(e) if ONE => {
+                $vm.ray_pc = $st.pc;
+                return Err(e);
+            }
             Err(e) => match $vm.catch($st, e) {
                 Ok(crate::engine::Caught::At(st)) => {
                     $st = st;
@@ -243,13 +248,14 @@ macro_rules! arith {
 macro_rules! go {
     ($vm:ident, $st:ident, $dst:ident, $e:expr) => {
         match t!($vm, $st, $e) {
-            crate::engine::Go::Done(v) => reg!($vm, $st, $dst) = v,
+            crate::engine::Go::Done(v) => {
+                reg!($vm, $st, $dst) = v;
+                ray_here!($vm, $st);
+            }
             crate::engine::Go::Enter(func, base) => {
                 $st.enter(func, base);
                 $st.pc = $vm.frames.last().expect("the call").pc;
-                if $st.pc == 0 {
-                    ray_here!($vm, $st);
-                }
+                ray_here!($vm, $st);
             }
             crate::engine::Go::EnterThrow(e) => {
                 $st.resume($vm);
@@ -285,10 +291,26 @@ macro_rules! cmp_jump {
 /// function, this is one quick check.
 macro_rules! ray_here {
     ($vm:ident, $st:ident) => {
-        if $vm.ray_on && $st.func.warm.get() == 0 && !matches!($st.func.ray.get(), Some(None)) {
+        while !ONE
+            && $vm.ray_on
+            && $st.func.warm.get() == 0
+            && !matches!($st.func.ray.get(), Some(None))
+        {
             match $vm.ray(&$st) {
-                None => {}
-                Some(crate::engine::RayExit::At(pc)) => $st.pc = pc,
+                None => break,
+                Some(crate::engine::RayExit::At(pc)) => {
+                    $st.pc = pc;
+                    break;
+                }
+                Some(crate::engine::RayExit::Deep) => {
+                    $st.resume($vm);
+                    $vm.watch(&$st.func);
+                    if let Some(e) = $vm.take_pending() {
+                        t!($vm, $st, Err::<(), _>(e));
+                    }
+                    break;
+                }
+                // Its caller may go on in Ray too.
                 Some(crate::engine::RayExit::Return(v)) => {
                     if let Some(done) = $vm.ret_op(&mut $st, v) {
                         return Ok(done);
@@ -341,16 +363,39 @@ macro_rules! instructions {
         impl Engine {
             /// Glow: runs bytecode until the frame at depth `stop` returns.
             pub(crate) fn glow(&mut self, stop: usize) -> Result<Value, Throw> {
+                self.shine::<false>(stop, 0)
+            }
+
+            /// Runs the one instruction at `pc` of the innermost frame, for
+            /// Ray, and leaves in `ray_pc` where to go on (after a throw too).
+            /// Not for one that starts or ends a frame.
+            pub(crate) fn glow_one(&mut self, pc: usize) -> Result<Value, Throw> {
+                self.shine::<true>(usize::MAX, pc)
+            }
+
+            fn shine<const ONE: bool>(&mut self, stop: usize, pc: usize) -> Result<Value, Throw> {
                 let $vm = self;
                 let mut $st = St::load($vm, stop);
-                $vm.watch(&$st.func);
-                if let Some(e) = $vm.take_pending() {
-                    match $vm.catch($st, e)? {
-                        crate::engine::Caught::At(st) => $st = st,
-                        crate::engine::Caught::Done(v) => return Ok(v),
+                let mut done = false;
+                if ONE {
+                    $st.pc = pc;
+                } else {
+                    $vm.watch(&$st.func);
+                    if let Some(e) = $vm.take_pending() {
+                        match $vm.catch($st, e)? {
+                            crate::engine::Caught::At(st) => $st = st,
+                            crate::engine::Caught::Done(v) => return Ok(v),
+                        }
                     }
                 }
                 loop {
+                    if ONE {
+                        if done {
+                            $vm.ray_pc = $st.pc;
+                            return Ok(Value::UNDEFINED);
+                        }
+                        done = true;
+                    }
                     if $vm.trail_full {
                         $vm.trail_step($vm.script_id(&$st.func), $st.pc);
                     }
@@ -419,11 +464,14 @@ instructions! { vm, st, start;
         let v = reg!(vm, st, src);
         match vm.global_slot(&st.func, name) {
             Some(off) => vm.heap.obj_mut(vm.global.as_obj().expect("global")).slots[off] = v,
-            None => vm.set_global_atom(st.func.atoms[name], v),
+            None => t!(vm, st, vm.set_global_atom(st.func.atoms[name], v)),
         }
     }
     /// Declare a global `var`: set it to `undefined` if it does not exist yet.
     DefGlobal(name: idx) Zero { vm.def_global(st.func.atoms[name]); }
+    /// Let other scripts find slot `i` of the innermost scope as `name`: a
+    /// `let` or class of the script itself, or with `fixed` a `const`.
+    Share(name: idx, i: wide, fixed: count) Zero { t!(vm, st, vm.share(st.func.atoms[name], i, fixed != 0)); }
     /// Open a new scope with `n` slots for captured variables.
     PushScope(n: wide) Zero { vm.push_scope(n); }
     /// Close the innermost scope.
@@ -550,11 +598,16 @@ instructions! { vm, st, start;
             None if st.func.atoms[name] == crate::heap::A_LENGTH && vm.array_length(o).is_some() => {
                 vm.array_length(o).expect("an array")
             }
-            None => {
-                let v = t!(vm, st, vm.get_named(o, st.func.atoms[name]));
-                vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
-                v
-            }
+            None if let Some((v, false)) = o.as_obj().and_then(|i| vm.stub(i, st.func.atoms[name])) => v,
+            None => match vm.far(&st.func, f, o) {
+                Some((v, false)) => v,
+                Some((getter, true)) => t!(vm, st, vm.run_getter(getter, o)),
+                None => {
+                    let v = t!(vm, st, vm.get_named(o, st.func.atoms[name]));
+                    vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
+                    v
+                }
+            },
         };
     }
     /// `obj.name = v`.
@@ -562,9 +615,17 @@ instructions! { vm, st, start;
         let (o, v) = (reg!(vm, st, obj), reg!(vm, st, v));
         match vm.prop_site(&st.func, f, o) {
             Some((i, off)) => vm.heap.obj_mut(i).slots[off] = v,
+            None if vm.add_known(&st.func, f, o, v) => {}
+            None if let Some((i, off)) = o.as_obj().and_then(|i| Some((i, vm.stub_own(i, st.func.atoms[name])?))) => {
+                vm.heap.obj_mut(i).slots[off] = v;
+            }
             None => {
+                let was = o.as_obj().map(|i| vm.heap.obj(i).shape);
                 t!(vm, st, vm.set_op(o, st.func.atoms[name], v, st.func.strict));
                 vm.ic_fill(&st.func, f, o, st.func.atoms[name]);
+                if let Some(shape) = was {
+                    vm.note_added(&st.func, f, o, shape, st.func.atoms[name]);
+                }
             }
         }
     }
@@ -612,6 +673,7 @@ instructions! { vm, st, start;
         if let Some(done) = vm.ret_op(&mut st, v) {
             return Ok(done);
         }
+        ray_here!(vm, st);
     }
     /// Make a closure from inner function `k`, closing over the current scope.
     Closure(dst: reg, k: idx) Zero { reg!(vm, st, dst) = vm.closure(st.func.funcs[k].awake().clone()); }
@@ -660,7 +722,7 @@ instructions! { vm, st, start;
         let _ = name;
         let (o, v) = (reg!(vm, st, obj), reg!(vm, st, v));
         if v.is_obj() || v == Value::NULL {
-            vm.heap.obj_mut(o.as_obj().expect("object")).proto = v;
+            vm.heap.set_proto(o.as_obj().expect("object"), v);
         }
     }
     /// Define a member: a value, getter or setter, seen by `for-in` or not.

@@ -406,6 +406,15 @@ def(R, {
     out.push(s.slice(last)); return out;
   },
 });
+/* What the last match was, as old pages ask for it. */
+{
+  let given = null; const last = (o) => { if (o !== RegExp) fail("this belongs to RegExp itself"); return N.regexLast(); }, piece = (m, g) => (m[2 * g + 1] >= 0 ? m[0].slice(m[2 * g + 1], m[2 * g + 2]) : "");
+  const old = (names, says) => { for (const k of names) defineProperty(RegExp, k, { get() { return says(last(this)); }, set: undefined, configurable: true }); };
+  for (let n = 1; n <= 9; n++) old([`$${n}`], (m) => piece(m, n));
+  old(["lastMatch", "$&"], (m) => piece(m, 0)); old(["lastParen", "$+"], (m) => (m.length > 3 ? piece(m, (m.length - 3) / 2) : ""));
+  old(["leftContext", "$`"], (m) => m[0].slice(0, Math.max(m[1] ?? 0, 0))); old(["rightContext", "$'"], (m) => m[0].slice(m[2] ?? 0));
+  for (const k of ["input", "$_"]) defineProperty(RegExp, k, { get() { return given ?? last(this)[0]; }, set(v) { last(this); given = `${v}`; }, configurable: true });
+}
 def(RegExp, { get [S.species]() { return this; }, escape(s) { return s.replace(/[\\^$.*+?()[\]{}|\/]/g, "\\$&").replace(/^[0-9a-z]/i, (c) => "\\x" + c.charCodeAt(0).toString(16)).replace(/[-,=<>#&!%:;@~'`"]/g, (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")); } });
 /* A string method hands over to an object that says how. */
 const by = (s, v, k) => { if (s === null || s === undefined) fail("a string method was called on null or undefined"); if (isObj(v)) { const f = v[k]; if (f !== undefined && f !== null) return f; } };

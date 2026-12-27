@@ -563,3 +563,47 @@ fn register_loops_store_one_nan() {
         assert!(ran(vm.ray_runs()));
     }
 }
+
+/// What Ray learned to do by itself, or to leave to Glow and go on after.
+const MORE: &[&str] = &[
+    // A property from the prototype, one that a function gives, and changes
+    // above the object after they were found.
+    "class A { constructor(x) { this.x = x; this.y = 1 } get g() { return this.x } m(a) { return this.x + a } } class B extends A { m(a) { return super.m(a) * 2 } } let s = 0; for (let i = 0; i < 60; i++) { const o = i % 2 ? new A(i) : new B(i); s += o.m(1) + o.g; if (i === 30) A.prototype.m = function () { return 7 }; if (i === 40) Object.defineProperty(B.prototype, 'g', { get() { return 1000 } }); if (i === 50) Object.setPrototypeOf(B.prototype, { m() { return 5 } }) } console.log(s)",
+    // Properties that come with a function which sets them.
+    "function P(v) { this.a = v; this.b = v } let log = []; for (let i = 0; i < 40; i++) { if (i === 20) Object.defineProperty(P.prototype, 'b', { set(v) { log.push(v); this.c = v } }); const p = new P(i); log.push(Object.keys(p).join('')) } console.log(log.join())",
+    "class S { set v(x) { this._v = x } } let t = 0; for (let i = 0; i < 30; i++) { const s = new S(); s.v = i; t += s._v + Object.keys(s).length } console.log(t)",
+    "const list = [Object.freeze({}), {}, Object.preventExtensions({}), { a: 1 }]; let n = 0; for (let i = 0; i < 40; i++) { const o = list[i % 4]; o.z = i; n += Object.keys(o).length } console.log(n)",
+    // What counts as true, and what is the same as what.
+    "const v = [0, -0, NaN, 1, '', 'a', null, undefined, true, false, {}, [], 0n, 1n, Symbol.iterator, 'ab', 'a' + 'b', '1', 2n ** 70n, 2n ** 70n]; let out = ''; for (const a of v) { out += a ? 1 : 0; out += !a ? 1 : 0; for (const b of v) { out += a === b ? 1 : 0; out += a !== b ? 1 : 0; if (typeof a !== 'symbol' && typeof b !== 'symbol') { out += a == b ? 1 : 0; out += a != b ? 1 : 0 } } } console.log(out)",
+    // Elements of arrays and typed arrays, there and not.
+    "const f = new Float32Array(4), c = new Uint8ClampedArray(4), a = [1, , 3], z = Object.freeze([1, 2]); let s = ''; for (let i = -1; i < 6; i++) { f[i] = i / 3; c[i] = i * 99.5; a[i] = i; z[i] = 9; s += [f[i], c[i], a[i], z[i], f[i + 0.5]].join() + ';' } console.log(s, a.length, z.length, Object.keys(a).join())",
+    // Closures, scopes and loops over things.
+    "const fs = []; for (let i = 0; i < 5; i++) { let k = i; fs.push(() => k++ + i) } let s = 0; for (let j = 0; j < 20; j++) for (const f of fs) s += f(); for (const [k, v] of new Map([[1, 2], [3, 4]])) s += k * v; for (const k in { p: 1, q: 2 }) s += k; console.log(s)",
+    // Arguments that are missing, too many, or taken as a list; `this`.
+    "function f(a, b, c) { return [a, b, c, typeof this].join() } const g = (...r) => r.length, o = { f, h() { return (() => this === o)() } }; let s = ''; for (let i = 0; i < 12; i++) s = f() + f(1) + f(1, 2, 3, 4) + o.f(1, 2) + g(1, 2) + g(...[1, 2, 3]) + o.h() + (function () { return arguments.length })(1, 2); console.log(s)",
+    // Throws, from below and from here, with somebody to catch them.
+    "function bad(i) { if (i % 3 === 0) throw i; return i } function tries(i) { try { return bad(i) } catch (e) { return -e } finally { n++ } } let n = 0, s = 0; for (let i = 0; i < 50; i++) { s += tries(i); try { null.x } catch (e) { s += e.message.length } try { [1].map(() => bad(3)) } catch (e) { s += e } } console.log(s, n)",
+    "let s = 0; for (let i = 0; i < 40; i++) { let t = i % 2 ? 'a' : i; t += 1; s += t.length ?? t; s = -(-s) + +'1' } console.log(s); function lets() { if (x) return 1; let x = 1 } for (let i = 0; i < 5; i++) try { lets() } catch (e) { console.log(e.name) }",
+    // Generators and async functions pause and go on.
+    "function* g(n) { for (let i = 0; i < n; i++) { const got = yield i * 2; if (got) i += got } return 'end' } let s = 0; for (const v of g(30)) s += v; const it = g(9); it.next(); it.next(3); console.log(s, it.next().value); (async () => { let t = 0; for (let i = 0; i < 20; i++) t += await i; console.log(t) })()",
+    // A constructor may return something else, and new.target is there.
+    "function N(i) { if (i % 2) return { v: -i }; this.v = i; this.t = new.target === N } let s = 0; for (let i = 0; i < 30; i++) { const n = new N(i); s += n.v + (n.t ? 100 : 0) } class D extends N { constructor(i) { super(i * 2); this.w = 1 } } for (let i = 0; i < 9; i++) s += new D(i).w; console.log(s)",
+    // Functions that look the same, with and without a `prototype`.
+    "const kind = (f) => typeof f.prototype; let s = ''; for (let i = 0; i < 30; i++) s += [kind(() => 1), kind(function () {}), kind({ m() {} }.m), kind(class {})].join() + ';'; console.log(s); for (let i = 0; i < 9; i++) { const f = i % 2 ? () => 1 : function () {}; f.prototype = { i }; console.log(Object.keys(f).join(), f.prototype.i) }",
+    // Globals that go and come back.
+    "globalThis.q = 1; function r() { return typeof q === 'undefined' ? 'gone' : q } let s = ''; for (let i = 0; i < 9; i++) { s += r(); if (i === 3) delete globalThis.q; if (i === 6) globalThis.q = 5 } console.log(s)",
+    // Many objects: the collector runs between.
+    "let keep; for (let i = 0; i < 60000; i++) { const o = { i, a: [i, i + 1], f: () => i }; if (i % 9999 === 0) keep = o } console.log(keep.i, keep.a[1], keep.f())",
+];
+
+#[test]
+fn ray_does_more_and_the_same() {
+    for src in MORE {
+        for warm in [0, 7] {
+            let (glow, _) = run_warm(src, false, u64::MAX, warm);
+            let (ray, runs) = run_warm(src, true, u64::MAX, warm);
+            assert_eq!(ray, glow, "Ray changed the result of:\n{src}");
+            assert!(ran(runs), "Ray never ran for:\n{src}");
+        }
+    }
+}

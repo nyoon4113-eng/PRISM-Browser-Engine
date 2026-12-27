@@ -286,6 +286,16 @@ impl Canvas {
         self.version += 1;
     }
 
+    /// Puts whole pixels in its place, their colors multiplied by the alpha.
+    pub fn set(&mut self, w: u32, h: u32, bytes: &[u8]) {
+        let mut pixels = pixmap(w, h);
+        if pixels.data().len() == bytes.len() {
+            pixels.data_mut().copy_from_slice(bytes);
+        }
+        self.pixels = pixels;
+        self.version += 1;
+    }
+
     /// Calls `f` for each row the canvas shares with a box: where it is in
     /// the canvas's bytes and in the box's, and how many bytes.
     fn shared(&self, x: i32, y: i32, w: u32, h: u32, mut f: impl FnMut(usize, usize, usize)) {
@@ -831,7 +841,8 @@ fn pixmap(w: u32, h: u32) -> Pixmap {
     made.unwrap_or_else(|| Pixmap::new(1, 1).expect("one pixel fits"))
 }
 
-fn plain(bytes: &[u8]) -> Vec<u8> {
+/// Pixels whose colors are multiplied by the alpha, without that.
+pub fn plain(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     for px in out.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);

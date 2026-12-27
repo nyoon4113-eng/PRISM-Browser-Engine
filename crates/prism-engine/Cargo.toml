@@ -7,12 +7,14 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-default = ["js", "net"]
+default = ["js", "net", "webgl"]
 # Runs pages' scripts with PRISM JS. Without it, any engine that
 # implements `Script` plugs in the same way.
 js = ["dep:prism-canvas", "dep:prism-image", "dep:prism-js", "prism-js/wasm"]
 # Opens pages by their address, with the files they need.
 net = ["dep:image-webp", "dep:percent-encoding", "dep:prism-image", "dep:prism-net", "dep:zune-jpeg"]
+# Canvases that pages draw on with WebGL.
+webgl = ["js", "dep:prism-webgl"]
 
 [dependencies]
 prism-canvas = { path = "../prism-canvas", optional = true }
@@ -23,6 +25,7 @@ prism-js = { path = "../prism-js", optional = true }
 prism-layout = { path = "../prism-layout" }
 prism-net = { path = "../prism-net", optional = true }
 prism-paint = { path = "../prism-paint" }
+prism-webgl = { path = "../prism-webgl", optional = true }
 percent-encoding = { version = "2.3", optional = true }
 image-webp = { version = "0.2", optional = true }
 zune-jpeg = { version = "0.5", optional = true }

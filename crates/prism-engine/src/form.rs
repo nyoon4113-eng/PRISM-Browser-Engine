@@ -93,6 +93,17 @@ fn value(dom: &Dom, n: NodeId) -> String {
     }
 }
 
+/// Makes `text` all there is in `n`.
+pub(crate) fn set_text(dom: &mut Dom, n: NodeId, text: &str) {
+    while let Some(c) = dom.first_child(n) {
+        dom.remove(c);
+    }
+    if !text.is_empty() {
+        let made = dom.create_text(text);
+        dom.append(n, made);
+    }
+}
+
 /// Marks a radio button, and takes the mark off the others of its group.
 pub(crate) fn pick(dom: &mut Dom, n: NodeId) {
     let name = dom.attr(n, "name").unwrap_or("").to_owned();
@@ -193,8 +204,8 @@ impl Engine {
         let select = |n| dom.name(n) == "select" && dom.attr(n, "disabled").is_none();
         all.filter(|&n| dom.kind(n) == NodeKind::Element && (typed_in(dom, n) || select(n)))
             .filter_map(|n| {
-                let rect @ [x, y, w, h] = page.rect(n)?;
-                let top = page.node_at(x + w / 2.0, y + h / 2.0, 0.0)?;
+                let rect @ [x, y, w, h] = prism_paint::client_rect(dom, page, n)?;
+                let top = prism_paint::node_at(page, x + w / 2.0, y + h / 2.0, 0.0)?;
                 let o = page.out_of(n)?;
                 let side = |i: usize| o.border[i] + o.padding[i];
                 let all = match select(n) {
@@ -203,7 +214,7 @@ impl Engine {
                 };
                 // What shows of a select is the option inside it.
                 let shows = top == n || select(n) && dom.parent(top) == Some(n);
-                (w >= 8.0 && h >= 8.0 && shows).then(|| Field {
+                (w >= 4.0 && h >= 8.0 && shows).then(|| Field {
                     node: n.index() as u32,
                     rect,
                     pad: [side(3), side(1)],
@@ -243,8 +254,8 @@ impl Engine {
             let named =
                 ["aria-label", "value", "title"].map(|a| words(dom.attr(n, a).unwrap_or("")));
             let text = own.chain(named).find(|t| !t.is_empty())?;
-            let rect @ [x, y, w, h] = page.rect(n)?;
-            let top = page.node_at(x + w / 2.0, y + h / 2.0, 0.0)?;
+            let rect @ [x, y, w, h] = prism_paint::client_rect(dom, page, n)?;
+            let top = prism_paint::node_at(page, x + w / 2.0, y + h / 2.0, 0.0)?;
             let shows = std::iter::successors(Some(top), |&t| dom.parent(t)).any(|t| t == n);
             shows.then(|| Press {
                 rect,
@@ -268,7 +279,11 @@ impl Engine {
             let Some(n) = dom.node_at(node).filter(|&n| typed_in(dom, n)) else {
                 return;
             };
-            dom.set_attr(n, "value", text);
+            match dom.name(n) {
+                // What is in it is its value.
+                "textarea" => set_text(dom, n, text),
+                _ => dom.set_attr(n, "value", text),
+            }
         }
         if let Some(script) = &mut self.script {
             script.event(&Event::new("input", Some(node), true));

@@ -342,12 +342,8 @@ impl Reader<'_> {
                 self.note(vm, list);
                 for _ in 0..n {
                     let v = or!(self.value(vm)?);
-                    match &mut vm.heap.obj_mut(list.as_obj().expect("array")).kind {
-                        Kind::Array(items) => items.push(v),
-                        _ => unreachable!("just made"),
-                    }
+                    vm.literal_push(list, v);
                 }
-                vm.heap.bytes += n * 8;
                 list
             }
             tag::OBJECT => {

@@ -37,7 +37,7 @@ pub use color::{Rgba, rgba};
 pub use decor::{Blend, BlendKind};
 pub use list::{
     Border, DisplayList, Group, Item, ItemKind, Placed, PlacedGlyph, Rounded, Shadow, canvas_name,
-    client_rect, intersect,
+    client_rect, intersect, node_at,
 };
 pub use motion::{IDENTITY, Matrix, Motion, apply, bounds, multiply, transform_matrix};
 pub use pictures::{Pictures, Ready, image_source};

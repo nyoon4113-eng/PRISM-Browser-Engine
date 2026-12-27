@@ -108,7 +108,8 @@ impl Host for Page {
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect {
         use Layout::*;
         let r = match q {
-            OffsetWidth | OffsetHeight | OffsetTop | OffsetLeft | BoundingRect => self.0.rect(node),
+            OffsetWidth | OffsetHeight | OffsetTop | OffsetLeft => self.0.rect(node),
+            BoundingRect => self.0.shown_rect(node),
             ClientWidth | ClientHeight | ScrollWidth | ScrollHeight => self.0.padding_rect(node),
             ScrollTop | ScrollLeft => None,
         };
@@ -160,31 +161,51 @@ impl Host for Page {
 
     fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {
         let mut doc = self.0.0.borrow_mut();
-        let doc = &mut *doc;
-        #[cfg(feature = "net")]
-        let own = {
-            let (url, base) = (doc.url.clone(), doc.base.clone());
-            move |name: &str| match (&url, &base) {
-                _ if name.starts_with("data:") || name.starts_with("blob:") => true,
-                (Some(url), Some(base)) => {
-                    prism_net::resolve(base, name).is_some_and(|to| to.origin() == url.origin())
-                }
-                _ => true,
-            }
-        };
-        #[cfg(not(feature = "net"))]
-        let own = |_: &str| true;
-        let album = crate::canvas::Album {
-            pictures: &mut doc.pictures,
-            own: &own,
-        };
-        doc.canvases.draw(id, ops, texts, Some(album));
+        with_album(&mut doc, |canvases, album| {
+            canvases.draw(id, ops, texts, Some(album));
+        });
+    }
+
+    #[cfg(feature = "webgl")]
+    fn gl(&mut self, id: u32, op: u32, n: &[f64], text: &str, data: &[u8]) -> prism_js::Given {
+        let mut doc = self.0.0.borrow_mut();
+        if op != crate::glass::PICTURE {
+            return doc.canvases.gl(id, op, n, text, data, None);
+        }
+        with_album(&mut doc, |canvases, album| {
+            canvases.gl(id, op, n, text, data, Some(album))
+        })
     }
 
     fn page(&mut self, ask: Ask) -> Answer {
         let mut doc = self.0.0.borrow_mut();
         answer(&mut doc, ask).unwrap_or(Answer::Nothing)
     }
+}
+
+/// Calls `f` with the page's canvases, and the pictures they may show.
+fn with_album<T>(
+    doc: &mut Doc,
+    f: impl FnOnce(&mut crate::canvas::Canvases, crate::canvas::Album) -> T,
+) -> T {
+    #[cfg(feature = "net")]
+    let own = {
+        let (url, base) = (doc.url.clone(), doc.base.clone());
+        move |name: &str| match (&url, &base) {
+            _ if name.starts_with("data:") || name.starts_with("blob:") => true,
+            (Some(url), Some(base)) => {
+                prism_net::resolve(base, name).is_some_and(|to| to.origin() == url.origin())
+            }
+            _ => true,
+        }
+    };
+    #[cfg(not(feature = "net"))]
+    let own = |_: &str| true;
+    let album = crate::canvas::Album {
+        pictures: &mut doc.pictures,
+        own: &own,
+    };
+    f(&mut doc.canvases, album)
 }
 
 /// Answers one question about the page, or makes one change to it. `None`
@@ -332,13 +353,7 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
                     }
                 }
                 NodeKind::Element | NodeKind::Fragment => {
-                    while let Some(c) = dom.first_child(n) {
-                        dom.remove(c);
-                    }
-                    if !text.is_empty() {
-                        let made = dom.create_text(text);
-                        dom.append(n, made);
-                    }
+                    crate::form::set_text(dom, n, text);
                 }
                 _ => {}
             }

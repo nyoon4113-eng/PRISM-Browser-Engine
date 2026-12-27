@@ -53,6 +53,14 @@ impl Value {
     pub fn bool(b: bool) -> Value {
         if b { Value::TRUE } else { Value::FALSE }
     }
+    /// The string kept for a name. No other of these has the same text, so
+    /// two that differ are not equal.
+    pub(crate) fn name(i: u32) -> Value {
+        Value(STR | 1 << 32 | i as u64)
+    }
+    pub(crate) fn is_name(self) -> bool {
+        self.0 >> 32 == (STR >> 32) | 1
+    }
     pub(crate) fn str(i: u32) -> Value {
         Value(STR | i as u64)
     }

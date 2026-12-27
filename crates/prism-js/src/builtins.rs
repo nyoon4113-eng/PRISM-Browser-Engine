@@ -226,6 +226,7 @@ natives! {
     Lib "regexFlags" 1 |vm, _, a| { let s = vm.regex_of(arg(a, 0))?.flags.clone(); Ok(vm.str_value(&s)) };
     Lib "regexAll" 4 regex::all;
     Lib "regexWidth" 1 regex::width;
+    Lib "regexLast" 0 regex::last;
     Lib "split" 3 text::split;
     Lib "places" 3 text::places;
     Lib "encode" 2 text::encode;
@@ -255,6 +256,7 @@ natives! {
     Lib "wasmCalled" 0 wasm::called;
     Lib "detach" 1 bytes::detach;
     Lib "draw" 3 page::draw;
+    Lib "gl" 2 page::gl;
     Lib "pack" 1 pack::pack;
     Lib "unpack" 1 pack::unpack;
     Lib "toKey" 1 pack::to_key;
@@ -433,7 +435,7 @@ natives! {
     StringProto "slice" 2 |vm, this, a| {
         let s = this_string(vm, this)?;
         let (start, end) = slice_range(vm, a, s.len())?;
-        Ok(vm.heap.string(&s[start..end.max(start)]))
+        Ok(vm.heap.piece(&s, start, end.max(start)))
     };
     StringProto "toString" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
     StringProto "valueOf" 0 |vm, this, _| unbox(vm, this, Value::is_str, "String");
@@ -744,7 +746,7 @@ pub(crate) fn arg(a: &[Value], i: usize) -> Value {
     a.get(i).copied().unwrap_or(Value::UNDEFINED)
 }
 
-pub(crate) fn flat_string(vm: &mut Engine, v: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn flat_string(vm: &mut Engine, v: Value) -> Result<Units, Throw> {
     let s = vm.to_string_value(v)?;
     Ok(vm.heap.flat(s.as_str().expect("string")))
 }
@@ -755,6 +757,7 @@ fn boxed(vm: &mut Engine, new: bool, this: Value, prim: Value) -> Value {
     match this.as_obj() {
         Some(i) if new => {
             vm.heap.obj_mut(i).kind = Kind::Boxed(prim);
+            vm.heap.sync(i);
             this
         }
         _ => prim,
@@ -777,7 +780,7 @@ fn unbox(vm: &mut Engine, this: Value, is: fn(Value) -> bool, ty: &str) -> Resul
     }
 }
 
-pub(crate) fn this_string(vm: &mut Engine, this: Value) -> Result<std::rc::Rc<[u16]>, Throw> {
+pub(crate) fn this_string(vm: &mut Engine, this: Value) -> Result<Units, Throw> {
     if this.is_nullish() {
         return Err(vm.error(ErrKind::Type, "a string method was called on null or undefined"));
     }
@@ -1163,13 +1166,15 @@ pub(crate) fn install(vm: &mut Engine) {
         (vm.intr.boolean, Value::FALSE),
         (vm.intr.string, empty),
     ] {
-        vm.heap.obj_mut(p.as_obj().expect("object")).kind = Kind::Boxed(v);
+        let i = p.as_obj().expect("object");
+        vm.heap.obj_mut(i).kind = Kind::Boxed(v);
+        vm.heap.sync(i);
     }
     let custom = ctor("CustomEvent");
     // `(function f() {}).__proto__` can be called: it does nothing.
     for name in &ERROR_NAMES[1..7] {
         let p = ctor("Error");
-        vm.heap.obj_mut(ctor(name).as_obj().expect("object")).proto = p;
+        vm.heap.set_proto(ctor(name).as_obj().expect("object"), p);
     }
     let event = vm.intr.event;
     vm.heap.add_with(custom.as_obj().expect("object"), A_PROTOTYPE, event, 0);
