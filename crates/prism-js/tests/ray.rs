@@ -601,7 +601,7 @@ fn ray_does_more_and_the_same() {
             let (glow, _) = run_warm(src, false, u64::MAX, warm);
             let (ray, runs) = run_warm(src, true, u64::MAX, warm);
             assert_eq!(ray, glow, "Ray changed the result of:\n{src}");
-            assert!(runs > 0, "Ray never ran for:\n{src}");
+            assert!(ran(runs), "Ray never ran for:\n{src}");
         }
     }
 }
