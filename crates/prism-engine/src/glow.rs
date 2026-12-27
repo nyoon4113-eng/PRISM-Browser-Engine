@@ -108,7 +108,8 @@ impl Host for Page {
     fn refract(&mut self, node: NodeId, q: Layout) -> Rect {
         use Layout::*;
         let r = match q {
-            OffsetWidth | OffsetHeight | OffsetTop | OffsetLeft | BoundingRect => self.0.rect(node),
+            OffsetWidth | OffsetHeight | OffsetTop | OffsetLeft => self.0.rect(node),
+            BoundingRect => self.0.shown_rect(node),
             ClientWidth | ClientHeight | ScrollWidth | ScrollHeight => self.0.padding_rect(node),
             ScrollTop | ScrollLeft => None,
         };
@@ -352,13 +353,7 @@ fn answer(doc: &mut Doc, ask: Ask) -> Option<Answer> {
                     }
                 }
                 NodeKind::Element | NodeKind::Fragment => {
-                    while let Some(c) = dom.first_child(n) {
-                        dom.remove(c);
-                    }
-                    if !text.is_empty() {
-                        let made = dom.create_text(text);
-                        dom.append(n, made);
-                    }
+                    crate::form::set_text(dom, n, text);
                 }
                 _ => {}
             }

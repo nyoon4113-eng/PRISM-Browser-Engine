@@ -103,8 +103,17 @@ impl Jar {
 }
 
 impl Fetcher {
-    /// Goes to a page.
+    /// Goes to a page. Its address keeps the part after `#` that was asked
+    /// for, which servers never see.
     pub fn visit(&self, visit: &Visit) -> Result<Resource, String> {
+        let mut file = self.go(visit)?;
+        if file.url.fragment().is_none() {
+            file.url.set_fragment(visit.url.fragment());
+        }
+        Ok(file)
+    }
+
+    fn go(&self, visit: &Visit) -> Result<Resource, String> {
         if visit.url.scheme() == "file" {
             return self.get(&visit.url);
         }

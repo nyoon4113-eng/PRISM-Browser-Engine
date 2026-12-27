@@ -2211,7 +2211,7 @@ fn the_box_on_top_is_under_the_mouse() {
         false,
     );
     let at = |x, y, scroll| {
-        let node = page.node_at(x, y, scroll)?;
+        let node = page.node_at(x, y, scroll, &|_| None)?;
         dom.attr(node, "id").map(str::to_owned)
     };
     assert_eq!(at(5.0, 5.0, 0.0).as_deref(), Some("c"));

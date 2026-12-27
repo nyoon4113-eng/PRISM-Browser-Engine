@@ -1151,18 +1151,6 @@ fn origin(css: &prism_css::ComputedStyle, rect: [f32; 4]) -> [f32; 2] {
 /// page's animations start. A shape inside an svg has the rectangle of its
 /// outline. `None` if it has no box.
 pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f32; 4]> {
-    // The matrix of a style's transforms on a box, as its animations start.
-    let moved = |css: &prism_css::ComputedStyle, rect: [f32; 4], origin: [f32; 2]| {
-        Motion {
-            rect,
-            origin,
-            opacity: 1.0,
-            transform: css.all_transform_funcs().to_vec(),
-            animations: css.animations(),
-        }
-        .at(0.0)
-        .1
-    };
     let shape = |css: &prism_css::ComputedStyle, view: [f32; 4]| {
         let origin = match css.default_transform_origin() {
             true => [view[0], view[1]],
@@ -1176,18 +1164,42 @@ pub fn client_rect(dom: &Dom, page: &Page, node: prism_dom::NodeId) -> Option<[f
     let mut m = motion::IDENTITY;
     let mut at = Some(node);
     while let Some(n) = at {
-        if let Some(b) = page.boxes.of(n) {
-            let d = page.boxes.get(b);
-            let css = &d.style.css;
-            if d.kind != Kind::Inline && (css.has_transform() || animated(css)) {
-                let o = &page.out[b as usize];
-                let r = [o.page[0], o.page[1], o.w, o.h];
-                m = motion::multiply(moved(css, r, origin(css, r)), m);
-            }
+        if let Some(by) = page.boxes.of(n).and_then(|b| moves(page, b)) {
+            m = motion::multiply(by, m);
         }
         at = dom.parent(n);
     }
     Some(motion::bounds(m, rect))
+}
+
+/// The node that shows at (`x`, `y`) of the page, scrolled down by `scroll`,
+/// with every box where its `transform` takes it.
+pub fn node_at(page: &Page, x: f32, y: f32, scroll: f32) -> Option<prism_dom::NodeId> {
+    page.node_at(x, y, scroll, &|b| moves(page, b))
+}
+
+/// The matrix of box `b`'s own transforms, if it has any.
+fn moves(page: &Page, b: u32) -> Option<Matrix> {
+    let d = page.boxes.get(b);
+    let css = &d.style.css;
+    if d.kind == Kind::Inline || !(css.has_transform() || animated(css)) {
+        return None;
+    }
+    let o = &page.out[b as usize];
+    let rect = [o.page[0], o.page[1], o.w, o.h];
+    Some(moved(css, rect, origin(css, rect)))
+}
+
+/// The matrix of a style's transforms on a box, as its animations start.
+fn moved(css: &prism_css::ComputedStyle, rect: [f32; 4], origin: [f32; 2]) -> Matrix {
+    let motion = Motion {
+        rect,
+        origin,
+        opacity: 1.0,
+        transform: css.all_transform_funcs().to_vec(),
+        animations: css.animations(),
+    };
+    motion.at(0.0).1
 }
 
 fn animated(css: &prism_css::ComputedStyle) -> bool {

@@ -701,7 +701,7 @@ impl Engine {
             let hit = doc
                 .page
                 .as_ref()
-                .and_then(|p| p.node_at(x, y + scroll, scroll));
+                .and_then(|p| prism_paint::node_at(p, x, y + scroll, scroll));
             let up = |n: Option<NodeId>| {
                 let all = std::iter::successors(n, |&n| doc.dom.parent(n));
                 all.filter(|&n| doc.dom.kind(n) == NodeKind::Element)
@@ -768,7 +768,7 @@ impl Engine {
     fn element_at(&self, x: f32, y: f32, scroll: f32) -> Option<NodeId> {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
-        let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+        let hit = prism_paint::node_at(doc.page.as_ref()?, x, y, scroll)?;
         std::iter::successors(Some(hit), |&n| doc.dom.parent(n))
             .find(|&n| doc.dom.kind(n) == NodeKind::Element)
     }
@@ -938,7 +938,7 @@ impl Engine {
     pub fn link_at(&mut self, x: f32, y: f32, scroll: f32) -> Option<String> {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
-        let hit = doc.page.as_ref()?.node_at(x, y, scroll)?;
+        let hit = prism_paint::node_at(doc.page.as_ref()?, x, y, scroll)?;
         let dom = &doc.dom;
         std::iter::successors(Some(hit), |&n| dom.parent(n))
             .filter(|&n| dom.name(n) == "a")
@@ -1099,6 +1099,15 @@ impl Window {
     /// `None` if it has no box.
     pub fn rect(&self, node: u32) -> Option<[f32; 4]> {
         self.with_box(node, |o| [o.page[0], o.page[1], o.w, o.h])
+    }
+
+    /// The same with every box where its `transform` takes it, as
+    /// `getBoundingClientRect()` says it.
+    pub fn shown_rect(&self, node: u32) -> Option<[f32; 4]> {
+        let mut doc = self.0.borrow_mut();
+        doc.lay_out();
+        let node = doc.dom.node_at(node)?;
+        prism_paint::client_rect(&doc.dom, doc.page.as_ref()?, node)
     }
 
     /// Where `node`'s padding box is on the page: its border box without
