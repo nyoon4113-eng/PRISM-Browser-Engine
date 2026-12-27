@@ -31,6 +31,7 @@ mod shape;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(windows), path = "unix.rs")]
 mod system;
+mod web;
 
 pub use fonts::FontDb;
 pub use shape::TextShaper;

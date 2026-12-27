@@ -10,8 +10,10 @@
 //! others take another round for each level.
 
 use crate::Engine;
+use prism_css::FontFace;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
+use prism_layout::{FontNews, Shaper};
 use prism_net::{Fetcher, Rank, Resource, Url, resolve, text};
 use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
@@ -94,6 +96,8 @@ impl Engine {
         let mut doc = self.doc.borrow_mut();
         let base = doc.base.clone()?;
         doc.lay_out();
+        let fonts = doc.shaper.wanted_fonts().into_iter();
+        let mut first: Vec<Want> = fonts.map(|f| Want::font(f, &base)).collect();
         // Backgrounds are only missed where the page draws them, and have
         // no place of their own here.
         let mut wanted: Vec<(f32, String)> = (doc.pictures.take_missing().into_iter())
@@ -107,12 +111,13 @@ impl Engine {
         wanted.extend(loose.into_iter().map(|name| (f32::MAX, name)));
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut seen = HashSet::new();
-        let wanted: Vec<(String, Url)> = (wanted.into_iter())
+        let pictures = (wanted.into_iter())
             .filter(|(_, name)| !doc.pictures.knows(name) && seen.insert(name.clone()))
             .filter_map(|(_, name)| Some((resolve(&base, &name)?, name)))
-            .map(|(url, name)| (name, url))
-            .take(MAX_FILES)
-            .collect();
+            .map(|(url, name)| Want::Picture(name, url));
+        // Fonts change every line, so they come first.
+        first.extend(pictures.take(MAX_FILES));
+        let wanted = first;
         if wanted.is_empty() {
             return None;
         }
@@ -124,11 +129,12 @@ impl Engine {
         });
         for _ in 0..PICTURE_LANES.min(work.wanted.len()) {
             let (work, net, tx) = (work.clone(), net.clone(), tx.clone());
+            let shaper = doc.shaper.clone();
             // Without the thread the others do its part; without any of
             // them the channel closes, and the page keeps its gaps.
             let _ = std::thread::Builder::new()
                 .name("pictures".into())
-                .spawn(move || work.run(&net, &tx));
+                .spawn(move || work.run(&net, &*shaper, &tx));
         }
         Some(Coming {
             pictures,
@@ -143,6 +149,7 @@ impl Engine {
         let any = self.put_pictures(coming, wait);
         if let Some(script) = self.script.as_mut().filter(|_| any) {
             script.tell("pictures", 0.0);
+            script.tell("fonts", 0.0);
         }
         any
     }
@@ -154,7 +161,9 @@ impl Engine {
             match next {
                 Ok((name, picture)) => {
                     let mut doc = self.doc.borrow_mut();
-                    doc.pictures.put(&name, picture);
+                    if let Some(picture) = picture {
+                        doc.pictures.put(&name, picture);
+                    }
                     doc.page = None;
                     any = true;
                 }
@@ -202,7 +211,7 @@ impl Engine {
 
 /// Pictures on their way to a page. Letting go of it stops the fetching.
 pub struct Coming {
-    pictures: Receiver<(String, Ready)>,
+    pictures: Receiver<Came>,
     work: Arc<Work>,
     open: bool,
 }
@@ -220,25 +229,62 @@ impl Drop for Coming {
     }
 }
 
+/// A picture that came, by the name the page has for it; without one it is
+/// a font, which the page's shaper has already.
+type Came = (String, Option<Ready>);
+
+/// Something to fetch for a page that shows.
+enum Want {
+    Picture(String, Url),
+    /// A font, and where it may be.
+    Font(Arc<FontFace>, Vec<Url>),
+}
+
+impl Want {
+    fn font(font: FontNews, base: &Url) -> Want {
+        let urls = font.urls.iter().filter_map(|u| resolve(base, u));
+        Want::Font(font.face, urls.collect())
+    }
+
+    fn get(&self, net: &Fetcher, shaper: &dyn Shaper) -> Came {
+        match self {
+            Want::Picture(name, url) => {
+                // One that did not come is remembered too, and not asked
+                // again.
+                let got = net.get_for_page(url);
+                let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
+                (name.clone(), Some(ready))
+            }
+            Want::Font(face, urls) => {
+                let went = urls.iter().any(|url| {
+                    let file = net.get_for_page(url);
+                    file.is_some_and(|f| shaper.font_came(face, Some(&f.bytes)))
+                });
+                if !went {
+                    shaper.font_came(face, None);
+                }
+                (String::new(), None)
+            }
+        }
+    }
+}
+
 /// The pictures to fetch, shared by the threads that do.
 struct Work {
-    wanted: Vec<(String, Url)>,
+    wanted: Vec<Want>,
     /// The first one nobody has taken.
     left: AtomicUsize,
     stopped: AtomicBool,
 }
 
 impl Work {
-    fn run(&self, net: &Fetcher, tx: &Sender<(String, Ready)>) {
+    fn run(&self, net: &Fetcher, shaper: &dyn Shaper, tx: &Sender<Came>) {
         while !self.stopped.load(Ordering::Relaxed) {
             let i = self.left.fetch_add(1, Ordering::Relaxed);
-            let Some((name, url)) = self.wanted.get(i) else {
+            let Some(want) = self.wanted.get(i) else {
                 return;
             };
-            // One that did not come is remembered too, and not asked again.
-            let got = net.get_for_page(url);
-            let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
-            if tx.send((name.clone(), ready)).is_err() {
+            if tx.send(want.get(net, shaper)).is_err() {
                 return;
             }
         }

@@ -97,7 +97,22 @@ enum Pseudo {
     Defined,
     /// Pseudo-classes for states PRISM does not have yet, like `:hover`.
     Never,
+    /// `:hover`, `:active`, `:focus` and the like: one of the bits of
+    /// [`state`] that the page's [`Dom::state`] holds.
+    State(u8),
 }
+
+/// The bits of [`Dom::state`] as style sheets read them.
+pub mod state {
+    pub const HOVER: u8 = 1;
+    pub const ACTIVE: u8 = 2;
+    pub const FOCUS: u8 = 4;
+    pub const FOCUS_VISIBLE: u8 = 8;
+    pub const FOCUS_WITHIN: u8 = 16;
+}
+
+/// The name that stands for an element's state among those rules test.
+pub(crate) const STATE: &str = ":state";
 
 thread_local! {
     /// The element that `:scope` is, while a script looks for others.
@@ -129,8 +144,12 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "checked" => Pseudo::Checked,
         "disabled" => Pseudo::Disabled(true),
         "enabled" => Pseudo::Disabled(false),
-        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target"
-        | "placeholder-shown" => Pseudo::Never,
+        "hover" => Pseudo::State(state::HOVER),
+        "active" => Pseudo::State(state::ACTIVE),
+        "focus" => Pseudo::State(state::FOCUS),
+        "focus-visible" => Pseudo::State(state::FOCUS_VISIBLE),
+        "focus-within" => Pseudo::State(state::FOCUS_WITHIN),
+        "visited" | "target" | "placeholder-shown" => Pseudo::Never,
         // States no element is in when a page first loads, and `:host`,
         // which only matches a shadow tree's host (PRISM has none). They
         // must still be known, or `:root, :host { ... }` would be thrown
@@ -613,6 +632,7 @@ impl Compound {
                     }
                 }
                 Pseudo::Disabled(_) => f(bloom::hash(bloom::ATTR, "disabled")),
+                Pseudo::State(_) => f(bloom::hash(bloom::ATTR, STATE)),
                 Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
                     for s in list {
                         s.compounds.iter().for_each(|c| c.attr_names(f));
@@ -626,6 +646,31 @@ impl Compound {
                 _ => {}
             }
         }
+    }
+
+    /// Whether this compound asks for the state of an element that has the
+    /// names `el` has.
+    fn asks_state(&self, el: NodeId, dom: &Dom) -> bool {
+        self.names_match(el, dom)
+            && self.pseudos.iter().any(|p| match p {
+                Pseudo::State(_) => true,
+                Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
+                    list.iter().any(|s| s.asks_state(el, dom))
+                }
+                Pseudo::Has(list) => list.iter().any(|(_, s)| s.has_state()),
+                _ => false,
+            })
+    }
+
+    fn has_state(&self) -> bool {
+        self.pseudos.iter().any(|p| match p {
+            Pseudo::State(_) => true,
+            Pseudo::Not(list) | Pseudo::Is { list, .. } | Pseudo::NthOf { list, .. } => {
+                list.iter().any(Selector::has_state)
+            }
+            Pseudo::Has(list) => list.iter().any(|(_, s)| s.has_state()),
+            _ => false,
+        })
     }
 
     /// Whether the compound needs the element's place among its siblings.
@@ -791,6 +836,7 @@ impl Pseudo {
                 }
             }),
             Pseudo::Defined => !dom.name(el).contains('-'),
+            Pseudo::State(bits) => dom.state(el) & bits != 0,
             Pseudo::Never => false,
         }
     }
@@ -856,6 +902,16 @@ impl Selector {
         self.ancestor_hashes
             .iter()
             .all(|&h| ancestors.may_contain(h))
+    }
+
+    /// Whether some part of it asks for the state of an element.
+    pub fn has_state(&self) -> bool {
+        self.compounds.iter().any(Compound::has_state)
+    }
+
+    /// Whether the state of `el` may decide if it matches something.
+    pub fn asks_state(&self, el: NodeId, dom: &Dom) -> bool {
+        self.compounds.iter().any(|c| c.asks_state(el, dom))
     }
 
     pub fn matches(&self, el: NodeId, dom: &Dom) -> bool {

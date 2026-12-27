@@ -303,6 +303,12 @@ impl Canvases {
         }
     }
 
+    /// Text is drawn with this from here on.
+    pub fn set_shaper(&mut self, shaper: Arc<dyn Shaper>) {
+        self.inks.shaper = shaper;
+        self.inks.outlines.clear();
+    }
+
     /// Those of a page are gone with it.
     pub fn clear(&mut self) {
         self.all.clear();
@@ -555,6 +561,22 @@ impl Canvases {
 
     /// The same with bytes. `None` for what it does not know or may not do.
     pub fn work(&mut self, what: &str, text: &str, body: &[u8]) -> Option<(String, Vec<u8>)> {
+        match what {
+            // A font a script brings along.
+            "font" => {
+                let face = prism_css::FontFace::parse(text)?;
+                let went = self.inks.shaper.add_font(face, body);
+                return went.then(Default::default);
+            }
+            // Whether a font is here for a text, which then is asked for.
+            "fonthere" => {
+                let (font, text) = text.split_once('\n')?;
+                let here = self.inks.shaper.font_is_here(&font_of(font)?, text);
+                return here.then(Default::default);
+            }
+            "fontsbusy" => return self.inks.shaper.fonts_busy().then(Default::default),
+            _ => {}
+        }
         let mut words = text.split(' ');
         let id: u32 = words.next()?.parse().ok()?;
         let none = || Some((String::new(), Vec::new()));

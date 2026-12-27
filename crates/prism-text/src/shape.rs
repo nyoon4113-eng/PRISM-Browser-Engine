@@ -5,8 +5,12 @@
 //! Shaping one paragraph: directions, fonts, glyphs and line breaks.
 
 use crate::fonts::{Face, FontDb};
+use crate::web::{self, WebFonts};
 use prism_core::{Fx, Map};
-use prism_layout::{Break, Edge, Fixed, Font, Glyph, Metrics, Piece, Run, Shaped, Shaper};
+use prism_css::FontFace;
+use prism_layout::{
+    Break, Edge, Fixed, Font, FontNews, Glyph, Metrics, Piece, Run, Shaped, Shaper,
+};
 use rustybuzz::{BufferFlags, Direction, UnicodeBuffer, ttf_parser};
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::ops::Range;
@@ -17,10 +21,17 @@ use unicode_script::{Script, UnicodeScript};
 
 /// Measures and shapes text with the computer's fonts. With no fonts at
 /// all it falls back to prism-layout's fixed-width stand-in.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TextShaper {
     fonts: Arc<FontDb>,
     words: Arc<Words>,
+    web: Arc<WebFonts>,
+}
+
+impl std::fmt::Debug for TextShaper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fonts.fmt(f)
+    }
 }
 
 impl Default for TextShaper {
@@ -35,6 +46,7 @@ impl TextShaper {
         TextShaper {
             fonts,
             words: Arc::default(),
+            web: Arc::default(),
         }
     }
 
@@ -131,12 +143,15 @@ impl Words {
 
 impl Shaper for TextShaper {
     fn shape(&self, text: &str, runs: &[Run], rtl: bool) -> Shaped {
-        shape(&self.fonts, &self.words, text, runs, rtl)
+        shape(&self.fonts, &self.words, &self.web, text, runs, rtl)
             .unwrap_or_else(|| Fixed.shape(text, runs, rtl))
     }
 
     fn metrics(&self, font: &Font) -> Metrics {
-        let faces = self.fonts.faces_for(font);
+        let faces = match self.web.choices(&self.fonts, font) {
+            Some(choices) => web::here(&choices),
+            None => self.fonts.faces_for(font),
+        };
         faces
             .iter()
             .find_map(|&f| self.face_metrics(f, font.size))
@@ -178,6 +193,42 @@ impl Shaper for TextShaper {
         let mut out = Out(face.scale, to);
         font.outline_glyph(ttf_parser::GlyphId(glyph), &mut out)
             .is_some()
+    }
+
+    fn for_page(&self) -> Option<Arc<dyn Shaper>> {
+        Some(Arc::new(TextShaper {
+            web: Arc::default(),
+            ..self.clone()
+        }))
+    }
+
+    fn set_faces(&self, faces: &[Arc<FontFace>]) {
+        self.web.set(faces);
+    }
+
+    fn wanted_fonts(&self) -> Vec<FontNews> {
+        let wanted = self.web.wanted(&self.fonts);
+        wanted.into_iter().map(web::news).collect()
+    }
+
+    fn font_came(&self, face: &FontFace, file: Option<&[u8]>) -> bool {
+        let file = file.and_then(web::unwrap);
+        let key = file.and_then(|f| self.fonts.keep(f));
+        self.web.came(face, key);
+        key.is_some()
+    }
+
+    fn add_font(&self, face: FontFace, file: &[u8]) -> bool {
+        let key = web::unwrap(file).and_then(|f| self.fonts.keep(f));
+        key.map(|key| self.web.add(face, key)).is_some()
+    }
+
+    fn font_is_here(&self, font: &Font, text: &str) -> bool {
+        self.web.ask(&self.fonts, font, text)
+    }
+
+    fn fonts_busy(&self) -> bool {
+        self.web.busy()
     }
 
     fn face_metrics(&self, face: u32, size: f32) -> Option<Metrics> {
@@ -255,7 +306,14 @@ struct Seg {
     next: Option<char>,
 }
 
-fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Option<Shaped> {
+fn shape(
+    db: &FontDb,
+    words: &Words,
+    web: &WebFonts,
+    text: &str,
+    runs: &[Run],
+    rtl: bool,
+) -> Option<Shaped> {
     if db.is_empty() {
         return None;
     }
@@ -266,8 +324,8 @@ fn shape(db: &FontDb, words: &Words, text: &str, runs: &[Run], rtl: bool) -> Opt
     let mut last: Option<(&Font, Arc<[u32]>)> = None;
     for (r, run) in runs.iter().enumerate() {
         let faces = match &last {
-            Some((f, faces)) if same_font(f, &run.font) => faces.clone(),
-            _ => db.faces_for(&run.font),
+            Some((f, faces)) if web.is_empty() && same_font(f, &run.font) => faces.clone(),
+            _ => web::faces(db, web, run, &text[run.range.clone()]),
         };
         let mut segs = segments(db, &faces, text, r, run, &levels)?;
         for i in 0..segs.len() {

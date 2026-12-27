@@ -94,12 +94,16 @@ pub(crate) struct Cascade {
     /// The names of both maps in a Bloom filter, which turns down most
     /// names of an element faster than a lookup in each map.
     outer: Bloom,
+    /// The rules that ask what the mouse or the keyboard does to elements.
+    states: Vec<u32>,
     /// Every name any rule tests, on any element.
     tested_names: Set<u32>,
     /// Whether some rule depends on where elements sit among siblings.
     pub structural: bool,
     /// The `@keyframes` rules by name; a later rule of a name wins.
     pub keyframes: Map<Box<str>, Arc<anim::Rule>>,
+    /// The fonts the sheets bring along.
+    pub faces: Vec<Arc<crate::FontFace>>,
     /// The custom properties `@property` rules register.
     pub registered: crate::vars::Registered,
     /// Whether some rule is under `@container`, or some sheet uses
@@ -124,6 +128,7 @@ impl Cascade {
             for rule in sheet.keyframes {
                 c.keyframes.insert(rule.name.clone(), rule);
             }
+            c.faces.extend(sheet.faces);
             c.has_container |= sheet.container_units;
             for (name, initial, inherits) in sheet.properties {
                 c.registered.insert(name, initial, inherits);
@@ -179,6 +184,9 @@ impl Cascade {
                 self.tested_names.insert(h);
             });
         }
+        if selector.has_state() {
+            self.states.push(n);
+        }
         let one_name = subject.one_name();
         let structural = selector.structural();
         self.structural |= structural;
@@ -191,6 +199,12 @@ impl Cascade {
             key,
             container: None,
         });
+    }
+
+    /// Whether some rule looks at the state of an element like `el`.
+    pub fn asks_state(&self, el: NodeId, dom: &Dom) -> bool {
+        let mut rules = self.states.iter().map(|&n| &self.entries[n as usize]);
+        rules.any(|e| e.selector.asks_state(el, dom))
     }
 
     /// The `@container` condition of rule `n`, if it has one.
@@ -384,6 +398,11 @@ impl Cascade {
         }
         for &class in dom.class_atoms(el) {
             add(self.name(bloom::CLASS, class, dom, names), "");
+        }
+        let state = dom.state(el);
+        if state != 0 {
+            let hash = bloom::hash(bloom::ATTR, crate::selector::STATE);
+            prints.push(u64::from(hash) << 32 | u64::from(state));
         }
         prints.sort_unstable();
         prints.dedup();

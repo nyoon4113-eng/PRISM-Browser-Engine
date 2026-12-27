@@ -156,7 +156,13 @@ impl Host for Page {
             let from = crate::web::From { url, base };
             return doc.web.as_mut()?.work(&from, what, text, body);
         }
-        doc.canvases.work(what, text, &body)
+        let went = doc.canvases.work(what, text, &body);
+        // Text looks different with a new font, and one that is asked for
+        // is fetched with what the page shows.
+        if what == "font" || (what == "fonthere" && went.is_none()) {
+            doc.page = None;
+        }
+        went
     }
 
     fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {

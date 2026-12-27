@@ -526,6 +526,17 @@ impl Styler {
         self.read().records[number as usize].0.clone()
     }
 
+    /// Whether the page's sheets make something of the state
+    /// ([`Dom::state`]) of an element like `el`.
+    pub fn asks_state(&self, dom: &Dom, el: NodeId) -> bool {
+        self.read().cascade.asks_state(el, dom)
+    }
+
+    /// The fonts the page's sheets bring along, once it is styled.
+    pub fn font_faces(&self) -> Vec<Arc<crate::FontFace>> {
+        self.read().cascade.faces.clone()
+    }
+
     /// Whether the page has rules under `@container`, which need their
     /// containers' sizes from layout (see [`Styler::set_containers`]).
     pub fn has_container_rules(&self) -> bool {
@@ -1001,7 +1012,10 @@ impl State {
     fn can_share(&self, c: &Candidate, el: NodeId, names: &mut Names) -> bool {
         let dom = &self.dom;
         let parent = dom.parent(el).expect("styled elements are in the page");
-        if dom.parent(c.node) != Some(parent) || dom.name_atom(c.node) != dom.name_atom(el) {
+        if dom.state(c.node) != dom.state(el)
+            || dom.parent(c.node) != Some(parent)
+            || dom.name_atom(c.node) != dom.name_atom(el)
+        {
             return false;
         }
         // The next attribute in `attrs` that some rule tests.

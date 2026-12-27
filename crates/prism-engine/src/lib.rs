@@ -208,6 +208,14 @@ struct Doc {
     dom: Dom,
     styler: Styler,
     layout: Layout,
+    /// Measures and shapes this page's text, with the fonts it brings along.
+    shaper: Arc<dyn Shaper>,
+    faces: Vec<Arc<prism_css::FontFace>>,
+    /// The elements the mouse is over and is down on, and the one that has
+    /// the keyboard.
+    hover: Option<NodeId>,
+    active: Option<NodeId>,
+    focus: Option<NodeId>,
     viewport: [f32; 2],
     /// The last pass's boxes; `None` once the page or the window changed.
     page: Option<Page>,
@@ -254,6 +262,11 @@ impl Doc {
             self.dom.take_changes();
         }
         if self.page.is_none() {
+            let faces = self.styler.font_faces();
+            if faces != self.faces {
+                self.shaper.set_faces(&faces);
+                self.faces = faces;
+            }
             let images = self.image_sizes();
             self.layout.set_images(images);
             let laid = self
@@ -261,6 +274,44 @@ impl Doc {
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
             self.looked = false;
+        }
+    }
+
+    /// Tells the style sheets what the mouse and the keyboard are doing
+    /// (`:hover`, `:active`, `:focus`). Only elements that some rule asks
+    /// this of are styled again.
+    fn set_states(&mut self) {
+        use prism_css::state::*;
+        let mut all: Vec<(NodeId, u8)> = Vec::new();
+        let dom = &self.dom;
+        let mut put = |n: NodeId, bits: u8| match all.iter_mut().find(|s| s.0 == n) {
+            Some(s) => s.1 |= bits,
+            None => all.push((n, bits)),
+        };
+        let field = |n| {
+            matches!(dom.name(n), "input" | "textarea" | "select")
+                || dom.attr(n, "contenteditable").is_some()
+        };
+        for (from, bits) in [
+            (self.hover, HOVER),
+            (self.active, ACTIVE),
+            (self.focus, FOCUS_WITHIN),
+        ] {
+            let there = from.filter(|n| n.index() < dom.node_count());
+            for n in std::iter::successors(there, |&n| dom.parent(n)) {
+                if dom.kind(n) == NodeKind::Element {
+                    put(n, bits);
+                }
+            }
+        }
+        if let Some(n) = self.focus.filter(|n| n.index() < dom.node_count()) {
+            // A ring around what was clicked is only for what one types in.
+            put(n, FOCUS | if field(n) { FOCUS_VISIBLE } else { 0 });
+        }
+        for n in self.dom.set_states(all) {
+            if n.index() < self.dom.node_count() && self.styler.asks_state(&self.dom, n) {
+                self.dom.touch(n);
+            }
         }
     }
 
@@ -308,6 +359,11 @@ impl Engine {
             dom: Dom::new(),
             styler: styler(parts.beams, &parts.shaper),
             layout,
+            shaper: parts.shaper.clone(),
+            faces: Vec::new(),
+            hover: None,
+            active: None,
+            focus: None,
             viewport,
             page: None,
             styled_for: None,
@@ -430,8 +486,18 @@ impl Engine {
         self.script = None;
         {
             let mut doc = self.doc.borrow_mut();
+            let shaper = self
+                .shaper
+                .for_page()
+                .unwrap_or_else(|| self.shaper.clone());
             doc.dom = dom;
-            doc.styler = styler(self.beams, &self.shaper);
+            doc.styler = styler(self.beams, &shaper);
+            doc.layout.set_shaper(shaper.clone());
+            #[cfg(feature = "js")]
+            doc.canvases.set_shaper(shaper.clone());
+            doc.shaper = shaper;
+            doc.faces.clear();
+            (doc.hover, doc.active, doc.focus) = (None, None, None);
             doc.page = None;
             doc.styled_for = None;
             doc.pictures = Pictures::default();
@@ -450,6 +516,7 @@ impl Engine {
                 doc.web = from.map(|(net, _)| new(net));
             }
         }
+        (self.over, self.pressed) = (None, None);
         self.opened = true;
         self.reading = false;
         self.pending = scripting.then(|| Pending {
@@ -692,9 +759,6 @@ impl Engine {
     /// The mouse moved to this point of the window, over the page scrolled
     /// down by `scroll`. The page is told what it left and what it is over.
     pub fn hover(&mut self, x: f32, y: f32, scroll: f32) {
-        if self.script.is_none() {
-            return;
-        }
         let (node, left, entered) = {
             let mut doc = self.doc.borrow_mut();
             doc.lay_out();
@@ -717,8 +781,15 @@ impl Engine {
             (new.first().copied(), only(&old, &new), only(&new, &old))
         };
         let was = std::mem::replace(&mut self.over, node);
+        if was != node {
+            let mut doc = self.doc.borrow_mut();
+            doc.hover = node;
+            doc.set_states();
+        }
         let buttons = u8::from(self.pressed.is_some());
-        let script = self.script.as_mut().expect("just seen");
+        let Some(script) = &mut self.script else {
+            return;
+        };
         let mut tell = |kind: &'static str, node: NodeId, bubbles, other: Option<NodeId>| {
             let mut event = Event::new(kind, Some(node.index() as u32), bubbles);
             event.mouse = Some([x, y]);
@@ -800,6 +871,7 @@ impl Engine {
     pub fn press(&mut self, x: f32, y: f32, scroll: f32, held: Held) {
         self.pressed = self.element_at(x, y, scroll);
         let Some(node) = self.pressed else { return };
+        self.active(Some(node));
         let near = |&([a, b], when): &([f32; 2], f64)| {
             (a - x).abs() < 5.0 && (b - y).abs() < 5.0 && self.now - when < 500.0
         };
@@ -810,10 +882,17 @@ impl Engine {
         }
     }
 
+    fn active(&mut self, node: Option<NodeId>) {
+        let mut doc = self.doc.borrow_mut();
+        doc.active = node;
+        doc.set_states();
+    }
+
     /// The button went up again. If that makes a click, what [`Engine::click`]
     /// says.
     pub fn release(&mut self, x: f32, y: f32, scroll: f32, held: Held) -> Option<String> {
         let down = self.pressed.take()?;
+        self.active(None);
         let node = self.element_at(x, y, scroll).unwrap_or(down);
         for kind in ["pointerup", "mouseup"] {
             self.mouse(kind, node, [x, y - scroll], held);

@@ -47,10 +47,10 @@ pub trait Canvas {
     fn pop(&mut self);
     /// A rounded box blurred by `std_dev`, for shadows.
     fn blur(&mut self, to: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64);
-    /// Draws `glyphs` of `font` at `size`, filled with `color`.
+    /// Draws `glyphs` of `font`, a cut of it as fonts count them, at `size`, filled with `color`.
     fn glyphs(
         &mut self,
-        font: &FontData,
+        font: &(FontData, Vec<i16>),
         size: f32,
         to: Affine,
         color: Color,
@@ -94,13 +94,14 @@ impl Canvas for Scene {
 
     fn glyphs(
         &mut self,
-        font: &FontData,
+        font: &(FontData, Vec<i16>),
         size: f32,
         to: Affine,
         color: Color,
         glyphs: impl Iterator<Item = Glyph> + Clone,
     ) {
-        self.draw_glyphs(font)
+        self.draw_glyphs(&font.0)
+            .normalized_coords(&font.1)
             .font_size(size)
             .transform(to)
             .brush(color)
@@ -117,7 +118,7 @@ pub(crate) const MOST_KEPT: usize = 256 << 20;
 #[derive(Clone)]
 pub struct Painter {
     fonts: Arc<FontDb>,
-    loaded: HashMap<u32, Option<FontData>>,
+    loaded: HashMap<u32, Option<(FontData, Vec<i16>)>>,
     /// Decoded pictures, by their display-list key, kept from one frame to
     /// the next so each is uploaded once.
     images: HashMap<u64, ImageData>,
@@ -327,13 +328,14 @@ impl Painter {
         }
     }
 
-    fn font(&mut self, key: u32) -> Option<&FontData> {
+    fn font(&mut self, key: u32) -> Option<&(FontData, Vec<i16>)> {
         let fonts = &self.fonts;
         self.loaded
             .entry(key)
             .or_insert_with(|| {
                 let (data, index) = fonts.data(key)?;
-                Some(FontData::new(Blob::new(Arc::new(data)), index))
+                let font = FontData::new(Blob::new(Arc::new(data)), index);
+                Some((font, fonts.coords(key).to_vec()))
             })
             .as_ref()
     }

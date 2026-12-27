@@ -244,8 +244,18 @@ pub(crate) fn more(doc: &mut Doc, what: &str, n: u32, text: &str) -> Option<Answ
             }
             None
         }
-        "focus" => want(Want::Focus(Some(n))),
-        "blur" => want(Want::Focus(None)),
+        "focus" => {
+            around.wants.push(Want::Focus(Some(n)));
+            doc.focus = Some(node);
+            doc.set_states();
+            None
+        }
+        "blur" => {
+            around.wants.push(Want::Focus(None));
+            doc.focus = None;
+            doc.set_states();
+            None
+        }
         "submit" => {
             let by = text.parse().ok().filter(|&n| n != 0);
             let by = by.and_then(|n| dom.node_at(n));

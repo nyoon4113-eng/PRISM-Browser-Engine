@@ -440,3 +440,52 @@ fn scripts_share_what_they_declare() {
     );
     assert_eq!(out[5..], ["5011"]);
 }
+
+#[test]
+fn style_sheets_hear_of_the_mouse_and_the_keyboard() {
+    let (mut engine, _) = open(
+        "<!DOCTYPE html><style>body{margin:0} li,p,button,input{display:block;height:20px;margin:0;padding:0;border:0}
+         li:hover{color:#010203} ul:hover>.sub,.never:hover b{height:40px} li:hover+li{width:50px}
+         button:active{width:77px} input:focus{width:88px} form:focus-within p{width:99px}
+         li:not(:hover){opacity:.5}</style>
+         <ul style='margin:0;padding:0'><li id=a>a</li><li id=b>b</li><p class=sub id=c>c</p></ul>
+         <button id=d>d</button><form><input id=e><p id=f>f</p></form><div id=g>g</div>
+         <script>const at = (n, p) => getComputedStyle(n)[p];</script>",
+    );
+    let ask = |engine: &mut Engine, js: &str| {
+        engine
+            .run_script(&format!("console.log({js})"))
+            .expect("runs");
+        engine.take_console().remove(0)
+    };
+    let list = "at(a,'color'), at(a,'opacity'), at(b,'color'), at(b,'opacity'), b.offsetWidth, c.offsetHeight, a.matches(':hover')";
+    let plain = ask(&mut engine, list);
+    engine.hover(5.0, 5.0, 0.0);
+    assert_eq!(
+        ask(&mut engine, list),
+        "rgb(1, 2, 3) 1 rgb(0, 0, 0) 0.5 50 40 true"
+    );
+    engine.hover(5.0, 25.0, 0.0);
+    assert!(ask(&mut engine, list).starts_with("rgb(0, 0, 0) 0.5 rgb(1, 2, 3) 1 "));
+    // Where nothing asks for it, nothing is styled again.
+    engine.hover(-1.0, -1.0, 0.0);
+    assert_eq!(ask(&mut engine, list), plain);
+    engine.frame();
+    engine.hover(5.0, 125.0, 0.0);
+    assert!(!engine.changed());
+    engine.press(5.0, 65.0, 0.0, prism_engine::Held::default());
+    assert_eq!(ask(&mut engine, "d.offsetWidth"), "77");
+    engine.release(5.0, 65.0, 0.0, prism_engine::Held::default());
+    assert_ne!(ask(&mut engine, "d.offsetWidth"), "77");
+    assert_eq!(
+        ask(&mut engine, "(e.focus(), e.offsetWidth), f.offsetWidth"),
+        "88 99"
+    );
+    assert_eq!(
+        ask(
+            &mut engine,
+            "(e.blur(), e.offsetWidth === 88), f.offsetWidth === 99"
+        ),
+        "false false"
+    );
+}

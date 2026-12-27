@@ -7,7 +7,7 @@
 //! [`Shaper`]; [`Fixed`] here is a stand-in with fixed-size glyphs, like
 //! the Ahem font the web platform tests use.
 
-use prism_css::Family;
+use prism_css::{Family, FontFace};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -137,6 +137,51 @@ pub trait Shaper: Send + Sync {
     fn outline(&self, _face: u32, _glyph: u32, _to: &mut dyn FnMut(Edge)) -> bool {
         false
     }
+
+    /// The same fonts for one page, which may bring some of its own along.
+    /// `None` if this shaper takes none.
+    fn for_page(&self) -> Option<Arc<dyn Shaper>> {
+        None
+    }
+
+    /// These are the fonts the page's sheets bring along.
+    fn set_faces(&self, _faces: &[Arc<FontFace>]) {}
+
+    /// The fonts that text needs since this was last asked. Whoever asks
+    /// fetches them and calls [`Shaper::font_came`] for each.
+    fn wanted_fonts(&self) -> Vec<FontNews> {
+        Vec::new()
+    }
+
+    /// The file of a font came, or did not (`None`). Whether text can use
+    /// it.
+    fn font_came(&self, _face: &FontFace, _file: Option<&[u8]>) -> bool {
+        false
+    }
+
+    /// One font more, from its file. Whether text can use it.
+    fn add_font(&self, _face: FontFace, _file: &[u8]) -> bool {
+        false
+    }
+
+    /// Asks for what `text` needs in `font`. Whether all of that is here or
+    /// will not come.
+    fn font_is_here(&self, _font: &Font, _text: &str) -> bool {
+        true
+    }
+
+    /// Whether some of the page's fonts are still to come.
+    fn fonts_busy(&self) -> bool {
+        false
+    }
+}
+
+/// A font to fetch for a page.
+#[derive(Debug, Clone)]
+pub struct FontNews {
+    pub face: Arc<FontFace>,
+    /// Where it may be; the first that can be read is used.
+    pub urls: Vec<String>,
 }
 
 /// One part of a glyph's outline.
