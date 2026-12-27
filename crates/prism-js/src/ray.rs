@@ -6,19 +6,18 @@
 //!
 //! When a function's Rainbow typing colors have settled (see
 //! [`crate::compiler::WARM_UP`]), Ray walks its bytecode once, like V8's
-//! Sparkplug, and writes x86-64 machine code for each instruction it
-//! knows. Like V8's Maglev it bets on the colors it saw: math runs on
+//! Sparkplug, and writes x86-64 machine code for each instruction. Like V8's Maglev it bets on the colors it saw: math runs on
 //! plain numbers with no checks of the instruction table in between.
 //!
 //! Ray code works on Glow's own registers. So moving between the two
 //! levels costs nothing: Glow jumps into Ray at the top of a loop, and Ray
-//! hands back the place to continue whenever it meets an instruction it
-//! does not know, or a value that is not a number. It leaves *before*
-//! that instruction changes anything, so Glow simply runs it. Every Ray
-//! result is therefore exactly Glow's result.
+//! hands back the place to continue whenever it meets a value that it did
+//! not bet on. It leaves *before* that instruction changes anything, so
+//! Glow simply runs it. Every Ray result is therefore exactly Glow's
+//! result.
 //!
-//! This first version knows moves, constants, `+ - * /`, `++`, `--`,
-//! jumps and number comparisons. It is built for x86-64 Linux and
+//! The usual instructions have machine code of their own; the rest call
+//! the same Rust functions that Glow does. It is built for x86-64 Linux and
 //! Windows; on other systems Glow runs everything. Ray code follows the
 //! System V calling convention on both: Rust calls it, and it calls Rust,
 //! through `extern "sysv64"` functions, so the same machine code serves

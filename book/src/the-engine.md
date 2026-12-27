@@ -38,6 +38,8 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 **Drawing, and what runs beside the page.** Each of these is a part of its own:
 
 - **Canvas** (`prism-canvas`, `canvas.rs`): scripts write what they draw as a list of numbers, and it is drawn all at once with `tiny-skia` when the turn ends or when they read it. Text goes through PRISM's own shaping. A canvas that shows another site's picture cannot be read.
+- **WebGL** (`prism-webgl`, `glass.rs`, `webgl.js`): WebGL 1 and 2 are OpenGL ES with rules on top. On Windows the OpenGL ES is ANGLE, the part Chrome and Firefox use for this too; elsewhere it is the system's own. The library keeps the rules, a turn's calls cross to Rust as one list of numbers, and the finished picture is read back and shown like any other canvas.
+- **The mouse**: a page hears the button go down, every move while it is down, and the button come up, and an element can ask for all of it (`setPointerCapture`), so one can draw on a page or pull a map. What is under the mouse is found with every box where its `transform` puts it.
 - **Workers** (`worker.rs`): a thread with a PRISM JS engine of its own and the same network. It shares nothing with its page. What they say to each other is written as bytes (`prism-js/src/pack.rs`), and an `OffscreenCanvas` sends its picture back after each turn.
 - **WebSocket** (`prism-net/src/socket.rs`): a thread for each, on `tungstenite`, under the same rules as every other request.
 - **Databases** (`prism-net/src/base.rs`, `data.js`): Rust keeps tables of bytes in the order of their keys and can take back what a transaction did; the library makes IndexedDB of them. They last as long as the program does, like cookies.
@@ -46,7 +48,7 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 **What it leaves for later**
 
 - Showing shadow trees and slots: scripts can make them, but they are not drawn yet.
-- WebGL, service workers, memory shared between workers, and server-sent events.
+- Styles for what the mouse is over (`:hover`), service workers, memory shared between workers, and server-sent events.
 - A sandbox. Until then, pages run in the same program as the window.
 - Web fonts, and showing a page while it is still arriving.
 - Styling and laying out only what changed. Today a change means a whole new pass, as the viewer always did.

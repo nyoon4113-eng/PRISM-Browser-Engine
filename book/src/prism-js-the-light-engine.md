@@ -31,7 +31,7 @@ After rung 3 come the bigger goals: beating V8 on repeat visits (Echo and Afterg
 
 1. **The plug first.** One narrow interface between the engine and the page, with QuickJS behind it at the start.
 2. **An engine factory.** Each instruction is described once, and both Glow and Ray are generated from that description, the method shown by Deegen ([Xu and Kjolstad, 2024](https://arxiv.org/abs/2411.11469)).
-3. **Borrow the plumbing.** The `oxc` parser reads JavaScript; `regress` handles regular expressions; `temporal_rs` and ICU4X handle dates and languages. Parts of the standard library are written in JavaScript itself, as Firefox and Safari do.
+3. **Borrow the plumbing.** The `oxc` parser reads JavaScript; `regress` handles the regular expressions that PRISM's own Spark (`spark.rs`) does not; `temporal_rs` and ICU4X handle dates and languages. Parts of the standard library are written in JavaScript itself, as Firefox and Safari do.
 4. **Climb in order:** Glow, then memory and garbage collection, then Ray, Echo and Afterglow, then Laser, then Spectrum.
 5. **Let tests check the work.** About 50,000 official test262 tests, scripts compared against V8 automatically, and Google's open-source Fuzzilli tool generating random programs to find crashes.
 
