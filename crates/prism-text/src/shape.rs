@@ -347,7 +347,10 @@ fn shape(
 
 /// Whether two runs ask for the same faces (their size may differ).
 fn same_font(a: &Font, b: &Font) -> bool {
-    Arc::ptr_eq(&a.families, &b.families) && a.weight == b.weight && a.italic == b.italic
+    Arc::ptr_eq(&a.families, &b.families)
+        && a.weight == b.weight
+        && a.italic == b.italic
+        && a.axes == b.axes
 }
 
 /// Each byte's bidi level; empty when the whole paragraph is level 0.
@@ -724,6 +727,7 @@ mod tests {
                 families: Arc::from([]),
                 size: 16.0,
                 weight: 400.0,
+                axes: None,
                 italic: false,
             },
             letter_spacing: 0.0,

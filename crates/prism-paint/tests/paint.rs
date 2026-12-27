@@ -1007,3 +1007,24 @@ fn what_an_animation_leaves_is_there() {
     ));
     assert_eq!((p.fills(RED).len(), p.fills(LIME).len()), (2, 1));
 }
+
+#[test]
+fn a_round_box_may_lack_a_side() {
+    let p = Painted::new(&format!(
+        "{BASE}<div style='border:1px solid red;border-right:0;border-radius:9px 0 0 9px;\
+         background:lime;width:50px;height:20px'></div>"
+    ));
+    let round: Vec<_> = (p.list.items.iter())
+        .filter_map(|i| match &i.kind {
+            ItemKind::Rounded(r) if r.fill[3] > 0 => Some((i.rect, r.fill, r.radii)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        round[1..],
+        [
+            ([0.0, 0.0, 51.0, 22.0], RED, [9.0, 0.0, 0.0, 9.0]),
+            ([1.0, 1.0, 50.0, 20.0], LIME, [8.0, 0.0, 0.0, 8.0]),
+        ]
+    );
+}

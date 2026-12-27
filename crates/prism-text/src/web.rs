@@ -35,7 +35,7 @@ pub(crate) enum Choice {
     Coming(u32),
 }
 
-type Key = (Arc<[Family]>, u16, bool);
+type Key = (Arc<[Family]>, u16, bool, Option<Arc<str>>);
 
 #[derive(Default)]
 struct Inner {
@@ -105,7 +105,12 @@ impl WebFonts {
         if !font.families.iter().any(|f| ours(f, &inner.names)) {
             return None;
         }
-        let key: Key = (font.families.clone(), font.weight as u16, font.italic);
+        let key: Key = (
+            font.families.clone(),
+            font.weight as u16,
+            font.italic,
+            font.axes.clone(),
+        );
         if let Some(found) = inner.picked.get(&key) {
             return Some(found.clone());
         }
@@ -238,7 +243,12 @@ impl Inner {
             list.push(match state {
                 State::Here(file) => {
                     let weight = font.weight.clamp(face.weight[0], face.weight[1]);
-                    match db.cut(*file, weight, &face.letters) {
+                    match db.cut(
+                        *file,
+                        weight,
+                        font.axes.as_deref().unwrap_or(""),
+                        &face.letters,
+                    ) {
                         Some(key) => Choice::Face(key),
                         None => continue,
                     }

@@ -309,6 +309,7 @@ pub(crate) fn content_shift(cx: &Cx, b: u32, room: f32, content: f32) -> f32 {
     let dy = match s.align_content {
         Align::Center | Align::SpaceAround | Align::SpaceEvenly => free / 2.0,
         Align::End | Align::FlexEnd | Align::LastBaseline => free,
+        Align::Normal if cx.has(b, crate::tree::MIDDLE) => free / 2.0,
         _ => 0.0,
     };
     match dy.is_nan() || (dy < 0.0 && s.unsafe_align & crate::style::UNSAFE_CONTENT == 0) {

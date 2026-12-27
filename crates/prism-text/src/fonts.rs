@@ -54,20 +54,34 @@ pub(crate) struct Face {
 
 impl Face {
     fn new(data: &'static [u8], index: u32) -> Option<Face> {
-        Face::cut(data, index, None, &[])
+        Face::cut(data, index, None, "", &[])
     }
 
-    /// The face at `weight`, if it comes in all weights, for `letters`.
+    /// The face at `weight` and `axes`, if it comes in all of them, for
+    /// `letters`.
     fn cut(
         data: &'static [u8],
         index: u32,
         weight: Option<f32>,
+        axes: &str,
         letters: &[(u32, u32)],
     ) -> Option<Face> {
         let mut hb = rustybuzz::Face::from_slice(data, index)?;
         if let Some(value) = weight.filter(|_| hb.is_variable()) {
-            let tag = ttf_parser::Tag::from_bytes(b"wght");
-            hb.set_variations(&[rustybuzz::Variation { tag, value }]);
+            let at = |tag: &[u8; 4], value: f32| rustybuzz::Variation {
+                tag: ttf_parser::Tag::from_bytes(tag),
+                value,
+            };
+            // The width is the usual one, whatever the font starts at.
+            let mut all = vec![at(b"wght", value), at(b"wdth", 100.0)];
+            for one in axes.split(", ") {
+                let (tag, value) = one.rsplit_once(' ').unwrap_or_default();
+                let tag = tag.trim_matches('"').as_bytes().try_into();
+                if let (Ok(tag), Ok(value)) = (tag, value.parse()) {
+                    all.push(at(tag, value));
+                }
+            }
+            hb.set_variations(&all);
         }
         let for_it = |ch: u32| letters.is_empty() || letters.iter().any(|l| l.0 <= ch && ch <= l.1);
         let coords = hb.variation_coordinates().iter().map(|c| c.get()).collect();
@@ -190,7 +204,7 @@ struct Web {
     bytes: usize,
     /// The cuts of them that are used.
     faces: Vec<&'static Face>,
-    cuts: HashMap<(u32, u16, Box<[(u32, u32)]>), Option<u32>>,
+    cuts: HashMap<(u32, u16, Box<str>, Box<[(u32, u32)]>), Option<u32>>,
 }
 
 /// The fonts on this computer, and those that pages brought along.
@@ -293,17 +307,23 @@ impl FontDb {
     }
 
     /// The key of font `file` at `weight`, for `letters`.
-    pub(crate) fn cut(&self, file: u32, weight: f32, letters: &[(u32, u32)]) -> Option<u32> {
+    pub(crate) fn cut(
+        &self,
+        file: u32,
+        weight: f32,
+        axes: &str,
+        letters: &[(u32, u32)],
+    ) -> Option<u32> {
         // A font on this computer that a page gave a name.
         if file & LOCAL != 0 {
             return Some(file & !LOCAL);
         }
-        let key = (file, weight as u16, Box::from(letters));
+        let key = (file, weight as u16, axes.into(), letters.into());
         if let Some(&known) = self.web().cuts.get(&key) {
             return known;
         }
         let data = self.web().files[file as usize];
-        let read = || Face::cut(data, 0, Some(weight), letters);
+        let read = || Face::cut(data, 0, Some(weight), axes, letters);
         let face = std::panic::catch_unwind(read).ok().flatten();
         let mut web = self.web.write().unwrap_or_else(PoisonError::into_inner);
         let made = face.map(|face| {

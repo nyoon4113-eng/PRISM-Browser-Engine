@@ -255,9 +255,10 @@ fn value_type(words: &[&str]) -> String {
             quoted(&plain)
         ),
         "line-width" | "color" | "font-family" | "font-size" | "font-style" | "font-weight"
-        | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line" | "areas"
-        | "easing" | "transform" | "translate" | "rotate" | "scale" | "origin" | "names"
-        | "count" | "ratio" | "shadow" | "image" | "repeat" | "clip" | "content" | "intrinsic" => {
+        | "font-axes" | "line-height" | "spacing" | "tracks" | "auto-tracks" | "grid-line"
+        | "areas" | "easing" | "transform" | "translate" | "rotate" | "scale" | "origin"
+        | "names" | "count" | "ratio" | "shadow" | "image" | "repeat" | "clip" | "content"
+        | "intrinsic" => {
             format!("Type::{}", camel(words[0]))
         }
         "position" => format!("Type::Position {{ three: {} }}", switch("three")),

@@ -90,6 +90,8 @@ pub const CONTAINED: u16 = 8192;
 /// from the ratio is never shorter than that, and a percentage does not
 /// let it shrink as it does a loaded image.
 pub const UNLOADED: u16 = 16384;
+/// What is in it sits in the middle of its height: a `<button>`.
+pub const MIDDLE: u16 = 32768;
 
 #[derive(Debug, Clone)]
 pub struct BoxData {
@@ -540,6 +542,9 @@ impl Builder<'_> {
             return;
         }
         let b = self.add(kind, Some(node), style, parent);
+        if kind == Kind::Block && name == "button" {
+            self.boxes.list[b as usize].flags |= MIDDLE;
+        }
         if kind == Kind::Cell {
             let span = |attr: &str, max: u16| {
                 dom.attr(node, attr)

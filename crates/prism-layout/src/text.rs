@@ -20,6 +20,9 @@ pub struct Font {
     /// 100 to 900; 400 is normal, 700 bold.
     pub weight: f32,
     pub italic: bool,
+    /// Where on other axes of the font it is, as `font-variation-settings`
+    /// has it.
+    pub axes: Option<Arc<str>>,
 }
 
 /// How tall a font's letters are, in pixels.
@@ -206,6 +209,7 @@ impl prism_css::Fonts for ShaperFonts {
             size: BIG,
             weight,
             italic,
+            axes: None,
         });
         prism_css::FontSizes {
             x: m.x_height / BIG,

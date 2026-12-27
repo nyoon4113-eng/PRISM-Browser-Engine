@@ -200,6 +200,7 @@ mod tests {
             let file = Resource {
                 save_as: None,
                 cookies: false,
+                quiet: false,
                 url: url.clone(),
                 status: 200,
                 mime: String::new(),

@@ -97,6 +97,15 @@ pub fn inside(
     out
 }
 
+/// Whether nothing but its color and border is drawn on a box itself.
+pub fn is_flat(css: &ComputedStyle) -> bool {
+    let none = |v: &Value| match v {
+        Value::List(l) => l.iter().all(|v| matches!(v, Value::Keyword(_))),
+        v => matches!(v, Value::Keyword(_)),
+    };
+    none(css.background_image()) && none(css.mask_image())
+}
+
 /// The outer shadows of a box whose border box is `rect`, bottom one
 /// first, as (rectangle the item covers, item).
 pub fn shadows(css: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> Vec<([f32; 4], ItemKind)> {

@@ -133,6 +133,7 @@ input[type="radio" i] { margin: 3px 3px 0 5px; padding: 0; border: none; box-siz
 /* Buttons lay out their own content, in the small font Chrome uses for
    controls. */
 button {
+  background-color: #efefef;
   display: inline-block;
   box-sizing: border-box;
   padding: 1px 6px;

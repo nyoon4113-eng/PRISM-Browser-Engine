@@ -212,6 +212,7 @@ fn font_of(text: &str) -> Option<Font> {
         size: 0.0,
         weight: 400.0,
         italic: false,
+        axes: None,
     };
     let mut rest = text.trim();
     loop {

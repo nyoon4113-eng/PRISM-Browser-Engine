@@ -19,6 +19,7 @@ fn font(name: &str) -> Font {
         size: 10.0,
         weight: 400.0,
         italic: false,
+        axes: None,
     }
 }
 

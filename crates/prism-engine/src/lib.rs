@@ -476,6 +476,13 @@ impl Engine {
         let _ = from;
         let mut dom = Dom::from_html_scripting(html, run && self.make_script.is_some());
         #[cfg(feature = "net")]
+        let own = (from.as_ref()).map(|(net, _)| match load::is_quiet(&dom) {
+            true => net.unnamed(),
+            false => (*net).clone(),
+        });
+        #[cfg(feature = "net")]
+        let from = own.as_ref().zip(from.map(|f| f.1));
+        #[cfg(feature = "net")]
         let (files, url) = match &from {
             Some((net, url)) => (
                 Some(load::Files::fetch(&mut dom, net, url)),

@@ -77,6 +77,16 @@ pub struct Resource {
     pub save_as: Option<String>,
     /// Whether the server set a cookie with it.
     pub cookies: bool,
+    /// Whether it wants others not to hear who asks for its parts
+    /// (`Referrer-Policy`).
+    pub quiet: bool,
+}
+
+/// Whether a referrer policy lets nobody else hear where a request is from.
+pub fn is_quiet(policy: &str) -> bool {
+    let last = policy.rsplit(',').next().unwrap_or("").trim();
+    let words = ["no-referrer", "same-origin", "never"];
+    words.iter().any(|w| last.eq_ignore_ascii_case(w))
 }
 
 impl Resource {
@@ -98,6 +108,9 @@ pub struct Fetcher {
     jar: Arc<visit::Jar>,
     /// The style sheets on their way.
     sheets: ahead::Sheets,
+    /// The page whose files these are, if servers may hear its site's name.
+    /// Some give their fonts and pictures only to sites they know.
+    page: Option<Arc<Url>>,
 }
 
 /// The rules, and the connections made by them.
@@ -131,7 +144,34 @@ impl Fetcher {
             shelf: Arc::default(),
             bases: Arc::default(),
             sheets: Default::default(),
+            page: None,
         }
+    }
+
+    /// A copy that fetches the files of `page`.
+    pub fn for_page(&self, page: &Resource) -> Fetcher {
+        let named = !page.quiet && matches!(page.url.scheme(), "http" | "https");
+        Fetcher {
+            page: named.then(|| Arc::new(page.url.clone())),
+            ..self.clone()
+        }
+    }
+
+    /// A copy that does not say which page its files are for.
+    pub fn unnamed(&self) -> Fetcher {
+        Fetcher {
+            page: None,
+            ..self.clone()
+        }
+    }
+
+    /// What `to` is told about the page that asks: the name of its site,
+    /// never the page's address.
+    fn referer(&self, to: &Url, masked: bool) -> Option<String> {
+        let page = self.page.as_ref()?;
+        let own = page.origin() == to.origin();
+        let open = page.scheme() == "https" && to.scheme() == "http";
+        (own || (!masked && !open)).then(|| page.origin().ascii_serialization() + "/")
     }
 
     /// Fetches by these rules from now on, in every copy. When they change,
@@ -208,6 +248,11 @@ impl Fetcher {
                 rank.header()
             };
             let mut headers: Vec<(&str, String)> = vec![("priority", first.into())];
+            if visit.is_none()
+                && let Some(name) = self.referer(to, rules.masked)
+            {
+                headers.push(("referer", name));
+            }
             if rules.masked {
                 headers.push(("sec-gpc", "1".into()));
                 headers.push(("dnt", "1".into()));
@@ -281,8 +326,15 @@ impl Fetcher {
             let good = good.map(|g| if step == 0 { g } else { Duration::ZERO });
             let save_as = header("content-disposition").and_then(attached);
             let cookies = answer.headers.contains_key("set-cookie");
-            let mut ahead = (visit.is_some() && status < 400 && mime == "text/html")
-                .then(|| Ahead::new(self, address.clone()));
+            let quiet = header("referrer-policy").is_some_and(is_quiet);
+            let mut ahead = (visit.is_some() && status < 400 && mime == "text/html").then(|| {
+                let page = Some(Arc::new(address.clone())).filter(|_| !quiet);
+                let net = Fetcher {
+                    page,
+                    ..self.clone()
+                };
+                Ahead::new(net, address.clone())
+            });
             let mut seen = |page: &[u8]| {
                 if let Some(ahead) = &mut ahead {
                     ahead.read(page);
@@ -296,6 +348,7 @@ impl Fetcher {
                 charset,
                 save_as,
                 cookies,
+                quiet,
                 bytes,
             };
             return Ok((file, good));
@@ -372,6 +425,7 @@ fn written_out(url: &Url) -> Option<Resource> {
         bytes: data.bytes,
         save_as: None,
         cookies: false,
+        quiet: false,
     })
 }
 
@@ -442,6 +496,7 @@ fn read_file(url: &Url) -> Result<Resource, String> {
         charset: None,
         save_as: None,
         cookies: false,
+        quiet: false,
         bytes: std::fs::read(path).map_err(|e| e.to_string())?,
     })
 }

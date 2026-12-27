@@ -358,3 +358,40 @@ fn an_address_can_hold_the_file_itself() {
         ("text/css", &b"p{color:red}"[..])
     );
 }
+
+#[test]
+fn servers_hear_the_name_of_the_site_that_asks_and_no_more() {
+    // Each file says who it was asked for by.
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = server.local_addr().expect("an address");
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            let mut read = BufReader::new(stream.try_clone().expect("a stream"));
+            let mut head = String::new();
+            while read.read_line(&mut head).is_ok_and(|n| n > 2) {}
+            let quiet = match head.starts_with("GET /quiet") {
+                true => "Referrer-Policy: no-referrer\r\n",
+                false => "",
+            };
+            let lower = head.to_lowercase();
+            let by = (lower.lines()).find_map(|l| l.strip_prefix("referer: "));
+            let answer = page("text/plain", by.unwrap_or("nobody").trim());
+            let answer = answer.replacen("\r\n", &format!("\r\n{quiet}"), 1);
+            let _ = (&stream).write_all(answer.as_bytes());
+        }
+    });
+    let base = Url::parse(&format!("http://{at}/")).expect("reads");
+    let net = Fetcher::new();
+    let get = |net: &Fetcher, path: &str| {
+        let file = net.get_for_page(&base.join(path).expect("reads"));
+        String::from_utf8(file.expect("comes").bytes).expect("text")
+    };
+    let open = net
+        .get(&base.join("secret?key=1").expect("reads"))
+        .expect("comes");
+    assert_eq!(open.bytes, b"nobody");
+    assert_eq!(get(&net.for_page(&open), "a"), base.as_str());
+    assert_eq!(get(&net.for_page(&open).unnamed(), "b"), "nobody");
+    let quiet = net.get(&base.join("quiet").expect("reads")).expect("comes");
+    assert_eq!(get(&net.for_page(&quiet), "c"), "nobody");
+}

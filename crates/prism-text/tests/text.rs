@@ -20,6 +20,7 @@ fn font(size: f32) -> Font {
         size,
         weight: 400.0,
         italic: false,
+        axes: None,
     }
 }
 

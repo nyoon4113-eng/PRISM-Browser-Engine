@@ -745,6 +745,50 @@ impl Builder<'_> {
         let start = out.len();
         self.border(b, rect, o.border, group, out);
         self.picture(b, rect, group, out);
+        // One that has no line on some side is a box in the line's color with
+        // a smaller one on it, if it has a color of its own to cover that.
+        if let Some(ItemKind::Border(line)) = out.get(start).map(|i| &i.kind)
+            && round
+            && b != self.canvas_from
+            && decor::is_flat(&d.style.css)
+        {
+            let Border {
+                widths,
+                colors,
+                styles,
+            } = **line;
+            let fill = background(self.page, b);
+            let lines: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
+            let same = |&i: &usize| {
+                colors[i] == colors[lines[0]]
+                    && colors[i][3] == 255
+                    && styles[i] == kw::border_top_style::SOLID
+            };
+            let even = widths.iter().all(|&w| w == widths[0]);
+            if !even && fill[3] == 255 && !lines.is_empty() && lines.iter().all(same) {
+                let whole = |fill, radii| {
+                    ItemKind::Rounded(Box::new(Rounded {
+                        fill,
+                        radii,
+                        border: 0.0,
+                        border_color: [0; 4],
+                    }))
+                };
+                // Each corner lies between two sides.
+                let less = |i: usize| radii[i] - widths[i].max(widths[(i + 3) % 4]);
+                let inner = std::array::from_fn(|i| less(i).max(0.0));
+                out[start] = Item {
+                    rect,
+                    group,
+                    kind: whole(colors[lines[0]], radii),
+                };
+                let kind = whole(fill, inner);
+                let [top, right, bottom, left] = widths;
+                let [x, y, w, h] = rect;
+                let rect = [x + left, y + top, w - left - right, h - top - bottom];
+                out.insert(start + 1, Item { rect, group, kind });
+            }
+        }
         // A rounded box's border follows its corners when it is the same
         // solid line all round; other borders keep square corners for now.
         if let Some(item) = out.get_mut(start)

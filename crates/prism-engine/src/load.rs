@@ -58,7 +58,7 @@ impl Engine {
     /// follow.
     pub fn begin(&mut self, net: &Fetcher, page: &Resource) -> bool {
         let html = as_html(page);
-        self.start(&html, Some((net, page.url.clone())));
+        self.start(&html, Some((&net.for_page(page), page.url.clone())));
         self.pending.is_some() && !self.is_empty()
     }
 
@@ -95,6 +95,7 @@ impl Engine {
     pub fn fetch_pictures(&mut self, net: &Fetcher) -> Option<Coming> {
         let mut doc = self.doc.borrow_mut();
         let base = doc.base.clone()?;
+        let net = doc.web.as_ref().map_or(net, |web| &web.net).clone();
         doc.lay_out();
         let fonts = doc.shaper.wanted_fonts().into_iter();
         let mut first: Vec<Want> = fonts.map(|f| Want::font(f, &base)).collect();
@@ -268,6 +269,14 @@ impl Want {
             }
         }
     }
+}
+
+/// Whether the page itself asks that others do not hear who asks for its
+/// parts.
+pub(crate) fn is_quiet(dom: &Dom) -> bool {
+    let all = prism_css::select(dom, "meta[name=referrer i]");
+    let mut policies = all.iter().filter_map(|&n| dom.attr(n, "content"));
+    policies.any(prism_net::is_quiet)
 }
 
 /// Where a file of a page is; a `data:` address holds it itself.
