@@ -88,10 +88,8 @@ impl Page {
                 }
             }
             let [x, y] = a.at;
-            let inside = x >= o.page[0]
-                && x < o.page[0] + o.w
-                && y >= o.page[1]
-                && y < o.page[1] + o.h;
+            let inside =
+                x >= o.page[0] && x < o.page[0] + o.w && y >= o.page[1] && y < o.page[1] + o.h;
             let shown = *css.visibility() == Value::Keyword(kw::visibility::VISIBLE)
                 && *css.pointer_events() != Value::Keyword(kw::pointer_events::NONE);
             if inside

@@ -757,6 +757,7 @@ fn boxed(vm: &mut Engine, new: bool, this: Value, prim: Value) -> Value {
     match this.as_obj() {
         Some(i) if new => {
             vm.heap.obj_mut(i).kind = Kind::Boxed(prim);
+            vm.heap.sync(i);
             this
         }
         _ => prim,
@@ -1165,7 +1166,9 @@ pub(crate) fn install(vm: &mut Engine) {
         (vm.intr.boolean, Value::FALSE),
         (vm.intr.string, empty),
     ] {
-        vm.heap.obj_mut(p.as_obj().expect("object")).kind = Kind::Boxed(v);
+        let i = p.as_obj().expect("object");
+        vm.heap.obj_mut(i).kind = Kind::Boxed(v);
+        vm.heap.sync(i);
     }
     let custom = ctor("CustomEvent");
     // `(function f() {}).__proto__` can be called: it does nothing.

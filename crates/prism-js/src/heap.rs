@@ -357,7 +357,7 @@ const MAX_SHAPE_KEYS: usize = 64;
 /// by `sync`, which every change to them calls: `alloc`, `add_prop`,
 /// `make_dict`, the collector and the array methods.
 #[repr(C, align(32))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Fast {
     pub shape: u32,
     /// For an array: how many elements.
@@ -663,28 +663,29 @@ impl Heap {
         Value::obj(i)
     }
 
+    /// What object `i`'s entry in the fast table should say.
+    fn entry(&self, i: usize) -> Fast {
+        let Some(o) = &self.objs[i] else { return FREED };
+        let (elems, len) = match &o.kind {
+            Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
+            _ => (std::ptr::null(), 0),
+        };
+        let up = match &o.kind {
+            Kind::Scope { parent } => parent,
+            _ => &o.proto,
+        };
+        let up = up.as_obj().unwrap_or(NOWHERE);
+        Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems, up, mark: mark(o) }
+    }
+
     /// Updates object `i`'s entry in the fast table. Call it after any
     /// change to the object's shape, property values or array elements.
     #[inline]
     pub fn sync(&mut self, i: u32) {
-        let f = match &self.objs[i as usize] {
-            Some(o) => {
-                let (elems, len) = match &o.kind {
-                    Kind::Array(e) => (e.as_ptr(), e.len().min(u32::MAX as usize) as u32),
-                    _ => (std::ptr::null(), 0),
-                };
-                let up = match &o.kind {
-                    Kind::Scope { parent } => parent,
-                    _ => &o.proto,
-                };
-                let up = up.as_obj().unwrap_or(NOWHERE);
-                if o.above {
-                    self.turns = self.turns.wrapping_add(1);
-                }
-                Fast { shape: o.shape, len, slots: o.slots.as_ptr(), elems, up, mark: mark(o) }
-            }
-            None => FREED,
-        };
+        let f = self.entry(i as usize);
+        if self.objs[i as usize].as_ref().is_some_and(|o| o.above) {
+            self.turns = self.turns.wrapping_add(1);
+        }
         match self.fast.get_mut(i as usize) {
             Some(slot) => *slot = f,
             None => {
@@ -869,6 +870,12 @@ impl Heap {
     /// Marks everything reachable from `roots`, then frees the rest.
     /// Returns how many objects and strings were freed.
     pub fn collect(&mut self, roots: impl Iterator<Item = Value>) -> (usize, usize) {
+        // A change that did not call `sync` would let Ray read what is gone.
+        #[cfg(debug_assertions)]
+        for i in 0..self.objs.len() {
+            let same = self.fast[i] == self.entry(i);
+            assert!(same, "object {i} changed without `sync`");
+        }
         let mut obj_mark = vec![false; self.objs.len()];
         let mut str_mark = vec![false; self.strs.len()];
         for (_, s) in &self.atoms {

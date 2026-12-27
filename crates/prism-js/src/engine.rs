@@ -88,6 +88,9 @@ pub struct Options {
     /// Calls and loop turns before a function's colors settle and Ray
     /// blocks may compile it (see `compiler::WARM_UP`).
     pub warm_up: u32,
+    /// Whether scripts see the `let`s, `const`s and classes of the ones
+    /// before, as those of a page do.
+    pub share: bool,
     /// Let Ray blocks run hot loops as machine code.
     pub ray: bool,
     /// Compile functions only when they are first called. Mistakes that
@@ -105,6 +108,7 @@ impl Default for Options {
             fuel: u64::MAX,
             max_depth: 2000,
             warm_up: crate::compiler::WARM_UP,
+            share: false,
             ray: true,
             lazy: false,
         }
@@ -467,6 +471,11 @@ pub struct Engine {
     /// built-in that runs.
     pub(crate) new_target: Value,
     pub(crate) held: Value,
+    /// The `let`s, `const`s and classes of the page's scripts: the scope and
+    /// the slot of each, and whether it is a `const`.
+    pub(crate) shared: crate::heap::FxMap<Atom, (Value, usize, bool)>,
+    /// The script that runs may declare those again.
+    pub(crate) again: bool,
     pub(crate) regexes: std::collections::HashMap<(String, String), crate::regex::Made>,
     /// The last text a regular expression was used on, as ASCII if it is.
     #[allow(clippy::type_complexity)]
@@ -596,6 +605,8 @@ impl Engine {
             pending: None,
             new_target: Value::UNDEFINED,
             held: Value::UNDEFINED,
+            shared: Default::default(),
+            again: false,
             regexes: Default::default(),
             matched_in: None,
             matched: Vec::new(),
@@ -1480,8 +1491,10 @@ impl Engine {
         let i = cooked.as_obj().expect("array");
         self.heap.add_with(i, A_RAW, raw, 0);
         for v in [cooked, raw] {
-            let o = self.heap.obj_mut(v.as_obj().expect("array"));
+            let i = v.as_obj().expect("array");
+            let o = self.heap.obj_mut(i);
             (o.closed, o.frozen) = (true, true);
+            self.heap.sync(i);
         }
         self.templates.insert(key, cooked);
         cooked
@@ -1619,6 +1632,7 @@ impl Engine {
             .chain([self.held, self.new_target, self.library])
             .chain(self.lost.iter().copied())
             .chain(self.templates.values().copied())
+            .chain(self.shared.values().map(|s| s.0))
             .chain(i.errors)
             .chain(self.temp.iter().copied())
             .chain(self.waiting.values())
@@ -1707,6 +1721,9 @@ impl Engine {
 
     #[inline(never)]
     pub(crate) fn get_global(&mut self, name: Atom, must_exist: bool) -> Result<Value, Throw> {
+        if let Some(&(scope, slot, _)) = self.shared.get(&name) {
+            return self.set_already(name, scope, slot);
+        }
         let g = self.global.as_obj().expect("global");
         match self.find_prop(g, name)? {
             Some(p) if p.flags & ACCESSOR != 0 => self.get_from(g, name, self.global),
@@ -1722,9 +1739,48 @@ impl Engine {
     }
 
     #[inline(never)]
-    pub(crate) fn set_global_atom(&mut self, name: Atom, v: Value) {
+    pub(crate) fn set_global_atom(&mut self, name: Atom, v: Value) -> Result<(), Throw> {
+        if let Some(&(scope, slot, fixed)) = self.shared.get(&name) {
+            self.set_already(name, scope, slot)?;
+            if fixed {
+                return Err(self.error(ErrKind::Type, "Assignment to constant variable."));
+            }
+            let i = scope.as_obj().expect("scope");
+            self.heap.obj_mut(i).slots[slot] = v;
+            return Ok(());
+        }
         let g = self.global;
         let _ = self.set_named(g, name, v);
+        Ok(())
+    }
+
+    /// The `let` or `const` of a script, if its declaration ran.
+    fn set_already(&mut self, name: Atom, scope: Value, slot: usize) -> Result<Value, Throw> {
+        let v = self.heap.obj(scope.as_obj().expect("scope")).slots[slot];
+        if v == Value::HOLE {
+            let n = self.heap.atom_text(name);
+            let what = format!("cannot use '{n}' before it is set");
+            return Err(self.error(ErrKind::Reference, &what));
+        }
+        Ok(v)
+    }
+
+    /// The `Share` instruction.
+    #[inline(never)]
+    pub(crate) fn share(&mut self, name: Atom, slot: usize, fixed: bool) -> Result<(), Throw> {
+        if self.shared.contains_key(&name) && !self.again {
+            let n = self.heap.atom_text(name);
+            let what = format!("Identifier '{n}' has already been declared");
+            return Err(self.error(ErrKind::Syntax, &what));
+        }
+        let scope = *self.env_mut();
+        self.shared.insert(name, (scope, slot, fixed));
+        // Where functions found a global of that name is not where it is now.
+        let g = self.global.as_obj().expect("global");
+        if self.heap.find(self.heap.obj(g), name).is_some() {
+            self.forget_globals();
+        }
+        Ok(())
     }
 
     #[inline(never)]

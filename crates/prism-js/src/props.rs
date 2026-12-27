@@ -321,6 +321,12 @@ impl Engine {
                         return self.view_set(&v, n as usize, val).map(|()| true);
                     }
                 }
+                // A text's length and letters stay.
+                Kind::Boxed(p) if p.is_str() => {
+                    if !matches!(self.own_prop(at, key), Ok(None)) {
+                        return Ok(false);
+                    }
+                }
                 Kind::Closure { .. } | Kind::Native(_) | Kind::Held(..)
                     if key == A_NAME || key == A_LENGTH =>
                 {
@@ -448,6 +454,7 @@ impl Engine {
                 Ok(true)
             }
             Kind::Array(_) => Ok(key != A_LENGTH),
+            Kind::Boxed(p) if p.is_str() => Ok(matches!(self.own_prop(i, key), Ok(None))),
             Kind::Node(node, crate::node::View::Data) => {
                 let node = *node;
                 self.remove_data(node, key)?;

@@ -511,6 +511,9 @@ impl Engine {
         if cached != u32::MAX {
             return Some(cached as usize);
         }
+        if self.shared.contains_key(&f.atoms[k]) {
+            return None;
+        }
         let g = self.heap.obj(self.global.as_obj().expect("global"));
         let (off, flags) = self.heap.find_with(g, f.atoms[k])?;
         if flags & (ACCESSOR | WRITE) != WRITE {

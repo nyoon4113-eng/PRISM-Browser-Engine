@@ -208,6 +208,10 @@ impl Reader<'_> {
         let mut row = Vec::new();
         while !matches!(self.next(), None | Some('|' | ')')) {
             let first = self.groups;
+            // `{2}` with nothing before it to repeat.
+            if self.next() == Some('{') && self.times()?.is_some() {
+                return None;
+            }
             let node = self.one()?;
             let Some((min, max)) = self.times()? else {
                 row.push(node);

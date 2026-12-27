@@ -180,7 +180,19 @@ type R<T> = Result<T, SyntaxError>;
 
 /// Compiles a whole script. Function ids start at `first_id`.
 pub(crate) fn compile(heap: &mut Heap, script: &[Stmt], first_id: u32) -> R<Rc<Func>> {
+    compile_shared(heap, script, first_id, false)
+}
+
+/// The same for one script of several. With `shared` the others see the
+/// `let`s, `const`s and classes it declares outside of blocks.
+pub(crate) fn compile_shared(
+    heap: &mut Heap,
+    script: &[Stmt],
+    first_id: u32,
+    shared: bool,
+) -> R<Rc<Func>> {
     let mut c = Compiler::new(heap, first_id);
+    c.shared = shared;
     let main = Function { line: 1, ..Function::default() };
     c.function(&main, Body::Stmts(script), "script", true)
 }
@@ -725,6 +737,8 @@ struct Compiler<'h> {
     past: u8,
     /// It compiles the engine's own functions.
     library: bool,
+    /// It compiles a script that others follow (see [`compile_shared`]).
+    shared: bool,
     /// What the next function compiled is (see [`FnCtx`]).
     next_fixed: bool,
     next_fields: bool,
@@ -743,6 +757,7 @@ impl<'h> Compiler<'h> {
             aliases: Default::default(),
             past: 0,
             library: false,
+            shared: false,
             next_fixed: false,
             next_fields: false,
         }
@@ -1019,7 +1034,18 @@ impl<'h> Compiler<'h> {
                 self.emit(Op::DefGlobal, &[a]);
             }
             let lex: Vec<_> = lex.into_iter().filter(|(_, k)| *k != DeclKind::Var).collect();
+            let shared = match self.shared {
+                true => lex.clone(),
+                false => Vec::new(),
+            };
+            // They live in a scope, where the other scripts find them.
+            self.c().captured.extend(shared.iter().map(|(n, _)| n.clone()));
             self.enter_block(body, lex, Vec::new(), false)?;
+            for (n, kind) in shared {
+                let Var::Slot(_, slot, ..) = self.resolve(&n) else { continue };
+                let a = self.name(&n)?;
+                self.emit(Op::Share, &[a, slot as i64, (kind == DeclKind::Const) as i64]);
+            }
         } else {
             let known: HashSet<&str> = vars.iter().chain(&f.params).map(String::as_str).collect();
             if let Some((n, _)) =

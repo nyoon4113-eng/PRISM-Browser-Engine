@@ -299,3 +299,144 @@ fn the_words_on_a_page_can_be_read() {
     assert_eq!(engine.text(1000), "Blue jay\nA\nbird\n.\nEnd\n");
     assert_eq!(engine.text(1), "Blue jay\n");
 }
+
+#[test]
+fn a_page_can_be_drawn_on() {
+    let (mut engine, out) = open(
+        "<!DOCTYPE html><style>body{margin:0}div{height:50px}</style>
+         <div id=a>a</div><div id=b></div>
+         <script>
+           const log = [];
+           const say = (e) => log.push([e.type, e.target.id, e.buttons, e.button, e.detail].join(' '));
+           const all = 'pointerdown mousedown pointermove mousemove pointerup mouseup click dblclick';
+           for (const kind of all.split(' ')) window.addEventListener(kind, say, true);
+           a.addEventListener('gotpointercapture', () => log.push('got'));
+           a.addEventListener('lostpointercapture', () => log.push('lost'));
+           a.onpointerdown = (e) => { if (e.shiftKey) a.setPointerCapture(e.pointerId); };
+           b.addEventListener('wheel', (e) => { log.push(e.deltaY); e.preventDefault(); });
+         </script>",
+    );
+    assert!(out.is_empty(), "{out:?}");
+    let said = |engine: &mut Engine| {
+        engine
+            .run_script("console.log(log.splice(0).join('|'))")
+            .expect("runs");
+        engine.take_console().remove(0)
+    };
+    let held = prism_engine::Held::default();
+    engine.press(10.0, 10.0, 0.0, held);
+    engine.hover(10.0, 60.0, 0.0);
+    assert_eq!(
+        said(&mut engine),
+        "pointerdown a 1 0 0|mousedown a 1 0 1|pointermove b 1 -1 0|mousemove b 1 0 0"
+    );
+    // Down on one and up on the other is a click on what is around both.
+    assert_eq!(engine.release(10.0, 60.0, 0.0, held), None);
+    assert_eq!(
+        said(&mut engine),
+        "pointerup b 0 0 0|mouseup b 0 0 1|click  0 0 1"
+    );
+    // An element can ask for all of it.
+    let shift = prism_engine::Held {
+        shift: true,
+        ..held
+    };
+    engine.tick(1000.0);
+    engine.press(10.0, 10.0, 0.0, shift);
+    engine.hover(10.0, 70.0, 0.0);
+    engine.release(10.0, 70.0, 0.0, held);
+    assert_eq!(
+        said(&mut engine),
+        "pointerdown a 1 0 0|got|mousedown a 1 0 1|pointermove a 1 -1 0|mousemove a 1 0 0|\
+         pointerup a 0 0 0|lost|mouseup b 0 0 1|click  0 0 1"
+    );
+    engine.tick(2000.0);
+    engine.click(10.0, 10.0, 0.0);
+    engine.click(10.0, 10.0, 0.0);
+    assert!(said(&mut engine).ends_with("click a 0 0 2|dblclick a 0 0 2"));
+    assert!(engine.wheel([5.0, 5.0], 0.0, [0.0, 9.0], held));
+    assert!(!engine.wheel([5.0, 55.0], 0.0, [0.0, 9.0], held));
+    assert_eq!(said(&mut engine), "9");
+}
+
+#[test]
+fn the_mouse_finds_what_shows() {
+    let out = run(
+        "<style>.over{position:absolute;left:0;top:0;width:100px;height:100px}</style>
+         <div id=under class=over></div>
+         <div id=glass class=over style='z-index:9;pointer-events:none'>
+           <button id=on style='pointer-events:auto;width:20px;height:20px;border:0'></button></div>
+         <div id=moved class=over style='width:10px;height:10px;transform:translate(200px,50px) scale(2)'></div>
+         <div class=over style='left:300px;z-index:1'><div id=low class=over style='z-index:99'></div></div>
+         <div id=high class=over style='left:300px;z-index:2'></div>",
+        "const at = (x, y) => document.elementFromPoint(x, y).id;
+         console.log(at(50, 50), at(5, 5), at(210, 60), at(350, 50));
+         const r = moved.getBoundingClientRect();
+         console.log(r.x, r.y, r.width, moved.offsetLeft, moved.offsetWidth);",
+    );
+    assert_eq!(out, ["under on moved high", "195 45 20 0 10"]);
+}
+
+#[test]
+fn scope_and_the_state_of_boxes_match() {
+    let out = run(
+        "<div id=d><p></p><div><p></p></div></div>
+         <input id=x type=checkbox checked><input id=y disabled>",
+        "const n = (s, on = document) => on.querySelectorAll(s).length;
+         console.log(n(':scope > p', d), n(':scope p', d), n(':checked'), n('input:disabled'));
+         x.checked = false;
+         console.log(n(':checked'), n('input:enabled'));",
+    );
+    assert_eq!(out, ["1 2 1 1", "0 1"]);
+}
+
+#[test]
+fn a_textarea_holds_what_is_typed() {
+    let (mut engine, _) = open(
+        "<textarea id=t>old</textarea><script>t.oninput = () => console.log(t.value)</script>",
+    );
+    engine.frame();
+    let field = engine.fields().remove(0);
+    assert_eq!(
+        (field.kind.as_str(), field.value.as_str()),
+        ("textarea", "old")
+    );
+    engine.type_in(field.node, "new\nwords");
+    assert_eq!(engine.take_console(), ["new\nwords"]);
+    assert_eq!(engine.fields()[0].value, "new\nwords");
+}
+
+#[test]
+fn scripts_share_what_they_declare() {
+    let (_, out) = open(
+        "<p>a</p><script>
+           const list = [], late = () => made.length + total;
+           let total = 1; class Bird { sing() { return 'chirp'; } }
+           const name = [1, 2]; { let inner = 5; } var old = 2;
+         </script>
+         <script>
+           const made = 'abc'; total += 10; list.push(total);
+           console.log(late(), list[0], new Bird().sing(), name.length, typeof inner, window.total, old);
+           try { list = 1; } catch (e) { console.log(e.name); }
+           try { console.log(soon); } catch (e) { console.log(e.name); }
+           for (let i = 0; i < 5000; i++) total++;
+           let soon = 1; console.log(typeof soon, total);
+         </script>
+         <script>console.log('no'); let total = 5;</script>
+         <script>console.log(total)</script>",
+    );
+    assert!(
+        out[4].contains("'total' has already been declared"),
+        "{out:?}"
+    );
+    assert_eq!(
+        out[..4],
+        [
+            "14 11 chirp 2 undefined undefined 2",
+            "TypeError",
+            "ReferenceError",
+            "number 5011"
+        ]
+    );
+    assert_eq!(out[5..], ["5011"]);
+}

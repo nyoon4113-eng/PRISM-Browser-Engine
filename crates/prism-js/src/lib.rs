@@ -106,10 +106,18 @@ impl Engine {
     /// statement (or `undefined`).
     pub fn run(&mut self, source: &str) -> Result<Value, JsError> {
         let ast = ready::script(source).map_err(JsError::Syntax)?;
-        let main = compiler::compile(&mut self.heap, &ast, self.funcs.len() as u32)
-            .map_err(JsError::Syntax)?;
+        let main = compiler::compile_shared(
+            &mut self.heap,
+            &ast,
+            self.funcs.len() as u32,
+            self.opts.share,
+        )
+        .map_err(JsError::Syntax)?;
         self.register(&main);
+        // As in a browser's console, it may declare a name once more.
+        self.again = true;
         let result = self.run_func(main, Value::UNDEFINED, self.global, &[], false);
+        self.again = false;
         self.end_turn();
         self.finish(result)
     }
@@ -167,7 +175,7 @@ impl Engine {
     /// Sets a global variable.
     pub fn set_global(&mut self, name: &str, v: Value) {
         let a = self.heap.atom(name);
-        self.set_global_atom(a, v);
+        let _ = self.set_global_atom(a, v);
     }
 
     /// Makes a handle for DOM node `id`, to hand to scripts. Reading its
@@ -293,6 +301,7 @@ pub fn replay(source: &str, saved: &TrailFile) -> Result<(), String> {
         warm_up: saved.warm_up as u32,
         ray: true,
         lazy: false,
+        share: false,
     };
     let events = trail::decode(&saved.events)?;
     let mut vm = Engine::new(Box::new(BufferHost::default()), opts);

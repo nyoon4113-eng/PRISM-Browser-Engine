@@ -588,6 +588,7 @@ fn list_and_array(vm: &mut Engine, this: Value) -> Got<(Vec<Value>, Option<u32>)
     let i = o.as_obj().expect("object");
     if let Kind::Array(e) = &mut vm.heap.obj_mut(i).kind {
         let list = std::mem::take(e);
+        vm.heap.sync(i);
         return Ok((list, Some(i)));
     }
     Ok((vm.list_of(o)?, None))

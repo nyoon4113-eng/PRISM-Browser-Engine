@@ -777,7 +777,11 @@ impl Engine {
     /// follow.
     fn mouse(&mut self, kind: &'static str, node: NodeId, at: [f32; 2], held: Held) -> bool {
         let buttons = u8::from(kind.ends_with("down"));
-        let detail = if kind.starts_with("pointer") { 0 } else { self.clicks };
+        let detail = if kind.starts_with("pointer") {
+            0
+        } else {
+            self.clicks
+        };
         let Some(script) = &mut self.script else {
             return true;
         };

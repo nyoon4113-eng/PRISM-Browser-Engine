@@ -119,6 +119,7 @@ impl Engine {
     /// before the first script.
     pub fn open_window(&mut self) {
         self.window.open = true;
+        self.opts.share = true;
         crate::builtins::load_source(self, "L", LIBRARY, self.library);
     }
 
@@ -126,6 +127,7 @@ impl Engine {
     /// asked for nothing of a page.
     pub fn open_worker(&mut self, source: &str, module: bool) {
         self.window.open = true;
+        self.opts.share = true;
         crate::builtins::load_source(self, "L", WORKER, self.library);
         self.fuel = self.opts.fuel;
         let source = self.str_value(source);

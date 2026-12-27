@@ -464,11 +464,14 @@ instructions! { vm, st, start;
         let v = reg!(vm, st, src);
         match vm.global_slot(&st.func, name) {
             Some(off) => vm.heap.obj_mut(vm.global.as_obj().expect("global")).slots[off] = v,
-            None => vm.set_global_atom(st.func.atoms[name], v),
+            None => t!(vm, st, vm.set_global_atom(st.func.atoms[name], v)),
         }
     }
     /// Declare a global `var`: set it to `undefined` if it does not exist yet.
     DefGlobal(name: idx) Zero { vm.def_global(st.func.atoms[name]); }
+    /// Let other scripts find slot `i` of the innermost scope as `name`: a
+    /// `let` or class of the script itself, or with `fixed` a `const`.
+    Share(name: idx, i: wide, fixed: count) Zero { t!(vm, st, vm.share(st.func.atoms[name], i, fixed != 0)); }
     /// Open a new scope with `n` slots for captured variables.
     PushScope(n: wide) Zero { vm.push_scope(n); }
     /// Close the innermost scope.
