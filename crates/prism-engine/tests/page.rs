@@ -489,3 +489,24 @@ fn style_sheets_hear_of_the_mouse_and_the_keyboard() {
         "false false"
     );
 }
+
+#[test]
+fn a_menu_opens_under_the_mouse() {
+    let (mut engine, _) = open(
+        "<!DOCTYPE html><style>body,ul,li{margin:0;padding:0;list-style:none} .s{position:absolute;display:none}
+         .nt li:hover .s{display:initial} .nt li:hover .t{display:block} .t{display:none}</style>
+         <div class=nt><ul><li id=a>One<ul class=s id=s><li>a<li>b</ul><p class=t id=t>x</p></li></ul></div>",
+    );
+    engine.frame();
+    engine.hover(5.0, 5.0, 0.0);
+    engine
+        .run_script(
+            "console.log(getComputedStyle(s).display, s.offsetHeight > 20, t.offsetHeight > 5)",
+        )
+        .expect("runs");
+    assert_eq!(engine.take_console(), ["block true true"]);
+    // It was measured, but is still to be drawn.
+    assert!(engine.changed());
+    engine.frame();
+    assert!(!engine.changed());
+}

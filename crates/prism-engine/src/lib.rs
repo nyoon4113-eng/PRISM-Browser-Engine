@@ -235,6 +235,8 @@ struct Doc {
     canvases: canvas::Canvases,
     /// It was laid out anew since the scripts were last told.
     looked: bool,
+    /// Whether the page as it is laid out now was drawn.
+    drawn: bool,
     /// The page's address, and where its links start from.
     #[cfg(feature = "net")]
     url: Option<prism_net::Url>,
@@ -273,7 +275,7 @@ impl Doc {
                 .layout
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
-            self.looked = false;
+            (self.looked, self.drawn) = (false, false);
         }
     }
 
@@ -379,6 +381,7 @@ impl Engine {
             #[cfg(feature = "net")]
             web: None,
             looked: true,
+            drawn: false,
             #[cfg(feature = "js")]
             canvases: canvas::Canvases::new(parts.shaper.clone()),
             #[cfg(feature = "net")]
@@ -845,7 +848,7 @@ impl Engine {
         if !doc.canvases.drawn.is_empty() {
             return true;
         }
-        doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
+        !doc.drawn || doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
     }
 
     /// The element at this point of the page. Text is part of the one it is
@@ -1107,6 +1110,7 @@ impl Engine {
     pub fn frame(&mut self) -> DisplayList {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
+        doc.drawn = true;
         #[cfg(feature = "js")]
         doc.hang_canvases();
         let Doc {

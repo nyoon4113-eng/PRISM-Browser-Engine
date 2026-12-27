@@ -1028,3 +1028,13 @@ fn a_round_box_may_lack_a_side() {
         ]
     );
 }
+
+#[test]
+fn words_move_once_with_the_box_around_them() {
+    let y = |css: &str| {
+        let p = Painted::new(&format!("{BASE}<p>a <a style='{css}'>b</a></p>"));
+        p.list.glyphs.last().expect("a letter").y
+    };
+    let still = y("");
+    assert_eq!(y("position:relative;top:30px"), still + 30.0);
+}
