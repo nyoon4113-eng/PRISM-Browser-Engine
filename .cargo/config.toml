@@ -1,0 +1,5 @@
+# ANGLE (in prism-webgl) has its headers read by the Clang that a computer
+# has. Visual Studio's newest headers ask for a newer one than GitHub's
+# computers carry, and this is their own switch to let an older one read them.
+[env]
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
