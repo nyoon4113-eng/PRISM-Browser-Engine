@@ -251,8 +251,9 @@ impl Want {
             Want::Picture(name, url) => {
                 // One that did not come is remembered too, and not asked
                 // again.
-                let got = net.get_for_page(url);
-                let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
+                let (got, part) = (net.get_for_page(url), url.fragment().unwrap_or(""));
+                let ready =
+                    got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime, part));
                 (name.clone(), Some(ready))
             }
             Want::Font(face, urls) => {
@@ -686,10 +687,10 @@ fn as_html(file: &Resource) -> String {
 }
 
 /// A picture file, read for the page.
-pub(crate) fn ready(bytes: &[u8], mime: &str) -> Ready {
+pub(crate) fn ready(bytes: &[u8], mime: &str, part: &str) -> Ready {
     match decode(bytes) {
         Some(picture) => Ready::picture(picture),
-        None => Ready::file(bytes, mime),
+        None => Ready::file(bytes, mime, part),
     }
 }
 

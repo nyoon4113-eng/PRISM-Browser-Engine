@@ -144,7 +144,7 @@ impl Host for Page {
         if what == "picture" {
             let (url, mime) = text.split_once('\n')?;
             #[cfg(feature = "net")]
-            doc.pictures.put(url, crate::load::ready(&body, mime));
+            doc.pictures.put(url, crate::load::ready(&body, mime, ""));
             #[cfg(not(feature = "net"))]
             doc.pictures.add_file(url, &body, mime);
             return Some(Default::default());

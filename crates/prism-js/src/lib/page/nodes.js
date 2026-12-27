@@ -44,7 +44,7 @@ for (const t of "abbr address article aside b bdi bdo center cite code dd dfn dt
 
 /* What the engine works out itself. First the properties of nodes. */
 {
-  const only = { value: "Button Param", type: "Anchor", rel: "Anchor Link Form", target: "Anchor Base Form Area", alt: "Image Area Input", name: "Anchor Button Form IFrame Image Input Meta Object Output Select TextArea FieldSet Map Param Slot", placeholder: "Input TextArea", htmlFor: "Label Output", disabled: "Button Input Select TextArea FieldSet Option OptGroup Link Style", open: "Details Dialog", href: "", src: "", checked: "", scrollTop: "" };
+  const only = { value: "Button Param", type: "Anchor", rel: "Anchor Link Form", target: "Anchor Base Form Area", alt: "Image Area Input", name: "Anchor Button Form IFrame Image Input Meta Object Output Select TextArea FieldSet Map Param Slot", placeholder: "Input TextArea", htmlFor: "Label Output", disabled: "Button Input Select TextArea FieldSet Option OptGroup Link Style", open: "Details Dialog", href: "", src: "", checked: "", scrollTop: "", scrollLeft: "" };
   const html = new Set("lang dir hidden title innerText offsetWidth offsetHeight offsetTop offsetLeft".split(" ")), P = { any: Node.prototype, element: Element.prototype, document: Document.prototype, text: CharacterData.prototype };
   const parents = new Set("firstElementChild lastElementChild childElementCount".split(" "));
   for (const [name, at, get, set] of N.rows()) {

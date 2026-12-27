@@ -9,7 +9,7 @@ use crate::color::{Rgba, rgba};
 use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
 use crate::pictures::{Area, Pictures, image_source};
-use prism_css::{Image, Value, kw};
+use prism_css::{Image, Styler, Value, kw};
 use prism_dom::Dom;
 use prism_layout::{
     ABS, BoxData, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped,
@@ -163,12 +163,18 @@ pub fn canvas_name(node: prism_dom::NodeId) -> String {
 impl DisplayList {
     /// Builds the display list of a laid-out page.
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
-        DisplayList::build_with(dom, page, &mut Pictures::default())
+        DisplayList::build_with(dom, page, &mut Pictures::default(), None)
     }
 
     /// Builds it with the pictures fetched for the page. Those it needs that
-    /// are not there are noted (see [`Pictures::take_missing`]).
-    pub fn build_with(dom: &Dom, page: &Page, pictures: &mut Pictures) -> DisplayList {
+    /// are not there are noted (see [`Pictures::take_missing`]). `styler` is
+    /// asked how the page's sheets paint the shapes of its `<svg>`s.
+    pub fn build_with(
+        dom: &Dom,
+        page: &Page,
+        pictures: &mut Pictures,
+        styler: Option<&Styler>,
+    ) -> DisplayList {
         let mut b = Builder {
             page,
             dom,
@@ -181,6 +187,7 @@ impl DisplayList {
             canvas_from: NONE,
             lined: lined(page),
             pictures: std::mem::take(pictures),
+            styler,
         };
         if page.boxes.is_empty() {
             *pictures = b.pictures;
@@ -405,6 +412,8 @@ struct Builder<'a> {
     /// line under, over or through its text, or [`NONE`].
     lined: Vec<u32>,
     pictures: Pictures,
+    /// Knows how the sheets paint the shapes of pictures.
+    styler: Option<&'a Styler>,
 }
 
 impl Builder<'_> {
@@ -727,6 +736,12 @@ impl Builder<'_> {
             }
             self.layers(b, rect, radii, group, out);
         }
+        let inside = decor::inside(&d.style.css, rect, o.border, radii);
+        out.extend(
+            inside
+                .into_iter()
+                .map(|(rect, kind)| Item { rect, group, kind }),
+        );
         let start = out.len();
         self.border(b, rect, o.border, group, out);
         self.picture(b, rect, group, out);
@@ -832,7 +847,13 @@ impl Builder<'_> {
             }
             return;
         }
-        for outline in crate::svg::outlines(self.dom, node, content, css.color(), css.fill()) {
+        for outline in crate::svg::outlines(
+            (self.dom, self.styler),
+            node,
+            content,
+            css.color(),
+            css.fill(),
+        ) {
             out.push(Item {
                 rect,
                 group,

@@ -568,10 +568,10 @@ fn outline(scene: &mut impl Canvas, to: Affine, shape: &Outline) {
     }
     let brush = color(shape.color);
     if shape.stroke > 0.0 {
-        let mut stroke = Stroke::new(f64::from(shape.stroke));
-        if shape.round {
-            stroke = stroke.with_caps(Cap::Round).with_join(Join::Round);
-        }
+        let mut stroke = Stroke::new(f64::from(shape.stroke))
+            .with_caps(if shape.round { Cap::Round } else { Cap::Butt })
+            .with_join(if shape.bent { Join::Round } else { Join::Miter });
+        stroke.miter_limit = 4.0;
         scene.stroke(&stroke, to, brush, &path);
     } else {
         let rule = if shape.even_odd {

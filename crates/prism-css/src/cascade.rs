@@ -94,6 +94,8 @@ pub(crate) struct Cascade {
     /// The names of both maps in a Bloom filter, which turns down most
     /// names of an element faster than a lookup in each map.
     outer: Bloom,
+    /// The rules that say how the shapes of a picture (SVG) are painted.
+    painted: Vec<u32>,
     /// The rules that ask what the mouse or the keyboard does to elements.
     states: Vec<u32>,
     /// Every name any rule tests, on any element.
@@ -184,6 +186,9 @@ impl Cascade {
                 self.tested_names.insert(h);
             });
         }
+        if author && selector.pseudo == ELEMENT && decls.paints() {
+            self.painted.push(n);
+        }
         if selector.has_state() {
             self.states.push(n);
         }
@@ -199,6 +204,15 @@ impl Cascade {
             key,
             container: None,
         });
+    }
+
+    /// What the rules say of how `el`, a shape of a picture, is painted:
+    /// names and values as they are written, later ones win.
+    pub fn painted(&self, el: NodeId, dom: &Dom) -> Vec<(&str, &str)> {
+        let rules = self.painted.iter().map(|&n| &self.entries[n as usize]);
+        let mut found: Vec<&Entry> = rules.filter(|e| e.selector.matches(el, dom)).collect();
+        found.sort_by_key(|e| e.key);
+        found.iter().flat_map(|e| e.decls.written()).collect()
     }
 
     /// Whether some rule looks at the state of an element like `el`.

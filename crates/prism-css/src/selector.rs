@@ -109,6 +109,8 @@ pub mod state {
     pub const FOCUS: u8 = 4;
     pub const FOCUS_VISIBLE: u8 = 8;
     pub const FOCUS_WITHIN: u8 = 16;
+    /// The part of the page its address names.
+    pub const TARGET: u8 = 32;
 }
 
 /// The name that stands for an element's state among those rules test.
@@ -149,7 +151,8 @@ fn named_pseudo(name: &str) -> Option<Pseudo> {
         "focus" => Pseudo::State(state::FOCUS),
         "focus-visible" => Pseudo::State(state::FOCUS_VISIBLE),
         "focus-within" => Pseudo::State(state::FOCUS_WITHIN),
-        "visited" | "target" | "placeholder-shown" => Pseudo::Never,
+        "target" => Pseudo::State(state::TARGET),
+        "visited" | "placeholder-shown" => Pseudo::Never,
         // States no element is in when a page first loads, and `:host`,
         // which only matches a shadow tree's host (PRISM has none). They
         // must still be known, or `:root, :host { ... }` would be thrown

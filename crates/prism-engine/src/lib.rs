@@ -308,6 +308,12 @@ impl Doc {
             // A ring around what was clicked is only for what one types in.
             put(n, FOCUS | if field(n) { FOCUS_VISIBLE } else { 0 });
         }
+        #[cfg(feature = "net")]
+        if let Some(part) = self.url.as_ref().and_then(|u| u.fragment())
+            && let Some(n) = dom.element_by_id(part)
+        {
+            put(n, TARGET);
+        }
         for n in self.dom.set_states(all) {
             if n.index() < self.dom.node_count() && self.styler.asks_state(&self.dom, n) {
                 self.dom.touch(n);
@@ -515,6 +521,7 @@ impl Engine {
                 };
                 doc.web = from.map(|(net, _)| new(net));
             }
+            doc.set_states();
         }
         (self.over, self.pressed) = (None, None);
         self.opened = true;
@@ -1099,10 +1106,11 @@ impl Engine {
             dom,
             page,
             pictures,
+            styler,
             ..
         } = &mut *doc;
         let page = page.as_ref().expect("just laid out");
-        DisplayList::build_with(dom, page, pictures)
+        DisplayList::build_with(dom, page, pictures, Some(styler))
     }
 
     /// The lines the page's scripts printed since the last call, with the

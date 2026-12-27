@@ -93,6 +93,22 @@ impl Decls {
         self.read
             .get_or_init(|| declarations(&tokenize(&self.text[self.range.clone()])).into())
     }
+
+    /// Whether it may say how a shape is painted.
+    pub(crate) fn paints(&self) -> bool {
+        let text = &self.text[self.range.clone()];
+        ["fill", "stroke", "stop-"].iter().any(|w| text.contains(w))
+    }
+
+    /// The names and values as they are written.
+    pub(crate) fn written(&self) -> impl Iterator<Item = (&str, &str)> {
+        let text = &self.text[self.range.clone()];
+        text.split(';').filter_map(|d| {
+            let (name, value) = d.split_once(':')?;
+            let value = value.trim().trim_end_matches("!important").trim_end();
+            Some((name.trim(), value))
+        })
+    }
 }
 
 /// A style sheet, read and ready to match.

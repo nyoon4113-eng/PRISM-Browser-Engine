@@ -265,6 +265,14 @@ fn replace(
     Ok(out)
 }
 
+/// `text` with every `var()` replaced, or `None` as above.
+pub(crate) fn fill_in(text: &str, customs: Option<&Customs>, reg: &Registered) -> Option<String> {
+    let empty = Customs::default();
+    let toks = crate::tokens::tokenize(text);
+    let toks = substitute(&toks, customs.unwrap_or(&empty), reg, 0)?;
+    Some(to_text(&toks))
+}
+
 /// The tokens written back as CSS text.
 pub(crate) fn to_text(toks: &[Tok]) -> String {
     let (mut out, mut closers) = (String::new(), Vec::new());

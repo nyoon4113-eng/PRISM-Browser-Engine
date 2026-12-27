@@ -434,7 +434,9 @@ fn item_print(list: &DisplayList, i: usize, group: u64) -> u64 {
             let h = mix(h, u64::from(u32::from_ne_bytes(shape.color)));
             let h = mix(
                 mix_f32s(h, &[shape.stroke]),
-                u64::from(shape.even_odd) | u64::from(shape.round) << 1,
+                u64::from(shape.even_odd)
+                    | u64::from(shape.round) << 1
+                    | u64::from(shape.bent) << 2,
             );
             shape.segs.iter().fold(h, |h, s| match *s {
                 Seg::Move(a) => mix_f32s(mix(h, 1), &a),
