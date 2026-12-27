@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 type Ptr = *mut c_void;
@@ -112,6 +113,9 @@ fn functions() -> Option<Functions> {
     Functions::load(&find)
 }
 
+/// All contexts draw through one Direct3D device.
+const ONE_DEVICE: bool = cfg!(windows);
+
 /// One thread's turn to use OpenGL ES, until it is dropped.
 pub struct Turn {
     held: Option<MutexGuard<'static, ()>>,
@@ -123,7 +127,7 @@ pub struct Turn {
 pub fn turn() -> Turn {
     static ONE: Mutex<()> = Mutex::new(());
     // A thread that has its turn already goes on with it.
-    let wait = cfg!(windows) && !MINE.replace(cfg!(windows));
+    let wait = ONE_DEVICE && !MINE.replace(ONE_DEVICE);
     let held = wait.then(|| ONE.lock().unwrap_or_else(PoisonError::into_inner));
     Turn { held }
 }
@@ -135,6 +139,9 @@ impl Drop for Turn {
         }
     }
 }
+
+/// The context that drew last, for whoever has the turn.
+static LAST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 thread_local! {
     static MINE: Cell<bool> = const { Cell::new(false) };
@@ -270,10 +277,19 @@ impl Context {
     /// From here on this thread's calls are for this context.
     pub fn make_current(&self) -> bool {
         CURRENT.with(|c| {
-            if c.get() == self.context {
+            // On the one device, what another context did is not what this
+            // one knows of, until it becomes current once more.
+            let other = ONE_DEVICE && LAST.swap(self.context, Relaxed) != self.context;
+            if c.get() == self.context && !other {
                 return true;
             }
             let (f, s) = (&self.egl.f, self.surface);
+            if other && !c.get().is_null() {
+                let none = std::ptr::null_mut();
+                // SAFETY: a thread may always let go of its context.
+                unsafe { (f.current)(self.egl.display, none, none, none) };
+                c.set(none);
+            }
             // SAFETY: they were made together, and are used by one thread.
             let went = unsafe { (f.current)(self.egl.display, s, s, self.context) } != 0;
             if went {
@@ -304,6 +320,7 @@ impl Drop for Context {
                     c.set(none);
                 }
             });
+            LAST.store(none, Relaxed);
             (f.drop_context)(display, self.context);
             if !self.surface.is_null() {
                 (f.drop_surface)(display, self.surface);
