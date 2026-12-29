@@ -151,16 +151,20 @@ pub trait Shaper: Send + Sync {
     fn set_faces(&self, _faces: &[Arc<FontFace>]) {}
 
     /// The fonts that text needs since this was last asked. Whoever asks
-    /// fetches them and calls [`Shaper::font_came`] for each.
+    /// fetches them, has each file read with [`Shaper::read_font`] and calls
+    /// [`Shaper::font_came`] when the page may use it.
     fn wanted_fonts(&self) -> Vec<FontNews> {
         Vec::new()
     }
 
-    /// The file of a font came, or did not (`None`). Whether text can use
-    /// it.
-    fn font_came(&self, _face: &FontFace, _file: Option<&[u8]>) -> bool {
-        false
+    /// Reads the file of a font, on any thread. Text does not use it yet.
+    fn read_font(&self, _file: &[u8]) -> Option<u32> {
+        None
     }
+
+    /// A font came, as [`Shaper::read_font`] gave it, or did not (`None`).
+    /// Text laid out from here on uses it.
+    fn font_came(&self, _face: &FontFace, _font: Option<u32>) {}
 
     /// One font more, from its file. Whether text can use it.
     fn add_font(&self, _face: FontFace, _file: &[u8]) -> bool {

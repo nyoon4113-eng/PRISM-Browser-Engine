@@ -160,10 +160,13 @@ impl Engine {
         let mut next = coming.pictures.recv_timeout(wait);
         loop {
             match next {
-                Ok((name, picture)) => {
+                Ok(came) => {
                     let mut doc = self.doc.borrow_mut();
-                    if let Some(picture) = picture {
-                        doc.pictures.put(&name, picture);
+                    match came {
+                        Came::Picture(name, picture) => doc.pictures.put(&name, picture),
+                        // From here on text has it, so the page is laid out
+                        // again before anybody measures it.
+                        Came::Font(face, font) => doc.shaper.font_came(&face, font),
                     }
                     doc.page = None;
                     any = true;
@@ -230,9 +233,13 @@ impl Drop for Coming {
     }
 }
 
-/// A picture that came, by the name the page has for it; without one it is
-/// a font, which the page's shaper has already.
-type Came = (String, Option<Ready>);
+/// Something that came for a page that shows.
+enum Came {
+    /// A picture, by the name the page has for it.
+    Picture(String, Ready),
+    /// A font, as the page's shaper read it, if it is one.
+    Font(Arc<FontFace>, Option<u32>),
+}
 
 /// Something to fetch for a page that shows.
 enum Want {
@@ -255,17 +262,12 @@ impl Want {
                 let (got, part) = (net.get_for_page(url), url.fragment().unwrap_or(""));
                 let ready =
                     got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime, part));
-                (name.clone(), Some(ready))
+                Came::Picture(name.clone(), ready)
             }
             Want::Font(face, urls) => {
-                let went = urls.iter().any(|url| {
-                    let file = net.get_for_page(url);
-                    file.is_some_and(|f| shaper.font_came(face, Some(&f.bytes)))
-                });
-                if !went {
-                    shaper.font_came(face, None);
-                }
-                (String::new(), None)
+                let mut files = urls.iter().filter_map(|url| net.get_for_page(url));
+                let font = files.find_map(|f| shaper.read_font(&f.bytes));
+                Came::Font(face.clone(), font)
             }
         }
     }

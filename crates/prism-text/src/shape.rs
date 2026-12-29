@@ -211,11 +211,12 @@ impl Shaper for TextShaper {
         wanted.into_iter().map(web::news).collect()
     }
 
-    fn font_came(&self, face: &FontFace, file: Option<&[u8]>) -> bool {
-        let file = file.and_then(web::unwrap);
-        let key = file.and_then(|f| self.fonts.keep(f));
-        self.web.came(face, key);
-        key.is_some()
+    fn read_font(&self, file: &[u8]) -> Option<u32> {
+        self.fonts.keep(web::unwrap(file)?)
+    }
+
+    fn font_came(&self, face: &FontFace, font: Option<u32>) {
+        self.web.came(face, font);
     }
 
     fn add_font(&self, face: FontFace, file: &[u8]) -> bool {

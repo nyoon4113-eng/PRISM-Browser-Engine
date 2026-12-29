@@ -59,7 +59,11 @@ fn a_font_comes_when_a_letter_needs_it() {
     let wanted = page.wanted_fonts();
     assert_eq!(wanted[0].urls, ["boxes"]);
     assert!(page.wanted_fonts().is_empty() && page.fonts_busy());
-    assert!(page.font_came(&wanted[0].face, Some(BOXES)));
+    let boxes = page.read_font(BOXES);
+    assert!(boxes.is_some());
+    // It counts only once the page is told.
+    assert!(page.fonts_busy());
+    page.font_came(&wanted[0].face, boxes);
     assert!((width(&*page, "boxes", "aab") - 62.5).abs() < 0.01);
     assert_eq!(width(&*page, "Boxes", "xyz"), before);
     assert!(!page.fonts_busy() && page.font_is_here(&font("boxes"), "a"));
@@ -89,7 +93,8 @@ fn a_font_that_is_none_is_not_waited_for() {
     let bad = Arc::new(face("font-family: Bad; src: url(x)"));
     page.set_faces(std::slice::from_ref(&bad));
     let was = width(&*page, "bad", "aab");
-    assert!(!page.font_came(&bad, Some(b"<html>not found</html>")));
+    assert_eq!(page.read_font(b"<html>not found</html>"), None);
+    page.font_came(&bad, None);
     assert_eq!(width(&*page, "bad", "aab"), was);
     assert!(!page.fonts_busy() && page.font_is_here(&font("bad"), "a"));
 }
