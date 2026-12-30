@@ -9,7 +9,7 @@ use crate::color::{Rgba, rgba};
 use crate::decor::{self, Blend};
 use crate::motion::{self, Matrix, Motion, union};
 use crate::pictures::{Area, Pictures, image_source};
-use prism_css::{Image, Value, kw};
+use prism_css::{Image, Styler, Value, kw};
 use prism_dom::Dom;
 use prism_layout::{
     ABS, BoxData, Extra, FLOAT, FragKind, Kind, Lines, NONE, Page, Para, Position, Shaped,
@@ -163,12 +163,18 @@ pub fn canvas_name(node: prism_dom::NodeId) -> String {
 impl DisplayList {
     /// Builds the display list of a laid-out page.
     pub fn build(dom: &Dom, page: &Page) -> DisplayList {
-        DisplayList::build_with(dom, page, &mut Pictures::default())
+        DisplayList::build_with(dom, page, &mut Pictures::default(), None)
     }
 
     /// Builds it with the pictures fetched for the page. Those it needs that
-    /// are not there are noted (see [`Pictures::take_missing`]).
-    pub fn build_with(dom: &Dom, page: &Page, pictures: &mut Pictures) -> DisplayList {
+    /// are not there are noted (see [`Pictures::take_missing`]). `styler` is
+    /// asked how the page's sheets paint the shapes of its `<svg>`s.
+    pub fn build_with(
+        dom: &Dom,
+        page: &Page,
+        pictures: &mut Pictures,
+        styler: Option<&Styler>,
+    ) -> DisplayList {
         let mut b = Builder {
             page,
             dom,
@@ -181,6 +187,7 @@ impl DisplayList {
             canvas_from: NONE,
             lined: lined(page),
             pictures: std::mem::take(pictures),
+            styler,
         };
         if page.boxes.is_empty() {
             *pictures = b.pictures;
@@ -405,6 +412,8 @@ struct Builder<'a> {
     /// line under, over or through its text, or [`NONE`].
     lined: Vec<u32>,
     pictures: Pictures,
+    /// Knows how the sheets paint the shapes of pictures.
+    styler: Option<&'a Styler>,
 }
 
 impl Builder<'_> {
@@ -727,9 +736,59 @@ impl Builder<'_> {
             }
             self.layers(b, rect, radii, group, out);
         }
+        let inside = decor::inside(&d.style.css, rect, o.border, radii);
+        out.extend(
+            inside
+                .into_iter()
+                .map(|(rect, kind)| Item { rect, group, kind }),
+        );
         let start = out.len();
         self.border(b, rect, o.border, group, out);
         self.picture(b, rect, group, out);
+        // One that has no line on some side is a box in the line's color with
+        // a smaller one on it, if it has a color of its own to cover that.
+        if let Some(ItemKind::Border(line)) = out.get(start).map(|i| &i.kind)
+            && round
+            && b != self.canvas_from
+            && decor::is_flat(&d.style.css)
+        {
+            let Border {
+                widths,
+                colors,
+                styles,
+            } = **line;
+            let fill = background(self.page, b);
+            let lines: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
+            let same = |&i: &usize| {
+                colors[i] == colors[lines[0]]
+                    && colors[i][3] == 255
+                    && styles[i] == kw::border_top_style::SOLID
+            };
+            let even = widths.iter().all(|&w| w == widths[0]);
+            if !even && fill[3] == 255 && !lines.is_empty() && lines.iter().all(same) {
+                let whole = |fill, radii| {
+                    ItemKind::Rounded(Box::new(Rounded {
+                        fill,
+                        radii,
+                        border: 0.0,
+                        border_color: [0; 4],
+                    }))
+                };
+                // Each corner lies between two sides.
+                let less = |i: usize| radii[i] - widths[i].max(widths[(i + 3) % 4]);
+                let inner = std::array::from_fn(|i| less(i).max(0.0));
+                out[start] = Item {
+                    rect,
+                    group,
+                    kind: whole(colors[lines[0]], radii),
+                };
+                let kind = whole(fill, inner);
+                let [top, right, bottom, left] = widths;
+                let [x, y, w, h] = rect;
+                let rect = [x + left, y + top, w - left - right, h - top - bottom];
+                out.insert(start + 1, Item { rect, group, kind });
+            }
+        }
         // A rounded box's border follows its corners when it is the same
         // solid line all round; other borders keep square corners for now.
         if let Some(item) = out.get_mut(start)
@@ -832,7 +891,13 @@ impl Builder<'_> {
             }
             return;
         }
-        for outline in crate::svg::outlines(self.dom, node, content, css.color(), css.fill()) {
+        for outline in crate::svg::outlines(
+            (self.dom, self.styler),
+            node,
+            content,
+            css.color(),
+            css.fill(),
+        ) {
             out.push(Item {
                 rect,
                 group,

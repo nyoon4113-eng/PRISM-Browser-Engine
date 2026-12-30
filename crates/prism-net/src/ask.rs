@@ -222,6 +222,9 @@ impl Fetcher {
             if !own || !matches!(method.as_str(), "GET" | "HEAD") {
                 request = request.header("origin", &named);
             }
+            if let Some(name) = self.referer(&url, rules.masked) {
+                request = request.header("referer", name);
+            }
             if rules.masked {
                 request = request.header("sec-gpc", "1").header("dnt", "1");
             }

@@ -25,7 +25,8 @@ fn main() {
     };
     let mut engine = Engine::new(parts, [1280.0, 800.0]);
     let start = Instant::now();
-    if let Err(e) = engine.open(&Fetcher::new(), &url) {
+    let net = Fetcher::new();
+    if let Err(e) = engine.open(&net, &url) {
         return println!("did not open: {e}");
     }
     println!(
@@ -40,9 +41,16 @@ fn main() {
     let start = Instant::now();
     let (mut turns, mut longest) = (0, Duration::ZERO);
     let (mut words, mut looked) = (engine.text(1 << 20).len(), 0.0);
+    let mut coming = engine.fetch_pictures(&net);
     while start.elapsed().as_secs_f64() < seconds {
+        if let Some(some) = &mut coming {
+            engine.take_pictures(some, Duration::ZERO);
+        }
+        if coming.as_ref().is_none_or(|c| c.done()) {
+            coming = engine.fetch_pictures(&net);
+        }
         let now = start.elapsed().as_secs_f64() * 1000.0;
-        let Some(next) = engine.next_tick() else {
+        let Some(next) = engine.next_tick().or(coming.as_ref().map(|_| now + 10.0)) else {
             break;
         };
         if next > now {

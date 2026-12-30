@@ -799,6 +799,10 @@ impl BoxStyle {
                 size: size_px,
                 weight: number(c.font_weight(), 400.0),
                 italic: kw(c.font_style()) != 0,
+                axes: match c.font_variation_settings() {
+                    Value::Ident(axes) => Some((&**axes).into()),
+                    _ => None,
+                },
             },
             line_height: match c.line_height() {
                 Value::Number(n) => LineHeight::Number(*n),

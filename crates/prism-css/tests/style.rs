@@ -76,6 +76,21 @@ fn values_are_read_and_written_back() {
         ("width: 10px", "width", "10px"),
         ("width: 50%", "width", "50%"),
         ("width: 0", "width", "0px"),
+        (
+            "font-family: BBC Reith Serif, serif",
+            "font-family",
+            "\"BBC Reith Serif\", serif",
+        ),
+        (
+            "font-variation-settings: 'wdth' 25,\"ROND\" 0",
+            "font-variation-settings",
+            "\"wdth\" 25, \"ROND\" 0",
+        ),
+        (
+            "font-variation-settings: wdth 25",
+            "font-variation-settings",
+            "",
+        ),
         ("width: -1px", "width", ""),
         ("width: 10", "width", ""),
         ("margin-top: -1.5em", "margin-top", "-1.5em"),

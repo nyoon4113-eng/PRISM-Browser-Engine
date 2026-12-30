@@ -208,6 +208,14 @@ struct Doc {
     dom: Dom,
     styler: Styler,
     layout: Layout,
+    /// Measures and shapes this page's text, with the fonts it brings along.
+    shaper: Arc<dyn Shaper>,
+    faces: Vec<Arc<prism_css::FontFace>>,
+    /// The elements the mouse is over and is down on, and the one that has
+    /// the keyboard.
+    hover: Option<NodeId>,
+    active: Option<NodeId>,
+    focus: Option<NodeId>,
     viewport: [f32; 2],
     /// The last pass's boxes; `None` once the page or the window changed.
     page: Option<Page>,
@@ -227,6 +235,8 @@ struct Doc {
     canvases: canvas::Canvases,
     /// It was laid out anew since the scripts were last told.
     looked: bool,
+    /// Whether the page as it is laid out now was drawn.
+    drawn: bool,
     /// The page's address, and where its links start from.
     #[cfg(feature = "net")]
     url: Option<prism_net::Url>,
@@ -254,13 +264,62 @@ impl Doc {
             self.dom.take_changes();
         }
         if self.page.is_none() {
+            let faces = self.styler.font_faces();
+            if faces != self.faces {
+                self.shaper.set_faces(&faces);
+                self.faces = faces;
+            }
             let images = self.image_sizes();
             self.layout.set_images(images);
             let laid = self
                 .layout
                 .layout_styled(&mut self.dom, &mut self.styler, self.viewport);
             self.page = Some(laid.0);
-            self.looked = false;
+            (self.looked, self.drawn) = (false, false);
+        }
+    }
+
+    /// Tells the style sheets what the mouse and the keyboard are doing
+    /// (`:hover`, `:active`, `:focus`). Only elements that some rule asks
+    /// this of are styled again.
+    fn set_states(&mut self) {
+        use prism_css::state::*;
+        let mut all: Vec<(NodeId, u8)> = Vec::new();
+        let dom = &self.dom;
+        let mut put = |n: NodeId, bits: u8| match all.iter_mut().find(|s| s.0 == n) {
+            Some(s) => s.1 |= bits,
+            None => all.push((n, bits)),
+        };
+        let field = |n| {
+            matches!(dom.name(n), "input" | "textarea" | "select")
+                || dom.attr(n, "contenteditable").is_some()
+        };
+        for (from, bits) in [
+            (self.hover, HOVER),
+            (self.active, ACTIVE),
+            (self.focus, FOCUS_WITHIN),
+        ] {
+            let there = from.filter(|n| n.index() < dom.node_count());
+            for n in std::iter::successors(there, |&n| dom.parent(n)) {
+                if dom.kind(n) == NodeKind::Element {
+                    put(n, bits);
+                }
+            }
+        }
+        if let Some(n) = self.focus.filter(|n| n.index() < dom.node_count()) {
+            // A ring around what was clicked is only for what one types in.
+            put(n, FOCUS | if field(n) { FOCUS_VISIBLE } else { 0 });
+        }
+        #[cfg(feature = "net")]
+        if let Some(part) = self.url.as_ref().and_then(|u| u.fragment())
+            && let Some(n) = dom.element_by_id(part)
+        {
+            put(n, TARGET);
+        }
+        for n in self.dom.set_states(all) {
+            if n.index() < self.dom.node_count() && self.styler.asks_state(&self.dom, n) {
+                self.dom.touch(n);
+            }
         }
     }
 
@@ -308,6 +367,11 @@ impl Engine {
             dom: Dom::new(),
             styler: styler(parts.beams, &parts.shaper),
             layout,
+            shaper: parts.shaper.clone(),
+            faces: Vec::new(),
+            hover: None,
+            active: None,
+            focus: None,
             viewport,
             page: None,
             styled_for: None,
@@ -317,6 +381,7 @@ impl Engine {
             #[cfg(feature = "net")]
             web: None,
             looked: true,
+            drawn: false,
             #[cfg(feature = "js")]
             canvases: canvas::Canvases::new(parts.shaper.clone()),
             #[cfg(feature = "net")]
@@ -414,6 +479,13 @@ impl Engine {
         let _ = from;
         let mut dom = Dom::from_html_scripting(html, run && self.make_script.is_some());
         #[cfg(feature = "net")]
+        let own = (from.as_ref()).map(|(net, _)| match load::is_quiet(&dom) {
+            true => net.unnamed(),
+            false => (*net).clone(),
+        });
+        #[cfg(feature = "net")]
+        let from = own.as_ref().zip(from.map(|f| f.1));
+        #[cfg(feature = "net")]
         let (files, url) = match &from {
             Some((net, url)) => (
                 Some(load::Files::fetch(&mut dom, net, url)),
@@ -430,8 +502,18 @@ impl Engine {
         self.script = None;
         {
             let mut doc = self.doc.borrow_mut();
+            let shaper = self
+                .shaper
+                .for_page()
+                .unwrap_or_else(|| self.shaper.clone());
             doc.dom = dom;
-            doc.styler = styler(self.beams, &self.shaper);
+            doc.styler = styler(self.beams, &shaper);
+            doc.layout.set_shaper(shaper.clone());
+            #[cfg(feature = "js")]
+            doc.canvases.set_shaper(shaper.clone());
+            doc.shaper = shaper;
+            doc.faces.clear();
+            (doc.hover, doc.active, doc.focus) = (None, None, None);
             doc.page = None;
             doc.styled_for = None;
             doc.pictures = Pictures::default();
@@ -449,7 +531,9 @@ impl Engine {
                 };
                 doc.web = from.map(|(net, _)| new(net));
             }
+            doc.set_states();
         }
+        (self.over, self.pressed) = (None, None);
         self.opened = true;
         self.reading = false;
         self.pending = scripting.then(|| Pending {
@@ -692,9 +776,6 @@ impl Engine {
     /// The mouse moved to this point of the window, over the page scrolled
     /// down by `scroll`. The page is told what it left and what it is over.
     pub fn hover(&mut self, x: f32, y: f32, scroll: f32) {
-        if self.script.is_none() {
-            return;
-        }
         let (node, left, entered) = {
             let mut doc = self.doc.borrow_mut();
             doc.lay_out();
@@ -717,8 +798,15 @@ impl Engine {
             (new.first().copied(), only(&old, &new), only(&new, &old))
         };
         let was = std::mem::replace(&mut self.over, node);
+        if was != node {
+            let mut doc = self.doc.borrow_mut();
+            doc.hover = node;
+            doc.set_states();
+        }
         let buttons = u8::from(self.pressed.is_some());
-        let script = self.script.as_mut().expect("just seen");
+        let Some(script) = &mut self.script else {
+            return;
+        };
         let mut tell = |kind: &'static str, node: NodeId, bubbles, other: Option<NodeId>| {
             let mut event = Event::new(kind, Some(node.index() as u32), bubbles);
             event.mouse = Some([x, y]);
@@ -760,7 +848,7 @@ impl Engine {
         if !doc.canvases.drawn.is_empty() {
             return true;
         }
-        doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
+        !doc.drawn || doc.page.is_none() || doc.dom.changed() || !doc.around.loose.is_empty()
     }
 
     /// The element at this point of the page. Text is part of the one it is
@@ -800,6 +888,7 @@ impl Engine {
     pub fn press(&mut self, x: f32, y: f32, scroll: f32, held: Held) {
         self.pressed = self.element_at(x, y, scroll);
         let Some(node) = self.pressed else { return };
+        self.active(Some(node));
         let near = |&([a, b], when): &([f32; 2], f64)| {
             (a - x).abs() < 5.0 && (b - y).abs() < 5.0 && self.now - when < 500.0
         };
@@ -810,10 +899,17 @@ impl Engine {
         }
     }
 
+    fn active(&mut self, node: Option<NodeId>) {
+        let mut doc = self.doc.borrow_mut();
+        doc.active = node;
+        doc.set_states();
+    }
+
     /// The button went up again. If that makes a click, what [`Engine::click`]
     /// says.
     pub fn release(&mut self, x: f32, y: f32, scroll: f32, held: Held) -> Option<String> {
         let down = self.pressed.take()?;
+        self.active(None);
         let node = self.element_at(x, y, scroll).unwrap_or(down);
         for kind in ["pointerup", "mouseup"] {
             self.mouse(kind, node, [x, y - scroll], held);
@@ -1014,16 +1110,18 @@ impl Engine {
     pub fn frame(&mut self) -> DisplayList {
         let mut doc = self.doc.borrow_mut();
         doc.lay_out();
+        doc.drawn = true;
         #[cfg(feature = "js")]
         doc.hang_canvases();
         let Doc {
             dom,
             page,
             pictures,
+            styler,
             ..
         } = &mut *doc;
         let page = page.as_ref().expect("just laid out");
-        DisplayList::build_with(dom, page, pictures)
+        DisplayList::build_with(dom, page, pictures, Some(styler))
     }
 
     /// The lines the page's scripts printed since the last call, with the

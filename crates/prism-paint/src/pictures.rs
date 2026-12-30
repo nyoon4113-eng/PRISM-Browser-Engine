@@ -24,7 +24,7 @@
 use crate::color::Rgba;
 use crate::list::{Item, ItemKind, Placed, intersect};
 use crate::svg::{Outline, Seg, attr, numbers};
-use prism_css::{Color, ComputedStyle, Value};
+use prism_css::{Color, ComputedStyle, Styler, Value};
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::{Format, Picture};
 use std::collections::HashMap;
@@ -83,8 +83,8 @@ impl Ready {
 
     /// The file of a picture: a PNG, GIF or SVG. One that is none of these
     /// is broken.
-    pub fn file(bytes: &[u8], mime: &str) -> Ready {
-        Ready(read(bytes, mime))
+    pub fn file(bytes: &[u8], mime: &str, part: &str) -> Ready {
+        Ready(read(bytes, mime, part))
     }
 
     /// One that did not come, so it is not asked for again.
@@ -132,7 +132,8 @@ impl Pictures {
     /// Gives the file fetched for `url`: a PNG, GIF or SVG. A file that is
     /// none of these is remembered as broken.
     pub fn add_file(&mut self, url: &str, bytes: &[u8], mime: &str) {
-        self.loaded.insert(url.into(), read(bytes, mime));
+        self.loaded
+            .insert(url.into(), read(bytes, mime, part_of(url)));
     }
 
     /// Whether `url` was given already, or is written out in the page.
@@ -332,16 +333,21 @@ impl Pictures {
     }
 }
 
+/// What comes after the `#` of an address.
+fn part_of(url: &str) -> &str {
+    url.rsplit_once('#').map_or("", |p| p.1)
+}
+
 /// Decodes a `data:` URL's picture.
 fn decode(url: &str) -> Option<Loaded> {
     let data = prism_image::data::parse(url)?;
-    read(&data.bytes, &data.mime)
+    read(&data.bytes, &data.mime, part_of(url))
 }
 
 /// Reads a PNG, GIF or SVG file.
-fn read(bytes: &[u8], mime: &str) -> Option<Loaded> {
+fn read(bytes: &[u8], mime: &str, part: &str) -> Option<Loaded> {
     match prism_image::sniff(bytes, mime)? {
-        Format::Svg => svg(&String::from_utf8_lossy(bytes)),
+        Format::Svg => svg(&String::from_utf8_lossy(bytes), part),
         _ => prism_image::decode(bytes).map(|p| Loaded::Raster(Arc::new(p))),
     }
 }
@@ -413,8 +419,19 @@ fn best_of(set: &str, width: f32) -> Option<String> {
 /// An SVG picture's outlines, drawn at its own size, or at its `viewBox`
 /// size when it has none, or 300 by 150 pixels (CSS's default) when it
 /// has neither.
-fn svg(text: &str) -> Option<Loaded> {
-    let dom = Dom::from_html(text);
+///
+/// `part` is what comes after `#` in its address: a picture may show only
+/// the part that is named (`:target`).
+fn svg(text: &str, part: &str) -> Option<Loaded> {
+    let mut dom = Dom::from_html(text);
+    let styler = text.contains("<style").then(|| {
+        let mut styler = Styler::new(false);
+        if let Some(n) = dom.element_by_id(part) {
+            dom.set_states(vec![(n, prism_css::state::TARGET)]);
+        }
+        styler.style_page(&mut dom);
+        styler
+    });
     let node = dom
         .descendants(Dom::ROOT)
         .find(|&n| dom.kind(n) == NodeKind::Element && dom.name(n).eq_ignore_ascii_case("svg"))?;
@@ -433,7 +450,13 @@ fn svg(text: &str) -> Option<Loaded> {
         _ => ([300.0, 150.0], false),
     };
     let black = Value::Color(Color::BLACK);
-    let outlines = crate::svg::outlines(&dom, node, [0.0, 0.0, size[0], size[1]], &black, &black);
+    let outlines = crate::svg::outlines(
+        (&dom, styler.as_ref()),
+        node,
+        [0.0, 0.0, size[0], size[1]],
+        &black,
+        &black,
+    );
     Some(Loaded::Svg {
         outlines: Arc::new(outlines),
         size,

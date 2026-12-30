@@ -144,7 +144,7 @@ impl Host for Page {
         if what == "picture" {
             let (url, mime) = text.split_once('\n')?;
             #[cfg(feature = "net")]
-            doc.pictures.put(url, crate::load::ready(&body, mime));
+            doc.pictures.put(url, crate::load::ready(&body, mime, ""));
             #[cfg(not(feature = "net"))]
             doc.pictures.add_file(url, &body, mime);
             return Some(Default::default());
@@ -156,7 +156,13 @@ impl Host for Page {
             let from = crate::web::From { url, base };
             return doc.web.as_mut()?.work(&from, what, text, body);
         }
-        doc.canvases.work(what, text, &body)
+        let went = doc.canvases.work(what, text, &body);
+        // Text looks different with a new font, and one that is asked for
+        // is fetched with what the page shows.
+        if what == "font" || (what == "fonthere" && went.is_none()) {
+            doc.page = None;
+        }
+        went
     }
 
     fn draw(&mut self, id: u32, ops: &[f64], texts: &[String]) {

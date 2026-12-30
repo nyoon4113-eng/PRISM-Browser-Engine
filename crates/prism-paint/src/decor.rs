@@ -9,8 +9,8 @@
 //! starts and ends, and where along it each color sits.
 
 use crate::color::{Rgba, rgba};
-use crate::list::{ItemKind, Shadow};
-use prism_css::{ComputedStyle, Extent, Gradient, Shape, Value};
+use crate::list::{Border, ItemKind, Rounded, Shadow};
+use prism_css::{ComputedStyle, Extent, Gradient, Shape, Value, kw};
 use std::sync::Arc;
 
 /// A gradient fitted to one box, ready to draw.
@@ -39,6 +39,71 @@ pub enum BlendKind {
     Linear,
     Radial,
     Conic,
+}
+
+/// The shadows inside a box (`inset`), as (rectangle, item): lines along
+/// its edges, as wide as the shadow reaches in. Pages draw thin borders
+/// with these. The blur of one is left out, and one that is all blur too.
+pub fn inside(
+    css: &ComputedStyle,
+    rect: [f32; 4],
+    border: [f32; 4],
+    radii: [f32; 4],
+) -> Vec<([f32; 4], ItemKind)> {
+    let Value::List(list) = css.box_shadow() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let rect = [
+        rect[0] + border[3],
+        rect[1] + border[0],
+        rect[2] - border[1] - border[3],
+        rect[3] - border[0] - border[2],
+    ];
+    for v in list.iter().rev() {
+        let Value::Shadow(s) = v else { continue };
+        let [x, y, blur, spread] = s.lengths.each_ref().map(px);
+        let color = rgba(&Value::Color(s.color));
+        let [w, h] = [rect[2], rect[3]];
+        let reach = [y + spread, spread - x, spread - y, x + spread];
+        let widths = [
+            reach[0].clamp(0.0, h.max(0.0)),
+            reach[1].clamp(0.0, w.max(0.0)),
+            reach[2].clamp(0.0, h.max(0.0)),
+            reach[3].clamp(0.0, w.max(0.0)),
+        ];
+        let some = widths.iter().any(|&w| w > 0.0);
+        if !s.inset || color[3] == 0 || !some || w <= 0.0 || h <= 0.0 || blur > 4.0 {
+            continue;
+        }
+        let even = widths.iter().all(|&w| w == widths[0]);
+        let round = radii.iter().any(|&r| r > 0.0);
+        let kind = if even && round {
+            ItemKind::Rounded(Box::new(Rounded {
+                fill: [0; 4],
+                radii: std::array::from_fn(|i| (radii[i] - border[i]).max(0.0)),
+                border: widths[0],
+                border_color: color,
+            }))
+        } else {
+            ItemKind::Border(Box::new(Border {
+                widths,
+                colors: [color; 4],
+                styles: [kw::border_top_style::SOLID; 4],
+            }))
+        };
+        out.push((rect, kind));
+    }
+    out
+}
+
+/// Whether nothing but its color and border is drawn on a box itself.
+pub fn is_flat(css: &ComputedStyle) -> bool {
+    let none = |v: &Value| match v {
+        Value::List(l) => l.iter().all(|v| matches!(v, Value::Keyword(_))),
+        v => matches!(v, Value::Keyword(_)),
+    };
+    none(css.background_image()) && none(css.mask_image())
 }
 
 /// The outer shadows of a box whose border box is `rect`, bottom one

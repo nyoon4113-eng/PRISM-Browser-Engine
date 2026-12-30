@@ -75,7 +75,7 @@ struct Crewman {
 
 fn work(job: Job, web: Web) {
     let (source, module) = (job.source.clone(), job.module);
-    let canvases = Canvases::new(job.shaper.clone());
+    let canvases = Canvases::new(job.shaper.for_page().unwrap_or(job.shaper.clone()));
     let me = Rc::new(RefCell::new(Crewman {
         job,
         web,

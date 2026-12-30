@@ -21,8 +21,7 @@ Layout says where every box and every glyph goes; paint says what to draw there 
 
 **What it leaves for later**
 
-- Background images and gradients, `border-radius`, `box-shadow`, `outline`, `transform` and filters.
-- Images (`<img>`): their boxes are laid out, but nothing is drawn in them yet.
+- Filters, gradients inside `<svg>` (their middle color stands in), and masks and text there.
 - Clipping of absolutely positioned boxes by the boxes they escape, and inline boxes raised by `position: relative`; both are drawn in the flow's place.
 
 **How we check it**

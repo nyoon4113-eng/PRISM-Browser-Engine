@@ -11,6 +11,7 @@
 //! CSS asks: a typo spoils only the part it is in.
 
 use crate::anim;
+use crate::face::FontFace;
 use crate::lexer::{End, Lexer};
 use crate::media::{self, Window};
 use crate::props::{Name, Prop, lookup};
@@ -92,6 +93,22 @@ impl Decls {
         self.read
             .get_or_init(|| declarations(&tokenize(&self.text[self.range.clone()])).into())
     }
+
+    /// Whether it may say how a shape is painted.
+    pub(crate) fn paints(&self) -> bool {
+        let text = &self.text[self.range.clone()];
+        ["fill", "stroke", "stop-"].iter().any(|w| text.contains(w))
+    }
+
+    /// The names and values as they are written.
+    pub(crate) fn written(&self) -> impl Iterator<Item = (&str, &str)> {
+        let text = &self.text[self.range.clone()];
+        text.split(';').filter_map(|d| {
+            let (name, value) = d.split_once(':')?;
+            let value = value.trim().trim_end_matches("!important").trim_end();
+            Some((name.trim(), value))
+        })
+    }
 }
 
 /// A style sheet, read and ready to match.
@@ -100,6 +117,7 @@ pub struct Sheet {
     /// Shared, so a sheet kept for the next page costs no second copy.
     pub(crate) rules: Arc<[Rule]>,
     pub(crate) keyframes: Vec<Arc<anim::Rule>>,
+    pub(crate) faces: Vec<Arc<FontFace>>,
     /// The custom properties its `@property` rules register: name,
     /// initial value, whether inherited.
     pub(crate) properties: Vec<Registration>,
@@ -142,6 +160,7 @@ impl Sheet {
             text: String::new(),
             found: Vec::new(),
             keyframes: Vec::new(),
+            faces: Vec::new(),
             properties: Vec::new(),
             layers: Vec::new(),
             layer: UNLAYERED,
@@ -168,6 +187,7 @@ impl Sheet {
         Sheet {
             rules: rules.collect(),
             keyframes: reader.keyframes,
+            faces: reader.faces,
             properties: reader.properties,
             layers: reader.layers,
             container_units: has_container_units(css),
@@ -270,6 +290,7 @@ struct Reader<'a> {
     /// layer and its `@container` condition.
     found: Vec<Found>,
     keyframes: Vec<Arc<anim::Rule>>,
+    faces: Vec<Arc<FontFace>>,
     properties: Vec<Registration>,
     layers: Vec<Box<str>>,
     /// The layer of the block being read.
@@ -385,6 +406,11 @@ impl Reader<'_> {
                     if let Some(rule) = anim::rule(&prelude[1..], &body) {
                         self.keyframes.push(Arc::new(rule));
                     }
+                }
+                Some(Tok::AtKeyword(name)) if block && name.eq_ignore_ascii_case("font-face") => {
+                    let start = lexer.at();
+                    let body = &self.css[start..lexer.pass_block()];
+                    self.faces.extend(FontFace::parse(body).map(Arc::new));
                 }
                 Some(Tok::AtKeyword(name)) if name.eq_ignore_ascii_case("property") => {
                     let mut body = Vec::new();

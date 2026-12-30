@@ -29,7 +29,9 @@ pub fn place(cx: &Cx, v: &mut View) {
                 absolute(cx, v, b, &rel);
                 r = [0.0, 0.0];
             } else {
-                if matches!(d.style.position, Position::Relative | Position::Sticky) {
+                // Text has the style of the element it is in, which moved.
+                let moved = matches!(d.style.position, Position::Relative | Position::Sticky);
+                if moved && d.kind != Kind::Text {
                     let off = offset(cx, v, b);
                     r = [r[0] + off[0], r[1] + off[1]];
                 }

@@ -19,4 +19,37 @@ const NAV = { name: "", entryType: "navigation", startTime: 0, duration: 0, type
 const Performance = share("Performance", class Performance extends EventTarget { constructor(k) { super(); if (k !== OWN) cannot(); } }), performance = new Performance(OWN), navigation = () => Object.assign(Object.create(window.PerformanceNavigationTiming.prototype), NAV, { name: location.href, duration: NAV.loadEventEnd }), when = (n) => (typeof n === "string" ? marks.findLast((m) => m.name === n)?.startTime ?? NAV[n] ?? 0 : n), drop = (t, n) => { for (let i = marks.length - 1; i >= 0; i--) if (marks[i].entryType === t && (n === undefined || marks[i].name === n)) marks.splice(i, 1); };
 def(Performance.prototype, { now() { return now(); }, get timeOrigin() { return START; }, mark(n, o) { return entry("mark", text(n), o?.startTime ?? now(), 0, o?.detail); }, measure(n, a, b) { const o = isObj(a) ? a : { start: a, end: b }, s = o.start === undefined ? 0 : when(o.start), e = o.end === undefined ? now() : when(o.end); return entry("measure", text(n), s, o.duration ?? e - s, o.detail); }, clearMarks(n) { drop("mark", n); }, clearMeasures(n) { drop("measure", n); }, getEntries() { return [navigation(), ...marks]; }, getEntriesByType(t) { return t === "navigation" ? [navigation()] : marks.filter((m) => m.entryType === t); }, getEntriesByName(n, t) { return marks.filter((m) => m.name === n && (!t || m.entryType === t)); }, clearResourceTimings() { }, setResourceTimingBufferSize() { }, get timing() { const t = { navigationStart: START, domLoading: START }; for (const k in NAV) if (typeof NAV[k] === "number") t[k] = START + NAV[k]; return t; }, get navigation() { return { type: 0, redirectCount: 0 }; }, get memory() { return { usedJSHeapSize: 1e7, totalJSHeapSize: 2e7, jsHeapSizeLimit: 4e9 }; }, get eventCounts() { return new Map(); }, toJSON() { return { timeOrigin: START }; } }); make("performance", performance);
 const told = (o, e) => { const k = keep(o); if (k.types.has(e.entryType)) soon(() => run(k.f, o, { getEntries: () => [e], getEntriesByType: (t) => (t === e.entryType ? [e] : []), getEntriesByName: (n) => (n === e.name ? [e] : []) }, o)); }; const PerformanceObserver = share("PerformanceObserver", class PerformanceObserver { constructor(f) { Object.assign(keep(this), { f, types: new Set() }); } observe(o) { for (const t of o?.entryTypes || [o?.type]) keep(this).types.add(t); timers.add(this); if (o?.buffered) for (const e of marks) told(this, e); } disconnect() { timers.delete(this); } takeRecords() { return []; } }); getter(PerformanceObserver, "supportedEntryTypes", () => Object.freeze(["mark", "measure", "navigation"]));
-const fonts = Object.assign(new EventTarget(), { status: "loaded", load: () => Promise.resolve([]), check: () => true, add() { return fonts; }, delete: () => false, clear() { }, has: () => false, forEach() { }, size: 0, values: () => [][Symbol.iterator](), [Symbol.iterator]: () => [][Symbol.iterator]() }); fonts.ready = Promise.resolve(fonts); share("FontFace", class FontFace { constructor(family, source) { this.family = family; this.source = source; this.status = "unloaded"; this.loaded = Promise.resolve(this); } load() { this.status = "loaded"; return Promise.resolve(this); } });
+/* ---------- fonts that a script brings along ---------- */
+/* A script's `FontFace` has its file read here; those of the page's sheets are the engine's to fetch, and these ask whether they came. */
+const fontAsks = [], fontsBusy = () => N.work("fontsbusy", "", new Uint8Array()) !== null, quoted = (s) => JSON.stringify(text(s)), faceRule = (f) => `font-family: ${quoted(f.family.replace(/^\s*["']|["']\s*$/g, ""))}; font-weight: ${f.weight}; font-style: ${f.style}; unicode-range: ${f.unicodeRange}; src: url(x)`;
+const FontFace = share("FontFace", class FontFace {
+  constructor(family, source, more = {}) {
+    const k = keep(this); Object.assign(this, { family: text(family), style: "normal", weight: "normal", stretch: "normal", unicodeRange: "U+0-10FFFF", featureSettings: "normal", variationSettings: "normal", display: "auto", ascentOverride: "normal", descentOverride: "normal", lineGapOverride: "normal", ...more }); k.status = "unloaded"; k.source = source;
+    k.loaded = new Promise((yes, not) => { k.yes = yes; k.not = not; }); k.loaded.catch(() => { });
+    if (isObj(source)) { k.source = new Uint8Array(ArrayBuffer.isView(source) ? source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) : source.slice(0)); this.load(); }
+  }
+  get status() { return keep(this).status; } get loaded() { return keep(this).loaded; }
+  load() {
+    const k = keep(this); if (k.status !== "unloaded") return k.loaded; k.status = "loading";
+    (async () => {
+      let bytes = k.source;
+      if (typeof bytes === "string") { let went = null; for (const [, a, b, c] of bytes.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/g)) { try { const r = await fetch(a ?? b ?? c); if (r.ok) { went = new Uint8Array(await r.arrayBuffer()); break; } } catch { /* the next one may be there */ } } if (!went) no("NetworkError", "A network error occurred."); bytes = went; }
+      k.bytes = bytes; if (k.set && !hand(this)) no("SyntaxError", "Invalid font data in ArrayBuffer."); k.status = "loaded"; k.yes(this); fontNews();
+    })().catch((e) => { k.status = "error"; k.not(e); fontNews(); });
+    return k.loaded;
+  }
+}), hand = (f) => { const k = keep(f); if (k.given || !k.bytes) return true; k.given = N.work("font", faceRule(f), k.bytes.slice().buffer) !== null; return k.given; };
+/* The page's sheets are read when it is laid out. */
+const facesKnown = () => { window.document?.documentElement?.offsetWidth; };
+/* Settles who waits for fonts, when some came. */
+let fontsCame = 0; const fontNews = () => { fontsCame++; for (const a of fontAsks.splice(0)) if (a.here()) a.yes(a.gives); else fontAsks.push(a); }, untilHere = (here, gives) => (here() ? Promise.resolve(gives) : new Promise((yes) => fontAsks.push({ here, gives, yes })));
+N.on("fonts", () => { fontNews(); if (!fontsBusy()) fonts.dispatchEvent(new Event("loadingdone")); });
+const FontFaceSet = share("FontFaceSet", class FontFaceSet extends EventTarget {
+  constructor(k) { super(); if (k !== OWN) cannot(); keep(this).all = new Set(); }
+  add(f) { const k = keep(f); k.set = true; keep(this).all.add(f); if (k.status === "loaded") hand(f); else if (k.status === "unloaded") f.load().catch(() => { }); return this; }
+  delete(f) { return keep(this).all.delete(f); } clear() { keep(this).all.clear(); } has(f) { return keep(this).all.has(f); } get size() { return keep(this).all.size; }
+  forEach(f, me) { for (const x of [...keep(this).all]) run(f, me, x, x, this); } values() { return keep(this).all.values(); } keys() { return keep(this).all.keys(); } entries() { return keep(this).all.entries(); } [Symbol.iterator]() { return this.values(); }
+  check(font, words = " ") { facesKnown(); return N.work("fonthere", `${text(font)}\n${text(words)}`, new Uint8Array()) !== null; }
+  async load(font, words = " ") { const mine = [...keep(this).all].filter((f) => text(font).toLowerCase().includes(f.family.toLowerCase().replace(/["']/g, ""))); await Promise.all(mine.map((f) => f.load())); await untilHere(() => this.check(font, words)); return mine; }
+  get ready() { return untilHere(() => (facesKnown(), !fontsBusy()) && [...keep(this).all].every((f) => f.status !== "loading"), this); } get status() { return fontsBusy() ? "loading" : "loaded"; }
+}), fonts = new FontFaceSet(OWN);

@@ -117,6 +117,9 @@ pub struct Dom {
     style: Vec<u32>,
     /// Change flags per node: [`STYLE`], [`LAYOUT`], [`PAINT`], [`BELOW`].
     dirty: Vec<u8>,
+    /// What the mouse and the keyboard are doing to elements, for those they
+    /// do something to, in the order of their numbers.
+    states: Vec<(NodeId, u8)>,
     /// Nodes with their own change flags, in the order they first changed.
     changed: Vec<NodeId>,
     /// The page had no `<!DOCTYPE>`, so it is drawn the old way (quirks
@@ -159,6 +162,7 @@ impl Dom {
             class_list: Vec::new(),
             style: Vec::new(),
             dirty: Vec::new(),
+            states: Vec::new(),
             changed: Vec::new(),
             quirks: false,
             scripting: false,
@@ -512,6 +516,30 @@ impl Dom {
 
     pub fn set_attr(&mut self, node: NodeId, name: &str, value: &str) {
         self.put_attr(node, name, value);
+        self.mark(node, Edit::Attr);
+    }
+
+    /// What the mouse and the keyboard are doing to an element: bits that
+    /// whoever sets them gives a meaning.
+    pub fn state(&self, node: NodeId) -> u8 {
+        let at = self.states.binary_search_by_key(&node, |s| s.0);
+        at.map_or(0, |i| self.states[i].1)
+    }
+
+    /// Sets the states of all elements at once; those not in `states` have
+    /// none. Gives the elements whose state is another now. They are not
+    /// marked as changed: see [`Dom::touch`].
+    pub fn set_states(&mut self, mut states: Vec<(NodeId, u8)>) -> Vec<NodeId> {
+        states.sort_unstable();
+        let old = std::mem::replace(&mut self.states, states);
+        let was = |n: NodeId| old.iter().find(|s| s.0 == n).map_or(0, |s| s.1);
+        let new = self.states.iter().filter(|s| was(s.0) != s.1).map(|s| s.0);
+        let gone = old.iter().filter(|s| self.state(s.0) == 0).map(|s| s.0);
+        new.chain(gone).collect()
+    }
+
+    /// Marks an element whose state changed as one to style again.
+    pub fn touch(&mut self, node: NodeId) {
         self.mark(node, Edit::Attr);
     }
 

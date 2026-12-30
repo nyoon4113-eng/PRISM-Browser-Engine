@@ -7,6 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+prism-image = { path = "../prism-image" }
+
 cookie_store = { version = "0.22", default-features = false }
 psl = { version = "2", default-features = false, features = ["helpers"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }

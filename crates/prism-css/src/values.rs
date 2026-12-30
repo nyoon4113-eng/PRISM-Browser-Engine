@@ -271,6 +271,8 @@ pub(crate) enum Type {
     /// `normal`, `italic`, `oblique` or `oblique` with an angle.
     FontStyle,
     FontWeight,
+    /// `normal`, or like `"wdth" 75, "opsz" 20`, kept as this text.
+    FontAxes,
     LineHeight,
     /// An alignment word, maybe after `safe` or `unsafe`, which are kept
     /// as the [`SAFE`] and [`UNSAFE`] bits of the keyword's number.
@@ -387,6 +389,28 @@ const LINE_WIDTH_PX: [f32; 3] = [1.0, 3.0, 5.0];
 
 const FONT_WEIGHTS: [&str; 4] = ["normal", "bold", "bolder", "lighter"];
 
+/// Axes of a font and where on each it is to be.
+fn axes(input: &mut Input) -> Option<Value> {
+    let mut all = String::new();
+    loop {
+        let Tok::Str(tag) = input.next()? else {
+            return None;
+        };
+        let good = tag.len() == 4 && tag.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'"');
+        let Some(Value::Number(n)) = number(input).filter(|_| good) else {
+            return None;
+        };
+        all += &format!("\"{}\" {n}", &**tag);
+        if input.at_end() {
+            return Some(Value::Ident(all.into()));
+        }
+        let Tok::Comma = input.next()? else {
+            return None;
+        };
+        all += ", ";
+    }
+}
+
 impl Type {
     /// The keywords this type takes.
     pub fn words(&self) -> &'static [&'static str] {
@@ -401,7 +425,7 @@ impl Type {
             Type::LineWidth => &LINE_WIDTHS,
             Type::FontSize => &FONT_SIZES,
             Type::FontWeight => &FONT_WEIGHTS,
-            Type::LineHeight => &["normal"],
+            Type::LineHeight | Type::FontAxes => &["normal"],
             Type::FontStyle => &["normal", "italic", "oblique"],
             Type::Tracks
             | Type::Areas
@@ -550,6 +574,7 @@ impl Type {
                 Value::Number(n) if !(1.0..=1000.0).contains(&n) => None,
                 n => Some(n),
             },
+            Type::FontAxes => input.attempt(axes),
             Type::LineHeight => input
                 .attempt(|i| number(i).filter(|n| !matches!(n, Value::Number(v) if *v < 0.0)))
                 .or_else(|| length(input, true, true)),
@@ -2161,7 +2186,7 @@ fn families(input: &mut Input) -> Option<Value> {
                 match generic {
                     Some(g) if words.len() == 1 => Family::Generic(g as u8),
                     // Names that are keywords must be written in quotes.
-                    _ if words.iter().any(|w| is_reserved(w)) => return None,
+                    _ if is_reserved(first) => return None,
                     _ => Family::Named(words.join(" ").into()),
                 }
             }

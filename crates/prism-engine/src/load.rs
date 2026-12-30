@@ -10,8 +10,10 @@
 //! others take another round for each level.
 
 use crate::Engine;
+use prism_css::FontFace;
 use prism_dom::{Dom, NodeId, NodeKind};
 use prism_image::Picture;
+use prism_layout::{FontNews, Shaper};
 use prism_net::{Fetcher, Rank, Resource, Url, resolve, text};
 use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
@@ -56,7 +58,7 @@ impl Engine {
     /// follow.
     pub fn begin(&mut self, net: &Fetcher, page: &Resource) -> bool {
         let html = as_html(page);
-        self.start(&html, Some((net, page.url.clone())));
+        self.start(&html, Some((&net.for_page(page), page.url.clone())));
         self.pending.is_some() && !self.is_empty()
     }
 
@@ -93,7 +95,10 @@ impl Engine {
     pub fn fetch_pictures(&mut self, net: &Fetcher) -> Option<Coming> {
         let mut doc = self.doc.borrow_mut();
         let base = doc.base.clone()?;
+        let net = doc.web.as_ref().map_or(net, |web| &web.net).clone();
         doc.lay_out();
+        let fonts = doc.shaper.wanted_fonts().into_iter();
+        let mut first: Vec<Want> = fonts.map(|f| Want::font(f, &base)).collect();
         // Backgrounds are only missed where the page draws them, and have
         // no place of their own here.
         let mut wanted: Vec<(f32, String)> = (doc.pictures.take_missing().into_iter())
@@ -107,12 +112,13 @@ impl Engine {
         wanted.extend(loose.into_iter().map(|name| (f32::MAX, name)));
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut seen = HashSet::new();
-        let wanted: Vec<(String, Url)> = (wanted.into_iter())
+        let pictures = (wanted.into_iter())
             .filter(|(_, name)| !doc.pictures.knows(name) && seen.insert(name.clone()))
             .filter_map(|(_, name)| Some((resolve(&base, &name)?, name)))
-            .map(|(url, name)| (name, url))
-            .take(MAX_FILES)
-            .collect();
+            .map(|(url, name)| Want::Picture(name, url));
+        // Fonts change every line, so they come first.
+        first.extend(pictures.take(MAX_FILES));
+        let wanted = first;
         if wanted.is_empty() {
             return None;
         }
@@ -124,11 +130,12 @@ impl Engine {
         });
         for _ in 0..PICTURE_LANES.min(work.wanted.len()) {
             let (work, net, tx) = (work.clone(), net.clone(), tx.clone());
+            let shaper = doc.shaper.clone();
             // Without the thread the others do its part; without any of
             // them the channel closes, and the page keeps its gaps.
             let _ = std::thread::Builder::new()
                 .name("pictures".into())
-                .spawn(move || work.run(&net, &tx));
+                .spawn(move || work.run(&net, &*shaper, &tx));
         }
         Some(Coming {
             pictures,
@@ -143,6 +150,7 @@ impl Engine {
         let any = self.put_pictures(coming, wait);
         if let Some(script) = self.script.as_mut().filter(|_| any) {
             script.tell("pictures", 0.0);
+            script.tell("fonts", 0.0);
         }
         any
     }
@@ -152,9 +160,14 @@ impl Engine {
         let mut next = coming.pictures.recv_timeout(wait);
         loop {
             match next {
-                Ok((name, picture)) => {
+                Ok(came) => {
                     let mut doc = self.doc.borrow_mut();
-                    doc.pictures.put(&name, picture);
+                    match came {
+                        Came::Picture(name, picture) => doc.pictures.put(&name, picture),
+                        // From here on text has it, so the page is laid out
+                        // again before anybody measures it.
+                        Came::Font(face, font) => doc.shaper.font_came(&face, font),
+                    }
                     doc.page = None;
                     any = true;
                 }
@@ -202,7 +215,7 @@ impl Engine {
 
 /// Pictures on their way to a page. Letting go of it stops the fetching.
 pub struct Coming {
-    pictures: Receiver<(String, Ready)>,
+    pictures: Receiver<Came>,
     work: Arc<Work>,
     open: bool,
 }
@@ -220,25 +233,78 @@ impl Drop for Coming {
     }
 }
 
+/// Something that came for a page that shows.
+enum Came {
+    /// A picture, by the name the page has for it.
+    Picture(String, Ready),
+    /// A font, as the page's shaper read it, if it is one.
+    Font(Arc<FontFace>, Option<u32>),
+}
+
+/// Something to fetch for a page that shows.
+enum Want {
+    Picture(String, Url),
+    /// A font, and where it may be.
+    Font(Arc<FontFace>, Vec<Url>),
+}
+
+impl Want {
+    fn font(font: FontNews, base: &Url) -> Want {
+        let urls = font.urls.iter().filter_map(|u| part(base, u));
+        Want::Font(font.face, urls.collect())
+    }
+
+    fn get(&self, net: &Fetcher, shaper: &dyn Shaper) -> Came {
+        match self {
+            Want::Picture(name, url) => {
+                // One that did not come is remembered too, and not asked
+                // again.
+                let (got, part) = (net.get_for_page(url), url.fragment().unwrap_or(""));
+                let ready =
+                    got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime, part));
+                Came::Picture(name.clone(), ready)
+            }
+            Want::Font(face, urls) => {
+                let mut files = urls.iter().filter_map(|url| net.get_for_page(url));
+                let font = files.find_map(|f| shaper.read_font(&f.bytes));
+                Came::Font(face.clone(), font)
+            }
+        }
+    }
+}
+
+/// Whether the page itself asks that others do not hear who asks for its
+/// parts.
+pub(crate) fn is_quiet(dom: &Dom) -> bool {
+    let all = prism_css::select(dom, "meta[name=referrer i]");
+    let mut policies = all.iter().filter_map(|&n| dom.attr(n, "content"));
+    policies.any(prism_net::is_quiet)
+}
+
+/// Where a file of a page is; a `data:` address holds it itself.
+fn part(base: &Url, link: &str) -> Option<Url> {
+    let own = Url::parse(link.trim())
+        .ok()
+        .filter(|u| u.scheme() == "data");
+    own.or_else(|| resolve(base, link))
+}
+
 /// The pictures to fetch, shared by the threads that do.
 struct Work {
-    wanted: Vec<(String, Url)>,
+    wanted: Vec<Want>,
     /// The first one nobody has taken.
     left: AtomicUsize,
     stopped: AtomicBool,
 }
 
 impl Work {
-    fn run(&self, net: &Fetcher, tx: &Sender<(String, Ready)>) {
+    fn run(&self, net: &Fetcher, shaper: &dyn Shaper, tx: &Sender<Came>) {
         while !self.stopped.load(Ordering::Relaxed) {
             let i = self.left.fetch_add(1, Ordering::Relaxed);
-            let Some((name, url)) = self.wanted.get(i) else {
+            let Some(want) = self.wanted.get(i) else {
                 return;
             };
-            // One that did not come is remembered too, and not asked again.
-            let got = net.get_for_page(url);
-            let ready = got.map_or_else(Ready::broken, |got| ready(&got.bytes, &got.mime));
-            if tx.send((name.clone(), ready)).is_err() {
+            if tx.send(want.get(net, shaper)).is_err() {
                 return;
             }
         }
@@ -318,14 +384,14 @@ impl Files {
             match dom.name(n) {
                 "link" if is_sheet(dom, n) => {
                     let href = dom.attr(n, "href").unwrap_or("");
-                    if let Some(url) = resolve(&base, href).filter(|_| !href.trim().is_empty()) {
+                    if let Some(url) = part(&base, href).filter(|_| !href.trim().is_empty()) {
                         sheets.push((n, url));
                     }
                 }
                 "style" if dom.text_content(n).contains("@import") => inline.push(n),
                 "script" if dom.scripting() && is_classic(dom, n) => {
                     let src = dom.attr(n, "src");
-                    if let Some(url) = src.and_then(|src| resolve(&base, src)) {
+                    if let Some(url) = src.and_then(|src| part(&base, src)) {
                         scripts.push((src.unwrap_or("").to_owned(), url));
                     }
                     #[cfg(feature = "js")]
@@ -640,10 +706,10 @@ fn as_html(file: &Resource) -> String {
 }
 
 /// A picture file, read for the page.
-pub(crate) fn ready(bytes: &[u8], mime: &str) -> Ready {
+pub(crate) fn ready(bytes: &[u8], mime: &str, part: &str) -> Ready {
     match decode(bytes) {
         Some(picture) => Ready::picture(picture),
-        None => Ready::file(bytes, mime),
+        None => Ready::file(bytes, mime, part),
     }
 }
 

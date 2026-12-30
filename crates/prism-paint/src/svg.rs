@@ -13,7 +13,7 @@
 //! use the text color), `<use>`, `<text>`, clipping, masks and filters.
 
 use crate::color::{Rgba, rgba};
-use prism_css::{Color, Value};
+use prism_css::{Color, Styler, Value, kw};
 use prism_dom::{Dom, NodeId, NodeKind};
 
 /// A point, x then y.
@@ -43,6 +43,8 @@ pub struct Outline {
     pub stroke: f32,
     /// Round ends and corners on a stroke (`stroke-linecap="round"`).
     pub round: bool,
+    /// Its corners are round.
+    pub bent: bool,
     pub color: Rgba,
 }
 
@@ -68,19 +70,23 @@ fn apply(m: &Matrix, [x, y]: Point) -> Point {
 /// What a shape takes from the elements around it.
 #[derive(Clone, Copy)]
 struct Paint {
+    /// What `currentColor` is.
+    current: Color,
     fill: Option<Rgba>,
     stroke: Option<Rgba>,
     width: f32,
     even_odd: bool,
     round: bool,
+    bent: bool,
     opacity: f32,
 }
 
 /// The outlines of the `<svg>` element `svg`, drawn into `content` (its
 /// content box on the page). `color` is its CSS `color`, for
-/// `currentColor`, and `fill` its CSS `fill`.
+/// `currentColor`, and `fill` its CSS `fill`. `styler` is asked how the
+/// page's sheets paint the shapes in it.
 pub fn outlines(
-    dom: &Dom,
+    (dom, styler): (&Dom, Option<&Styler>),
     svg: NodeId,
     content: [f32; 4],
     color: &Value,
@@ -91,33 +97,22 @@ pub fn outlines(
         Value::Color(c) => *c,
         _ => Color::BLACK,
     };
-    let view = attr(dom, svg, "viewBox")
-        .map(numbers)
-        .filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0);
-    // The viewBox fits inside the box, centered, keeping its shape.
-    let place = match &view {
-        Some(v) => {
-            let s = (w / v[2]).min(h / v[3]);
-            let dx = x + (w - v[2] * s) / 2.0 - v[0] * s;
-            let dy = y + (h - v[3] * s) / 2.0 - v[1] * s;
-            [s, 0.0, 0.0, s, dx, dy]
-        }
-        None => [1.0, 0.0, 0.0, 1.0, x, y],
-    };
+    let (place, view) = fit(dom, svg, [x, y, w, h]);
     let start = Paint {
         fill: matches!(fill, Value::Color(_)).then(|| rgba(fill)),
         stroke: None,
+        current,
         width: 1.0,
         even_odd: false,
         round: false,
+        bent: false,
         opacity: 1.0,
     };
     let mut out = Vec::new();
     let mut walk = Walk {
         dom,
-        current,
-        // Percentages in shapes are of the viewBox, or of the box itself.
-        view: view.map_or([w, h], |v| [v[2], v[3]]),
+        styler,
+        view,
         out: &mut out,
     };
     let paint = walk.paint(svg, start);
@@ -125,9 +120,29 @@ pub fn outlines(
     out
 }
 
+/// Where the inside of the `<svg>` or `<symbol>` `node` goes when it is
+/// drawn into the box `[x, y, w, h]`, and the size its percentages are of.
+fn fit(dom: &Dom, node: NodeId, [x, y, w, h]: [f32; 4]) -> (Matrix, [f32; 2]) {
+    let view = attr(dom, node, "viewBox")
+        .map(numbers)
+        .filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0);
+    // The viewBox fits inside the box, centered, keeping its shape.
+    match view {
+        Some(v) => {
+            let s = (w / v[2]).min(h / v[3]);
+            let dx = x + (w - v[2] * s) / 2.0 - v[0] * s;
+            let dy = y + (h - v[3] * s) / 2.0 - v[1] * s;
+            ([s, 0.0, 0.0, s, dx, dy], [v[2], v[3]])
+        }
+        None => ([1.0, 0.0, 0.0, 1.0, x, y], [w, h]),
+    }
+}
+
 struct Walk<'a> {
     dom: &'a Dom,
-    current: Color,
+    styler: Option<&'a Styler>,
+    /// The size that percentages in shapes are of: the viewBox's, or that
+    /// of the box itself.
     view: [f32; 2],
     out: &'a mut Vec<Outline>,
 }
@@ -139,37 +154,110 @@ impl Walk<'_> {
         }
         let dom = self.dom;
         for c in dom.children(node) {
-            if dom.kind(c) != NodeKind::Element {
-                continue;
-            }
-            let name = dom.name(c).to_ascii_lowercase();
-            let m = match attr(dom, c, "transform") {
-                Some(t) => times(m, &transform(t)),
-                None => *m,
-            };
-            let paint = self.paint(c, paint);
-            match name.as_str() {
-                "g" | "a" | "switch" => self.children(c, &m, paint, depth + 1),
-                "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line" => {
-                    let segs = shape(dom, c, &name, self.view);
-                    if !segs.is_empty() {
-                        self.add(&segs, &m, paint);
-                    }
-                }
-                _ => {}
+            if dom.kind(c) == NodeKind::Element {
+                self.one(c, m, paint, depth);
             }
         }
+    }
+
+    fn one(&mut self, c: NodeId, m: &Matrix, paint: Paint, depth: u32) {
+        let dom = self.dom;
+        let name = dom.name(c).to_ascii_lowercase();
+        let m = match attr(dom, c, "transform") {
+            Some(t) => times(m, &transform(t)),
+            None => *m,
+        };
+        if !self.shows(c) {
+            return;
+        }
+        let paint = self.paint(c, paint);
+        match name.as_str() {
+            "g" | "a" | "switch" => self.children(c, &m, paint, depth + 1),
+            "svg" => {
+                let place = self.place(c);
+                self.inside(c, &m, place, paint, depth);
+            }
+            // What it names is drawn here, as if it stood here.
+            "use" => {
+                let link = dom.attr(c, "href").or_else(|| dom.attr(c, "xlink:href"));
+                let id = link.and_then(|l| l.trim().strip_prefix('#'));
+                let of = id.and_then(|id| dom.element_by_id(id));
+                let Some(of) = of.filter(|_| depth < 8) else {
+                    return;
+                };
+                let place = self.place(c);
+                let kind = dom.name(of).to_ascii_lowercase();
+                if matches!(&*kind, "symbol" | "svg") {
+                    let paint = self.paint(of, paint);
+                    self.inside(of, &m, place, paint, depth);
+                } else {
+                    let m = times(&m, &[1.0, 0.0, 0.0, 1.0, place[0], place[1]]);
+                    self.one(of, &m, paint, depth + 1);
+                }
+            }
+            "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line" => {
+                let segs = shape(dom, c, &name, self.view);
+                if !segs.is_empty() {
+                    self.add(&segs, &m, paint);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The box an element says it takes of the one it is in; all of that if
+    /// it does not say.
+    fn place(&self, node: NodeId) -> [f32; 4] {
+        let get = |name, whole: f32, none: f32| {
+            let said = attr(self.dom, node, name).unwrap_or("").trim();
+            match numbers(said).first() {
+                Some(n) if said.ends_with('%') => n / 100.0 * whole,
+                Some(&n) => n,
+                None => none,
+            }
+        };
+        let [w, h] = self.view;
+        let (x, y) = (get("x", w, 0.0), get("y", h, 0.0));
+        [x, y, get("width", w, w), get("height", h, h)]
+    }
+
+    /// Draws what is in the `<svg>` or `<symbol>` `node` into `place`.
+    fn inside(&mut self, node: NodeId, m: &Matrix, place: [f32; 4], paint: Paint, depth: u32) {
+        let (fits, view) = fit(self.dom, node, place);
+        let was = std::mem::replace(&mut self.view, view);
+        self.children(node, &times(m, &fits), paint, depth + 1);
+        self.view = was;
+    }
+
+    /// Whether an element shows, as the sheets say.
+    fn shows(&self, node: NodeId) -> bool {
+        let css = self.styler.and_then(|s| s.style_of(self.dom, node));
+        css.is_none_or(|css| *css.display() != Value::Keyword(kw::display::NONE))
     }
 
     /// `paint` with what `node` sets itself, in attributes or `style`.
     fn paint(&self, node: NodeId, mut p: Paint) -> Paint {
         let dom = self.dom;
-        let get = |name: &str| prop(dom, node, name);
+        let sheets = self.styler.map_or(Vec::new(), |s| s.painted(dom, node));
+        let get = |name: &str| {
+            let said = sheets.iter().rfind(|(n, _)| n.eq_ignore_ascii_case(name));
+            let v = own(dom, node, name)
+                .or_else(|| said.map(|(_, v)| v.clone()))
+                .or_else(|| attr(dom, node, name).map(|v| v.trim().to_owned()))?;
+            match self.styler {
+                Some(styler) if v.contains("var(") => styler.fill_in(dom, node, &v),
+                _ => Some(v).filter(|v| v != "inherit"),
+            }
+        };
+        if let Some(c) = get("color").and_then(|v| Color::read(&v, p.current)) {
+            p.current = c;
+        }
         if let Some(v) = get("fill") {
-            p.fill = self.color(&v).or(if v == "none" { None } else { p.fill });
+            let color = self.color(&v, p.current);
+            p.fill = color.or(if v == "none" { None } else { p.fill });
         }
         if let Some(v) = get("stroke") {
-            p.stroke = self.color(&v);
+            p.stroke = self.color(&v, p.current);
         }
         if let Some(n) = get("stroke-width").and_then(|v| numbers(&v).first().copied()) {
             p.width = n.max(0.0);
@@ -180,7 +268,21 @@ impl Walk<'_> {
         if let Some(v) = get("stroke-linecap") {
             p.round = v == "round";
         }
-        for name in ["opacity", "fill-opacity"] {
+        if let Some(v) = get("stroke-linejoin") {
+            p.bent = v == "round";
+        }
+        let css = self.styler.and_then(|s| s.style_of(dom, node));
+        let sheer = css.map_or(1.0, |css| match css.opacity() {
+            Value::Number(n) => *n,
+            _ => 1.0,
+        });
+        // The attribute is the weaker of the two.
+        let names = match sheer {
+            1.0 => &["opacity", "fill-opacity"][..],
+            _ => &["fill-opacity"],
+        };
+        p.opacity *= sheer;
+        for name in names {
             if let Some(n) = get(name).and_then(|v| numbers(&v).first().copied()) {
                 p.opacity *= n.clamp(0.0, 1.0);
             }
@@ -194,14 +296,54 @@ impl Walk<'_> {
         p
     }
 
-    fn color(&self, text: &str) -> Option<Rgba> {
+    fn color(&self, text: &str, current: Color) -> Option<Rgba> {
         match text {
             "none" | "transparent" => None,
-            // Gradients and patterns are not drawn yet: the text color
-            // is closer than nothing.
-            t if t.starts_with("url(") => Some(rgba(&Value::Color(self.current))),
-            t => Color::read(t, self.current).map(|c| rgba(&Value::Color(c))),
+            t if t.starts_with("url(") => {
+                let id = t[4..]
+                    .split(')')
+                    .next()?
+                    .trim_matches(['"', '\'', ' ', '#']);
+                let of = self.dom.element_by_id(id);
+                // Without it, the text color is closer than nothing.
+                let mixed = of.and_then(|n| self.mixed(n, current, 0));
+                mixed.or_else(|| Some(rgba(&Value::Color(current))))
+            }
+            t => Color::read(t, current).map(|c| rgba(&Value::Color(c))),
         }
+    }
+
+    /// The colors of a gradient mixed to one: gradients in pictures are not
+    /// drawn as such yet.
+    fn mixed(&self, gradient: NodeId, current: Color, depth: u32) -> Option<Rgba> {
+        let dom = self.dom;
+        let stops = dom.children(gradient).filter(|&n| {
+            dom.kind(n) == NodeKind::Element && dom.name(n).eq_ignore_ascii_case("stop")
+        });
+        let color = |n| {
+            let sheets = self.styler.map_or(Vec::new(), |s| s.painted(dom, n));
+            let said = |name: &str| {
+                let v = sheets.iter().rfind(|(n, _)| n == name).map(|s| s.1.clone());
+                v.or_else(|| prop(dom, n, name))
+            };
+            let c = said("stop-color").unwrap_or("black".into());
+            let mut c = rgba(&Value::Color(Color::read(&c, current)?)).map(f32::from);
+            if let Some(o) = said("stop-opacity").and_then(|v| v.parse::<f32>().ok()) {
+                c[3] *= o.clamp(0.0, 1.0);
+            }
+            Some(c)
+        };
+        let colors: Vec<[f32; 4]> = stops.filter_map(color).collect();
+        if colors.is_empty() {
+            // One gradient may take its stops from another.
+            let link = dom.attr(gradient, "href");
+            let link = link.or_else(|| dom.attr(gradient, "xlink:href"))?;
+            let of = dom.element_by_id(link.trim().strip_prefix('#')?)?;
+            return (depth < 4).then(|| self.mixed(of, current, depth + 1))?;
+        }
+        let n = colors.len() as f32;
+        let mix = |i| (colors.iter().map(|c| c[i]).sum::<f32>() / n).round() as u8;
+        Some([0, 1, 2, 3].map(mix))
     }
 
     fn add(&mut self, segs: &[Seg], m: &Matrix, p: Paint) {
@@ -231,6 +373,7 @@ impl Walk<'_> {
                 even_odd: p.even_odd,
                 stroke: 0.0,
                 round: false,
+                bent: false,
                 color: fill,
             });
         }
@@ -240,6 +383,7 @@ impl Walk<'_> {
                 even_odd: false,
                 stroke: p.width * scale,
                 round: p.round,
+                bent: p.bent,
                 color: stroke,
             });
         }
@@ -255,14 +399,18 @@ pub(crate) fn attr<'a>(dom: &'a Dom, node: NodeId, name: &str) -> Option<&'a str
 
 /// A presentation property, from `style="..."` first, then the attribute.
 fn prop(dom: &Dom, node: NodeId, name: &str) -> Option<String> {
-    let from_style = dom.attr(node, "style").and_then(|style| {
+    own(dom, node, name).or_else(|| attr(dom, node, name).map(|v| v.trim().to_owned()))
+}
+
+/// What `style="..."` says of a property.
+fn own(dom: &Dom, node: NodeId, name: &str) -> Option<String> {
+    dom.attr(node, "style").and_then(|style| {
         style.split(';').rev().find_map(|decl| {
             let (k, v) = decl.split_once(':')?;
             (k.trim().eq_ignore_ascii_case(name))
                 .then(|| v.trim().trim_end_matches("!important").trim().to_owned())
         })
-    });
-    from_style.or_else(|| attr(dom, node, name).map(|v| v.trim().to_owned()))
+    })
 }
 
 /// The numbers in a list like `0 0 24 24` or `10,20`.

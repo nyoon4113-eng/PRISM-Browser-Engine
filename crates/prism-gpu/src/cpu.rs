@@ -210,7 +210,7 @@ impl draw::Canvas for Canvas {
 
     fn glyphs(
         &mut self,
-        font: &FontData,
+        font: &(FontData, Vec<i16>),
         size: f32,
         to: Affine,
         color: Color,
@@ -222,7 +222,8 @@ impl draw::Canvas for Canvas {
         // A font that does not read draws nothing.
         let _ = self
             .ctx
-            .glyph_run(&mut self.kept, font)
+            .glyph_run(&mut self.kept, &font.0)
+            .normalized_coords(&font.1)
             .font_size(size)
             .hint(false)
             .fill_glyphs(glyphs.map(|g| vello_cpu::Glyph {

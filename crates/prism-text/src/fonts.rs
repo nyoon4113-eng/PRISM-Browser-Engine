@@ -15,6 +15,7 @@ use prism_css::Family;
 use prism_layout::{Font, Metrics};
 use rustybuzz::{Direction, Feature, Script, ShapePlan, ttf_parser};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -29,6 +30,10 @@ pub(crate) struct Face {
     /// The face's number in the file.
     pub index: u32,
     pub hb: rustybuzz::Face<'static>,
+    /// Which cut of a variable font it is, as fonts count it.
+    pub coords: Box<[i16]>,
+    /// The letters it is used for, from and to; empty for all it has.
+    letters: Box<[(u32, u32)]>,
     /// Its metrics at a size of one pixel.
     pub metrics: Metrics,
     /// Pixels per font unit at a size of one pixel.
@@ -49,7 +54,37 @@ pub(crate) struct Face {
 
 impl Face {
     fn new(data: &'static [u8], index: u32) -> Option<Face> {
-        let hb = rustybuzz::Face::from_slice(data, index)?;
+        Face::cut(data, index, None, "", &[])
+    }
+
+    /// The face at `weight` and `axes`, if it comes in all of them, for
+    /// `letters`.
+    fn cut(
+        data: &'static [u8],
+        index: u32,
+        weight: Option<f32>,
+        axes: &str,
+        letters: &[(u32, u32)],
+    ) -> Option<Face> {
+        let mut hb = rustybuzz::Face::from_slice(data, index)?;
+        if let Some(value) = weight.filter(|_| hb.is_variable()) {
+            let at = |tag: &[u8; 4], value: f32| rustybuzz::Variation {
+                tag: ttf_parser::Tag::from_bytes(tag),
+                value,
+            };
+            // The width is the usual one, whatever the font starts at.
+            let mut all = vec![at(b"wght", value), at(b"wdth", 100.0)];
+            for one in axes.split(", ") {
+                let (tag, value) = one.rsplit_once(' ').unwrap_or_default();
+                let tag = tag.trim_matches('"').as_bytes().try_into();
+                if let (Ok(tag), Ok(value)) = (tag, value.parse()) {
+                    all.push(at(tag, value));
+                }
+            }
+            hb.set_variations(&all);
+        }
+        let for_it = |ch: u32| letters.is_empty() || letters.iter().any(|l| l.0 <= ch && ch <= l.1);
+        let coords = hb.variation_coordinates().iter().map(|c| c.get()).collect();
         let t: &ttf_parser::Face = &hb;
         let scale = 1.0 / f32::from(t.units_per_em().max(1));
         let metrics = Metrics {
@@ -72,12 +107,14 @@ impl Face {
             (u32::from(g.0), f32::from(advance) * scale)
         });
         let ascii = (0..128u8)
-            .filter(|&b| t.glyph_index(char::from(b)).is_some())
+            .filter(|&b| for_it(b.into()) && t.glyph_index(char::from(b)).is_some())
             .fold(0, |bits, b| bits | 1u128 << b);
         Some(Face {
             data,
             index,
             hb,
+            coords,
+            letters: letters.into(),
             metrics,
             scale,
             space,
@@ -137,6 +174,10 @@ impl Face {
         if ch.is_ascii() {
             return self.ascii >> (ch as u32) & 1 == 1;
         }
+        let c = ch as u32;
+        if !self.letters.is_empty() && !self.letters.iter().any(|&(a, b)| (a..=b).contains(&c)) {
+            return false;
+        }
         let t: &ttf_parser::Face = &self.hb;
         t.glyph_index(ch).is_some()
     }
@@ -146,7 +187,30 @@ impl Face {
 /// in order, each the best match for its weight and slant.
 type Key = (Arc<[Family]>, u16, bool);
 
-/// The fonts on this computer.
+/// Keys from here on are for the fonts pages brought along.
+const WEB: u32 = 1 << 31;
+/// The mark of a font on this computer among the files pages brought along.
+const LOCAL: u32 = 1 << 30;
+/// The bytes of fonts from pages that are kept at most. Drawn pages hold on
+/// to them, so they stay as long as PRISM runs, each once.
+const MOST_WEB: usize = 192 << 20;
+
+/// The fonts pages brought along.
+/// A file, a weight, a place on its other axes, and letters.
+type Cut = (u32, u16, Box<str>, Box<[(u32, u32)]>);
+
+#[derive(Default)]
+struct Web {
+    /// Their files, and what each has in it by a hash.
+    files: Vec<&'static [u8]>,
+    known: HashMap<u64, Vec<u32>>,
+    bytes: usize,
+    /// The cuts of them that are used.
+    faces: Vec<&'static Face>,
+    cuts: HashMap<Cut, Option<u32>>,
+}
+
+/// The fonts on this computer, and those that pages brought along.
 pub struct FontDb {
     infos: Vec<Info>,
     /// Faces by lowercased family name.
@@ -155,6 +219,7 @@ pub struct FontDb {
     /// Font files read so far, by path; faces of one `.ttc` file share it.
     files: Mutex<HashMap<PathBuf, Option<&'static [u8]>>>,
     picked: RwLock<Map<Key, Arc<[u32]>>>,
+    web: RwLock<Web>,
     /// The family each letter no page font had fell back to.
     fallbacks: RwLock<HashMap<char, Option<String>>>,
 }
@@ -193,6 +258,7 @@ impl FontDb {
             families,
             files: Mutex::default(),
             picked: RwLock::default(),
+            web: RwLock::default(),
             fallbacks: RwLock::default(),
         }
     }
@@ -218,7 +284,73 @@ impl FontDb {
         self.face(key).map(|f| (f.data, f.index))
     }
 
+    /// Which cut of its variable font face `key` is, for drawing.
+    pub fn coords(&self, key: u32) -> &[i16] {
+        self.face(key).map_or(&[], |f| &f.coords)
+    }
+
+    /// Keeps the file of a font a page brought along, if it is one.
+    pub(crate) fn keep(&self, file: Vec<u8>) -> Option<u32> {
+        let hash = BuildHasherDefault::<prism_core::Fx>::default().hash_one(&file);
+        let mut web = self.web.write().unwrap_or_else(PoisonError::into_inner);
+        let same = web.known.get(&hash).into_iter().flatten();
+        if let Some(&old) = same.into_iter().find(|&&i| web.files[i as usize] == file) {
+            return Some(old);
+        }
+        if web.bytes + file.len() > MOST_WEB {
+            return None;
+        }
+        let read = || ttf_parser::Face::parse(&file, 0).is_ok();
+        std::panic::catch_unwind(read).ok().filter(|&ok| ok)?;
+        web.bytes += file.len();
+        let id = web.files.len() as u32;
+        web.files.push(file.leak());
+        web.known.entry(hash).or_default().push(id);
+        Some(id)
+    }
+
+    /// The key of font `file` at `weight`, for `letters`.
+    pub(crate) fn cut(
+        &self,
+        file: u32,
+        weight: f32,
+        axes: &str,
+        letters: &[(u32, u32)],
+    ) -> Option<u32> {
+        // A font on this computer that a page gave a name.
+        if file & LOCAL != 0 {
+            return Some(file & !LOCAL);
+        }
+        let key = (file, weight as u16, axes.into(), letters.into());
+        if let Some(&known) = self.web().cuts.get(&key) {
+            return known;
+        }
+        let data = self.web().files[file as usize];
+        let read = || Face::cut(data, 0, Some(weight), axes, letters);
+        let face = std::panic::catch_unwind(read).ok().flatten();
+        let mut web = self.web.write().unwrap_or_else(PoisonError::into_inner);
+        let made = face.map(|face| {
+            web.faces.push(Box::leak(Box::new(face)));
+            WEB + web.faces.len() as u32 - 1
+        });
+        web.cuts.insert(key, made);
+        made
+    }
+
+    /// The font of this name on this computer, as [`FontDb::cut`] takes it.
+    pub(crate) fn local(&self, name: &str, weight: u16, italic: bool) -> Option<u32> {
+        let family = Family::Named(name.into());
+        self.face_of(&family, weight, italic).map(|f| f | LOCAL)
+    }
+
+    fn web(&self) -> std::sync::RwLockReadGuard<'_, Web> {
+        self.web.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn face(&self, key: u32) -> Option<&Face> {
+        if key & WEB != 0 {
+            return self.web().faces.get((key & !WEB) as usize).copied();
+        }
         let info = self.infos.get(key as usize)?;
         self.faces[key as usize]
             .get_or_init(|| Face::new(self.file(info)?, info.index))
@@ -269,23 +401,7 @@ impl FontDb {
         }
         let mut faces = Vec::new();
         for family in font.families.iter() {
-            let names: Vec<&str> = match family {
-                Family::Generic(g) => system::GENERIC
-                    .get(usize::from(*g))
-                    .map_or(&[][..], |n| *n)
-                    .to_vec(),
-                Family::Named(name) => {
-                    let alias = system::ALIASES
-                        .iter()
-                        .find(|a| a.0.eq_ignore_ascii_case(name))
-                        .map(|a| a.1);
-                    std::iter::once(&**name).chain(alias).collect()
-                }
-            };
-            let face = names
-                .iter()
-                .find_map(|name| self.best(&name.to_lowercase(), key.1, key.2));
-            if let Some(face) = face
+            if let Some(face) = self.face_of(family, key.1, key.2)
                 && !faces.contains(&face)
             {
                 faces.push(face);
@@ -306,6 +422,27 @@ impl FontDb {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, faces.clone());
         faces
+    }
+
+    /// The face of one family of a list, under its own name or the one it
+    /// goes by here.
+    pub(crate) fn face_of(&self, family: &Family, weight: u16, italic: bool) -> Option<u32> {
+        let names: Vec<&str> = match family {
+            Family::Generic(g) => system::GENERIC
+                .get(usize::from(*g))
+                .map_or(&[][..], |n| *n)
+                .to_vec(),
+            Family::Named(name) => {
+                let alias = system::ALIASES
+                    .iter()
+                    .find(|a| a.0.eq_ignore_ascii_case(name))
+                    .map(|a| a.1);
+                std::iter::once(&**name).chain(alias).collect()
+            }
+        };
+        names
+            .iter()
+            .find_map(|name| self.best(&name.to_lowercase(), weight, italic))
     }
 
     /// The face of `family` that best matches `weight` and `italic`, as

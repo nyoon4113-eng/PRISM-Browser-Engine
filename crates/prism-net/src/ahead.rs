@@ -63,16 +63,16 @@ impl Drop for Coming {
 }
 
 /// Reads a page while it comes, for the files it names.
-pub(crate) struct Ahead<'a> {
-    net: &'a Fetcher,
+pub(crate) struct Ahead {
+    net: Fetcher,
     base: Url,
     /// How far it was read.
     at: usize,
     asked: usize,
 }
 
-impl Ahead<'_> {
-    pub fn new(net: &Fetcher, base: Url) -> Ahead<'_> {
+impl Ahead {
+    pub fn new(net: Fetcher, base: Url) -> Ahead {
         Ahead {
             net,
             base,
@@ -91,6 +91,13 @@ impl Ahead<'_> {
                 "base" => {
                     if let Some(to) = attr("href").and_then(|h| resolve(&self.base, &h)) {
                         self.base = to;
+                    }
+                    None
+                }
+                "meta" => {
+                    let policy = lower("name") == "referrer" && crate::is_quiet(&lower("content"));
+                    if policy {
+                        self.net = self.net.unnamed();
                     }
                     None
                 }
@@ -184,7 +191,7 @@ fn next_tag(page: &[u8], mut at: usize) -> Option<(&str, usize)> {
 fn name_of(tag: &str) -> &str {
     let name = tag.split(|c: char| c.is_ascii_whitespace() || c == '/');
     let name = name.into_iter().next().unwrap_or("");
-    ["base", "link", "script", "style"]
+    ["base", "link", "meta", "script", "style"]
         .into_iter()
         .find(|n| n.eq_ignore_ascii_case(name))
         .unwrap_or("")
