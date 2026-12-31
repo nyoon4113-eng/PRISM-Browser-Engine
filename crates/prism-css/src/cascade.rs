@@ -46,6 +46,16 @@ struct Entry {
     key: u64,
     /// The `@container` condition the rule is under, if any.
     container: Option<Arc<Query>>,
+    /// Its [`crate::sheet::Rule::layer`].
+    layer: u32,
+    /// Its sheet left the page.
+    gone: bool,
+}
+
+/// A sheet of the page, and where its rules are among all of them.
+struct Placed {
+    sheet: Sheet,
+    entries: std::ops::Range<usize>,
 }
 
 /// What the rules make of one name on the page (see [`Cascade::name`]).
@@ -79,6 +89,9 @@ struct Buckets {
 #[derive(Default)]
 pub(crate) struct Cascade {
     entries: Vec<Entry>,
+    /// The sheets the rules are from, weakest first; the first is the
+    /// user-agent sheet.
+    sheets: Vec<Placed>,
     /// The rules, by the most telling part of their last compound. Rules
     /// for `::before` and `::after` boxes are in with the rest, so one
     /// look finds both kinds.
@@ -114,50 +127,87 @@ pub(crate) struct Cascade {
 }
 
 impl Cascade {
-    /// Sorts the rules of `ua` (the user-agent sheet) and `author` sheets.
-    pub fn new(ua: Sheet, author: Vec<Sheet>) -> Cascade {
-        let mut c = Cascade::default();
-        // Attributes that give presentational hints change the style as
-        // much as attributes that rules test.
-        for name in crate::hints::NAMES {
-            c.tested_names.insert(bloom::hash(bloom::ATTR, name));
+    /// Goes over to these sheets. Those it has already stay as they are, so
+    /// a page that adds one more to its many pays for that one only.
+    pub fn change(&mut self, ua: Sheet, author: Vec<Sheet>) {
+        let left: usize = self.entries.iter().filter(|e| e.gone).count();
+        if self.sheets.is_empty() || left * 2 > self.entries.len() {
+            *self = Cascade::default();
+            // Attributes that give presentational hints change the style as
+            // much as attributes that rules test.
+            for name in crate::hints::NAMES {
+                self.tested_names.insert(bloom::hash(bloom::ATTR, name));
+            }
         }
-        let sheets = std::iter::once((ua, false)).chain(author.into_iter().map(|s| (s, true)));
-        let sheets: Vec<_> = sheets.collect();
-        let ranks = layer_ranks(sheets.iter().map(|(s, _)| &s.layers[..]));
+        let mut old: Vec<Option<Placed>> = std::mem::take(&mut self.sheets)
+            .into_iter()
+            .map(Some)
+            .collect();
+        for (i, sheet) in std::iter::once(ua).chain(author).enumerate() {
+            // The user-agent sheet stays the first.
+            let mut among = old.iter_mut().skip(usize::from(i > 0));
+            let same = among.find(|o| {
+                o.as_ref()
+                    .is_some_and(|o| Arc::ptr_eq(&o.sheet.rules, &sheet.rules))
+            });
+            let entries = match same.and_then(Option::take) {
+                Some(had) => had.entries,
+                None => self.add_sheet(&sheet, i > 0),
+            };
+            self.sheets.push(Placed { sheet, entries });
+        }
+        for gone in old.into_iter().flatten() {
+            for e in &mut self.entries[gone.entries] {
+                e.gone = true;
+            }
+        }
+        self.put_in_order();
+    }
+
+    fn add_sheet(&mut self, sheet: &Sheet, author: bool) -> std::ops::Range<usize> {
+        let from = self.entries.len();
+        for rule in sheet.rules.iter() {
+            for selector in rule.selectors.iter().filter(|s| !s.never) {
+                self.add(selector.clone(), rule.decls.clone(), author);
+                let e = self.entries.last_mut().expect("just added");
+                e.container.clone_from(&rule.container);
+                e.layer = rule.layer;
+            }
+        }
+        from..self.entries.len()
+    }
+
+    /// Works out what depends on all the sheets and their order.
+    fn put_in_order(&mut self) {
+        self.keyframes.clear();
+        self.faces.clear();
+        self.registered = Default::default();
+        self.has_container = false;
+        let ranks = layer_ranks(self.sheets.iter().map(|s| &s.sheet.layers[..]));
         let mut order = 0u64;
-        for ((sheet, author), ranks) in sheets.into_iter().zip(ranks) {
-            for rule in sheet.keyframes {
-                c.keyframes.insert(rule.name.clone(), rule);
+        for (placed, ranks) in self.sheets.iter().zip(ranks) {
+            let sheet = &placed.sheet;
+            for rule in &sheet.keyframes {
+                self.keyframes.insert(rule.name.clone(), rule.clone());
             }
-            c.faces.extend(sheet.faces);
-            c.has_container |= sheet.container_units;
-            for (name, initial, inherits) in sheet.properties {
-                c.registered.insert(name, initial, inherits);
+            self.faces.extend(sheet.faces.iter().cloned());
+            self.has_container |= sheet.container_units;
+            for (name, initial, inherits) in sheet.properties.iter().cloned() {
+                self.registered.insert(name, initial, inherits);
             }
-            for rule in sheet.rules.iter() {
-                let rank = match rule.layer {
+            for e in &mut self.entries[placed.entries.clone()] {
+                order += 1;
+                let rank = match e.layer {
                     UNLAYERED => TOP,
                     l => ranks[l as usize],
                 };
-                for selector in &rule.selectors {
-                    order += 1;
-                    if !selector.never {
-                        let key =
-                            u64::from(rank) << 56 | u64::from(selector.packed()) << 32 | order;
-                        c.add(selector.clone(), rule.decls.clone(), author, key);
-                        if let Some(q) = &rule.container {
-                            c.has_container = true;
-                            c.entries.last_mut().expect("just added").container = Some(q.clone());
-                        }
-                    }
-                }
+                e.key = u64::from(rank) << 56 | u64::from(e.selector.packed()) << 32 | order;
+                self.has_container |= e.container.is_some();
             }
         }
-        c
     }
 
-    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool, key: u64) {
+    fn add(&mut self, selector: Arc<Selector>, decls: Arc<Decls>, author: bool) {
         let n = self.entries.len() as u32;
         let subject = &selector.compounds[0];
         self.has_pseudo |= selector.pseudo != ELEMENT;
@@ -201,8 +251,10 @@ impl Cascade {
             author,
             one_name,
             structural,
-            key,
+            key: 0,
             container: None,
+            layer: UNLAYERED,
+            gone: false,
         });
     }
 
@@ -210,7 +262,9 @@ impl Cascade {
     /// names and values as they are written, later ones win.
     pub fn painted(&self, el: NodeId, dom: &Dom) -> Vec<(&str, &str)> {
         let rules = self.painted.iter().map(|&n| &self.entries[n as usize]);
-        let mut found: Vec<&Entry> = rules.filter(|e| e.selector.matches(el, dom)).collect();
+        let mut found: Vec<&Entry> = rules
+            .filter(|e| !e.gone && e.selector.matches(el, dom))
+            .collect();
         found.sort_by_key(|e| e.key);
         found.iter().flat_map(|e| e.decls.written()).collect()
     }
@@ -218,7 +272,7 @@ impl Cascade {
     /// Whether some rule looks at the state of an element like `el`.
     pub fn asks_state(&self, el: NodeId, dom: &Dom) -> bool {
         let mut rules = self.states.iter().map(|&n| &self.entries[n as usize]);
-        rules.any(|e| e.selector.asks_state(el, dom))
+        rules.any(|e| !e.gone && e.selector.asks_state(el, dom))
     }
 
     /// The `@container` condition of rule `n`, if it has one.
@@ -250,7 +304,7 @@ impl Cascade {
                 let e = &self.entries[n as usize];
                 // A sibling has the same ancestors, so a rule they turn down
                 // needs no noting in `tested`.
-                if !e.selector.may_match_below(ancestors) {
+                if e.gone || !e.selector.may_match_below(ancestors) {
                     continue;
                 }
                 let hit = match e.one_name {

@@ -41,6 +41,7 @@ mod props;
 mod selector;
 mod shapes;
 mod sheet;
+pub mod shelf;
 mod shorthand;
 mod style;
 mod styler;

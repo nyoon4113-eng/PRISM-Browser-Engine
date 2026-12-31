@@ -213,7 +213,8 @@ impl Compiler<'_> {
             | Prop::Setter(_, Expr { kind: E::Func(f), .. }) = p
                 && f.method
             {
-                walk_fn(f, 0, &mut |n, _| supers |= matches!(n, Seen::Name("%home")));
+                let home = print_of("%home");
+                walk_fn(f, 0, &mut |n, _| supers |= n.has(home));
             }
         }
         if supers {

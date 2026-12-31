@@ -353,6 +353,7 @@ impl Doc {
 /// A styler that measures `ch` and the like in the fonts of `shaper`.
 fn styler(beams: bool, shaper: &Arc<dyn Shaper>) -> Styler {
     let mut styler = Styler::new(beams);
+    styler.keep_sheets(true);
     styler.set_fonts(Arc::new(ShaperFonts(shaper.clone())));
     styler
 }
@@ -546,30 +547,39 @@ impl Engine {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        #[cfg(feature = "net")]
-        let files = pending.coming.map(load::Scripts::wait).unwrap_or_default();
-        #[cfg(feature = "net")]
-        let fetched = |src: &str| files.get(src).cloned();
-        #[cfg(not(feature = "net"))]
-        let (Pending {}, fetched) = (pending, |_: &str| None);
-        let sources = scripts(&self.doc.borrow().dom, fetched);
+        let all = scripts(&self.doc.borrow().dom);
         let make = self.make_script.as_ref();
         self.script = make.map(|make| make(Window(self.doc.clone())));
-        for (node, source) in sources {
-            let Some(script) = &mut self.script else {
-                break;
+        #[cfg(feature = "net")]
+        let mut files = pending.coming;
+        #[cfg(feature = "net")]
+        let mut fetched = |src: &str| files.as_mut()?.get(src);
+        #[cfg(not(feature = "net"))]
+        let (Pending {}, fetched) = (pending, |_: &str| None);
+        // Each runs as soon as those before it did and it is here.
+        for (node, code) in all.in_order {
+            let source = match code {
+                Code::Here(source) => Some(source),
+                Code::File(src) => fetched(&src),
             };
-            let node = node.index() as u32;
-            match source {
-                Some(source) => {
-                    if let Err(e) = script.run_element(node, &source) {
-                        self.doc.borrow_mut().console.push(e);
-                    }
-                }
-                None => {
-                    script.tell("noscript", node.into());
-                }
-            }
+            self.run_one(node, source);
+        }
+        // These run in the order they come.
+        let mut rest = all.any_time;
+        while !rest.is_empty() {
+            #[cfg(feature = "net")]
+            let i = files.as_mut().map_or(0, |files| {
+                let names: Vec<&str> = rest.iter().map(|(_, src)| &**src).collect();
+                files.first_of(&names)
+            });
+            #[cfg(not(feature = "net"))]
+            let i = 0;
+            let (node, src) = rest.remove(i);
+            #[cfg(feature = "net")]
+            let source = files.as_mut().and_then(|files| files.get(&src));
+            #[cfg(not(feature = "net"))]
+            let source = fetched(&src);
+            self.run_one(node, source);
         }
         (self.reading, self.read_at) = (self.script.is_some(), self.now);
         // Modules run once the whole page is there.
@@ -579,6 +589,24 @@ impl Engine {
             script.event(&Event::new("readystatechange", Some(document), false));
         }
         self.finish_reading();
+    }
+
+    /// Runs the script of an element, or says that it could not be had.
+    fn run_one(&mut self, node: NodeId, source: Option<String>) {
+        let Some(script) = &mut self.script else {
+            return;
+        };
+        let node = node.index() as u32;
+        match source {
+            Some(source) => {
+                if let Err(e) = script.run_element(node, &source) {
+                    self.doc.borrow_mut().console.push(e);
+                }
+            }
+            None => {
+                script.tell("noscript", node.into());
+            }
+        }
     }
 
     /// Says that the page was read, once its modules have run too.
@@ -1138,36 +1166,56 @@ type From<'a> = (&'a prism_net::Fetcher, prism_net::Url);
 #[cfg(not(feature = "net"))]
 type From<'a> = std::convert::Infallible;
 
-/// The page's scripts in order, each with its element; `None` for one whose
-/// file did not come. Modules fetch theirs themselves.
-fn scripts(dom: &Dom, fetched: impl Fn(&str) -> Option<String>) -> Vec<(NodeId, Option<String>)> {
-    let javascript = |n| {
-        let kind = dom.attr(n, "type").unwrap_or("").trim();
-        JS_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
-    };
+/// Where the text of a script is.
+enum Code {
+    Here(String),
+    /// In the file its `src` names.
+    File(String),
+}
+
+/// The scripts of a page.
+struct PageScripts {
+    /// Those that run one after the other: what the parser would stop for,
+    /// then `defer` and modules.
+    in_order: Vec<(NodeId, Code)>,
+    /// `async` ones, by their `src`: each runs whenever it comes.
+    any_time: Vec<(NodeId, String)>,
+}
+
+fn scripts(dom: &Dom) -> PageScripts {
     let is = |n, kind: &str| {
         let own = dom.attr(n, "type").unwrap_or("").trim();
         own.eq_ignore_ascii_case(kind)
     };
-    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    let javascript = |n| JS_TYPES.iter().any(|t| is(n, t));
+    let (mut first, mut later, mut any_time) = (Vec::new(), Vec::new(), Vec::new());
     for n in dom.descendants(Dom::ROOT) {
         if dom.kind(n) != NodeKind::Element || dom.name(n) != "script" {
             continue;
         }
         if is(n, "importmap") {
-            first.push((n, Some(dom.text_content(n))));
+            first.push((n, Code::Here(dom.text_content(n))));
         } else if is(n, "module") {
-            rest.push((n, Some(dom.text_content(n))));
+            later.push((n, Code::Here(dom.text_content(n))));
         } else if javascript(n) && dom.attr(n, "nomodule").is_none() {
-            let source = match dom.attr(n, "src") {
-                Some(src) => fetched(src),
-                None => Some(dom.text_content(n)),
+            let Some(src) = dom.attr(n, "src") else {
+                first.push((n, Code::Here(dom.text_content(n))));
+                continue;
             };
-            first.push((n, source));
+            if dom.attr(n, "async").is_some() {
+                any_time.push((n, src.to_owned()));
+            } else if dom.attr(n, "defer").is_some() {
+                later.push((n, Code::File(src.to_owned())));
+            } else {
+                first.push((n, Code::File(src.to_owned())));
+            }
         }
     }
-    first.extend(rest);
-    first
+    first.extend(later);
+    PageScripts {
+        in_order: first,
+        any_time,
+    }
 }
 
 /// The `type`s that mark a classic script.

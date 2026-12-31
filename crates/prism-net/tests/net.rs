@@ -395,3 +395,82 @@ fn servers_hear_the_name_of_the_site_that_asks_and_no_more() {
     let quiet = net.get(&base.join("quiet").expect("reads")).expect("comes");
     assert_eq!(get(&net.for_page(&quiet), "c"), "nobody");
 }
+
+/// A site whose server counts what it is asked, and says of its files that
+/// they did not change.
+fn careful() -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = server.local_addr().expect("an address");
+    let asked = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+    let notes = asked.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            let mut read = BufReader::new(stream.try_clone().expect("a stream"));
+            let mut head = String::new();
+            while read.read_line(&mut head).is_ok_and(|n| n > 2) {}
+            let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+            let knows = head.to_lowercase().contains("if-none-match: \"one\"");
+            let more = match path.as_str() {
+                "/mine" => "Set-Cookie: a=1\r\nETag: \"one\"\r\n",
+                "/never" => "Cache-Control: no-store\r\nETag: \"one\"\r\n",
+                "/long" => "Cache-Control: max-age=600\r\n",
+                _ => "Cache-Control: no-cache\r\nETag: \"one\"\r\n",
+            };
+            let same = knows && !matches!(path.as_str(), "/mine" | "/never");
+            let answer = match same {
+                true => format!("HTTP/1.1 304 Same\r\n{more}Connection: close\r\n\r\n"),
+                false => page("text/css", "p{}").replacen("\r\n", &format!("\r\n{more}"), 1),
+            };
+            notes.lock().expect("notes").push(format!("{path} {same}"));
+            let _ = (&stream).write_all(answer.as_bytes());
+        }
+    });
+    (Url::parse(&format!("http://{at}/")).expect("reads"), asked)
+}
+
+#[test]
+fn what_did_not_change_is_not_sent_again() {
+    let (base, asked) = careful();
+    let folder = std::env::temp_dir().join(format!("prism-kept-{}", std::process::id()));
+    let paths = ["file", "long", "mine", "never"];
+    let round = |hidden: bool| {
+        let net = Fetcher::new();
+        let rules = prism_net::Rules {
+            masked: hidden,
+            ..Default::default()
+        };
+        net.follow(rules).expect("goes");
+        net.use_folder(folder.clone());
+        for path in paths {
+            let url = base.join(path).expect("reads");
+            assert_eq!(
+                net.visit(&url.into()).expect("comes").bytes,
+                b"p{}",
+                "{path}"
+            );
+        }
+        // The disk is written by a thread of its own.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        (net, std::mem::take(&mut *asked.lock().expect("notes")))
+    };
+    let all_new = ["/file false", "/long false", "/mine false", "/never false"];
+    // Nobody who hides leaves anything.
+    assert_eq!(round(true).1, all_new);
+    assert_eq!(round(false).1, all_new);
+    // As if PRISM was closed, and opened again a minute later.
+    for file in std::fs::read_dir(&folder).expect("a folder").flatten() {
+        let all = String::from_utf8(std::fs::read(file.path()).expect("reads")).expect("text");
+        let mut lines: Vec<String> = all.split('\n').map(str::to_owned).collect();
+        let came: u64 = lines[7].parse().expect("a time");
+        lines[7] = (came - 60).to_string();
+        std::fs::write(file.path(), lines.join("\n")).expect("writes");
+    }
+    let (net, second) = round(false);
+    assert_eq!(second, ["/file true", "/mine false", "/never false"]);
+    // Nor does he show that he was here.
+    assert_eq!(round(true).1, all_new);
+    net.sign_out();
+    assert_eq!(std::fs::read_dir(&folder).expect("a folder").count(), 0);
+    assert_eq!(round(false).1, all_new);
+    std::fs::remove_dir_all(&folder).expect("it can go");
+}

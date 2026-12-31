@@ -113,6 +113,71 @@ fn a_page_fetches_what_it_may_read() {
     assert_eq!(run(page, 5), ["3", "200 hello", "ok", "TypeError", "200 3"]);
 }
 
+/// Scripts run in the order the page gives them, whichever comes first;
+/// only `async` ones run when they are here. None waits for a later one.
+#[test]
+fn scripts_run_in_order_as_they_come() {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let at = server.local_addr().expect("an address");
+    let (ran, slow) = std::sync::mpsc::channel::<()>();
+    let slow = Arc::new(std::sync::Mutex::new(slow));
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            let (ran, slow) = (ran.clone(), slow.clone());
+            std::thread::spawn(move || {
+                let mut read = BufReader::new(stream.try_clone().expect("a stream"));
+                let mut head = String::new();
+                while read.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+                let (kind, body) = match &*path {
+                    "/" => (
+                        "text/html",
+                        "<script async src=/late.js></script><script defer src=/defer.js></script>
+                         <script src=/one.js></script><script>console.log('here')</script>
+                         <script src=/gone.js></script><script src=/two.js></script>"
+                            .to_owned(),
+                    ),
+                    // The last of the page's own scripts asks for this, so
+                    // the slow one is sent only after all others ran.
+                    "/ran" => {
+                        ran.send(()).expect("someone waits");
+                        ("text/plain", String::new())
+                    }
+                    "/late.js" => {
+                        let slow = slow.lock().expect("one waits");
+                        let all = slow.recv_timeout(Duration::from_secs(20)).is_ok();
+                        ("text/javascript", format!("console.log('late', {all})"))
+                    }
+                    "/one.js" => {
+                        std::thread::sleep(Duration::from_millis(150));
+                        ("text/javascript", "console.log('one')".to_owned())
+                    }
+                    "/two.js" => ("text/javascript", "console.log('two')".to_owned()),
+                    "/defer.js" => (
+                        "text/javascript",
+                        "console.log('defer'); fetch('/ran')".to_owned(),
+                    ),
+                    _ => ("", String::new()),
+                };
+                let status = if kind.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let length = body.len();
+                let mut to = stream;
+                let _ = write!(
+                    to,
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+            });
+        }
+    });
+    let url = Url::parse(&format!("http://{at}/")).expect("a url");
+    let out = run_at(&url, 5);
+    assert_eq!(out, ["one", "here", "two", "defer", "late true"]);
+}
+
 #[test]
 fn modules_run_in_order_and_on_demand() {
     let page = r#"<script type="importmap">{"imports": {"a": "./a.js"}}</script>

@@ -10,6 +10,7 @@
 //! server is told that nobody may look (`Sec-Purpose`), and what it sets
 //! counts only once somebody does.
 
+use crate::keep::Got;
 use crate::visit::Jar;
 use crate::{Fetcher, Rank, Resource, Url, Visit, is_private};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -138,7 +139,11 @@ impl Fetcher {
             return;
         }
         let url = bare(url);
-        if self.keep.find(&url, crate::SAME_PAGE).is_some() {
+        if self
+            .keep
+            .find(&url, crate::SAME_PAGE, self.to_disk())
+            .is_ok()
+        {
             return;
         }
         let Some(slot) = self.early.add(url.clone()) else {
@@ -157,7 +162,7 @@ impl Fetcher {
         let run = move || {
             let landing = Landing(slot);
             let visit = Visit::from(url);
-            if let Ok((file, _)) = net.fetch(&visit.url, Some(&visit), Rank::Sheet)
+            if let Ok(Got::New(file, _)) = net.fetch(&visit.url, Some(&visit), Rank::Sheet, None)
                 && file.ok()
                 && file.save_as.is_none()
                 && file.mime == "text/html"
