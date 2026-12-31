@@ -14,4 +14,4 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 # eframe leaves wgpu's DirectX 12 backend off; turn it on so Windows
 # machines without a Vulkan driver can still draw.
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "30", default-features = false, features = ["dx12"] }
+wgpu = { version = "31", default-features = false, features = ["dx12"] }
