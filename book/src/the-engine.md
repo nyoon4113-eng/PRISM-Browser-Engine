@@ -48,6 +48,8 @@ Each stage of PRISM is its own crate, and each one makes plain data for the next
 - **Fonts of pages** (`prism-css/src/face.rs`, `prism-text/src/web.rs`): a font is asked for when a letter needs it, before any picture, and until it is here the text shows in the next font of the list. `FontFace` and `document.fonts` work in pages and workers.
 - **The mouse and the keyboard in styles**: `:hover`, `:active`, `:focus` and their kin are bits the DOM keeps for a few elements. When they change, only elements some rule asks this of are styled again.
 - **Pages before they are opened** (`prism-net/src/early.rs`): `Fetcher::prepare` fetches a page somebody seems about to go to, with the files it names. It is for plain pages of sites that do not know the person, and leaves no cookie unless somebody goes there.
+- **Files for the next visit** (`prism-net/src/keep.rs`, `disk.rs`): a file is kept as long as its server allows. After that PRISM asks whether it changed, and a server that says no sends nothing again. With `Fetcher::use_folder` files are also kept on disk, up to 256 MB, for the next time PRISM runs: only files any visitor gets, and none while the rules hide the person. `Fetcher::sign_out` deletes them.
+- **Work done once**: style sheets that were parsed (`prism-css/src/shelf.rs`) and pictures that were decoded (`load.rs`) are shared by all pages. A sheet that comes late is added to the rules that are there, and scripts run as soon as they and those before them are here.
 
 **What it leaves for later**
 

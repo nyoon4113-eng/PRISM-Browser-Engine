@@ -31,6 +31,7 @@ use crate::media;
 use crate::props::Prop;
 use crate::selector::{AFTER, BEFORE};
 use crate::sheet::{Decl, Declarations, Query, Sheet};
+use crate::shelf;
 use crate::style::{ComputedStyle, Env};
 use crate::values::Value;
 use prism_core::{
@@ -50,10 +51,6 @@ const UA_SHEET: &str = include_str!("ua.css");
 
 /// How many recent elements each beam remembers for style sharing.
 const SHARE_CANDIDATES: usize = 8;
-
-/// How much sheet text the styler keeps read sheets for, across pages.
-/// Past this, it forgets them all and starts again.
-const SHEET_CACHE_BYTES: usize = 16 << 20;
 
 /// The router's two kinds of job: one level's elements, and whole
 /// subtrees.
@@ -134,14 +131,7 @@ struct State {
     /// The size containers layout measured, by node number, for the rules
     /// under `@container`.
     containers: Map<u32, Container>,
-    /// Author sheets already read, by a hash of their text and the window
-    /// width, so the next page of a site with the same CSS skips reading
-    /// it. Each keeps a second hash and the length of its text, to check
-    /// that a hit is real without keeping a copy of the text.
-    parsed: Map<u64, ((u64, usize), Sheet)>,
-    /// The bytes of sheet text read into `parsed`.
-    parsed_bytes: usize,
-    /// Whether to keep sheets in `parsed` at all; see
+    /// Whether to keep the sheets it reads; see
     /// [`Styler::keep_sheets`].
     keep_sheets: bool,
 }
@@ -285,8 +275,6 @@ impl Styler {
                 pass: 0,
                 sheets: 0,
                 containers: Map::default(),
-                parsed: Map::default(),
-                parsed_bytes: 0,
                 keep_sheets: false,
             }),
             out: Mutex::default(),
@@ -320,17 +308,13 @@ impl Styler {
         self.router.as_mut()
     }
 
-    /// Keeps the sheets this styler reads, so that a later page with the
-    /// same CSS (the next page of a site) skips reading it. Off at first:
+    /// Keeps the sheets this styler reads, for every styler that does, so
+    /// that a later page with the same CSS (the next page of a site) skips
+    /// reading it, and so does this one when it adds a sheet. Off at first:
     /// a styler that styles one page saves nothing by it and would hold
     /// the sheets for nothing.
     pub fn keep_sheets(&mut self, on: bool) {
-        let mut st = self.write();
-        st.keep_sheets = on;
-        if !on {
-            st.parsed.clear();
-            st.parsed_bytes = 0;
-        }
+        self.write().keep_sheets = on;
     }
 
     /// Reads the page's `<style>` elements and styles every element. With
@@ -339,7 +323,7 @@ impl Styler {
     pub fn style_page(&mut self, dom: &mut Dom) -> Report {
         let (width, height) = self.read().env.viewport;
         let texts = sheet_texts(dom, width, height);
-        let sheets = self.write().read_sheets(&texts, width, height);
+        let sheets = self.read().read_sheets(&texts, width, height);
         let report = self.style_with(dom, sheets);
         self.write().sheets = hash_of(&texts);
         report
@@ -359,7 +343,7 @@ impl Styler {
                     ua
                 }
             };
-            st.cascade = Cascade::new(ua, author);
+            st.cascade.change(ua, author);
             st.env.keyframes = Arc::new(std::mem::take(&mut st.cascade.keyframes));
             st.env.registered = Arc::new(std::mem::take(&mut st.cascade.registered));
             st.env.root_font_size = 16.0;
@@ -896,35 +880,14 @@ impl State {
         (f32::NAN, f32::NAN)
     }
 
-    /// Each sheet in `texts`, read for that window: from the ones kept from
-    /// earlier pages when the text is the same, otherwise read now and kept.
-    fn read_sheets(&mut self, texts: &[String], width: f32, height: f32) -> Vec<Sheet> {
-        let mut sheets = Vec::with_capacity(texts.len());
-        for text in texts {
-            let key = hash_of(&(text, width.to_bits(), height.to_bits()));
-            let check = (check_hash(text), text.len());
-            if let Some((kept, sheet)) = self.parsed.get(&key)
-                && *kept == check
-            {
-                sheets.push(sheet.clone());
-                continue;
-            }
-            let sheet = Sheet::parse_for(text, width, height);
-            if !self.keep_sheets {
-                sheets.push(sheet);
-                continue;
-            }
-            if self.parsed_bytes + text.len() > SHEET_CACHE_BYTES {
-                self.parsed.clear();
-                self.parsed_bytes = 0;
-            }
-            if text.len() <= SHEET_CACHE_BYTES {
-                self.parsed_bytes += text.len();
-                self.parsed.insert(key, (check, sheet.clone()));
-            }
-            sheets.push(sheet);
-        }
-        sheets
+    /// Each sheet in `texts`, read for that window: from the ones kept
+    /// when the text is the same, otherwise read now and kept.
+    fn read_sheets(&self, texts: &[String], width: f32, height: f32) -> Vec<Sheet> {
+        let read = |text: &String| match self.keep_sheets {
+            true => shelf::read(text, width, height),
+            false => Sheet::parse_for(text, width, height),
+        };
+        texts.iter().map(read).collect()
     }
 
     /// Whether `el`'s parent is styled and shows its children. Below
@@ -1298,15 +1261,6 @@ fn subtree_sizes(dom: &Dom) -> Vec<u32> {
         }
     }
     sizes
-}
-
-/// A second hash of a sheet's text, made another way than [`hash_of`], so
-/// that a kept sheet is known to be for the same text without keeping a
-/// copy of the text.
-fn check_hash(text: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
 }
 
 fn hash_of(value: &impl Hash) -> u64 {

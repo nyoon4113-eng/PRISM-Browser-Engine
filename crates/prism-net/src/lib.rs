@@ -19,6 +19,7 @@
 mod ahead;
 mod ask;
 mod base;
+mod disk;
 mod early;
 mod encoding;
 mod keep;
@@ -37,6 +38,7 @@ pub use visit::{Form, Visit};
 
 use crate::ahead::Ahead;
 pub use crate::ahead::Rank;
+use crate::keep::{Got, Kept, Terms};
 use crate::wire::Wire;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -190,10 +192,22 @@ impl Fetcher {
         }
         let wire = wire(&rules)?;
         *self.way.write().unwrap_or_else(|e| e.into_inner()) = Way { rules, wire };
-        self.keep.clear();
+        self.keep.empty();
         self.early.clear();
-        self.sign_out();
+        self.forget_everybody();
         Ok(())
+    }
+
+    /// Keeps files in `folder` too, so pages open sooner the next time PRISM
+    /// runs. Only those that any visitor gets, and none while the rules hide
+    /// who is there: what a server sent before could tell it who is back.
+    pub fn use_folder(&self, folder: std::path::PathBuf) {
+        self.keep.use_folder(folder);
+    }
+
+    fn to_disk(&self) -> bool {
+        let way = self.way();
+        !way.rules.masked && matches!(way.rules.route, Route::Direct)
     }
 
     fn way(&self) -> RwLockReadGuard<'_, Way> {
@@ -225,18 +239,21 @@ impl Fetcher {
         }
         let mut key = url.clone();
         key.set_fragment(None);
-        self.keep
-            .get(&key, least, || self.fetch(&key, None, Rank::Rest))
+        self.keep.get(&key, least, self.to_disk(), |had| {
+            self.fetch(&key, None, Rank::Rest, had)
+        })
     }
 
     /// Fetches one file from the web, and says how long it may be kept.
-    /// A visit takes its cookies and form along.
+    /// A visit takes its cookies and form along. Of a file that is kept the
+    /// server is asked whether it changed.
     fn fetch(
         &self,
         url: &Url,
         visit: Option<&Visit>,
         rank: Rank,
-    ) -> Result<(Resource, Option<Duration>), String> {
+        had: Option<&Kept>,
+    ) -> Result<Got, String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("PRISM cannot open {}: addresses yet", url.scheme()));
         }
@@ -260,6 +277,16 @@ impl Fetcher {
                 && let Some(name) = self.referer(to, rules.masked)
             {
                 headers.push(("referer", name));
+            }
+            // Only the place it came from can say this of a file.
+            let had = had.filter(|h| h.file.url == *to).map(|h| &h.terms);
+            for (name, value) in [
+                ("if-none-match", had.and_then(|h| h.tag.as_ref())),
+                ("if-modified-since", had.and_then(|h| h.changed.as_ref())),
+            ] {
+                if let Some(value) = value {
+                    headers.push((name, value.clone()));
+                }
             }
             if self.ahead_of_time {
                 headers.push(("sec-purpose", "prefetch".into()));
@@ -332,9 +359,16 @@ impl Fetcher {
                 continue;
             }
             let (mime, charset) = media_type(header("content-type").unwrap_or(""));
-            let good = keep::keep_for(header("cache-control").unwrap_or(""), header("age"));
+            let mut terms = Terms::of(header);
             // Where a server sends PRISM may change sooner than the file.
-            let good = good.map(|g| if step == 0 { g } else { Duration::ZERO });
+            if step > 0
+                && let Some(terms) = &mut terms
+            {
+                terms.good_for = Duration::ZERO;
+            }
+            if status == 304 && had.is_some() {
+                return Ok(Got::Same(terms.unwrap_or_default()));
+            }
             let save_as = header("content-disposition").and_then(attached);
             let cookies = answer.headers.contains_key("set-cookie");
             let quiet = header("referrer-policy").is_some_and(is_quiet);
@@ -363,7 +397,7 @@ impl Fetcher {
                 quiet,
                 bytes,
             };
-            return Ok((file, good));
+            return Ok(Got::New(file, terms));
         }
         Err("it leads from place to place without end".into())
     }
@@ -388,7 +422,7 @@ impl Fetcher {
         }
         let mut key = url.clone();
         key.set_fragment(None);
-        let fetch = || {
+        let fetch = |had: Option<&Kept>| {
             let _coming = match rank {
                 Rank::Sheet => Some(self.sheets.one()),
                 _ => None,
@@ -396,10 +430,10 @@ impl Fetcher {
             if rank == Rank::Script {
                 self.sheets.wait();
             }
-            self.fetch(&key, None, rank)
+            self.fetch(&key, None, rank, had)
         };
         self.keep
-            .get(&key, SAME_PAGE, fetch)
+            .get(&key, SAME_PAGE, self.to_disk(), fetch)
             .ok()
             .filter(Resource::ok)
     }

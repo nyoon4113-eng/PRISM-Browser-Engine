@@ -10,6 +10,7 @@
 //! A form one site sends to another goes without them too: else any page
 //! could act in the name of whoever reads it.
 
+use crate::keep::Got;
 use crate::{Fetcher, Rank, Resource, Url};
 use cookie_store::{CookieStore, RawCookie};
 use std::sync::{Mutex, MutexGuard};
@@ -152,17 +153,25 @@ impl Fetcher {
         }
         let mut key = visit.url.clone();
         key.set_fragment(None);
-        if nobody
-            && let Some(kept) = self.keep.find(&key, crate::SAME_PAGE)
-            && !kept.cookies
+        if !nobody {
+            return match self.fetch(&visit.url, Some(visit), Rank::Sheet, None)? {
+                Got::New(file, _) => Ok(file),
+                Got::Same(_) => Err("the server sent nothing".into()),
+            };
+        }
+        let had = match self.keep.find(&key, crate::SAME_PAGE, self.to_disk()) {
+            Ok(kept) if !kept.cookies => return Ok(kept),
+            Ok(_) => None,
+            Err(had) => had.filter(|h| !h.file.cookies),
+        };
+        let mut got = self.fetch(&visit.url, Some(visit), Rank::Sheet, had.as_deref())?;
+        // One that comes with a cookie is for one person.
+        if let Got::New(file, terms) = &mut got
+            && file.cookies
         {
-            return Ok(kept);
+            *terms = None;
         }
-        let (file, good) = self.fetch(&visit.url, Some(visit), Rank::Sheet)?;
-        if let Some(good) = good.filter(|_| nobody && !file.cookies) {
-            self.keep.put(&key, &file, good);
-        }
-        Ok(file)
+        self.keep.take(&key, had, got, self.to_disk())
     }
 
     fn shelf(&self) -> MutexGuard<'_, std::collections::HashMap<String, String>> {
@@ -185,9 +194,14 @@ impl Fetcher {
         self.shelf().insert(site.into(), all.into());
     }
 
-    /// Forgets every cookie, and what sites kept: everybody is signed out
+    /// Forgets every file and cookie, and what sites kept: everybody is signed out
     /// everywhere.
     pub fn sign_out(&self) {
+        self.keep.clear();
+        self.forget_everybody();
+    }
+
+    pub(crate) fn forget_everybody(&self) {
         self.jar.clear();
         self.early.clear();
         self.shelf().clear();

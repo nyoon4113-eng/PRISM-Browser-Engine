@@ -17,9 +17,10 @@ use prism_layout::{FontNews, Shaper};
 use prism_net::{Fetcher, Rank, Resource, Url, resolve, text};
 use prism_paint::Ready;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 /// How deep style sheets may import each other.
@@ -321,15 +322,36 @@ pub(crate) struct Files {
 /// The page's script files, on their way.
 pub(crate) struct Scripts {
     asked: Vec<String>,
-    coming: Receiver<(usize, String)>,
+    coming: Receiver<(usize, Option<String>)>,
+    /// Those that came, by the `src` they are named with; `None` for one
+    /// that could not be had.
+    came: HashMap<String, Option<String>>,
 }
 
 impl Scripts {
-    /// Those that came, by the `src` they are named with, once all did.
-    pub fn wait(self) -> HashMap<String, String> {
-        let came = self.coming.into_iter();
-        came.map(|(i, text)| (self.asked[i].clone(), text))
-            .collect()
+    /// The script named `src`, once it is here.
+    pub fn get(&mut self, src: &str) -> Option<String> {
+        while !self.came.contains_key(src) && self.one_more() {}
+        self.came.get(src)?.clone()
+    }
+
+    /// Which of `these` to run next: the first that is here, once one is.
+    pub fn first_of(&mut self, these: &[&str]) -> usize {
+        loop {
+            let here = these.iter().position(|src| self.came.contains_key(*src));
+            if here.is_some() || !self.one_more() {
+                return here.unwrap_or(0);
+            }
+        }
+    }
+
+    /// Waits for one more; `false` if no more will come.
+    fn one_more(&mut self) -> bool {
+        let Ok((i, text)) = self.coming.recv() else {
+            return false;
+        };
+        self.came.insert(self.asked[i].clone(), text);
+        true
     }
 
     /// Starts to fetch them. Each is read by the script engine right where it
@@ -345,12 +367,15 @@ impl Scripts {
                     && let Some(url) = work.0.get(i)
                 {
                     let Some(file) = net.get_as(url, Rank::Script) else {
+                        if tx.send((i, None)).is_err() {
+                            return;
+                        }
                         continue;
                     };
                     let source = text(&file.bytes, file.charset.as_deref());
                     #[cfg(feature = "js")]
                     let ahead = prism_js::ready::Ahead::new(&source, false);
-                    if tx.send((i, source)).is_err() {
+                    if tx.send((i, Some(source))).is_err() {
                         return;
                     }
                     #[cfg(feature = "js")]
@@ -363,7 +388,11 @@ impl Scripts {
             // The script engine needs room to read deep programs.
             let _ = thread.stack_size(16 << 20).spawn(lane);
         }
-        Scripts { asked, coming }
+        Scripts {
+            asked,
+            coming,
+            came: HashMap::new(),
+        }
     }
 }
 
@@ -705,11 +734,63 @@ fn as_html(file: &Resource) -> String {
     }
 }
 
-/// A picture file, read for the page.
+/// A picture file, read for the page. The same file is read once for all
+/// pages that show it around the same time.
 pub(crate) fn ready(bytes: &[u8], mime: &str, part: &str) -> Ready {
-    match decode(bytes) {
+    let of = |h: &RandomState| h.hash_one((bytes, mime, part));
+    let key = (of(&PRINTS[0]), of(&PRINTS[1]), bytes.len());
+    let album = || ALBUM.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(had) = album().find(&key) {
+        return had;
+    }
+    let read = match decode(bytes) {
         Some(picture) => Ready::picture(picture),
         None => Ready::file(bytes, mime, part),
+    };
+    album().add(key, read.clone());
+    read
+}
+
+/// The most bytes of pixels kept for the next page.
+const ALBUM_MOST: usize = 64 << 20;
+
+static PRINTS: LazyLock<[RandomState; 2]> = LazyLock::new(Default::default);
+static ALBUM: Mutex<Album> = Mutex::new(Album {
+    all: Vec::new(),
+    bytes: 0,
+});
+
+/// Two prints of a file, and its length.
+type Print = (u64, u64, usize);
+
+/// Pictures that were read, the last one asked for at the end.
+struct Album {
+    all: Vec<(Print, Ready)>,
+    bytes: usize,
+}
+
+impl Album {
+    fn find(&mut self, key: &Print) -> Option<Ready> {
+        let at = self.all.iter().position(|(k, _)| k == key)?;
+        let found = self.all.remove(at);
+        let ready = found.1.clone();
+        self.all.push(found);
+        Some(ready)
+    }
+
+    fn add(&mut self, key: Print, ready: Ready) {
+        let size = ready.size_of();
+        if size > ALBUM_MOST / 4 || self.all.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        self.bytes += size;
+        self.all.push((key, ready));
+        let mut gone = 0;
+        while self.bytes > ALBUM_MOST {
+            self.bytes -= self.all[gone].1.size_of();
+            gone += 1;
+        }
+        self.all.drain(..gone);
     }
 }
 

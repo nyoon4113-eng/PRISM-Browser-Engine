@@ -7,7 +7,7 @@
 //! Every statement and expression keeps its line number, so errors can
 //! say where they happened.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// How a function runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub struct Function {
     pub new_target: bool,
     /// What it is written as.
     pub text: Option<Text>,
+    /// See [`crate::compiler::names_in`].
+    pub names: OnceLock<Box<[u64]>>,
 }
 
 /// A part of a script: a function from its `(` on, an arrow function, or a

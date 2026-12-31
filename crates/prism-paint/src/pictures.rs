@@ -77,6 +77,15 @@ pub struct Area {
 pub struct Ready(Option<Loaded>);
 
 impl Ready {
+    /// About how many bytes of memory it takes.
+    pub fn size_of(&self) -> usize {
+        match &self.0 {
+            Some(Loaded::Raster(p)) => p.pixels.len(),
+            Some(Loaded::Svg { outlines, .. }) => 1024 * (outlines.len() + 1),
+            None => 64,
+        }
+    }
+
     pub fn picture(picture: Picture) -> Ready {
         Ready(Some(Loaded::Raster(Arc::new(picture))))
     }

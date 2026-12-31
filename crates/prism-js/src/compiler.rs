@@ -19,6 +19,7 @@ use crate::parser::{Module, pattern_names};
 use crate::value::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -236,6 +237,49 @@ enum Body<'a> {
 enum Seen<'a> {
     Name(&'a str),
     Num(f64),
+    /// All the names an inner function mentions, by [`print_of`].
+    Inner(&'a [u64]),
+}
+
+/// A name as a number. Two names with the same one would only make the
+/// compiler keep a variable in a scope for nothing.
+fn print_of(name: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
+}
+
+impl Seen<'_> {
+    /// Whether it is the name with this print, or has it inside.
+    fn has(&self, print: u64) -> bool {
+        match self {
+            Seen::Name(n) => print_of(n) == print,
+            Seen::Num(_) => false,
+            Seen::Inner(all) => all.binary_search(&print).is_ok(),
+        }
+    }
+}
+
+/// Every name the parameters and the body of a function mention, however
+/// deep, by [`print_of`] and in order. It is worked out once: the functions
+/// around it are compiled one after the other, and each asks for it.
+fn names_in(func: &Function) -> &[u64] {
+    func.names.get_or_init(|| {
+        let mut all: Vec<u64> = func.params.iter().map(|p| print_of(p)).collect();
+        walk_stmts(&func.body, 0, &mut |seen, _| match seen {
+            Seen::Name(n) => all.push(print_of(n)),
+            Seen::Inner(more) => all.extend(more),
+            Seen::Num(_) => {}
+        });
+        all.sort_unstable();
+        all.dedup();
+        all.into()
+    })
+}
+
+/// Works out ahead of time what compiling a script asks of its functions.
+pub(crate) fn note_names(script: &[Stmt]) {
+    walk_stmts(script, 0, &mut |_, _| {});
 }
 
 /// Calls `f(seen, depth)` for every name and number literal in the code;
@@ -250,10 +294,7 @@ fn walk_fn(func: &Function, d: u32, f: &mut dyn FnMut(Seen, u32)) {
     if let Some(n) = &func.name {
         f(Seen::Name(n), d);
     }
-    for p in &func.params {
-        f(Seen::Name(p), d + 1);
-    }
-    walk_stmts(&func.body, d + 1, f);
+    f(Seen::Inner(names_in(func)), d + 1);
 }
 
 fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(Seen, u32)) {
@@ -288,7 +329,7 @@ fn walk_stmt(s: &Stmt, d: u32, f: &mut dyn FnMut(Seen, u32)) {
         S::Block(b) => walk_stmts(b, d, f),
         // Every name in it may be one of the object's.
         S::With(object, b) => walk_stmt(b, d, &mut |seen, d| {
-            if let Seen::Name(_) = seen {
+            if !matches!(seen, Seen::Num(_)) {
                 f(Seen::Name(object), d);
             }
             f(seen, d);
@@ -706,7 +747,7 @@ struct FnCtx {
     f: Func,
     /// Feedback slots handed out so far.
     fb_len: usize,
-    captured: HashSet<String>,
+    captured: HashSet<u64>,
     blocks: Vec<Rc<Block>>,
     next_reg: u16,
     max_reg: u16,
@@ -950,9 +991,10 @@ impl<'h> Compiler<'h> {
         let mut consts: Vec<f64> = Vec::new();
         let room = MAX_CONSTS.min(200usize.saturating_sub(f.params.len()));
         let mut seen = |n: Seen, d: u32| match n {
-            Seen::Name(n) if d > 0 && !captured.contains(n) => {
-                captured.insert(n.to_string());
+            Seen::Name(n) if d > 0 => {
+                captured.insert(print_of(n));
             }
+            Seen::Inner(all) => captured.extend(all),
             // Number literals of this function (up to MAX_CONSTS) get
             // registers filled when a call starts, so using one costs no
             // instruction.
@@ -974,7 +1016,7 @@ impl<'h> Compiler<'h> {
             }
         }
         if self.fns.is_empty() && !self.aliases.is_empty() {
-            captured.extend(f.params.iter().cloned());
+            captured.extend(f.params.iter().map(|p| print_of(p)));
         }
         if f.params.len() > 200 {
             return syntax("too many parameters", f.line);
@@ -1039,7 +1081,7 @@ impl<'h> Compiler<'h> {
                 false => Vec::new(),
             };
             // They live in a scope, where the other scripts find them.
-            self.c().captured.extend(shared.iter().map(|(n, _)| n.clone()));
+            self.c().captured.extend(shared.iter().map(|(n, _)| print_of(n)));
             self.enter_block(body, lex, Vec::new(), false)?;
             for (n, kind) in shared {
                 let Var::Slot(_, slot, ..) = self.resolve(&n) else { continue };
@@ -1174,7 +1216,7 @@ impl<'h> Compiler<'h> {
             .chain(names.into_iter().map(|(n, k)| (n, k, None)));
         for (name, kind, reg) in all {
             let full = reg.is_none() && self.c().next_reg >= VAR_REGS;
-            let loc = if full || self.c().captured.contains(&name) {
+            let loc = if full || self.c().captured.contains(&print_of(&name)) {
                 if slots == u16::MAX {
                     return self.err("too many captured variables in one block");
                 }
@@ -1248,9 +1290,8 @@ impl<'h> Compiler<'h> {
         // A named function expression can call itself by name: the name
         // lives in a small scope of its own around the closure.
         let self_scope = is_expr && !f.class && f.name.is_some() && !f.params.contains(&name) && {
-            let mut used = false;
-            walk_stmts(&f.body, 0, &mut |n, _| used |= matches!(n, Seen::Name(n) if n == name));
-            used
+            let print = print_of(&name);
+            names_in(f).binary_search(&print).is_ok()
         };
         if self_scope {
             let mark = self.mark();

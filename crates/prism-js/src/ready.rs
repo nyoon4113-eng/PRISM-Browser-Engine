@@ -8,6 +8,7 @@
 //! for one page is ready for the next.
 
 use crate::ast::{Function, Stmt};
+use crate::compiler::note_names;
 use crate::lexer::SyntaxError;
 use crate::parser::{Module, parse, parse_function, parse_module};
 use std::hash::{BuildHasher, RandomState};
@@ -236,6 +237,11 @@ impl Ahead {
                 true => read_module(&self.source),
                 false => read_script(&self.source),
             });
+            match &done.1 {
+                Some(Parsed::Script(Ok(script))) => note_names(script),
+                Some(Parsed::Module(Ok(module))) => note_names(&module.function.body),
+                _ => {}
+            }
         });
     }
 }

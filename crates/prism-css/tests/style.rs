@@ -1323,3 +1323,72 @@ fn nothing_inside_display_none_is_styled() {
         assert!(dom.style(deep).is_none());
     }
 }
+
+/// Sheets that come late, go or change give the styles of a page that had
+/// them from the start.
+#[test]
+fn sheets_that_come_and_go_leave_the_right_styles() {
+    let html = |sheets: &str| {
+        format!(
+            "{sheets}<div class=a id=a><p class=b id=p>one</p><i id=i>two</i></div>
+             <section class=c id=s><b id=b>three</b></section>"
+        )
+    };
+    let first =
+        "<style id=x>.a { color: red; --m: 4px } .b { width: 10px } p { height: 1px }</style>";
+    let last = "<style id=z>.b { width: 30px } .c > b { top: 2px } .a i { left: var(--m) }</style>";
+    let middle = "@layer low { .c { color: green } }
+        @media (min-width: 1px) { .b { width: 20px !important } .a { color: blue } }
+        .a p { height: 5px } b:first-child { right: 7px }";
+    let mut dom = Dom::from_html(&html(&format!("{first}{last}")));
+    let mut styler = Styler::new(false);
+    styler.keep_sheets(true);
+    styler.style_page(&mut dom);
+    dom.take_changes();
+
+    let same = |dom: &Dom, styler: &Styler, sheets: String, step: &str| {
+        let (new, fresh) = page(&html(&sheets));
+        for id in ["a", "p", "i", "s", "b"] {
+            for prop in ["color", "width", "height", "top", "left", "right"] {
+                let (now, want) = (get(dom, styler, id, prop), get(&new, &fresh, id, prop));
+                assert_eq!(now, want, "{step}: {prop} of {id}");
+            }
+        }
+    };
+    let second = format!("<style>{middle}</style>");
+    let head = dom.parent(by_id(&dom, "x")).expect("a parent");
+
+    // One arrives between the two.
+    let new = dom.create_element("style");
+    let text = dom.create_text(middle);
+    dom.append(new, text);
+    dom.insert(head, new, Some(by_id(&dom, "z")));
+    styler.restyle(&mut dom);
+    dom.take_changes();
+    same(&dom, &styler, format!("{first}{second}{last}"), "one came");
+
+    // The last goes first.
+    dom.insert(head, by_id(&dom, "z"), Some(by_id(&dom, "x")));
+    styler.restyle(&mut dom);
+    dom.take_changes();
+    same(&dom, &styler, format!("{last}{first}{second}"), "order");
+
+    // One goes, and comes back twice.
+    dom.remove(new);
+    styler.restyle(&mut dom);
+    dom.take_changes();
+    same(&dom, &styler, format!("{last}{first}"), "one went");
+    for _ in 0..2 {
+        let again = dom.create_element("style");
+        let text = dom.create_text(middle);
+        dom.append(again, text);
+        dom.append(head, again);
+    }
+    styler.restyle(&mut dom);
+    same(
+        &dom,
+        &styler,
+        format!("{last}{first}{second}{second}"),
+        "twice",
+    );
+}
