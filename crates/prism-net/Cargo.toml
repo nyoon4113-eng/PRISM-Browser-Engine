@@ -18,7 +18,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 rustls-platform-verifier = "0.7"
 url = "2.5"
 
-brotli-decompressor = "5"
+brotli-decompressor = "6"
 bytes = "1"
 http = "1"
 httpdate = "1"
